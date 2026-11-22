@@ -354,6 +354,24 @@ governance--v0.3.9's install gate (unchanged since v0.3.8) runs before every Bas
 - Why accepted: the gate runs as `bp`, so any file it can append to, `bp` can change; the approval requests in `/data/approvals/requests` are `bp`'s too.
 - What would close it: shipping the log to a store `bp` cannot write.
 
+## Known limitations (Go modules of the front image's Caddy)
+
+Dependabot's open alerts on `build/caddy/go.mod` were cleared on 2026-11-21 with patch or minor bumps of modules published at least 14 days before (docs/base-images.md, decision D2). Two modules stay at an affected version, because no fix is inside those rules.
+
+**go-jose v3 v3.0.5 stays in the Caddy binary.** (Dependabot alerts 2 (High), 3 and 4: GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4.)
+
+- File: `build/caddy/go.mod` (`github.com/go-jose/go-jose/v3 v3.0.5 // indirect`).
+- The limit: the three advisories are a CPU denial of service when a JWK holding an RSA key is parsed (`JSONWebKey.UnmarshalJSON`, through `rawJSONWebKey.rsaPrivateKey`), a panic when a JWE is decrypted with a CBC-HMAC algorithm (`cbcAEAD.Open`, through `JSONWebEncryption.Decrypt`), and a stack overflow when deeply nested JSON is parsed (go-jose's `json.Unmarshal`, through `ParseSigned` and the other parsers). No v3 release fixes them; v4 does. The only importer is `go.step.sm/crypto/jose` (`go mod why -m github.com/go-jose/go-jose/v3`: main, `caddy/v2/modules/standard`, `modules/caddypki`, `smallstep/certificates/authority`, `go.step.sm/crypto/jose`). `go.step.sm/crypto` v0.92.0 (2026-11-05) moves to v4, but `smallstep/certificates` v0.30.2, its newest release and the one Caddy 2.11.7 requires, does not compile with it (`go build`: `CompactSerialize undefined` in `authority/provisioner/aws.go:293`, `unknown field Audience` in `azure.go:293` and `oidc.go:219`).
+- Why accepted: the vulnerable code runs only in Caddy's PKI and ACME server, which the shipped config never loads. `caddy adapt` of `images/front/rootfs/etc/caddy/Caddyfile` gives one app, `http`, with no `acme_server`, `pki` or `tls` (and `admin off`, `auto_https off`). govulncheck v1.9.0 has no entry for these advisories (vuln.go.dev, modified 2026-11-11), so it was run with a local database of three entries that name the functions above (`govulncheck -db file:///vulndb -format json ./...` in `build/caddy`). Its call graph does not reach the JWK and CBC-HMAC functions. It reaches the JSON parser only through `caddypki/acmeserver.(*Handler).Provision` -> `caddypki.(*CA).NewAuthority` -> `certificates/authority.NewEmbedded` -> `newLinkedCAClient` -> `go.step.sm/crypto/jose.ParseSigned`. That path runs only when an `acme_server` handler is configured.
+- What would close it: a `smallstep/certificates` release built on `go.step.sm/crypto` v0.92.0 or later (go-jose v4), taken by a Caddy release or by `build/caddy/go.mod` once it cools.
+
+**otel sdk/log v0.22.0 stays in the Caddy binary.** (Dependabot alert 6: GHSA-q7gw-24fr-5p69.)
+
+- File: `build/caddy/go.mod` (`go.opentelemetry.io/otel/sdk/log v0.22.0 // indirect`).
+- The limit: the advisory's `AttributeValueLengthLimit` bypass (attribute values made of U+FFFD runes) is fixed for `sdk/log` only in v1.47.0. That is a move from v0 to v1, outside the patch-or-minor rule. `otel/sdk` and `otel/trace` moved to v1.47.0, and `otel/log` v1.47.0 came with them, because `otel` v1.47.0 requires it. The build compiles with `sdk/log` still at v0.22.0. A test build with `sdk/log` v1.47.0 also compiled, and no other module moved.
+- Why accepted: the bypassed limit is on attribute values of log records that the log SDK exports. Caddy 2.11.7 links `sdk/log` only through `go.opentelemetry.io/contrib/exporters/autoexport` (`go mod why -m go.opentelemetry.io/otel/sdk/log`), and its own code calls autoexport only for metrics (`modules/caddyhttp/metrics.go:191`, `NewMetricReader`) and for spans (`modules/caddyhttp/tracing/tracer.go:73`, `NewSpanExporter`), never for logs. The shipped config also has no `tracing` handler (`caddy adapt`).
+- What would close it: taking `sdk/log` v1.47.0 (published 2026-10-02) under an owner's ruling on the v0 to v1 move.
+
 ## Process limits
 
 Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Release-one rulings") has the tests; the container test is written and not yet run.
