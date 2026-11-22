@@ -1,7 +1,8 @@
 """The front image's Caddy, built from source (Task 1.5 follow-up, decision D2), offline.
 
-- build/caddy/go.mod pins Caddy 2.11.7 with the fixed golang.org/x/net and
-  go-jose, on the Go toolchain build/third-party.lock pins, with no replace;
+- build/caddy/go.mod pins Caddy 2.11.7 with the fixed golang.org/x/net, go-jose,
+  chi and otel sdk/trace, on the Go toolchain build/third-party.lock pins, with no
+  replace;
 - go.sum holds the module and go.mod hash of every required module;
 - build/caddy/modules.published (written by build/check_go_cooldown.py) starts
   with the cutoff and records exactly the go.mod modules, each published on or

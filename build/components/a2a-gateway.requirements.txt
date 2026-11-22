@@ -4,14 +4,19 @@
 # pip --require-hashes --only-binary=:all: --no-deps in the builder stage only.
 #
 # Generated 2026-11-15 from the component's requirements.in and requirements.txt at the
-# components.lock commit (v1.2.15), with no pin changed; re-locked 2026-11-21 with one pin
-# changed, opentelemetry-api 1.45.1 -> 1.45.2 (GHSA-mf5v-w3w3-f6cg, a2a-gateway.overrides):
+# components.lock commit (v1.2.15), with no pin changed (a2a-gateway.overrides was empty):
 #   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \
-#     --exclude-newer 2026-11-02T00:00:00Z --only-binary :all: pins.txt
+#     --exclude-newer 2026-11-02T00:00:00Z --only-binary :all: requirements.in -c pins.txt
 #   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-01 \
-#     --record build/components/a2a-gateway.wheels.json --locked-on 2026-11-21
-# where pins.txt holds the component's 23 exact pins with that override. Both architectures
-# resolve to exactly those 23 versions. Every wheel was uploaded on or before 2026-11-01 (the 14-day cooldown;
+#     --record build/components/a2a-gateway.wheels.json --locked-on 2026-11-15
+# where pins.txt holds the component's 23 exact pins. Both architectures resolve to exactly
+# those 23 versions.
+# Re-locked 2026-11-21 with one pin changed, opentelemetry-api 1.45.1 -> 1.45.2
+# (GHSA-mf5v-w3w3-f6cg, a2a-gateway.overrides). requirements.in was not used: the 23 pins with
+# that change were resolved on their own (same uv command with pins.txt in place of
+# requirements.in -c pins.txt; both architectures give exactly those 23 versions), then
+#   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-01 \
+#     --record build/components/a2a-gateway.wheels.json --locked-on 2026-11-21 Every wheel was uploaded on or before 2026-11-01 (the 14-day cooldown;
 # lock_pypi.py refuses a younger one). a2a-gateway.wheels.json records each allowed wheel's
 # file name, SHA-256 and PyPI upload time; `lock_pypi.py --verify` checks this file against
 # it offline (tests/build/test_a2a_gateway_build.py and a2a-gateway.sh).

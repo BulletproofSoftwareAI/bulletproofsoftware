@@ -380,7 +380,8 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 **How the source build works** (`images/front/Dockerfile`, builder stage):
 - `build/caddy/main.go` is Caddy's own `cmd/caddy` program (the command plus the standard
   modules). `build/caddy/go.mod` requires `github.com/caddyserver/caddy/v2 v2.11.7`, raised
-  only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`.
+  only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`
+  (and, since 2026-11-21, `github.com/go-chi/chi/v5 v5.4.0` and otel v1.47.0, below).
   x/net 0.62.0's own `go.mod` requires x/crypto v0.58.0, x/sys v0.49.0, x/term v0.47.0 and
   x/text v0.43.0, and x/text v0.43.0 requires x/sync v0.24.0, so those five moved with it
   (published 2026-09-23 to 2026-10-09) and nothing else did.
