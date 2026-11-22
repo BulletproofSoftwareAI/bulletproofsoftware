@@ -26,7 +26,7 @@ from compose_harness import EXPECTED_AMBER, REPO_ROOT, SESSION_COOKIE, healthz_a
 pytestmark = pytest.mark.container
 
 SERVICE = "workspace"
-# The shell itself, a login bash: no tmux since the owner's ruling W2.
+# bp-login-shell, which resets SIGPIPE and execs a login bash: no tmux since the owner's ruling W2.
 TTYD_LINE = ("/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work "
              "/opt/bp/libexec/bp-login-shell")
 TTYD_ENV = {"HOME=/home/bp", "CLAUDE_CONFIG_DIR=/data/claude", "PATH=/usr/local/bin:/usr/bin:/bin",
@@ -191,7 +191,7 @@ def test_terminal_requires_login(stack):
 def test_terminal_runs_as_bp_in_work(stack):
     """Through the front door: the session is a login bash, as bp (7400:7400 with groups 7401,
     and since Task 4.5 7108 and 7014: tests/container/test_workspace_privilege.py), in /work,
-    with exactly the run script's environment, run by ttyd itself: no tmux (the owner's ruling
+    with exactly the run script's environment, run by ttyd through bp-login-shell: no tmux (the owner's ruling
     W2)."""
     stack.wait_healthy()
     out = run_in_terminal(stack, 'echo "R=$(id -u):$(id -g):$(id -G | tr " " ,):$(pwd):$SHELL:$HOME:'

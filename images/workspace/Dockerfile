@@ -439,7 +439,7 @@ COPY --from=ttyd /opt/bp/libexec/ttyd /opt/bp/libexec/ttyd
 RUN set -eu; t=/opt/bp/libexec/ttyd; \
     [ -f "$t" ] && [ ! -L "$t" ] && [ "$(stat -c '%u:%g:%a' "$t")" = "0:0:755" ] \
       || { echo "$t is not a regular root 0755 file" >&2; exit 1; }; \
-    l=/opt/bp/libexec/bp-login-shell; \
+    l=/opt/bp/libexec/bp-login-shell; chown 0:0 "$l"; chmod 0755 "$l"; \
     [ -f "$l" ] && [ ! -L "$l" ] && [ "$(stat -c '%u:%g:%a' "$l")" = "0:0:755" ] \
       || { echo "$l is not a regular root 0755 file" >&2; exit 1; }; \
     v=$("$t" --version) || { echo "$t does not run on this image" >&2; exit 1; }; \

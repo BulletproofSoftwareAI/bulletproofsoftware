@@ -196,6 +196,11 @@ def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
     for needle in ("set -eu;", '[ -f "$t" ] && [ ! -L "$t" ]', "\"$(stat -c '%u:%g:%a' \"$t\")\" = \"0:0:755\"",
                    f'"ttyd version {version}-"*) ;;', "exit 1"):
         assert needle in check, needle
+    # ttyd's command, bp-login-shell (rootfs): made root 0755 whatever the checkout's umask,
+    # then checked as the same kind of file.
+    for needle in ('l=/opt/bp/libexec/bp-login-shell; chown 0:0 "$l"; chmod 0755 "$l";',
+                   '[ -f "$l" ] && [ ! -L "$l" ]', "\"$(stat -c '%u:%g:%a' \"$l\")\" = \"0:0:755\""):
+        assert needle in check, needle
     # The three apk tools must be there too, or the build stops (no tmux since the owner's
     # ruling W2: ttyd runs the shell directly).
     assert "for tool in bash git jq; do" in check and 'command -v "$tool"' in check

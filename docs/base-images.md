@@ -526,14 +526,16 @@ documentation without running it. Slice S9 starts ttyd; this slice only ships it
 **No tmux since the owner's ruling W2 (2026-11-21).** The measurements below were made with the
 design's command, `tmux new -A -s main`, and are kept as measured. The run script now gives ttyd
 `/opt/bp/libexec/bp-login-shell`, which execs `/bin/bash -l` (a login bash, as tmux started one),
-with the same constant argv and environment otherwise. bp-login-shell exists because ttyd 1.7.7
-ignores SIGPIPE (libwebsockets 4.3, `lws_plat_context_early_init`) and execs its command without
-resetting it (`src/pty.c`). tmux used to reset its panes' signals, so without tmux every program in
-the terminal inherited SIGPIPE ignored. The W2 trial's long check (2026-11-21) saw it in every
-engine: `yes | head -c 5000000` printed every byte, and the shell never reached the next command.
-bp-login-shell sets SIGPIPE and SIGXFSZ back to their defaults before the exec
+with the same constant argv and environment otherwise. bp-login-shell exists because of a
+defect the W2 trial's long check measured (2026-11-21, every engine): `yes | head -c 5000000`
+printed every byte, and the shell never reached the next command. The cause, **read in the
+source, not measured**: ttyd 1.7.7 ignores SIGPIPE (libwebsockets 4.3, `lws_plat_context_early_init`)
+and execs its command without resetting it (`src/pty.c`). **Inferred**: tmux reset its panes'
+signals, so the defect came with tmux's removal. bp-login-shell sets SIGPIPE and SIGXFSZ back to
+their defaults before the exec. The container test that checks SIGPIPE
 (tests/container/test_terminal.py, `test_terminal_programs_start_with_sigpipe_at_its_default`,
-with a control that ignores SIGPIPE). What that changes, inferred from the measurements below and **not
+with a control that ignores SIGPIPE) has **not run yet** (next trial slot). SIGXFSZ is reset
+because Python's start-up ignores it; no test checks it. What that changes, inferred from the measurements below and **not
 measured with the shell yet** (tests/container/test_terminal.py and test_terminal_tools.py
 assert it): each
 client gets its own shell instead of sharing one session, the shell ends when its socket closes
