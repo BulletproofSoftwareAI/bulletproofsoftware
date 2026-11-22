@@ -161,6 +161,7 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/libexec/bp-claude-plugins": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-guard-run": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-login-shell": NO_CREDENTIAL,
     f"{INIT}/bin/healthcheck": LOCAL,
     # Task 8.2: bp of the init image, the entrypoint of every tools one-shot (backup-qdrant
     # and restore-stores-qdrant send Qdrant's key to the name qdrant), and its library;

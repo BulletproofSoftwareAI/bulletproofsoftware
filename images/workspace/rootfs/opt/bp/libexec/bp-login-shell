@@ -1,0 +1,45 @@
+#!/usr/bin/python3 -I
+"""bp-login-shell: the Terminal page's shell, a login bash started with SIGPIPE and SIGXFSZ at
+their defaults (Task 4.4, the owner's ruling W2).
+
+ttyd 1.7.7 is built on libwebsockets 4.3, which ignores SIGPIPE in its own process
+(lws_plat_context_early_init, lib/plat/unix/unix-init.c). ttyd then starts its command with
+forkpty and execvp and resets no signal (src/pty.c, pty_spawn). An ignored signal stays ignored
+across exec, and a shell cannot reset a signal that was ignored when it started (POSIX, trap).
+So (inferred from that reading) with ttyd starting /bin/bash -l itself, every program in
+the terminal ran with SIGPIPE ignored. Before W2, tmux started the shell and reset its panes' signals.
+
+A program writing into a pipe whose reader has gone is then not ended by SIGPIPE; it gets
+EPIPE instead (busybox yes prints "Broken pipe" and exits 1, where after a normal login it is
+killed by SIGPIPE, status 141; tests/container/test_terminal.py measures both sides). The W2
+browser trial's first run (2026-11-21) saw `yes | head -c 5000000` print every byte and the
+shell never reach the next command. yes ends either way (measured 2026-11-22 outside the
+terminal), so this is inferred not to be the cause; the cause is unknown, and it did not recur
+in trial runs 2 and 3 (both at 958a972, with this program).
+
+This program is ttyd's command. It sets SIGPIPE back to its default, and SIGXFSZ too, which
+Python's start-up ignores (as subprocess's restore_signals does). Then it replaces itself with
+/bin/bash -l, so ps and the shell's $0 show the login bash, as before. Both the program and
+its arguments are constants; an argument on the command line is refused.
+"""
+import os
+import signal
+import sys
+
+SHELL = "/bin/bash"
+ARGV = [SHELL, "-l"]
+RESET = (signal.SIGPIPE, signal.SIGXFSZ)
+
+
+def main() -> int:
+    if len(sys.argv) != 1:
+        sys.stderr.write("bp-login-shell: takes no arguments\n")
+        return 2
+    for sig in RESET:
+        signal.signal(sig, signal.SIG_DFL)
+    os.execv(SHELL, ARGV)
+    return 1  # not reached: execv replaces this process or raises
+
+
+if __name__ == "__main__":
+    sys.exit(main())

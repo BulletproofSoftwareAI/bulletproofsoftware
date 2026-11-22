@@ -9,9 +9,9 @@ LOCK is build/third-party.lock. For entry NAME it fetches files.noarch (if
 listed) and files.<ARCH> (ARCH is amd64 or arm64, the build's TARGETARCH). Each
 archive is read fully into memory and its SHA-256 compared with the lock before
 anything is written; a mismatch, a URL that is not an https GitHub release
-archive, a Go toolchain archive from dl.google.com/go, one of the four pinned
-npm registry packages (the two IBM Plex fonts, @xterm/xterm and
-@xterm/addon-fit) or the ttyd release binary, an unknown entry or a missing
+archive, a Go toolchain archive from dl.google.com/go, one of the five pinned
+npm registry packages (the two IBM Plex fonts, @xterm/xterm,
+@xterm/addon-fit and ghostty-web) or the ttyd release binary, an unknown entry or a missing
 architecture stops with no file extracted. An entry lists files for both
 architectures (and optionally noarch), or a noarch file only (the npm packages:
 one archive for every architecture). Archives (.tar.xz, .tar.gz or .tgz) are extracted under DEST with tarfile's "tar" filter, which refuses members that
@@ -67,8 +67,9 @@ BINARY_MODE = 0o755
 # The download origins: GitHub release archives, the Go project's own toolchain
 # archives (go.dev/dl serves them from dl.google.com/go), the npm registry for
 # exactly the two IBM Plex font packages (plan Revision 6, call 14) and the two
-# xterm.js packages of the Terminal page (Task 4.4), each tarball named by its own
-# package and a version, and the ttyd binary above. \Z, not $: a URL ends where
+# xterm.js packages of the Terminal page (Task 4.4, now its recorded fallback) and the
+# unscoped ghostty-web package that is its screen (Task 4.4, the owner's ruling W2), each
+# tarball named by its own package and a version, and the ttyd binary above. \Z, not $: a URL ends where
 # the pattern does, with no newline after it.
 URL = re.compile(r"^(?:https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/releases/download/"
                  r"[A-Za-z0-9._+-]+/[A-Za-z0-9._+-]+\.tar\.(?:xz|gz)"
@@ -77,6 +78,7 @@ URL = re.compile(r"^(?:https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/relea
                  r"(?P=pkg)-[0-9]+\.[0-9]+\.[0-9]+\.tgz"
                  r"|https://registry\.npmjs\.org/@xterm/(?P<xpkg>xterm|addon-fit)/-/"
                  r"(?P=xpkg)-[0-9]+\.[0-9]+\.[0-9]+\.tgz"
+                 r"|https://registry\.npmjs\.org/ghostty-web/-/ghostty-web-[0-9]+\.[0-9]+\.[0-9]+\.tgz"
                  r"|https://github\.com/tsl0922/ttyd/releases/download/[0-9]+\.[0-9]+\.[0-9]+/"
                  r"ttyd\.(?:x86_64|aarch64))\Z")
 REQUIRED = ("version", "published", "pinned", "rule", "license", "source", "files")
@@ -172,7 +174,7 @@ def load(lock: Path, today: dt.date | None = None) -> dict:
             if not URL.match(f.get("url", "")):
                 raise LockError(f"{name}.{key}: url must be an https GitHub release archive, "
                                 "a Go toolchain archive from https://dl.google.com/go/, an "
-                                "IBM Plex font or xterm.js package from "
+                                "IBM Plex font, xterm.js or ghostty-web package from "
                                 "https://registry.npmjs.org/ or the ttyd release binary")
             if not names_version(f["url"], entry["version"]):
                 raise LockError(f"{name}.{key}: url does not name version {entry['version']}")

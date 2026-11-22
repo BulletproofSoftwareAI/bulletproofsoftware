@@ -1,9 +1,6 @@
 {% extends "base.html" %}
 {% block head %}
-<link rel="stylesheet" href="/static/xterm/xterm.css">
-<script src="/static/xterm/xterm.js" defer></script>
-<script src="/static/xterm/addon-fit.js" defer></script>
-<script src="/static/terminal.js" defer></script>
+<script type="module" src="/static/terminal.js"></script>
 {% endblock %}
 {% block main %}
 <section class="panel terminal" data-view="/terminal">

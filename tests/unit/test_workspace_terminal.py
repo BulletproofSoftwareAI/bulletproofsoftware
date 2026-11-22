@@ -8,7 +8,7 @@ data/check and data/probe against fakes, and the home app's Terminal page and sc
 - data/check (Python): loaded as a module and run with Settings pointing at a temporary
   install, a fake lock read by the installer's own reader, and a fake ttyd on loopback.
 - data/probe: the gateway's own reader accepts it, and its marker is ttyd's measured answer.
-- /terminal: the home app's own page, script and xterm.js, under its own policy.
+- /terminal: the home app's own page, script and ghostty-web, under its own policy.
 tests/container/test_terminal.py runs the same against the built image (not run in S9).
 """
 
@@ -35,6 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WS = REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp"
 SERVICE = WS / "services" / "workspace"
 RUN = SERVICE / "run"
+LOGIN_SHELL = WS / "libexec" / "bp-login-shell"
 CHECK = SERVICE / "data" / "check"
 PROBE = SERVICE / "data" / "probe"
 INSTALLER = WS / "libexec" / "bp-claude-install"
@@ -44,7 +45,8 @@ TERMINAL_JS = HOME / "static" / "terminal.js"
 TERMINAL_HTML = HOME / "templates" / "terminal.html"
 
 TTYD_ARGV = ["-i", "127.0.0.1", "-p", "7681", "-b", "/terminal", "-W", "-O", "-m", "2", "-w"]
-TTYD_COMMAND = ["tmux", "new", "-A", "-s", "main"]
+# bp-login-shell, which resets SIGPIPE and execs a login bash, with no tmux (the owner's ruling W2).
+TTYD_COMMAND = ["/opt/bp/libexec/bp-login-shell"]
 TTYD_ENV = {"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
             "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8",
             "SHELL": "/bin/bash"}
@@ -247,7 +249,8 @@ def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
     env = [w for w in exec_line[3:] if "=" in w]
     assert dict(w.split("=", 1) for w in env) == TTYD_ENV
     rest = exec_line[3 + len(env):]
-    assert rest == ['"$TTYD"', *TTYD_ARGV, '"$WORK"', *TTYD_COMMAND]
+    assert rest == ['"$TTYD"', *TTYD_ARGV, '"$WORK"', '"$LOGIN"']
+    assert re.search(r"^LOGIN=/opt/bp/libexec/bp-login-shell$", text, re.M)
     for flag in ("-I", "-a", "-c", "-t", "-H", "-u", "-g", "-S", "-B"):
         assert flag not in rest, flag
     assert re.search(r"^TTYD=/opt/bp/libexec/ttyd$", text, re.M)
@@ -258,6 +261,43 @@ def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
     assert re.search(r"^SEED=/opt/bp/libexec/bp-claude-seed$", text, re.M)
     assert re.search(r"^PLUGINS=/opt/bp/libexec/bp-claude-plugins$", text, re.M)
     assert text.startswith("#!/bin/sh\n") and os.access(RUN, os.X_OK)
+
+
+# --- bp-login-shell, ttyd's command ------------------------------------------------------------
+# ttyd ignores SIGPIPE (libwebsockets) and resets nothing before it execs its command, so the
+# shell and everything run from it would inherit SIGPIPE ignored (the W2 trial's long check).
+# tests/container/test_terminal.py measures it in the real terminal; these pin the program.
+
+
+def test_login_shell_resets_sigpipe_and_execs_exactly_a_login_bash(monkeypatch):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    calls = []
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append((path, list(argv))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGPIPE, signal.SIGXFSZ)}
+    try:
+        for sig in saved:
+            signal.signal(sig, signal.SIG_IGN)
+        shell.main()
+        after = {sig: signal.getsignal(sig) for sig in saved}
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    assert after == {signal.SIGPIPE: signal.SIG_DFL, signal.SIGXFSZ: signal.SIG_DFL}
+    assert calls == [("/bin/bash", ["/bin/bash", "-l"])]
+
+
+def test_login_shell_refuses_any_argument_and_is_a_constant_program(monkeypatch, capsys):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    calls = []
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append(path))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL), "-c", "id"])
+    assert shell.main() == 2 and calls == []
+    assert "takes no arguments" in capsys.readouterr().err
+    text = LOGIN_SHELL.read_text()
+    assert text.startswith("#!/usr/bin/python3 -I\n") and os.access(LOGIN_SHELL, os.X_OK)
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert "environ" not in code and "getenv" not in code
 
 
 # --- data/check -----------------------------------------------------------------------------
@@ -586,7 +626,10 @@ def test_terminal_js_inserts_nothing_the_socket_sends_as_markup():
     assert "term.write(data.subarray(1))" in code
     assert "title.textContent = decoder.decode(data.subarray(1))" in code
     assert "0x32" not in code.replace("// 0x32", "")
-    assert code.count("textContent") == 1
+    # textContent only, twice: the title, and the closed line's own fixed text when the engine
+    # does not start.
+    assert re.findall(r"(\w+)\.textContent = ([^;]+);", code) == [
+        ("closed", "ENGINE_FAILED_TEXT"), ("title", "decoder.decode(data.subarray(1))")]
 
 
 def test_terminal_js_opens_one_socket_on_this_origin_with_ttyd_s_protocol():
@@ -602,14 +645,107 @@ def test_terminal_js_opens_one_socket_on_this_origin_with_ttyd_s_protocol():
     assert 'send("1", encoder.encode(JSON.stringify({ columns: size.cols, rows: size.rows })))' in code
 
 
+def connect_body(code: str) -> str:
+    start = code.index("function connect() {")
+    return code[start:code.index("\n  }\n", start)]
+
+
+def test_reconnect_resets_the_screen_the_last_program_left():
+    """No tmux since the owner's ruling W2: each connection is a new shell, so a reconnect
+    first writes RIS (ESC c) to the screen, clearing the alternate screen and the modes the last
+    program set, before the new socket opens; the first connection does not. Terminal.reset()
+    is not used: in 0.4.0 it frees the engine the selection manager still holds."""
+    code = js_code()
+    assert 'var RESET = "\\x1bc";' in code
+    body = connect_body(code)
+    guard = "if (lastAttempt !== 0) {\n      term.write(RESET);"
+    assert body.count(guard) == 1, body
+    assert body.index(guard) < body.index("lastAttempt = Date.now();") < body.index("new window.WebSocket(")
+    assert code.count("term.write(RESET)") == 1 and "term.reset(" not in code
+
+
+def test_an_engine_that_does_not_start_says_so_with_fixed_text_and_no_reconnect():
+    """A module or WebAssembly that does not load, or another API: one fixed console line (the
+    browser test fails on any console error) and the closed line's own fixed text, with the
+    Reconnect button hidden and disabled. Nothing of the error itself is logged or shown."""
+    code = js_code()
+    assert 'var ENGINE_FAILED = "terminal: the screen engine did not start";' in code
+    assert ('var ENGINE_FAILED_TEXT = "The terminal screen could not start. Reload the page to '
+            'try again.";') in code
+    assert re.findall(r"console\.(\w+)\(([^)]*)\)", code) == [("error", "ENGINE_FAILED")] * 2
+    found = re.search(r"\} catch \(err\) \{\s*window\.console\.error\(ENGINE_FAILED\);(.*?)return;",
+                      code, re.S)
+    assert found, "the engine's catch does not log the fixed line first"
+    catch = found.group(1)
+    for line in ("again.hidden = true;", "again.disabled = true;",
+                 "closed.textContent = ENGINE_FAILED_TEXT;", "closed.hidden = false;"):
+        assert line in catch, line
+    assert "err." not in code and "String(err" not in code and "+ err" not in code
+    # The whole engine, the import included, is inside that one try.
+    body = code[code.index("async function engine(screen) {"):code.index("async function start() {")]
+    for step in ("await import(MODULE_PATH)", "await mod.Ghostty.load(WASM_PATH)", "term.open(screen);"):
+        assert step in body, step
+    assert "await engine(screen)" in code
+
+
 def test_terminal_page_loads_only_this_app_s_files_and_no_inline_script():
+    """One module script, terminal.js, which imports ghostty-web from this app; no stylesheet
+    of its own and nothing of xterm.js, the recorded fallback (the owner's ruling W2)."""
     html = TERMINAL_HTML.read_text()
-    assert re.findall(r'<script src="([^"]+)" defer></script>', html) == [
-        "/static/xterm/xterm.js", "/static/xterm/addon-fit.js", "/static/terminal.js"]
-    assert html.count("<script") == 3 and "style=" not in html
+    assert re.findall(r'<script type="module" src="([^"]+)"></script>', html) == ["/static/terminal.js"]
+    assert html.count("<script") == 1 and "style=" not in html
     assert not re.search(r"\son[a-z]+\s*=", html, re.I), "an inline event handler"
-    assert re.findall(r'<link rel="stylesheet" href="([^"]+)">', html) == ["/static/xterm/xterm.css"]
+    assert "<link" not in html and "xterm" not in html
     assert "http" not in html and "ws:" not in html
+
+
+def test_terminal_js_loads_ghostty_web_and_its_wasm_from_this_app_only():
+    """ghostty-web's module and its WebAssembly from /static/ghostty/, through Ghostty.load(path)
+    and handed to the terminal; never init(), which takes no path and tries the copy inlined
+    in ghostty-web.js as a data: URI first. Every behaviour of the xterm.js script is kept."""
+    code = js_code()
+    assert not re.search(r"^import ", code, re.M), "a static import: its failure would be silent"
+    assert 'var MODULE_PATH = "/static/ghostty/ghostty-web.js";' in code
+    assert re.findall(r"import\(([^)]*)\)", code) == ["MODULE_PATH"]
+    assert 'var WASM_PATH = "/static/ghostty/ghostty-vt.wasm";' in code
+    assert "await mod.Ghostty.load(WASM_PATH)" in code and code.count("Ghostty.load(") == 1
+    assert "init(" not in code and "data:" not in code and "window.Terminal" not in code
+    assert "new mod.Terminal({ cursorBlink: true, ghostty: ghostty })" in code
+    for kept in ("term.loadAddon(fit);", "term.open(screen);", "fit.fit();", "term.onData(",
+                 "term.onResize(", "term.write(", "term.focus();", "term.cols", "term.rows"):
+        assert kept in code, kept
+    # ghostty-web has no onBinary: everything it sends is a string through onData.
+    assert "onBinary" not in code
+
+
+def test_a_paste_goes_through_term_paste_with_its_markers_stripped():
+    """ghostty-web 0.4.0's paste listener on the element given to term.open() sends the text
+    raw, without bracketed-paste markers (ghostty-web.js:963); only term.paste() brackets it
+    when the program set mode 2004 (:2408). So one capture-phase listener on the screen, right
+    after term.open(screen), stops the event before ghostty-web's listeners see it and sends
+    text/plain through term.paste(), with every ESC [200~ and ESC [201~ removed until none is
+    left (a paste cannot close the bracket early) and CR LF and LF turned into CR."""
+    code = js_code()
+    assert 'var PASTE_START = "\\x1b[200~";' in code and 'var PASTE_END = "\\x1b[201~";' in code
+    clean = code[code.index("function cleanPaste(text) {"):code.index("async function engine(screen) {")]
+    assert 'var PASTE_START_C1 = "\\u009b200~";' in code and 'var PASTE_END_C1 = "\\u009b201~";' in code
+    assert re.search(r"do \{\s*before = clean;\s*clean = clean\.split\(PASTE_START\)\.join\(\"\"\)"
+                     r"\.split\(PASTE_END\)\.join\(\"\"\)\s*\.split\(PASTE_START_C1\)\.join\(\"\"\)"
+                     r"\.split\(PASTE_END_C1\)\.join\(\"\"\);\s*\} while \(clean !== before\);", clean), clean
+    assert clean.rstrip().endswith('return clean.replace(/\\r?\\n/g, "\\r");\n}'), clean
+    body = code[code.index("async function engine(screen) {"):code.index("async function start() {")]
+    found = re.search(r"term\.open\(screen\);\n  screen\.addEventListener\(\"paste\", function \(event\) \{"
+                      r"(.*?)\n  \}, true\);\n  return \{ term: term, fit: fit \};", body, re.S)
+    assert found, "no capture-phase paste listener on the screen right after term.open(screen)"
+    listener = found.group(1)
+    for line in ("event.preventDefault();", "event.stopImmediatePropagation();",
+                 'var text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";',
+                 "if (text) {\n      term.paste(cleanPaste(text));\n    }"):
+        assert line in listener, line
+    assert listener.index("event.stopImmediatePropagation();") < listener.index("term.paste(")
+    # The one paste listener and the one paste; nothing sends the text another way.
+    assert code.count('addEventListener("paste"') == 1 and code.count("term.paste(") == 1
+    assert code.count("cleanPaste(") == 2 and "term.input(" not in code
 
 
 @pytest.fixture
@@ -634,15 +770,18 @@ def test_the_terminal_page_is_the_home_app_s_own_with_its_own_policy(page_app):
     r = client.get("/terminal")
     assert r.status_code == 200
     assert r.headers["content-security-policy"] == (
-        "default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; "
         "base-uri 'none'; form-action 'self'")
     assert home_app.TERMINAL_CSP == home_app.CSP.replace(
-        "default-src 'self';", "default-src 'self'; style-src 'self' 'unsafe-inline';")
+        "default-src 'self';", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';")
+    # xterm.js's style-src 'unsafe-inline' went with it (the owner's ruling W2).
+    assert "style-src" not in home_app.TERMINAL_CSP and "unsafe-inline" not in home_app.TERMINAL_CSP
     assert home_app.PAGE_CSP == {"/terminal": home_app.TERMINAL_CSP}
     body = r.text
-    for ref in ('src="/static/xterm/xterm.js"', 'src="/static/terminal.js"',
-                'href="/static/xterm/xterm.css"', 'id="terminal-screen"', 'id="terminal-reconnect"'):
+    for ref in ('<script type="module" src="/static/terminal.js"></script>', 'id="terminal-screen"',
+                'id="terminal-reconnect"'):
         assert ref in body, ref
+    assert "/static/xterm/" not in body
     assert '<a href="/terminal" aria-current="page">Terminal</a>' in body
     assert "This build does not include it yet" not in body
     assert "/terminal" not in home_app.ABSENT

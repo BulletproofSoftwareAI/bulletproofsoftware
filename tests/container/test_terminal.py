@@ -29,12 +29,13 @@ from compose_harness import (EXPECTED_AMBER, OLLAMA_STUB_FILE, OLLAMA_STUB_MODEL
 pytestmark = pytest.mark.container
 
 SERVICE = "workspace"
-TTYD_LINE = ("/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work tmux "
-             "new -A -s main")
+# bp-login-shell, which resets SIGPIPE and execs a login bash: no tmux since the owner's ruling W2.
+TTYD_LINE = ("/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work "
+             "/opt/bp/libexec/bp-login-shell")
 TTYD_ENV = {"HOME=/home/bp", "CLAUDE_CONFIG_DIR=/data/claude", "PATH=/usr/local/bin:/usr/bin:/bin",
             "TERM=xterm-256color", "LANG=C.UTF-8", "SHELL=/bin/bash"}
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
-TERMINAL_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+TERMINAL_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; "
                 "base-uri 'none'; form-action 'self'")
 
 
@@ -186,18 +187,20 @@ def test_terminal_requires_login(stack):
     status, headers, body = stack.fetch("GET", "/terminal")
     # fetch keeps the header names as sent (Content-Security-Policy): compare them lower-cased.
     assert status == 200 and {k.lower(): v for k, v in headers}["content-security-policy"] == TERMINAL_CSP
-    assert '<script src="/static/terminal.js" defer></script>' in body
+    assert '<script type="module" src="/static/terminal.js"></script>' in body
     assert {k.lower(): v for k, v in stack.fetch("GET", "/system")[1]}["content-security-policy"] == CSP
 
 
 def test_terminal_runs_as_bp_in_work(stack):
     """Through the front door: the session is a login bash, as bp (7400:7400 with groups 7401,
     and since Task 4.5 7108 and 7014: tests/container/test_workspace_privilege.py), in /work,
-    with exactly the run script's environment, inside tmux."""
+    with exactly the run script's environment, run by ttyd through bp-login-shell: no tmux (the owner's ruling
+    W2)."""
     stack.wait_healthy()
     out = run_in_terminal(stack, 'echo "R=$(id -u):$(id -g):$(id -G | tr " " ,):$(pwd):$SHELL:$HOME:'
-                                 '$CLAUDE_CONFIG_DIR:${TMUX:+tmux}"', "done")
-    found = re.search(r"R=7400:7400:([0-9,]+):/work:/bin/bash:/home/bp:/data/claude:tmux", out)
+                                 '$CLAUDE_CONFIG_DIR:${TMUX:-no-tmux}:$(shopt -q login_shell && echo login)"',
+                          "done")
+    found = re.search(r"R=7400:7400:([0-9,]+):/work:/bin/bash:/home/bp:/data/claude:no-tmux:login", out)
     assert found, out[-800:]
     # The kernel keeps the supplementary groups sorted, so compare them as a set.
     assert set(found.group(1).split(",")) == {"7400", "7401", "7108", "7014"}, found.group(0)
@@ -209,6 +212,48 @@ def test_terminal_runs_as_bp_in_work(stack):
     lines = proc.stdout.splitlines()
     assert lines and lines[0].strip() == TTYD_LINE, proc.stdout
     assert set(line for line in lines[1:] if line) == TTYD_ENV, proc.stdout
+
+
+# The negative control of the test below, run by docker exec as bp in the same container: the
+# same pipe with SIGPIPE set to its default and then ignored (subprocess resets signals before
+# preexec_fn, so the setting is the one bash and yes start with). It prints yes's exit status
+# from bash's PIPESTATUS. Measured in the image (2026-11-22, busybox yes, 3 of 3 each): at the
+# default, yes is killed by SIGPIPE (141); ignored, it gets EPIPE, says "Broken pipe" and exits 1.
+# Each runs in a session of its own, killed as a group if the deadline passes.
+PIPE_CONTROL = """
+import os, signal, subprocess
+def run(handler):
+    p = subprocess.Popen(["/bin/bash", "-c", "yes | head -c 1 >/dev/null; echo ${PIPESTATUS[0]}"],
+                         start_new_session=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                         text=True, preexec_fn=lambda: signal.signal(signal.SIGPIPE, handler))
+    try:
+        return p.communicate(timeout=10)[0].strip()
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.communicate()
+        return "hung"
+print("DFL=" + run(signal.SIG_DFL) + " IGN=" + run(signal.SIG_IGN))
+"""
+
+
+def test_terminal_programs_start_with_sigpipe_at_its_default(stack):
+    """ttyd ignores SIGPIPE (libwebsockets) and resets nothing before it execs its command; with
+    tmux gone (the owner's ruling W2), bp-login-shell resets it, so a program run from the
+    terminal starts with SIGPIPE at its default, as after a normal login: `yes | head` ends with
+    yes killed by SIGPIPE (status 141). With SIGPIPE ignored, yes would get EPIPE and exit 1
+    instead; the control shows the two statuses in this image, so the test tells them apart."""
+    stack.wait_healthy()
+    out = run_in_terminal(stack, 'echo "IGN=$(sed -n "s/^SigIgn:[[:space:]]*//p" /proc/self/status)"; '
+                                 'yes 2>/dev/null | head -c 1 >/dev/null; echo "YES=${PIPESTATUS[0]}"',
+                          "done")
+    ign = re.search(r"IGN=([0-9a-f]+)\b", out)
+    assert ign, out[-800:]
+    # SigIgn is a hex bit mask; bit signo-1 is set when the signal is ignored. SIGPIPE is 13.
+    assert int(ign.group(1), 16) & (1 << 12) == 0, ign.group(0)
+    assert re.search(r"YES=141\b", out), out[-800:]
+    control = stack.exec(SERVICE, ["python3", "-I", "-c", PIPE_CONTROL], user="7400", timeout_s=60)
+    assert control.returncode == 0, control.stderr
+    assert control.stdout.strip() == "DFL=141 IGN=1", control.stdout
 
 
 def test_terminal_websocket_refuses_foreign_origin(stack):
@@ -329,7 +374,8 @@ while time.monotonic() < deadline:
 
 def test_terminal_page_loads_nothing_outside(stack):
     """The page's files are the home app's own: every script and stylesheet it names is under
-    /static on this origin, and none of them is the workspace container's."""
+    /static on this origin, and none of them is the workspace container's; so are the
+    ghostty-web module and WebAssembly its script imports and fetches."""
     stack.wait_healthy()
     status, headers, body = stack.fetch("GET", "/terminal")
     assert status == 200
@@ -338,9 +384,9 @@ def test_terminal_page_loads_nothing_outside(stack):
     # is a path on this origin.
     assert all(r.startswith("#") or (r.startswith("/") and not r.startswith("//")) for r in refs), refs
     assert any(r == "/static/terminal.js" for r in refs), refs
-    for ref in ("/static/xterm/xterm.js", "/static/xterm/addon-fit.js", "/static/xterm/xterm.css",
-                "/static/terminal.js"):
-        assert ref in refs, ref
+    assert "/static/terminal.js" in refs and not [r for r in refs if "/static/xterm/" in r], refs
+    for ref in ("/static/terminal.js", "/static/ghostty/ghostty-web.js",
+                "/static/ghostty/__vite-browser-external-2447137e.js", "/static/ghostty/ghostty-vt.wasm"):
         got_status, got_headers, got = stack.fetch("GET", ref)
         # Not ttyd's own page (terminal.js names ttyd in its comments, so the word alone says
         # nothing): no HTML document, no ttyd title.
@@ -364,11 +410,9 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
     # The gateway itself, not docker-init, whose command line names it too.
     gateway = [r for r in rows if r[3].startswith("/usr/bin/python3 -I /opt/bp/libexec/stack-gateway")]
     assert len(gateway) == 1, rows
-    # The gateway is a child subreaper: a tmux server some earlier test started (ttyd's session
-    # detaches it) is re-parented to it, so tmux rows are left out and the test does not depend
-    # on test order.
-    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]
-                and not r[3].startswith("tmux ")]
+    # No tmux since the owner's ruling W2: nothing a session starts detaches from ttyd, so the
+    # gateway's children are ttyd and, at times, data/check.
+    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]]
     assert [c[3].strip() for c in children] == [TTYD_LINE], rows
     entry = verdict(stack)
     assert entry["state"] == "amber" and entry["reason"].startswith(EXPECTED_AMBER[SERVICE]), entry

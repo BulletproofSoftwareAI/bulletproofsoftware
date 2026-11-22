@@ -823,3 +823,24 @@ def test_signal_command_knows_the_dashboard_process_its_launcher_execs(tmp_path)
     proc = subprocess.run(["sh", "-c", fake, "signal", row, "STOP"],
                           capture_output=True, text=True, timeout=30)
     assert (proc.returncode, proc.stdout.split()) == (0, ["22"]), proc.stderr
+
+
+# --- the setup form's fields (train 4: a field the app added broke a test after 2.5 h) ----
+
+
+def test_setup_step_fields_are_the_apps_sets():
+    """Each step's field helper gives exactly the set the home app requires of that step, so
+    a field the app adds or drops fails here, offline, not in the container suite."""
+    from bphome.app import SETUP_STEPS  # the harness put home/ on the path
+
+    assert set(ch.step_1_fields("t", "p")) == SETUP_STEPS["password"]
+    assert set(ch.step_2_fields("t", "123456")) == SETUP_STEPS["code"]
+
+
+def test_setup_step_fields_values():
+    assert ch.step_1_fields("t", "p") == {"csrf": "t", "step": "password", "password": "p",
+                                          "password2": "p", "ollama": ch.OLLAMA_STUB_URL}
+    assert ch.step_1_fields("t", "p", "http://o:1", again="q")["password2"] == "q"
+    assert ch.step_1_fields("t", "p", "http://o:1")["ollama"] == "http://o:1"
+    assert ch.step_2_fields("t", "123456", "m") == {"csrf": "t", "step": "code",
+                                                     "code": "123456", "judge": "m"}

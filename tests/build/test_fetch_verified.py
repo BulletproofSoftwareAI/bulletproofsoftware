@@ -324,6 +324,28 @@ def test_the_npm_registry_is_an_origin_for_the_two_xterm_packages_too(url, ok):
     assert bool(fv.URL.match(url)) is ok
 
 
+@pytest.mark.parametrize("url, ok", [
+    ("https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0.tgz", True),
+    # The unscoped package only, under its own name, a plain version, a .tgz.
+    ("https://registry.npmjs.org/@coder/ghostty-web/-/ghostty-web-0.4.0.tgz", False),
+    ("https://registry.npmjs.org/@xterm/ghostty-web/-/ghostty-web-0.4.0.tgz", False),
+    ("https://registry.npmjs.org/ghostty-web/-/xterm-6.0.0.tgz", False),
+    ("https://registry.npmjs.org/ghostty-web-fork/-/ghostty-web-fork-0.4.0.tgz", False),
+    ("https://registry.npmjs.org/ghostty/-/ghostty-0.4.0.tgz", False),
+    ("https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0-next.25.g835eb27.tgz", False),
+    ("https://registry.npmjs.org/ghostty-web/-/ghostty-web-latest.tgz", False),
+    ("https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0.tar.gz", False),
+    ("http://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0.tgz", False),
+    ("https://registry.npmjs.org.example.net/ghostty-web/-/ghostty-web-0.4.0.tgz", False),
+    ("https://registry.npmjs.org/ghostty-web/-/../../left-pad/-/ghostty-web-0.4.0.tgz", False),
+])
+def test_the_npm_registry_is_an_origin_for_ghostty_web_too(url, ok):
+    """Task 4.4, the owner's ruling W2: the Terminal page's screen, the unscoped ghostty-web
+    package, as strict as the xterm branch: that package only, a .tgz named by it and a plain
+    version (no pre-release such as the registry's `next`)."""
+    assert bool(fv.URL.match(url)) is ok
+
+
 # --- a single release binary: ttyd (Task 4.4; spec M4 open call N12, option b) ----------------
 
 TTYD = "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd"
@@ -547,7 +569,7 @@ def test_the_repo_lock_is_valid_and_cooled():
     data = fv.load(LOCK)
     # Task 2.2: better-sqlite3's prebuilt binding, for memory (one file per architecture).
     assert set(data) == {"s6-overlay", "go", "plex-sans", "plex-sans-condensed", "ttyd", "xterm",
-                         "xterm-addon-fit", "better-sqlite3"}
+                         "xterm-addon-fit", "better-sqlite3", "ghostty-web"}
     for name, entry in data.items():
         published = dt.date.fromisoformat(entry["published"])
         pinned = dt.date.fromisoformat(entry["pinned"])
@@ -603,6 +625,15 @@ def test_the_repo_lock_is_valid_and_cooled():
         assert entry["source"] == f"https://www.npmjs.com/package/@xterm/{package}/v/{version}"
     for name in ("ttyd", "xterm", "xterm-addon-fit"):
         assert data[name]["pinned"] == "2026-11-18", name
+    # The screen since the owner's ruling W2 (Task 4.4): ghostty-web 0.4.0, MIT, one npm
+    # tarball, no architecture, published 2025-12-09T03:11:18.721Z (the registry's time).
+    ghostty = data["ghostty-web"]
+    assert (ghostty["version"], ghostty["license"], ghostty["rule"], ghostty["published"],
+            ghostty["pinned"]) == ("0.4.0", "MIT", "cooled", "2025-12-09", "2026-11-21")
+    assert ghostty["files"] == {"noarch": {
+        "url": "https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0.tgz",
+        "sha256": "90bf473b6c7f43ab5e52ee98d8295e04fb1c6b07b928e9795489df1e8cb8802e"}}
+    assert ghostty["source"] == "https://www.npmjs.com/package/ghostty-web/v/0.4.0"
 
 
 # --- the optional size of a file (Task 2.2: better-sqlite3's release assets) -------------

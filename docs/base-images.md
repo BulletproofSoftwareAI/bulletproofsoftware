@@ -535,6 +535,33 @@ was measured on 2026-11-18 in throwaway containers of the pinned Wolfi base (lin
 the release binary and a standard-library Python client; nothing was taken from ttyd's
 documentation without running it. Slice S9 starts ttyd; this slice only ships it.
 
+**No tmux since the owner's ruling W2 (2026-11-21).** The measurements below were made with the
+design's command, `tmux new -A -s main`, and are kept as measured. The run script now gives ttyd
+`/opt/bp/libexec/bp-login-shell`, which execs `/bin/bash -l` (a login bash, as tmux started one),
+with the same constant argv and environment otherwise. bp-login-shell exists because ttyd
+1.7.7 ignores SIGPIPE (libwebsockets 4.3, `lws_plat_context_early_init`) and execs its command
+without resetting it (`src/pty.c`) (both **read in the source**). **Inferred** from that: without
+it every program in the terminal starts with SIGPIPE ignored, unlike after a normal login. **Inferred**: tmux reset its
+panes' signals, so this came with tmux's removal. bp-login-shell sets SIGPIPE and SIGXFSZ back
+to their defaults before the exec. **Measured** (2026-11-22, the workspace image, busybox
+`yes`, 3 of 3 each): with SIGPIPE at its default, `yes | head -c 1` ends with yes killed by
+SIGPIPE (status 141); with SIGPIPE ignored, yes gets EPIPE, prints "Broken pipe" and exits 1,
+also for `head -c 5000000`; it does not hang. The container test
+(tests/container/test_terminal.py, `test_terminal_programs_start_with_sigpipe_at_its_default`)
+asserts status 141 in the terminal, with a control that shows 141 and 1 (the control was run
+by hand in the image; the test itself has **not run at c308878 yet**, next trial slot). **Open**: the W2
+trial's first run (2026-11-21, every engine) saw `yes | head -c 5000000` print every byte and
+the shell never reach the next command. yes ends either way (killed by SIGPIPE, or exits 1 on
+EPIPE), measured outside the terminal (no pty, ttyd or WebSocket behind it), so the SIGPIPE
+setting is **inferred** not to be the cause; the cause is unknown, and it did not recur in
+trial runs 2 and 3 (2026-11-22, both at 958a972, with bp-login-shell). SIGXFSZ is reset because Python's start-up ignores it; no
+test checks it. What that changes, inferred from the measurements below and **not
+measured with the shell yet** (tests/container/test_terminal.py and test_terminal_tools.py
+assert it): each
+client gets its own shell instead of sharing one session, the shell ends when its socket closes
+(a reload starts a new one), the shell's `TERM` is ttyd's `xterm-256color`, the window title is
+ttyd's name for the new command, and `stty size` reports every row (no tmux status line).
+
 **The pin.** Wolfi packages no ttyd (`apk add --simulate ttyd` on the pinned base: "ttyd (no such
 package)"), so spec M4's open call N12 falls to option (b): the project's own static release
 binaries, `ttyd.x86_64` and `ttyd.aarch64` of release 1.7.7
@@ -571,14 +598,15 @@ is the design's: `ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work tmu
 | `-b /terminal` (`--base-path`) | The page is `/terminal/`, the token `/terminal/token`, the socket `/terminal/ws` (its log prints all three). |
 | `-W` (`--writable`) | Without it the client's input frames are dropped (a command sent never ran). |
 | `-O` (`--check-origin`) | See "The origin check". Without it a foreign `Origin` gets 101. |
-| `-m 2` (`--max-clients`) | A third concurrent socket is closed with no response. The two clients share the one tmux session (`new -A`): one's input shows on the other. |
+| `-m 2` (`--max-clients`) | A third concurrent socket is closed with no response. With tmux the two clients shared the one session (`new -A`): one's input showed on the other. Without it (W2) each has its own shell. |
 | `-w /work` (`--cwd`) | `pwd` in the session prints `/work`. |
 | `-P <seconds>` (`--ping-interval`) | Default 5: WebSocket pings arrived 4.7 s and 9.7 s after the last traffic; with `-P 2`, every 2 s. The client answered each with a pong; what an unanswered ping leads to was not measured. |
-| `-T` (`--terminal-type`) | Default `xterm-256color`: ttyd sets `TERM` for its child. Inside tmux `TERM` is `tmux-256color`. Both terminfo entries are in `ncurses-terminfo-base`, already pinned. |
+| `-T` (`--terminal-type`) | Default `xterm-256color`: ttyd sets `TERM` for its child. Inside tmux `TERM` was `tmux-256color`; without it (W2) the shell has `xterm-256color`. Both terminfo entries are in `ncurses-terminfo-base`, already pinned. |
 
 Every process is the caller's uid (ttyd, the tmux client and server, the shell: 7400 in the
 measurement). ttyd starts the command once per client, when that client's first message
-arrives, and sends it SIGHUP when the client leaves; the tmux server and its session stay.
+arrives, and sends it SIGHUP when the client leaves; the tmux server and its session stayed.
+Without tmux (W2) the command is the shell, so the shell is what ends.
 
 **What can make it serve something else.** Options, never to be passed: `-I <file>` serves that
 file as the page (measured: `GET /` returned the other file); `-a` lets the client append
@@ -594,7 +622,9 @@ start it with a constant argv and a fixed environment.
 is `/sbin/nologin` (`images/workspace/Dockerfile`). Measured with `SHELL` unset: the session
 opens but nothing typed is executed. With `SHELL=/bin/bash` the session is a login bash
 (`$0` is `-bash`). S9's run script must set `SHELL` to a constant (or ship a tmux
-`default-shell`).
+`default-shell`). Since W2 ttyd starts `/bin/bash -l` through bp-login-shell, which does not depend on `SHELL`;
+the run script still sets `SHELL=/bin/bash`, a constant, for the programs in the shell that
+read it.
 
 **HTTP answers** (target line, `Host: 127.0.0.1:7681`):
 
@@ -643,11 +673,12 @@ the core of it against the built image):
   and the client never needs `/terminal/token`. `{}` alone starts an 80 by 24 terminal. (With
   `-c`, `/token` answers 401 and an upgrade without the credentials is refused.)
 - Server to client, binary frames, the first byte is the type: `1` the window title (text:
-  `tmux new -A -s main (<hostname>)`), `2` preferences (JSON, `{ }` when no `-t` is given), `0`
+  `tmux new -A -s main (<hostname>)` with tmux), `2` preferences (JSON, `{ }` when no `-t` is given), `0`
   terminal output (raw bytes). They arrive in that order after the first message.
 - Client to server, the first byte is the type, as a binary or a text frame: `0` input (raw
   bytes), `1` resize, followed by JSON `{"columns": 91, "rows": 27}` (`stty size` then printed
-  `26 91`: tmux keeps one row for its status line), `2` pause, `3` resume. An unknown type is
+  `26 91`: tmux keeps one row for its status line; without tmux, `27 91`, not measured yet), `2`
+  pause, `3` resume. An unknown type is
   ignored. Input sent before the first JSON message closes the connection.
 - Pause did nothing observable in 1.7.7: after `2`, a 4 000 000-byte flood arrived whole within
   4 s, as it did with no pause. A client must not rely on it for flow control.
@@ -657,7 +688,8 @@ the core of it against the built image):
 ## The terminal's apk packages
 
 `build/wolfi-workspace.lock` gains bash, tmux, git and jq and what they need: 21 packages, 57 in
-all, under the unchanged cutoff 2026-11-02 and with no existing pin changed. For each package
+all, under the unchanged cutoff 2026-11-02 and with no existing pin changed (tmux and libevent
+left on 2026-11-21, below; the table lists what is pinned now). For each package
 the pin is the newest build dated on or before the cutoff in the signed aarch64 APKINDEX (`apk
 update` in a container of the pinned base, then the index's `t:` build times read with a small
 script; Wolfi's index holds every build). The x86_64 APKINDEX gives the same versions and the
@@ -670,10 +702,8 @@ commit and a local `git clone` worked, `jq` parsed, tmux started a session, and 
 | Package | Version | Built | Why |
 |---|---|---|---|
 | bash | 5.3-r14 | 2026-10-09 | the terminal's shell |
-| tmux | 3.8-r0 | 2026-10-08 | the terminal's session (3.8-r1 was built 2026-11-17) |
 | git | 2.56.0-r3 | 2026-10-19 | local repositories (2.56.1 was built 2026-11-11) |
 | jq | 1.8.2-r3 | 2026-10-09 | JSON tool (1.8.2-r4 was built 2026-11-11) |
-| libevent | 2.1.13-r3 | 2026-10-01 | tmux |
 | oniguruma | 6.9.10-r7 | 2026-10-26 | jq |
 | libpcre2-8-0 | 10.49-r2 | 2026-11-02 | git |
 | libcurl-openssl4 | 8.23.0-r3 | 2026-10-31 | git |
@@ -698,7 +728,38 @@ others under `/usr/libexec/git-core`) are in the image and unused.
 `libnghttp2-14` (built 2026-11-02T21:21:35Z) is now the workspace lock's youngest cooled pin:
 `install_wolfi_python.sh` refuses a workspace build before 2026-11-16T21:21:35Z.
 
+**tmux removed (the owner's ruling W2, 2026-11-21).** tmux 3.8-r0 and libevent 2.1.13-r3 left the
+lock: 19 packages beyond the runtime, 55 in all. In the signed APKINDEX of both architectures
+(packages.wolfi.dev, read 2026-11-21), tmux's dependencies at the pinned versions are glibc,
+ld-linux, ncurses and libevent, and no other package of the lock depends on tmux or libevent;
+ncurses belongs to the Python runtime and stays. The image's tool check now asks for bash, git
+and jq. **Not run:** an install of the 55 with `install_wolfi_python.sh` and an image build
+(no container was used for this change).
+
 ## xterm.js for the Terminal page
+
+**Since the owner's ruling W2 (2026-11-21) xterm.js is the recorded fallback, not the screen**
+(the screen is ghostty-web, the next section). Its two lock entries and the build step below are
+unchanged, so `/static/xterm/` is still in the image, served and unused: switching back changes
+no build step. To switch back:
+
+1. `home/bphome/templates/terminal.html`: the head as at commit 5017b80, the stylesheet
+   `/static/xterm/xterm.css` and the deferred classic scripts `/static/xterm/xterm.js`,
+   `/static/xterm/addon-fit.js` and `/static/terminal.js`.
+2. `home/bphome/static/terminal.js`: the xterm.js script as at 5017b80
+   (`git show 5017b80:home/bphome/static/terminal.js`), which uses `window.Terminal`,
+   `window.FitAddon.FitAddon` and `onBinary`.
+3. `home/bphome/app.py`: `TERMINAL_CSP` back to `default-src 'self'; style-src 'self'
+   'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'` (no
+   `wasm-unsafe-eval`), and SECURITY.md's entry for `/terminal` back to the inline styles.
+4. The tests that pin those three: `tests/unit/test_workspace_terminal.py`,
+   `test_bphome.py`, `test_bphome_look.py`, `tests/container/test_terminal.py` and
+   `test_browser.py`.
+
+The workspace side does not change: xterm.js speaks the same ttyd protocol to the same shell.
+tmux left with the same ruling; bringing it back is its own change (the lock lines and the tool
+check in `images/workspace/Dockerfile`, and the command in `services/workspace/run`). Reverting
+the commit that made the switch undoes both at once.
 
 The browser never gets a page from the workspace container, so the Terminal page's screen is
 the home app's own static files, not ttyd's page (the lane's design, departing from spec open
@@ -728,6 +789,116 @@ and no `@import`. **Not verified:** that xterm.js 6.0.0 runs under the home app'
 security policy. `xterm.js` creates `<style>` elements from script in four places, which
 `default-src 'self'` (`home/bphome/app.py`) blocks; S9 must measure this in a browser before it
 relies on the page.
+
+## ghostty-web for the Terminal page
+
+The Terminal page's screen since the owner's ruling W2 (docs/dashboard.md, "Terminal"):
+`ghostty-web` 0.4.0, coder's build (github.com/coder/ghostty-web) of Ghostty's terminal engine,
+libghostty-vt, as WebAssembly with an xterm.js-like API. MIT: the tarball's `LICENSE` is
+"Copyright (c) 2025 Coder" and the MIT text, and the build copies it to
+`/usr/share/licenses/ghostty-web/LICENSE` after checking that line. 0.4.0 is the registry's
+`latest` on 2026-11-21 (`next` is `0.4.0-next.25.g835eb27`), published
+2025-12-09T03:11:18.721Z (the registry's `time`), so it passes the 14-day cooldown. The tarball
+(`https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0.tgz`, 645 565 bytes) was downloaded on
+2026-11-21; its sha512 equals the registry's `dist.integrity`
+(`sha512-0puDBik2qapbD/QQBW9o5ZHfXnZBqZWx/ctBiVtKZ6ZLds4NYb+wZuw1cRLXZk9zYovIQ908z3rvFhexAvc5Hg==`)
+and `build/third-party.lock` records its SHA-256. `fetch_verified.py` accepts this one unscoped
+package of the registry and no other name. Nothing in the tarball was run: its files were read.
+
+The `-python-services` builder stage extracts four members, unmodified, and copies three to the
+home app's static folder (`/opt/bp/bphome/app/bphome/static/ghostty/`, root 0644 in a root 0755
+folder); the build stops unless the folder holds exactly these three, each non-empty, and the
+WebAssembly file starts with `\0asm`:
+
+| Member | Served at | Bytes | SHA-256 |
+|---|---|---|---|
+| `package/dist/ghostty-web.js` (the ES module build) | `/static/ghostty/ghostty-web.js` | 681 918 | `078b3fe37e4ef469d3f3d7772ee263070f8613e5a6f5ff305c85778907f45e72` |
+| `package/dist/ghostty-vt.wasm` | `/static/ghostty/ghostty-vt.wasm` | 423 045 | `d6f0326f1874ad2ce9f289e3a4a0c5f3507d4cb38d8747e4b287def470a0c60a` |
+| `package/dist/__vite-browser-external-2447137e.js` | `/static/ghostty/__vite-browser-external-2447137e.js` | 41 | `f8c456031e5001c0cda4837cd9ee3a33d79beeba120ec633ec9d990632fb2aa6` |
+| `package/LICENSE` | (not served) | 1 062 | `5eccd0eeca906db6d661b64dd05e1d4a4b2e49d37d43bbcfd2c8cce4d7832920` |
+
+Not taken: the CommonJS build (`ghostty-web.umd.cjs`), the type declarations (`index.d.ts`), the
+second copy of the WebAssembly at the package's root (the same bytes), `README.md` and
+`package.json`. The third file is an empty object (`const e = {}; export { e as default };`):
+`Ghostty.loadFromPath` imports it by its relative name to look for a Node `readFile`, finds none
+and falls back to `fetch`; without the file the page would log a 404.
+
+**How the page loads it** (read from `dist/index.d.ts` and `dist/ghostty-web.js`).
+`home/bphome/templates/terminal.html` has one script, `<script type="module"
+src="/static/terminal.js">`, which imports `/static/ghostty/ghostty-web.js` (a dynamic
+`import()`, so that a module that does not load is caught), takes `FitAddon`, `Ghostty` and
+`Terminal` from it, then calls `await Ghostty.load("/static/ghostty/ghostty-vt.wasm")` and passes
+the result as the terminal's `ghostty` option. If any of that fails, the console gets one fixed
+line, "terminal: the screen engine did not start", and the closed line says "The terminal screen
+could not start. Reload the page to try again." with no Reconnect button; the error's own text
+is neither logged nor shown. It does not call `init()`: in 0.4.0
+`init()` takes no path and calls `Ghostty.load()` with none, which tries the WebAssembly inlined
+in `ghostty-web.js` as a `data:` URI first (coder/ghostty-web issue #188). With a path,
+`Ghostty.load` goes straight to `loadFromPath`, which fetches it from this origin and compiles
+it with `WebAssembly.compile`. The inlined copy stays in the file, unused. `ghostty-web.js` names
+no URL outside the package (no `http://` or `https://` string) and has no source-map comment.
+
+**What terminal.js keeps.** `cursorBlink: true`, the fit addon on every resize of the screen,
+`onData` and `onResize` to the socket, `write`, `focus`, `cols` and `rows`, all with the same
+names in 0.4.0's `index.d.ts`. **No `onBinary`:** ghostty-web 0.4.0 has no such event. xterm.js
+used it for mouse reports in the X10 encoding; every place ghostty-web 0.4.0 sends input (keys,
+paste, the wheel as arrow keys on the alternate screen, the engine's answers to queries) is a
+string through `onData`, and it encodes no mouse report, so `onBinary` needs no shim.
+
+**Paste is shimmed.** 0.4.0's input handler listens for `paste` on the element given to `open()`
+(`dist/ghostty-web.js` line 819) and its handler, `handlePaste` (line 963), sends the clipboard's
+text raw through `onData`, with no bracketed-paste markers; only the public `Terminal.paste()`
+wraps the text in `ESC [200~` and `ESC [201~` when the program set DEC mode 2004 (line 2408;
+`dist/index.d.ts` line 1560). Which of the two a paste reached depended on focus. The hidden
+textarea is inside that element (line 2332), and a click on the canvas focuses it (line 2333); its
+own listener (line 2368) calls `preventDefault()` and `stopPropagation()` and then `paste()`, so a
+paste after a click was bracketed. But `term.focus()`, which terminal.js calls when the screen
+opens, focuses the element itself (line 2446), and a paste there went to `handlePaste` raw: into
+bash or Claude Code a multi-line paste ran line by line. Neither path removed markers from the
+text. Both listeners are added without options, so in the bubble phase (lines 819 and 2368).
+Ctrl/Cmd+V is left to the browser, which fires `paste` (line 857); there is no clipboard read in
+the key handler. A drop does not reach the program: the element cancels `beforeinput` (line 2329)
+and nothing listens for `input` or `drop`. terminal.js adds one `paste` listener on
+`#terminal-screen` in the capture phase right after `term.open(screen)`: it calls
+`preventDefault()` and `stopImmediatePropagation()`, so neither of ghostty-web's listeners sees
+the event, and sends the text/plain through `term.paste()` after removing every `ESC [200~` and
+`ESC [201~` (and their 8-bit CSI forms, U+009B), repeated until none is left (so the text cannot end the bracket early and be read as
+typed keys), and turning CR LF and LF into CR, as xterm.js does. tests/unit/test_workspace_terminal.py
+(`test_a_paste_goes_through_term_paste_with_its_markers_stripped`) checks the listener, the
+`term.paste()` call, the removal and the newline mapping in the file.
+tests/container/test_browser.py (`check_paste`) is the measurement: in Chromium, at the shell's
+prompt with mode 2004 on, it runs a raw read with a 4 s deadline (python3 select and os.read,
+which leave the terminal's settings alone; bash's `read -N` turns CR into LF) and pastes `one`,
+`two`, `three` on three lines, first with the screen element focused (the raw path before the
+shim) and then after a click on the canvas (the textarea); each file must hold exactly `ESC [200~one CR two CR three ESC
+[201~`; a second paste whose text holds `ESC [201~` (split around another) must arrive with it
+stripped. **Not yet measured in a browser:** the container test is written and has not run, and
+Firefox and Safari are left to the trial.
+
+**Reconnect resets the screen.** Without tmux each connection is a new shell, so the screen may
+still hold what the last program set (the alternate screen, a hidden cursor, mouse tracking,
+bracketed paste, keyboard modes). Before a reconnect, terminal.js writes RIS (`ESC c`) with
+`term.write`, which hands the bytes to the same engine (`write` and `writeInternal`,
+`dist/ghostty-web.js` lines 2381 and 2388, then `ghostty_terminal_write`, line 145). 0.4.0 does
+have `Terminal.reset()` (`dist/index.d.ts` line 1579, `dist/ghostty-web.js` line 2438), but it is
+not used: it frees the engine and makes a new one (lines 2439 to 2441) while the selection
+manager keeps the engine it was given at `open()` (line 1727, `this.wasmTerm = g`), so a
+selection or a copy after a reset would read the freed one. **Not verified:** that the 0.4.0
+WebAssembly's parser carries out RIS in full (upstream Ghostty's stream handler maps `ESC c` to
+a full reset; this build's compiled code was not read). The trial checks it: close the socket while Claude Code's
+full-screen interface runs, then Reconnect.
+
+**Styles.** `ghostty-web.js` creates no `<style>` element, calls `setAttribute` only for
+`aria-label`, `aria-multiline`, `autocapitalize`, `autocorrect`, `contenteditable`, `role`,
+`spellcheck` and `tabindex`, never sets `cssText`, and writes styles only as `element.style`
+properties, which `style-src` does not govern. So the page's policy drops xterm.js's
+`'unsafe-inline'` (next section). **Not verified in a browser:** this was read from the file;
+tests/container/test_browser.py is the measurement: on `/terminal` it fails on any policy
+violation or console error, and it also fails if the browser did not fetch
+`/static/ghostty/ghostty-web.js` and `/static/ghostty/ghostty-vt.wasm`, if no canvas with a box
+appears inside `#terminal-screen`, or if the closed line is showing (the engine failed, or the
+socket closed with no shell). A canvas with a box proves the engine started, not what it drew:
+the trial looks at the screen itself. The trial in docs/dashboard.md (Chrome, Safari, Firefox) is still to be run.
 
 # bpcd's venv (Task 2.3, 2026-11-17)
 
@@ -878,6 +1049,19 @@ for `first`, `scale: 0`, both `network_mode: none`): `up` created and ran `secon
 exited 0; `down -v` left nothing.
 
 ## The Terminal page's policy (Task 4.4, slice S9, 2026-11-18)
+
+**Since the owner's ruling W2 (2026-11-21)** the policy of `/terminal` is
+
+    default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'
+
+where it was `default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self';
+base-uri 'none'; form-action 'self'`. `'wasm-unsafe-eval'` lets ghostty-web compile its
+WebAssembly (`WebAssembly.compile`); it allows no `eval` of JavaScript, and scripts are still this
+origin's files only. The WebAssembly file and the two modules come from this origin, which
+`default-src 'self'` already admits for the fetch and `script-src 'self'` for the imports.
+`style-src 'unsafe-inline'` is gone: ghostty-web sets no inline style the policy governs
+("ghostty-web for the Terminal page"). **Not measured in a browser yet**; the table below is
+slice S9's measurement with xterm.js, kept as measured, and is what the fallback needs.
 
 Measured in Playwright 1.64.1's headless Chromium 156 against the home app itself (FastAPI's
 TestClient behind a loopback server, a signed-in session, the three xterm files of

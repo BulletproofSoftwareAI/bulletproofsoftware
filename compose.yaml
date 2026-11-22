@@ -883,10 +883,11 @@ services:
   # 7400, under stack-gateway like every service (plan Revision 8): the gateway starts
   # /opt/bp/services/workspace/run as its one child, which checks Claude Code against the
   # image's lock, runs bp-claude-seed and bp-claude-plugins, then execs ttyd on
-  # 127.0.0.1:7681 with a constant argv and environment (tmux new -A -s main in /work). The
-  # gateway relays :8180 to ttyd for front and bphome only: Caddy sends it /terminal/ws and
-  # nothing else (the page, its script and xterm.js are the home app's own files), and bphome
-  # reads :8099 for the light "Terminal". The gateway's three settings are the whole
+  # 127.0.0.1:7681 with a constant argv and environment (a login bash in /work; no tmux since
+  # the owner's ruling W2). The gateway relays :8180 to ttyd for front and bphome only: Caddy
+  # sends it /terminal/ws and nothing else (the page, its script and ghostty-web are the home
+  # app's own files), and bphome reads :8099 for the light "Terminal". The gateway's three
+  # settings are the whole
   # environment: HOME, CLAUDE_CONFIG_DIR, PATH, TERM, LANG and SHELL are the run script's
   # constants. Its groups (Task 4.5, bp least privilege): 7401, claude-install's, so bp can
   # read the installed Claude Code and write none of it; 7108, the home app's, so bp can read

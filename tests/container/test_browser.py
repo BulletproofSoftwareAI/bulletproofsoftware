@@ -14,7 +14,8 @@ Checked on every page of the home app:
   - nothing scrolls sideways at 400 px;
   - the theme switch keeps the choice across a reload (localStorage, no cookie) and the
     page follows the system setting until a choice is made;
-  - the self-hosted fonts load; keyboard focus is visible.
+  - the self-hosted fonts load; keyboard focus is visible;
+  - a paste on the Terminal page reaches the shell bracketed, its own markers stripped.
 """
 
 from __future__ import annotations
@@ -40,9 +41,10 @@ pytestmark = pytest.mark.container
 PLAYWRIGHT_IMAGE = "mcr.microsoft.com/playwright/python:v1.64.1-noble@sha256:330d401ae23c905896a0c26c66c36fc971b621519e7b11b435a8328d7bf6e031"
 BASE = "http://front:8080"
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
-# M4 slice S9: the Terminal page's own policy, CSP plus style-src 'unsafe-inline' for xterm.js
-# (measured: docs/base-images.md, "The Terminal page's policy").
-TERMINAL_CSP = ("default-src 'self'; style-src 'self' 'unsafe-inline'; frame-ancestors 'self'; "
+# M4 slice S9: the Terminal page's own policy; since the owner's ruling W2, CSP plus script-src
+# 'self' 'wasm-unsafe-eval' for ghostty-web's WebAssembly (docs/base-images.md, "The Terminal
+# page's policy"). This test is what measures that ghostty-web needs no inline style.
+TERMINAL_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; "
                 "base-uri 'none'; form-action 'self'")
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
          "stale": "Stale"}
@@ -174,6 +176,17 @@ def test_the_page_in_a_browser(stack):
     assert out["violations"] == [], out["violations"]
     problems = [m for m in out["console"] if m[0] in ("error", "warning", "pageerror")]
     assert problems == [], problems
+    # The Terminal page's screen started (the owner's ruling W2): the browser fetched
+    # ghostty-web's module and its WebAssembly from this origin, ghostty-web drew a canvas with
+    # a box inside #terminal-screen, and the closed line is not the engine's failure line.
+    assert {f"{BASE}/static/ghostty/ghostty-web.js",
+            f"{BASE}/static/ghostty/ghostty-vt.wasm"} <= set(out["requests"]), out["requests"]
+    screen = out["terminal"]
+    assert screen and any(w > 0 and h > 0 for w, h in screen["canvases"]), screen
+    assert "could not start" not in screen["closed"][1], screen
+    # The closed line is hidden: the socket did not close at once (no shell, or a refused one).
+    assert screen["closed"][0] is True, screen
+    check_paste(stack, out["paste"])
 
     for key, lights in out["words"].items():
         if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):
@@ -215,6 +228,36 @@ def test_the_page_in_a_browser(stack):
     # which no script of the page can read.
     assert [(c["name"], c["httpOnly"]) for c in out["cookies"]] == [("bp_session", True)], \
         [c["name"] for c in out["cookies"]]
+
+
+# What each of browser_probe.py's PASTES must reach the shell as: bracketed by term.paste
+# (ghostty-web 0.4.0's own paste listener would send the text raw, ghostty-web.js:963), lines
+# ending in CR, and the second text's ESC [201~ stripped, the one split around it included.
+PASTED = [("/tmp/bp-paste0.bin", "one\ntwo\nthree", "first", "DIV",
+           b"\x1b[200~one\rtwo\rthree\x1b[201~"),
+          ("/tmp/bp-paste.bin", "one\ntwo\nthree", "click", "DIV",
+           b"\x1b[200~one\rtwo\rthree\x1b[201~"),
+          ("/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", "textarea", "TEXTAREA",
+           b"\x1b[200~xy\x1b[201~")]
+READ_HEX = "import sys; print(open(sys.argv[1], 'rb').read().hex())"
+
+
+def check_paste(stack, paste) -> None:
+    """The Terminal page's paste, through the real page, Caddy and ttyd to the shell: the probe
+    pasted on the screen element before any click, again after a click on the canvas (which
+    leaves the focus there), and once on the hidden textarea, each into a raw python3 read with a deadline at the prompt with mode 2004 on; the file it wrote in the workspace container holds every byte that arrived, so a
+    second, raw copy or a byte after the closing bracket fails the comparison. Read as
+    hex: exec hands back text, which would turn a CR into a newline."""
+    assert paste is not None, "the probe did not paste (the screen did not draw)"
+    assert [p[:3] for p in paste] == [[file, text, where] for file, text, where, _, _
+                                      in PASTED], paste
+    # The first two went to the screen element (term.focus(), then a click: ghostty-web's raw
+    # path before the shim, where a desktop paste lands), the last to the hidden textarea.
+    assert [p[3] for p in paste] == [tag for _, _, _, tag, _ in PASTED], paste
+    for file, _, _, _, want in PASTED:
+        proc = stack.exec("workspace", ["python3", "-I", "-c", READ_HEX, file], user="7400")
+        assert proc.returncode == 0, (file, proc.stderr)
+        assert bytes.fromhex(proc.stdout.strip()) == want, (file, proc.stdout)
 
 
 def inside(box, bar, start: float, end: float) -> bool:

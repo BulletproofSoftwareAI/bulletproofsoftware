@@ -26,7 +26,8 @@ import urllib.parse
 import pytest
 
 from compose_harness import (CSRF_COOKIE, OLLAMA_STUB_FILE, OLLAMA_STUB_MODELS, OLLAMA_STUB_URL,
-                             REPO_ROOT, SESSION_COOKIE, cookie_from, step_2_fields, totp_code)
+                             REPO_ROOT, SESSION_COOKIE, cookie_from, step_1_fields,
+                             step_2_fields, totp_code)
 from test_first_start import container, wait_setup_page
 from test_login import AUDIT_LINE, PROC, audit_lines
 
@@ -115,11 +116,6 @@ def test_setup_rejects_short_or_placeholder_password(stub_stack):
     assert good not in logs and "EXAMPLE-11c" not in logs
 
 
-def step_1_fields(token: str, password: str) -> dict[str, str]:
-    return {"csrf": token, "step": "password", "password": password, "password2": password,
-            "ollama": OLLAMA_STUB_URL}
-
-
 def test_sub_resources_do_not_void_the_setup_form(stub_stack):
     """Release-one blocker 0, as lane 1 captured it, through the front door: the browser
     loads /setup, then asks /favicon.ico and an icon the gate redirects, as images, with the
@@ -154,6 +150,17 @@ def test_sub_resources_do_not_void_the_setup_form(stub_stack):
                                     "Sec-Fetch-Site": "same-origin"}, timeout_s=60)
     assert status != 403 and EXPIRED not in html.unescape(page), (status, said(page))
     assert status == 200 and stack.key_on(page), (status, said(page))
+
+
+def test_only_the_exact_favicon_path_is_caddy_s_own(stub_stack):
+    """Security review of blocker 0, Low 2: Caddy's own 204 is for /favicon.ico only. A
+    longer path under it or a name that merely starts with it is not matched, falls through
+    to the last question and gets the gate's 302 /setup, with no cookie."""
+    stack = stub_stack
+    for path in ("/favicon.ico/x", "/favicon.icox"):
+        status, headers, body = stack.fetch("GET", path, IMAGE, session=False)
+        assert (status, dict(headers).get("Location")) == (302, "/setup"), (path, status, body)
+        assert cookie_from(headers, CSRF_COOKIE) is None, (path, headers)
 
 
 def test_a_stale_csrf_cookie_does_not_block_setup(stub_stack):
@@ -260,8 +267,7 @@ def test_setup_twice_keeps_first_admin(stub_stack):
         status, headers, body = stack.fetch("GET", "/setup", session=session)
         assert (status, dict(headers).get("Location"), body) == (303, location, "")
     status, headers, body = stack.post_form(
-        "/setup", {"csrf": token, "step": "password", "password": other, "password2": other,
-                   "ollama": OLLAMA_STUB_URL}, f"bp_csrf={cookie}")
+        "/setup", step_1_fields(token, other), f"bp_csrf={cookie}")
     assert (status, dict(headers).get("Location")) == (303, "/login")
     assert admin_record(stack) == before
     events = [line.split(" bphome ")[1].split(" ip=")[0] for line in audit_lines(stack)]
