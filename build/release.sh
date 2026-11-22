@@ -167,13 +167,16 @@ role_var() { printf '%s\n' "$role_table" | awk -v role="$1" '$1 == role { print 
 role_target() { printf '%s\n' "$role_table" | awk -v role="$1" '$1 == role { print $3 }'; }
 
 # with_images <command...>: the command, with every own-image variable naming this release's
-# image by tag (what compose.yaml and the container harness read), and BP_BUSYBOX_IMAGE naming
-# its init image (tests/container/test_scripts_busybox.py would otherwise run the :dev one).
+# image by tag (what compose.yaml and the container harness read), BP_BUSYBOX_IMAGE naming
+# its init image (tests/container/test_scripts_busybox.py would otherwise run the :dev one),
+# and BP_VERSION set to this release's version: compose.yaml passes it to every own image's
+# build (plan Task 8.2, decision 10), every own Dockerfile refuses an empty one, and the
+# container harness would otherwise take dev.env's development version as the images'.
 with_images() {
     for _image_role in $ROLES; do
         set -- "$(role_var "$_image_role")=${REGISTRY}$_image_role:$version" "$@"
     done
-    env "BP_BUSYBOX_IMAGE=${REGISTRY}init:$version" "$@"
+    env "BP_VERSION=$version" "BP_BUSYBOX_IMAGE=${REGISTRY}init:$version" "$@"
 }
 
 digest_of() { awk -v role="$1" '$1 == role { print $2 }' "$work/build/digests"; }
