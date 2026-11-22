@@ -527,20 +527,22 @@ documentation without running it. Slice S9 starts ttyd; this slice only ships it
 design's command, `tmux new -A -s main`, and are kept as measured. The run script now gives ttyd
 `/opt/bp/libexec/bp-login-shell`, which execs `/bin/bash -l` (a login bash, as tmux started one),
 with the same constant argv and environment otherwise. bp-login-shell exists because ttyd
-1.7.7 ignores SIGPIPE (libwebsockets 4.3, `lws_plat_context_early_init`; **read in the source**)
-and execs its command without resetting it (`src/pty.c`), so without it every program in the
-terminal starts with SIGPIPE ignored, unlike after a normal login. **Inferred**: tmux reset its
+1.7.7 ignores SIGPIPE (libwebsockets 4.3, `lws_plat_context_early_init`) and execs its command
+without resetting it (`src/pty.c`) (both **read in the source**). **Inferred** from that: without
+it every program in the terminal starts with SIGPIPE ignored, unlike after a normal login. **Inferred**: tmux reset its
 panes' signals, so this came with tmux's removal. bp-login-shell sets SIGPIPE and SIGXFSZ back
 to their defaults before the exec. **Measured** (2026-11-22, the workspace image, busybox
 `yes`, 3 of 3 each): with SIGPIPE at its default, `yes | head -c 1` ends with yes killed by
 SIGPIPE (status 141); with SIGPIPE ignored, yes gets EPIPE, prints "Broken pipe" and exits 1,
 also for `head -c 5000000`; it does not hang. The container test
 (tests/container/test_terminal.py, `test_terminal_programs_start_with_sigpipe_at_its_default`)
-asserts status 141 in the terminal, with a control that shows 141 and 1. **Open**: the W2
+asserts status 141 in the terminal, with a control that shows 141 and 1 (the control was run
+by hand in the image; the test itself has **not run at c308878 yet**, next trial slot). **Open**: the W2
 trial's first run (2026-11-21, every engine) saw `yes | head -c 5000000` print every byte and
-the shell never reach the next command. The SIGPIPE setting does not explain that (yes exits on
-EPIPE either way); its cause is unknown, and it did not recur in trial runs 2 and 3
-(2026-11-22, with bp-login-shell). SIGXFSZ is reset because Python's start-up ignores it; no
+the shell never reach the next command. yes ends either way (killed by SIGPIPE, or exits 1 on
+EPIPE), measured outside the terminal (no pty, ttyd or WebSocket behind it), so the SIGPIPE
+setting is **inferred** not to be the cause; the cause is unknown, and it did not recur in
+trial runs 2 and 3 (2026-11-22, both at 958a972, with bp-login-shell). SIGXFSZ is reset because Python's start-up ignores it; no
 test checks it. What that changes, inferred from the measurements below and **not
 measured with the shell yet** (tests/container/test_terminal.py and test_terminal_tools.py
 assert it): each
