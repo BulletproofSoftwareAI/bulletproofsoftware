@@ -257,6 +257,15 @@ NETWORKS = {
 }
 
 
+def _verb(cmd: list[str], files: int) -> str:
+    """The compose verb of a ``docker compose -p P -f ...`` argv, past a ``--profile X``
+    (Stack.tool, Task 8.2)."""
+    i = cmd.index("-p") + 2 + 2 * files
+    while cmd[i] == "--profile":
+        i += 2
+    return cmd[i]
+
+
 class FakeDocker:
     """subprocess.run for docker: compose config answers ``networks``; network ls/inspect
     answer ``existing``; ``creates`` scripts the answers of up/run/create in order (then 0)."""
@@ -276,7 +285,7 @@ class FakeDocker:
         out, code, err = "", 0, ""
         if cmd[:2] == ["docker", "compose"]:
             files = [cmd[i + 1] for i, c in enumerate(cmd) if c == "-f"]
-            verb = cmd[cmd.index("-p") + 2 + 2 * len(files)]
+            verb = _verb(cmd, len(files))
             if verb == "config":
                 out = json.dumps(config_with(self.networks))
             elif verb in ("up", "run", "create"):
@@ -298,7 +307,7 @@ class FakeDocker:
         for cmd in self.calls:
             if cmd[:2] == ["docker", "compose"]:
                 files = [c for i, c in enumerate(cmd) if i and cmd[i - 1] == "-f"]
-                result.append(cmd[cmd.index("-p") + 2 + 2 * len(files)])
+                result.append(_verb(cmd, len(files)))
             else:
                 result.append(" ".join(cmd[1:3]))
         return result
@@ -346,6 +355,59 @@ def test_run_and_a_bare_compose_up_are_addressed_too(fake):
     st.compose(*ch.up_args())
     assert len(docker.overrides) == 2 and all(sorted(subnets_of(o)) == sorted(NETWORKS)
                                               for o in docker.overrides)
+
+
+def test_a_tool_run_on_a_stack_that_was_never_up_is_addressed_too(fake):
+    """Task 8.2: `--profile tools run` (bp restore into a fresh install) can be a stack's
+    first network-creating command; it carries the override compose's run does, and a stack
+    that was up keeps its subnets for every later tool."""
+    docker = fake()
+    st = ch.Stack(project(16), env={})
+    st.tool("archive", "list")
+    assert docker.verbs() == ["config", "network ls", "run"]
+    got = subnets_of(docker.overrides[-1])
+    assert sorted(got) == sorted(NETWORKS)
+    assert all(s.subnet_of(ch.stack_block(project(16))) for s in got.values())
+    st.tool("restore", env={"BP_RESTORE_FILE": "x.tar.zst"})
+    assert subnets_of(docker.overrides[-1]) == got
+    st.down()
+    assert docker.verbs()[-1] == "down" and project(16) not in ch._ADDRESSING
+
+
+def test_a_tool_run_retries_a_pool_overlap_as_compose_does(fake):
+    docker = fake(creates=[(1, OVERLAP)])
+    st = ch.Stack(project(17), env={})
+    proc = st.tool("archive", "put", "x.tar.zst", stdin=b"bytes")
+    assert proc.returncode == 0
+    first, second = (set(subnets_of(o).values()) for o in docker.overrides)
+    assert not any(x.overlaps(y) for x in first for y in second)
+    assert docker.verbs().count("down") == 1 and docker.verbs()[-1] == "run"
+
+
+def test_the_verb_is_read_past_every_profile():
+    assert ch.compose_verb(ch.upgrade_args()) == "up"
+    assert ch.compose_verb(ch.tool_args("archive", ["list"])) == "run"
+    assert ch.compose_verb(ch.down_args(tools=True, upgrade=True)) == "down"
+    assert ch.compose_verb(["--profile", "upgrade"]) == ""
+    assert ch.compose_verb([]) == ""
+
+
+def test_the_upgrade_command_is_addressed_as_up_is(fake):
+    """Task 8.1: `--profile upgrade up -d` can create networks (a stack whose file list changed
+    since its last up, as the failed-migration test's does), so it carries the override and
+    keeps the subnets of the stack's earlier up."""
+    docker = fake()
+    st = ch.Stack(project(18), env={})
+    st.up()
+    got = subnets_of(docker.overrides[-1])
+    st.upgrade()
+    assert docker.verbs()[-1] == "up"
+    assert subnets_of(docker.overrides[-1]) == got
+    fresh = ch.Stack(project(19), env={})
+    fresh.upgrade()
+    assert sorted(subnets_of(docker.overrides[-1])) == sorted(NETWORKS)
+    assert all(s.subnet_of(ch.stack_block(project(19)))
+               for s in subnets_of(docker.overrides[-1]).values())
 
 
 def test_concurrent_stacks_get_disjoint_subnets(fake):

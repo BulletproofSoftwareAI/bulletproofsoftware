@@ -34,8 +34,9 @@ pytestmark = pytest.mark.container
 
 STUB = "ollama-stub"
 REQUIRED = [model for _component, model, _source in models.REQUIRED_MODELS]
-GREEN = (f"ollama: ok: Ollama at {OLLAMA_STUB_URL} answers and has the {len(REQUIRED)} models "
-         f"this release needs")
+# memory's model alone since the judge became the user's pick (Marc's ruling, 2026-11-20).
+assert len(REQUIRED) == 1, REQUIRED
+GREEN = f"ollama: ok: Ollama at {OLLAMA_STUB_URL} answers and has the model this release needs"
 # The stub's container is stopped, so its name has no address, or, on a host whose resolver
 # still answers one, nothing listens there: either way the check's own sentence.
 DOWN = (f"ollama: degraded: Ollama did not answer at {OLLAMA_STUB_URL} within 5 seconds.",

@@ -45,9 +45,12 @@ from test_bphome_login import (AUDIT_LINE, CSRF_COOKIE, CSRF_FIELD, IP,  # noqa:
                                Site, ask, assert_no_session)
 
 URL = ol.URL
-# The two required models, read from the table (no model name is written in this file), and
-# a model that is nobody's requirement.
-EMBED, JUDGE = (model for _component, model, _source in models.REQUIRED_MODELS)
+# The one required model, read from the table (memory's: no required name is written in this
+# file); a model of the user's that no table names, which they may pick as validation-gate's
+# judge (Marc's ruling, 2026-11-20: the judge is the user's choice, not a requirement); and a
+# model that is nobody's requirement.
+(EMBED,) = (model for _component, model, _source in models.REQUIRED_MODELS)
+JUDGE = "users-own-judge:7b"
 OTHER_MODEL = "example-model:1b"
 PLACEHOLDER = "EXAMPLE-placeholder-line"
 KEY_ON_PAGE = re.compile(r'<p class="key"><code>((?:[A-Z2-7]{4} ?)+)</code></p>')
@@ -122,11 +125,11 @@ class Fresh(Site):
             f"bp_csrf={cookie}")
         return answer, cookie, token
 
-    def code_fields(self, token: str, code: str) -> dict[str, str]:
-        return {"csrf": token, "step": "code", "code": code}
+    def code_fields(self, token: str, code: str, judge: str = "") -> dict[str, str]:
+        return {"csrf": token, "step": "code", "code": code, "judge": judge}
 
-    def step2(self, cookie: str, token: str, code: str) -> Answer:
-        return self.post("/setup", self.code_fields(token, code), f"bp_csrf={cookie}")
+    def step2(self, cookie: str, token: str, code: str, judge: str = "") -> Answer:
+        return self.post("/setup", self.code_fields(token, code, judge), f"bp_csrf={cookie}")
 
     def code_of(self, key: str, offset: int = 0) -> str:
         return totp.code(key, totp.step_at(self.clock()) + offset)
@@ -346,16 +349,17 @@ def test_setup_lists_missing_models_with_pull_command(fresh):
         told = setupform.OllamaReport(URL, tuple(f"m{i}:1b" for i in range(count)), ())
         assert told.found_line == f"Ollama at {URL}: {said}", count
 
-    # An Ollama with no model at all: both lines, in the table's order, and no list.
+    # An Ollama with no model at all: memory's line alone (the judge is the user's choice and
+    # never a pull line, Marc's ruling, 2026-11-20), and no list.
     answer, page = lines()
     assert f"<p>Ollama at {URL}: 0 models found.</p>" in page
     assert '<ul class="models">' not in page
     # The sentence is said once, and each missing model has its own line under it.
     assert page.count("Run this on the machine that runs Ollama:") == 1
     assert ("<p>Run this on the machine that runs Ollama:</p>\n"
-            f"{pull(EMBED)}\n{pull(JUDGE)}\n") in page
+            f"{pull(EMBED)}\n") in page
     assert re.findall(r'<p class="cmd"><code>([^<]*)</code></p>', page) == [
-        f"ollama pull {EMBED}", f"ollama pull {JUDGE}"]
+        f"ollama pull {EMBED}"]
     # The admin command prints the same lines: the sentence once, then a line per model,
     # and no sentence when nothing is missing.
     both = (("one", "x", "ollama pull x"), ("two", "y:1b", "ollama pull y:1b"))
@@ -1660,9 +1664,9 @@ def test_admin_ollama_url_runs_the_same_check(fresh):
     fresh.clock.t += 3600
     stub.payload = ol.http(200, ol.tags(EMBED))
     code, out, err = run_admin(fresh, ["ollama-url"], f"{URL}/\r\n")
-    assert (code, err) == (0, "") and out.splitlines()[:4] == [
-        f"Ollama at {URL}: 1 model found.", EMBED,
-        "Run this on the machine that runs Ollama:", f"ollama pull {JUDGE}"]
+    assert (code, err) == (0, "") and out.splitlines()[:2] == [
+        f"Ollama at {URL}: 1 model found.", EMBED]
+    assert "ollama pull" not in out and len(out.splitlines()) == 3
     assert json.loads(document.read_text())["checked"] == "2027-01-15T09:00:00Z"
     assert json.loads(document.read_text())["models"] == [EMBED]
     assert (fresh.data / "admin.json").read_bytes() == record
@@ -1811,3 +1815,169 @@ def test_admin_command_reads_values_only_on_stdin(fresh):
     assert "sys.exit(main(sys.argv, sys.stdin, sys.stdout, sys.stderr))" in text
     for banned in ("environ", "getenv", "argparse", "input("):
         assert banned not in text, banned
+
+
+# ------------------------------------------------------------------ the judge model
+# Marc's ruling (2026-11-20): "Any given user might have different models in Ollama and should
+# be able to select from what they have, not what I have currently". Step 2 offers the names of
+# this setup's own Ollama check and nothing else; judge/model.json holds the pick.
+
+JUDGE_SELECT = re.compile(r'<select id="judge" name="judge" [^>]*>(.*?)</select>', re.S)
+JUDGE_OPTION = re.compile(r'<option value="([^"]*)"( selected)?>([^<]*)</option>')
+
+
+def judge_options(answer: Answer) -> list[tuple[str, bool]]:
+    """The judge select's options as (value, selected), the values unescaped."""
+    found = JUDGE_SELECT.findall(answer.body)
+    assert len(found) == 1, answer.body[-900:]
+    options = JUDGE_OPTION.findall(found[0])
+    assert all(html.unescape(v) == html.unescape(text) or v == "" for v, _s, text in options)
+    return [(html.unescape(value), bool(chosen)) for value, chosen, _text in options]
+
+
+def judge_file(site: Fresh) -> Path:
+    return site.data / setupform.JUDGE_DIR / setupform.JUDGE_FILE
+
+
+def test_the_judge_select_offers_the_ollama_s_own_models_and_nothing_else(fresh):
+    """The select's options are "none" and then exactly the names the stub Ollama's /api/tags
+    sent, in its order, through the real check: another list gives other options, and no
+    name of any table (memory's model, a judge of anyone's) is added. Nothing is
+    pre-selected. A name with HTML in it is escaped, not markup."""
+    stub = fresh.stub
+    stub.payload = ol.http(200, ol.tags(JUDGE, OTHER_MODEL))
+    answer, _, _ = fresh.step1()
+    assert judge_options(answer) == [("", True), (JUDGE, False), (OTHER_MODEL, False)]
+    page = text_of(answer)
+    assert f'<label for="judge">{setupform.JUDGE_LABEL}</label>' in page
+    assert setupform.JUDGE_NONE in page and setupform.JUDGE_HINT in page
+    assert setupform.JUDGE_NO_MODELS not in page
+    odd = 'x"><b>y:1b'
+    stub.payload = ol.http(200, ol.tags("tiny:1b", odd, f"{EMBED}:latest"))
+    answer, _, _ = fresh.step1()
+    assert judge_options(answer) == [("", True), ("tiny:1b", False), (odd, False),
+                                     (f"{EMBED}:latest", False)]
+    assert "<b>y" not in answer.body and "gemma4" not in answer.body
+    assert JUDGE not in answer.body and OTHER_MODEL not in answer.body
+    # The page asked the Ollama once per step 1, and the select is the answer's: models.py's
+    # table holds no judge (memory's row only).
+    assert len(stub.asked) == 2
+    assert [component for component, _m, _s in models.REQUIRED_MODELS] == ["memory"]
+
+
+def test_a_chosen_judge_is_stored_with_its_list(fresh):
+    """The pick is judge/model.json, bp-judge/1: the name and the list of this setup's check,
+    0640 in judge/ 0750 (the terminal reads them through the home app's group), written
+    after ollama.json and before the admin record."""
+    fresh.stub.payload = ol.http(200, ol.tags(JUDGE, OTHER_MODEL))
+    shown, cookie, token = fresh.step1()
+    order = []
+    real_write = Store.write
+
+    def watched(self, name, data, mode=0o600):
+        order.append(f"{self.root.name}/{name}")
+        return real_write(self, name, data, mode)
+
+    real_publish = Store.publish_admin
+
+    def publish(self, record):
+        order.append("admin.json")
+        return real_publish(self, record)
+
+    Store.write, Store.publish_admin = watched, publish
+    try:
+        answer = fresh.step2(cookie, token, fresh.code_of(key_of(shown)), judge=OTHER_MODEL)
+    finally:
+        Store.write, Store.publish_admin = real_write, real_publish
+    assert answer.status == 303, answer.body[-600:]
+    data = fresh.data.name
+    assert order[:3] == [f"{data}/ollama.json", "judge/model.json", "admin.json"], order
+    stored = judge_file(fresh)
+    assert json.loads(stored.read_text()) == {
+        "schema": "bp-judge/1", "model": OTHER_MODEL, "models": [JUDGE, OTHER_MODEL]}
+    assert stored.read_bytes().endswith(b"]}\n")
+    assert stat.S_IMODE(stored.stat().st_mode) == 0o640
+    assert stat.S_IMODE(stored.parent.stat().st_mode) == 0o750
+    assert sorted(os.listdir(stored.parent)) == ["model.json"]
+    assert "judge" in fresh.files()
+
+
+def test_a_judge_not_in_this_setup_s_list_is_refused_without_repeating_it(fresh):
+    """The post is checked against the check made for this setup, not any list: a name of
+    another browser's check, a name of no check, or one of the right list in another case is
+    refused with one fixed sentence that never repeats it. Nothing is written, no try at the
+    code is used, and the same setup then finishes with a listed name."""
+    stub = fresh.stub
+    stub.payload = ol.http(200, ol.tags(JUDGE))
+    mine, cookie, token = fresh.step1()
+    stub.payload = ol.http(200, ol.tags(OTHER_MODEL))
+    fresh.step1()  # another browser, whose Ollama lists OTHER_MODEL
+    key = key_of(mine)
+    for name in (OTHER_MODEL, "gemma4:26b", JUDGE.upper(), JUDGE + " ", "é", "<b>x"):
+        answer = fresh.step2(cookie, token, fresh.code_of(key), judge=name)
+        assert answer.status == 400, (name, answer.status)
+        assert setupform.JUDGE_NOT_LISTED in text_of(answer)
+        assert STEP_2 in answer.body and not KEY_ON_PAGE.search(answer.body)
+        assert judge_options(answer) == [("", True), (JUDGE, False)]
+        assert html.escape(name) not in answer.body.replace(f">{JUDGE}<", "")
+        assert_no_session(answer)
+    assert fresh.files() == [] and fresh.pending() == 2
+    assert fresh.app.state.pending.get(cookie, fresh.clock()).tries == 0
+    answer = fresh.step2(cookie, token, fresh.code_of(key), judge=JUDGE)
+    assert answer.status == 303
+    assert json.loads(judge_file(fresh).read_text())["model"] == JUDGE
+
+
+def test_an_ollama_without_models_says_claude_p_and_stores_nothing(fresh):
+    """No model listed: no select, a plain sentence that the judge uses claude -p, and setup
+    finishes with no judge file; an earlier file (a reset keeps judge/) is removed, and so is
+    one when the user picks none."""
+    stub = fresh.stub
+    stub.payload = ol.http(200, ol.tags())
+    answer, cookie, token = fresh.step1()
+    assert JUDGE_SELECT.search(answer.body) is None
+    assert f"<p>{setupform.JUDGE_NO_MODELS}</p>" in text_of(answer)
+    assert '<input type="hidden" name="judge" value="">' in answer.body
+    done = fresh.step2(cookie, token, fresh.code_of(key_of(answer)))
+    assert done.status == 303 and "judge" not in fresh.files()
+    # A list with no model cannot be stored either.
+    with pytest.raises(ValueError):
+        setupform.judge_document(JUDGE, ())
+
+
+@pytest.mark.parametrize("listed", [(), (JUDGE, OTHER_MODEL)])
+def test_no_choice_removes_an_earlier_judge_file(tmp_path, secrets_dir, stub, listed):  # noqa: F811
+    site = Fresh(tmp_path, secrets_dir, stub)
+    setupform.write_judge(Store(site.data), JUDGE, (JUDGE,))
+    assert judge_file(site).is_file()
+    stub.payload = ol.http(200, ol.tags(*listed))
+    shown, cookie, token = site.step1()
+    if listed:
+        # The stored choice is in this list, so it is pre-selected; the user picks none.
+        assert judge_options(shown) == [("", False), (JUDGE, True), (OTHER_MODEL, False)]
+    answer = site.step2(cookie, token, site.code_of(key_of(shown)), judge="")
+    assert answer.status == 303
+    assert not judge_file(site).exists() and judge_file(site).parent.is_dir()
+
+
+def test_a_stored_judge_is_pre_selected_only_while_the_list_has_it(fresh):
+    """A choice stored before (setup reopened by a reset) is selected when this check lists
+    it, and not otherwise; a file that is not bp-judge/1 selects nothing. A wrong code keeps
+    the user's own pick on the page again."""
+    stub = fresh.stub
+    setupform.write_judge(Store(fresh.data), OTHER_MODEL, (OTHER_MODEL,))
+    stub.payload = ol.http(200, ol.tags(JUDGE, OTHER_MODEL))
+    answer, _, _ = fresh.step1()
+    assert judge_options(answer) == [("", False), (JUDGE, False), (OTHER_MODEL, True)]
+    stub.payload = ol.http(200, ol.tags(JUDGE))
+    answer, cookie, token = fresh.step1()
+    assert judge_options(answer) == [("", True), (JUDGE, False)]
+    key = key_of(answer)
+    wrong = fresh.step2(cookie, token, fresh.wrong_code_of(key), judge=JUDGE)
+    assert wrong.status == 400 and WRONG_CODE in text_of(wrong)
+    assert judge_options(wrong) == [("", False), (JUDGE, True)]
+    judge_file(fresh).write_text('{"schema": "bp-other/1", "model": "%s"}' % JUDGE)
+    stub.payload = ol.http(200, ol.tags(JUDGE))
+    answer, _, _ = fresh.step1()
+    assert judge_options(answer) == [("", True), (JUDGE, False)]
+    assert setupform.read_judge(Store(fresh.data)) is None

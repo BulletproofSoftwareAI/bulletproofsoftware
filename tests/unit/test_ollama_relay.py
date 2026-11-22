@@ -135,9 +135,11 @@ def test_the_stack_names_are_revision_8_s_compose_services():
 
 def test_the_callers_are_exactly_the_containers_that_call_ollama():
     """The relay binds its own loopback; its gateway relays :8180 to it, for memory and
-    memory-dashboard, which call Ollama, and bphome, which reads every gateway's health for
+    memory-dashboard, which call Ollama, workspace, whose validation-gate judge calls it
+    (Task 4.3, spec M4 open call N15 a), and bphome, which reads every gateway's health for
     its light (an allow list covers both of a gateway's listeners). Nobody else."""
-    assert relay_mod.ALLOW == ("memory", "memory-dashboard")
+    assert relay_mod.ALLOW == ("memory", "memory-dashboard", "workspace")
+    assert relay_mod.callers() == "memory, memory-dashboard and workspace"
     assert relay_mod.LISTEN == ("127.0.0.1", 11434)
     env = services(base())["ollama-relay"]["environment"]
     assert env["BP_GATEWAY_FORWARD"] == f"8180:{relay_mod.LISTEN[1]}"
@@ -649,7 +651,8 @@ def test_off_by_default_and_on_a_refused_address_it_dials_nothing_and_says_off(
         check = check_copy(tmp_path, port)
         assert (check.returncode, check.stdout) == (0, (
             "ollama-relay: ok: off: no usable Ollama address is set (BP_OLLAMA_URL); memory "
-            "and memory-dashboard run without Ollama\n")), check
+            "and memory-dashboard run without Ollama, and the terminal's judge falls back to "
+            "claude -p\n")), check
         assert proc.poll() is None, "the relay must stay up"
     finally:
         proc.terminate()
@@ -662,11 +665,11 @@ def test_on_it_listens_and_says_where_it_relays(tmp_path):
     try:
         line = wait_line(proc)
         assert line == (f"ollama-relay: on: relaying https://ollama.example:11434 on :{port} for "
-                        "memory and memory-dashboard\n"), line
+                        "memory, memory-dashboard and workspace\n"), line
         wait_listening(port)
         check = check_copy(tmp_path, port)
         assert (check.returncode, check.stdout) == (
-            0, "ollama-relay: ok: on, relaying for memory and memory-dashboard\n"), check
+            0, "ollama-relay: ok: on, relaying for memory, memory-dashboard and workspace\n"), check
     finally:
         proc.terminate()
         proc.wait(10)
@@ -770,19 +773,20 @@ def test_the_relay_is_a_service_of_the_python_services_image():
 
 def test_compose_gives_the_setting_to_the_relay_only_empty_by_default_and_publishes_nothing():
     """BP_OLLAMA_URL reaches the relay's container and no other; the relay's container is on
-    edge (its way out) and internal (its callers), mounts no secret and no volume, publishes
+    edge (its way out), internal (memory's and memory-dashboard's) and agent (workspace's,
+    since Task 4.3; internal, so no second way out), mounts no secret and no volume, publishes
     nothing and resolves host.docker.internal as bphome does (Linux needs the line)."""
     cfg = base()
     for name, spec in services(cfg).items():
         env = spec.get("environment") or {}
         if name == "ollama-relay":
             assert env == {"BP_SERVICE": "ollama-relay", "BP_GATEWAY_FORWARD": "8180:11434",
-                           "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard",
+                           "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard,workspace",
                            "BP_OLLAMA_URL": ""}, env
         else:
             assert "BP_OLLAMA_URL" not in env, name
     relay = services(cfg)["ollama-relay"]
-    assert set(relay["networks"]) == {"edge", "internal"}
+    assert set(relay["networks"]) == {"edge", "internal", "agent"}
     assert not relay.get("volumes") and not relay.get("group_add")
     assert not relay.get("ports") and not relay.get("expose")
     assert relay["extra_hosts"] == services(cfg)["bphome"]["extra_hosts"]

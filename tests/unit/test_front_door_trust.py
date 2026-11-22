@@ -390,8 +390,14 @@ def test_docs_portal_token_wiring():
     assert (groups["docs-portal"], groups["bphome"]) == ("7015", "7005")
     for cfg in (base(), merged()):
         svc = services(cfg)
+        # pre-init (#56, Task 8.1: `init early`) is init's twin: it makes the secrets on a
+        # new install, so it has init's every secret group and secrets mount. Its exemption is
+        # exact: the same groups and mounts as init, and no other.
+        if "pre-init" in svc:
+            assert svc["pre-init"].get("group_add") == svc["init"].get("group_add")
+            assert secret_mounts(svc["pre-init"]) == secret_mounts(svc["init"])
         for name, spec in svc.items():
-            if name in ("init", "docs-portal"):
+            if name in ("init", "pre-init", "docs-portal"):
                 continue
             assert "7015" not in [str(g) for g in spec.get("group_add") or ()], name
             assert not [m for m in secret_mounts(spec)

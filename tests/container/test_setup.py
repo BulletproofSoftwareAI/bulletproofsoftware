@@ -67,9 +67,17 @@ def said(page: str) -> str | None:
 
 
 def data_files(stack) -> list[str]:
-    proc = stack.exec("bphome", ["ls", "-A", "/data/bphome"])
+    """What the home app wrote at the top of its data directory: every name but judge/, the
+    directory the init image makes there for the user's choice of judge model (Task 4.3, Marc's
+    ruling of 2026-11-20), which is there from the start and asserted to be a directory and
+    empty: no test here chooses a judge model, so nothing may be written in it."""
+    proc = stack.exec("bphome", ["ls", "-Ap", "/data/bphome"])
     assert proc.returncode == 0, proc.stderr
-    return sorted(proc.stdout.split())
+    names = sorted(proc.stdout.split())
+    assert "judge/" in names, names
+    judge = stack.exec("bphome", ["ls", "-A", "/data/bphome/judge"])
+    assert (judge.returncode, judge.stdout) == (0, ""), (judge.returncode, judge.stdout, judge.stderr)
+    return [name.rstrip("/") for name in names if name != "judge/"]
 
 
 def admin_record(stack) -> str:
@@ -224,7 +232,7 @@ def test_setup_lists_missing_models_with_pull_command(stub_stack):
     assert "<h1>Scan this code with your authenticator app</h1>" in page
     assert f"<p>{FOUND}</p>" in page
     assert re.findall(r"<li><code>([^<]*)</code></li>", page) == list(OLLAMA_STUB_MODELS)
-    assert page.count(PULL) == 1 and len(REQUIRED) == 2
+    assert page.count(PULL) == 1 and len(REQUIRED) == 1
     assert re.findall(r'<p class="cmd"><code>([^<]*)</code></p>', page) == [
         f"ollama pull {model}" for model in REQUIRED]
     assert stack.http("/")[0] == 200 and stack.http("/system")[0] == 200
