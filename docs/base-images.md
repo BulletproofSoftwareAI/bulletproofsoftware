@@ -380,7 +380,8 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 **How the source build works** (`images/front/Dockerfile`, builder stage):
 - `build/caddy/main.go` is Caddy's own `cmd/caddy` program (the command plus the standard
   modules). `build/caddy/go.mod` requires `github.com/caddyserver/caddy/v2 v2.11.7`, raised
-  only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`.
+  only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`
+  (and, since 2026-11-21, `github.com/go-chi/chi/v5 v5.4.0` and otel v1.47.0, below).
   x/net 0.62.0's own `go.mod` requires x/crypto v0.58.0, x/sys v0.49.0, x/term v0.47.0 and
   x/text v0.43.0, and x/text v0.43.0 requires x/sync v0.24.0, so those five moved with it
   (published 2026-09-23 to 2026-10-09) and nothing else did.
@@ -389,12 +390,23 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   made with `go get` and `go mod tidy` under Go 1.27.0 with `GOTOOLCHAIN=local` (the `go` line
   stayed `1.26.10`, and no `toolchain` line was added); the 1.26.10 build accepts the result
   read-only, and `go mod verify` passed.
+  On 2026-11-21 three Dependabot alerts were fixed the same way (`go get`, then `go mod tidy`,
+  under the locked Go 1.26.10 with `GOTOOLCHAIN=local`): `github.com/go-chi/chi/v5` v5.3.2 to
+  v5.4.0 (GHSA-j6qf-3m9c-vwj3), and `go.opentelemetry.io/otel/sdk` and `otel/trace` v1.46.0 to
+  v1.47.0 (GHSA-q7gw-24fr-5p69). The otel ones' own `go.mod` files move `otel`, `otel/metric`
+  and `otel/sdk/metric` to v1.47.0 and `otel/log` from v0.22.0 to v1.47.0 (`otel` v1.47.0 requires
+  it), and nothing else moved in `go.mod`. Left open: `go-jose/v3` v3.0.5 (no fixed v3 release;
+  only `go.step.sm/crypto`'s `jose` package imports it, and the release that moves it to v4,
+  v0.92.0, does not compile with `smallstep/certificates` v0.30.2, its newest) and
+  `otel/sdk/log` v0.22.0 (the fix is v1.47.0, a v0 to v1 move); SECURITY.md, "Known
+  limitations (Go modules of the front image's Caddy)".
 - Every module the build can compile (164, every `require` of the tidy `go.mod`; the binary
   compiles 160 of them) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,
   `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-31`, 14 days
-  before re-pinning on 2026-11-14). The newest are x/net v0.62.0 (2026-10-27T19:00:16Z),
-  go-jose v4.1.6 (2026-10-14T22:46:21Z) and x/crypto v0.58.0 (2026-10-09T16:24:17Z).
+  before re-pinning on 2026-11-14, kept on 2026-11-21). The newest are x/net v0.62.0
+  (2026-10-27T19:00:16Z), go-jose v4.1.6 (2026-10-14T22:46:21Z) and chi v5.4.0
+  (2026-10-12T11:22:20Z).
   `tests/build/test_caddy_build.py` fails if the record and `go.mod` differ or a date is past
   the cutoff.
 - The Go toolchain comes through `fetch_verified.py` (`build/third-party.lock`, SHA-256 per arch).
