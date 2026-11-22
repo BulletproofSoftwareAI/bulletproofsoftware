@@ -1,0 +1,162 @@
+#!/bin/sh
+# judge-dir: the entrypoint of the one-shot container bulletproofsoftware-judge-dir (Task 4.3
+# follow-up; Marc's ruling, 2026-11-20, release-one rulings (6)). It runs on the init image as
+# the home app's uid and gid, 7108:7108, the owner of bphome-data's root (volume-owners: 7108
+# 7108 0700), with bphome-data alone mounted read-write. init itself is unchanged: it stays
+# 7000 with no capability and every volume read-only.
+#
+# Why: the terminal (workspace) mounts bphome-data's judge/ by subpath, read-only, at
+# /data/setup/judge, and Docker refuses a subpath that does not exist. The init image's judge/
+# reaches only an empty volume (Docker copies a mount point's content into an empty volume
+# alone), so a volume made before the judge's choice existed has no judge/, and the home app
+# makes it only when setup stores a choice: the terminal would never start on it. workspace
+# waits for this one-shot to complete, so judge/ is there, on every start, whatever the
+# volume's age.
+#
+# What it does, every start:
+#   - judge/ missing: makes it, under umask 027, with one mkdir (no -p), as 7108 itself: the
+#     owner, the group and mode 0750 all come from that one call (no chown, no chmod step). It
+#     then checks the result by the same rule as a judge/ found in place (check_judge).
+#     When the mkdir fails because judge/ appeared meanwhile (the home app makes it too, when
+#     it stores a choice, and starts beside this one-shot), the directory is checked as an
+#     existing one.
+#   - judge/ present: checked, never changed. It is refused when it is a symbolic link, is not
+#     a directory, is not owned by uid:gid, has an ACL, or has the group-write bit or any bit
+#     for others (bp-claude-seed's own rule for it, 0o027). Any other mode (0750, or 0700 that
+#     a home app killed between its mkdir and its fchmod leaves) is kept as it is: this
+#     program never chmods, chowns or opens judge/, and never reads or writes what is in it.
+# Nothing else in bphome-data is written: not its root (no chmod, chown or file), not a
+# probe, not a marker, not a log. Running it again is a no-op on a directory it accepted.
+#
+# Kill safety: a kill before the mkdir leaves nothing; a kill after it, before the check,
+# leaves a correct 7108:7108 0750 directory, because the one mkdir made it whole (the
+# directory never exists with another owner or mode). The next start checks it as an
+# existing one.
+#
+# Usage:
+#   judge-dir
+#
+# Environment (tests only; compose sets none, pinned by tests/unit/test_compose_config.py):
+#   BP_BPHOME_DATA_DIR  bphome-data's mount point, default /mnt/volumes/bphome-data; it must
+#                       exist and be a directory, not a link (a missing one means the volume
+#                       is not mounted)
+#   BP_JUDGE_UID        the uid judge/ must be owned by, default 7108 (the home app's, and
+#                       bp-claude-seed's CHOICE_UID)
+#   BP_JUDGE_GID        the gid judge/ must have, default 7108 (bp reads it through 7108)
+#
+# Output: one line on stderr, "judge-dir: made <dir> (<uid>:<gid>, <mode>)" or
+# "judge-dir: <dir> is in place (<uid>:<gid>, <mode>); left as it is", or the refusal.
+# Exit codes: 0 judge/ is in place; 2 usage error or a malformed BP_JUDGE_UID or
+# BP_JUDGE_GID; 5 refused (bphome-data missing or a link, judge/ a link, not a directory,
+# another owner or group, an ACL, a group-write or other bit, or a listing that failed), or
+# judge/ could not be made. compose's `depends_on: service_completed_successfully` then keeps
+# the terminal from starting.
+
+set -u
+LC_ALL=C
+export LC_ALL
+
+PROG=judge-dir
+
+die() {
+  code=$1
+  shift
+  printf '%s: %s\n' "$PROG" "$*" >&2
+  exit "$code"
+}
+
+if [ "$#" -ne 0 ]; then
+  die 2 "usage: judge-dir (takes no arguments)"
+fi
+
+umask 027
+
+DATA=${BP_BPHOME_DATA_DIR:-/mnt/volumes/bphome-data}
+while [ "$DATA" != / ] && [ "${DATA%/}" != "$DATA" ]; do
+  DATA=${DATA%/}
+done
+OWNER=${BP_JUDGE_UID:-7108}
+case $OWNER in
+  '' | *[!0-9]*) die 2 "BP_JUDGE_UID must be a whole number" ;;
+esac
+GROUP=${BP_JUDGE_GID:-7108}
+case $GROUP in
+  '' | *[!0-9]*) die 2 "BP_JUDGE_GID must be a whole number" ;;
+esac
+JUDGE=$DATA/judge
+
+if [ -L "$DATA" ]; then
+  die 5 "bphome-data $DATA is a symbolic link; refused"
+fi
+if [ ! -d "$DATA" ]; then
+  die 5 "bphome-data $DATA is missing (is the bphome-data volume mounted?)"
+fi
+
+# meta PATH: set perms (ls's ten-character mode, an ACL's + kept), uid and gid. ls -lnd prints
+# "<mode> <links> <uid> <gid> ..." the same way in GNU coreutils, BusyBox and BSD (stat's flags
+# differ between them; init's healthcheck reads modes the same way), and never follows a link
+# named by -d (the callers refuse a link first).
+meta() {
+  m=$(ls -lnd -- "$1" 2>/dev/null) || die 5 "cannot list $1"
+  set -f
+  # shellcheck disable=SC2086
+  set -- $m
+  set +f
+  [ "$#" -ge 4 ] || die 5 "cannot read the owner and mode of $JUDGE"
+  perms=$1
+  uid=$3
+  gid=$4
+  case $uid in
+    '' | *[!0-9]*) die 5 "cannot read the owner and mode of $JUDGE" ;;
+  esac
+  case $gid in
+    '' | *[!0-9]*) die 5 "cannot read the owner and mode of $JUDGE" ;;
+  esac
+  # A trailing @ (extended attributes, BSD) or . (an SELinux context, GNU) is dropped; a +
+  # (an ACL, which can grant what the mode does not show) is kept, so it is refused below.
+  perms=${perms%[@.]}
+}
+
+# check_judge: refuse judge/ unless it is a directory, not a link, owned by OWNER:GROUP,
+# without an ACL, the group-write bit or any bit for others. It changes nothing.
+check_judge() {
+  if [ -L "$JUDGE" ]; then
+    die 5 "$JUDGE is a symbolic link; refused (it is left as it is)"
+  fi
+  if [ ! -d "$JUDGE" ]; then
+    die 5 "$JUDGE is not a directory; refused (it is left as it is)"
+  fi
+  meta "$JUDGE"
+  if [ "$uid:$gid" != "$OWNER:$GROUP" ]; then
+    die 5 "$JUDGE is owned by $uid:$gid, not $OWNER:$GROUP; refused (it is left as it is)"
+  fi
+  # d, the owner's three, the group's read, its write (must be -), its search, and the
+  # three of others (must be ---): 0o027 clear, ten characters, so no ACL mark.
+  case $perms in
+    d????-?---) ;;
+    *) die 5 "$JUDGE has mode $perms (writable by its group, open to others or an ACL);" \
+      "refused (it is left as it is)" ;;
+  esac
+}
+
+if [ -e "$JUDGE" ] || [ -L "$JUDGE" ]; then
+  check_judge
+  printf '%s: %s is in place (%s:%s, %s); left as it is\n' "$PROG" "$JUDGE" "$uid" "$gid" \
+    "$perms" >&2
+  exit 0
+fi
+
+if ! mkdir -- "$JUDGE" 2>/dev/null; then
+  if [ -e "$JUDGE" ] || [ -L "$JUDGE" ]; then
+    check_judge
+    printf '%s: %s is in place (%s:%s, %s); left as it is\n' "$PROG" "$JUDGE" "$uid" "$gid" \
+      "$perms" >&2
+    exit 0
+  fi
+  die 5 "cannot make $JUDGE (is bphome-data writable by uid $OWNER?)"
+fi
+# The directory just made is held to the same rule as one found in place (check_judge), so
+# a start that fails here fails the same way on the next start: a setgid bit or a default
+# ACL inherited from the volume root does not make the first start fail and the second pass.
+check_judge
+printf '%s: made %s (%s:%s, %s)\n' "$PROG" "$JUDGE" "$uid" "$gid" "$perms" >&2
