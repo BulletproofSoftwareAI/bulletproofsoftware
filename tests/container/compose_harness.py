@@ -270,10 +270,21 @@ def totp_code(key: str, step: int) -> str:
     return f"{(int.from_bytes(digest[offset:offset + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
 
 
+def step_1_fields(token: str, password: str, address: str = OLLAMA_STUB_URL,
+                  again: str | None = None) -> dict[str, str]:
+    """The fields of the setup form's step 1, exactly the set the home app requires of
+    the password step (``again`` is the second password, the first when None): the one
+    list, so that a test posting step 1 with its own cookies cannot drift from
+    Stack.setup_step1. tests/unit/test_compose_harness.py holds it to the app's set."""
+    return {"csrf": token, "step": "password", "password": password,
+            "password2": password if again is None else again, "ollama": address}
+
+
 def step_2_fields(token: str, code: str, judge: str = "") -> dict[str, str]:
     """The fields of the setup form's step 2, exactly the set the home app requires of
     the code step ("" is no judge model): the one list, so that a test posting step 2 with
-    its own cookies cannot drift from Stack.setup_step2."""
+    its own cookies cannot drift from Stack.setup_step2. tests/unit/test_compose_harness.py
+    holds it to the app's set."""
     return {"csrf": token, "step": "code", "code": code, "judge": judge}
 
 
@@ -1276,8 +1287,7 @@ class Stack:
         cookie, the token). On success the page is step 2 and holds the new key."""
         cookie, token = self.form("/setup")
         status, _headers, page = self.post_form(
-            "/setup", {"csrf": token, "step": "password", "password": password,
-                       "password2": password if again is None else again, "ollama": address},
+            "/setup", step_1_fields(token, password, address, again),
             f"{CSRF_COOKIE}={cookie}", timeout_s=timeout_s)
         return status, page, cookie, token
 
