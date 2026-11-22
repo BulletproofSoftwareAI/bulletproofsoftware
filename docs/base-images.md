@@ -837,9 +837,11 @@ the event, and sends the text/plain through `term.paste()` after removing every 
 typed keys), and turning CR LF and LF into CR, as xterm.js does. tests/unit/test_workspace_terminal.py
 (`test_a_paste_goes_through_term_paste_with_its_markers_stripped`) checks the listener, the
 `term.paste()` call, the removal and the newline mapping in the file.
-tests/container/test_browser.py (`check_paste`) is the measurement: in Chromium it clicks the
-canvas, runs `head -c N` raw at the shell's prompt with mode 2004 on, pastes `one`, `two`,
-`three` on three lines, and requires the file to hold exactly `ESC [200~one CR two CR three ESC
+tests/container/test_browser.py (`check_paste`) is the measurement: in Chromium, at the shell's
+prompt with mode 2004 on, it runs a raw read with a 4 s deadline (python3 select and os.read,
+which leave the terminal's settings alone; bash's `read -N` turns CR into LF) and pastes `one`,
+`two`, `three` on three lines, first with the screen element focused (the raw path before the
+shim) and then after a click on the canvas (the textarea); each file must hold exactly `ESC [200~one CR two CR three ESC
 [201~`; a second paste whose text holds `ESC [201~` (split around another) must arrive with it
 stripped. **Not yet measured in a browser:** the container test is written and has not run, and
 Firefox and Safari are left to the trial.
