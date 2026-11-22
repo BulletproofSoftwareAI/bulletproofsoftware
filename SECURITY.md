@@ -383,4 +383,9 @@ Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [do
   - the stop line removes the backup;
   - the temporary file lives in bp's own config directory.
   The check's six Lows are fixed with it.
+- A second narrow check (`runbook-46-postB`) found that the STOP branch left the choice to the owner's guess about dates. A wrong guess could delete the only good copy. Now G6's setup decides from what the settings contain:
+  - it always saves the current file first;
+  - if this runbook's tampering is still in it, it puts the copy back; otherwise it sets the old copy aside;
+  - nothing in G6 to G7 deletes a copy, except G7's last line after a restore.
+  The stop line comes before the setup block.
 - What would close it: the first Task 4.6 run, recorded in `docs/release-checklist.md`, or a fresh review of the next change to the runbook.
