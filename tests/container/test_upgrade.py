@@ -38,6 +38,7 @@ PREV_VERSION = "0.0.0-0.prev"
 PREV_TAG = "test-prev"
 ARCHIVE = f"pre-upgrade-{PREV_VERSION}.tar.zst"
 UPGRADE = "docker compose --env-file images.lock --profile upgrade up -d"
+DOWN = "docker compose --env-file images.lock down"
 UPGRADE_LOGS = "docker compose --env-file images.lock --profile upgrade logs pre-upgrade"
 RESTORE_STORES = "docker compose --env-file images.lock --profile tools run --rm restore-stores"
 # The services that wait for firststart (compose.yaml): nothing of them starts while first
@@ -331,8 +332,9 @@ def test_failed_migration_stops_and_keeps_backup(stack_factory, previous_image, 
     assert "test-upgrade: failing on purpose" in log
     assert (f"init: 10-test-upgrade.sh failed with exit code 3; first start stopped; the data "
             f"stays at version {PREV_VERSION} and its backup {ARCHIVE} is kept in the backups "
-            f"volume. Run {UPGRADE} again to resume once the cause is fixed, or go back to "
-            f"version {PREV_VERSION} with that backup (docs/backup.md, \"Go back\")") in log
+            f"volume. Once the cause is fixed, stop the stack, keeping its volumes ({DOWN}), and "
+            f"run {UPGRADE} again to resume, or go back to version {PREV_VERSION} with that "
+            f"backup (docs/backup.md, \"Go back\")") in log
     now = state(stack)
     assert now["version"] == f"{PREV_VERSION}\n"
     assert list(now["pre-upgrade"]) == [PREV_VERSION]
@@ -361,6 +363,64 @@ def test_failed_migration_stops_and_keeps_backup(stack_factory, previous_image, 
     assert (f"the data of version {PREV_VERSION} was backed up for this upgrade already, as "
             f"{ARCHIVE}, and has not changed since") in profiled_logs(stack, "pre-upgrade-begin")
     assert "init: migrations complete (2 migrations: 2 run, 0 skipped)" in stack.logs("firststart")
+    stack.wait_healthy()
+    assert read_kept(stack) == "kept across versions\n"
+
+
+def test_resume_with_a_stale_record_takes_a_second_backup(stack_factory, previous_image,
+                                                          tmp_path):
+    """Train 3: a resume whose record is stale (here a file made in /state after the failed
+    first start; a killed first start does the same) takes a second backup, and init passes
+    it. The services that wait only for init started in the failed attempt and keep running:
+    the resume stops the stack first, as first start's line says (docs/backup.md, "When a
+    migration fails"), so nothing writes the file volumes between pre-upgrade-begin's
+    fingerprint and init's check."""
+    stack = stack_factory(env=with_image(previous_image))
+    stack.wait_healthy()
+    stack.seed_work(KEEP)
+    stack.seed("state", SEED_MIGRATIONS)
+    stop(stack)
+
+    override = tmp_path / "test-migrations.json"
+
+    def migrations(fail: bool) -> None:
+        environment = {"BP_MIGRATIONS_DIR": "/state/test-migrations"}
+        if fail:
+            environment["TEST_UPGRADE_FAIL"] = "1"
+        override.write_text(json.dumps({"services": {"firststart": {
+            "environment": environment}}}))
+
+    migrations(fail=True)
+    stack.files.append(override)
+    stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    failed = stack.upgrade()
+    assert failed.returncode != 0 and "firststart" in failed.stderr, failed.stderr[-2000:]
+    assert stack.wait_exited("firststart") == 3
+    assert archives(stack) == [ARCHIVE]
+
+    migrations(fail=False)
+    stack.seed("state", "touch /state/x")
+    stop(stack)
+    resumed = stack.upgrade()
+
+    def evidence() -> str:
+        return (f"{resumed.stderr[-2000:]}\n--- init\n{stack.logs('init')}\n"
+                f"--- docker compose ps -a\n{stack.ps_text()}")
+
+    assert resumed.returncode == 0, evidence()
+    assert (f"the backup {ARCHIVE} no longer matches the data (a start since then changed "
+            "it); it is kept, and a new one is made"
+            ) in profiled_logs(stack, "pre-upgrade-begin"), evidence()
+    assert stack.wait_exited("init") == 0, evidence()
+    assert stack.wait_exited("firststart") == 0, evidence()
+    kept = sorted(archives(stack))
+    assert len(kept) == 2 and kept[0] == ARCHIVE, kept
+    assert re.fullmatch(rf"pre-upgrade-{re.escape(PREV_VERSION)}-[0-9]{{8}}T[0-9]{{6}}Z\.tar\.zst",
+                        kept[1]), kept
+    now = state(stack)
+    assert now["version"] == f"{dev_version()}\n"
+    assert now["witness"] == ["test-upgrade backed-up", "test-upgrade backed-up", "test-after"]
+    assert now["markers"] == ["test-after.done", "test-upgrade.done"]
     stack.wait_healthy()
     assert read_kept(stack) == "kept across versions\n"
 

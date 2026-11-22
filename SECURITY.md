@@ -588,6 +588,15 @@ The review passed. These Low findings stay open:
 - **Low (tests).** The egress exemption still keys on the name (`CREDENTIAL_FREE`) plus "no volumes". workspace and project-state are not exempt; both wait for init.
 - **Low, not run.** `test_go_back_while_the_stores_load_starts_nothing_on_the_data` has never run on the train's stack. With `workspace` and `claude-install` present, its check that only the expected services are running may need them in `NO_DATA`.
 
+### From train 3's container run (2026-11-21)
+
+**A resume runs the upgrade command with the stack's services still running.** (Medium, fixed in the instructions; no container test of it run yet.)
+
+- File: `images/init/rootfs/opt/bp/bin/init` (`DOWN_COMMAND`, the failure line of a migration, the stale refusal of `backup_gate`); docs/backup.md, "Upgrades", "Older data" and "When a migration fails"; `tests/unit/test_migrations.py`; `tests/container/test_upgrade.py` (`test_resume_with_a_stale_record_takes_a_second_backup`).
+- The limit: after first start fails, the services that wait only for `init` keep running. When the record of the backup is stale at the resume, the upgrade command takes a second backup. Those services can write a file volume of the archive after `pre-upgrade-begin` takes its fingerprint (for example, a SQLite journal at a volume's root). `init` then finds the new record stale too and refuses with exit 8 on every rerun. The record can be stale because first start was killed, or because something changed `/state`. The one-shots cannot stop other containers: they have no Docker socket, and giving them one would hand root on the host to the backup.
+- The fix: first start's failure line and `init`'s stale refusal both name `docker compose --env-file images.lock down` before the upgrade command. This is the step docs/backup.md already asks for before the first attempt. The backup and `init`'s check then see data that nothing writes.
+- What would close it fully: a check that refuses to take the backup while a writer of a covered volume runs. The one-shots cannot see other containers, so that needs each volume's owner one-shot to report it.
+
 ## Process limits
 
 Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Release-one rulings") has the tests; the container test is written and not yet run.
