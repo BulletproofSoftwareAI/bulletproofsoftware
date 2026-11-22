@@ -157,6 +157,8 @@ def test_the_saved_rows_are_what_the_plan_names():
         "pre-init",
         # Milestone 4 (main): egress keeps nothing; claude-install's volume is reinstalled.
         "egress", "claude-install",
+        # Marc's ruling (6), 2026-11-20: judge-dir writes only judge/, which the bphome row saves.
+        "judge-dir",
         # Task 5.2: a decision answers a hook that waits; the audit log (bphome) has its line.
         "bphome-approvals",
         # Milestone 4: the terminal's other three volumes (its settings and plugins are

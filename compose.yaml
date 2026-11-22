@@ -854,6 +854,31 @@ services:
       egress:
         condition: service_healthy
 
+  # judge-dir (Task 4.3 follow-up; Marc's ruling, 2026-11-20, release-one rulings (6)): the
+  # one-shot that makes bphome-data's judge/ when it is missing, on every start, so the
+  # terminal's subpath mount of it (below) never meets a volume without it. Docker copies an
+  # image's directory only into an empty volume, and a bphome-data volume made before the
+  # judge's choice existed has content. init cannot make it (it is 7000 with no capability, and
+  # bphome-data's root is 7108:7108 0700), so this runs the init image's
+  # /opt/bp/bin/judge-dir as the volume's owner, the home app's uid, with bphome-data alone
+  # mounted, read-write, at the init image's mount point of it (its 7108:7108 0700 owner, so an
+  # empty volume gets the same root whichever container meets it first). It makes judge/ 0750
+  # with one mkdir, refuses a link, a non-directory, another owner or group, an ACL or a
+  # group-write or other bit there (exit 5: the terminal then does not start), never changes an
+  # existing judge/, and writes nothing else. No network, no secret, no group, no environment.
+  # It waits for init (the volume check); the terminal waits for it to complete.
+  judge-dir:
+    <<: *hardening
+    image: ${BP_INIT_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-judge-dir
+    restart: "no"
+    entrypoint: ["/opt/bp/bin/judge-dir"]
+    user: "7108:7108"
+    network_mode: none
+    volumes:
+      - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data}
+    depends_on: {<<: *after-init}
+
   # workspace (Task 4.4, M4 slice S9): the browser terminal. The -workspace image as bp, uid
   # 7400, under stack-gateway like every service (plan Revision 8): the gateway starts
   # /opt/bp/services/workspace/run as its one child, which checks Claude Code against the
@@ -868,9 +893,10 @@ services:
   # the 0640 governance decisions, mounted read-only, and, since Marc's ruling of 2026-11-20,
   # the user's choice of validation-gate's judge model: bphome-data's judge/ alone, by subpath,
   # read-only, at /data/setup/judge (7108:7108 0750, the file 0640; the init image makes the
-  # directory; bp-claude-seed refuses a link, another owner, a group write bit or any other bit
-  # there), and nothing else of the home app's (the rest of its data is 0700 and not mounted
-  # here); 7014, its own secret group, for /secrets/workspace,
+  # directory in an empty volume and judge-dir, above, in an older one; bp-claude-seed refuses a
+  # link, another owner, a group write bit or any other bit there), and nothing else of the
+  # home app's (the rest of its data is 0700 and not mounted here); 7014, its own secret group,
+  # for /secrets/workspace,
   # its one secrets directory, read-only by subpath (spec M4 open call N13, option a), where
   # bp's scoped tokens go as their components ship them (none in release one: it holds only
   # the G4 canary, a made-up value init generates, no credential; docs/m4-test-rules.md). No token is copied into /home/bp. /work read-write (bp
@@ -884,7 +910,8 @@ services:
   # root-owned /usr/local/governance-lib/governance-approver.env, never a variable. agent is
   # its only network: egress, its one way out, front and bphome, which reach it, and since
   # Task 4.3 ollama-relay, the judge's way to the user's Ollama (validation-gate's config,
-  # seeded by bp-claude-seed). It waits for init and for claude-install to complete.
+  # seeded by bp-claude-seed). It waits for init, claude-install and judge-dir to complete:
+  # judge-dir has no network, so the terminal still waits for no service it reaches.
   workspace:
     <<: *hardening
     image: ${BP_WORKSPACE_IMAGE:?use --env-file images.lock for a release or --env-file dev.env for a local build}
@@ -913,6 +940,8 @@ services:
     depends_on:
       <<: *after-init
       claude-install:
+        condition: service_completed_successfully
+      judge-dir:
         condition: service_completed_successfully
     healthcheck:
       <<: *health
