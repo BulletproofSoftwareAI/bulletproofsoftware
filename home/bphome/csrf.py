@@ -61,8 +61,8 @@ expired, because the new cookie replaces it. A Set-Cookie removes only a cookie 
 name, domain and path, so a stale cookie held under another Domain attribute (one a server
 on another name of the host set) cannot be expired by this app by name at all. One set with
 Secure (by an HTTPS service on the same host, say) may not be either: RFC 6265bis (strict
-secure cookies) lets a response from a scheme the browser does not count as secure neither
-delete nor overwrite a Secure cookie, and this app's cookies carry no Secure
+secure cookies) does not let a response from a scheme the browser does not count as secure
+delete or overwrite a Secure cookie, and this app's cookies carry no Secure
 (sessions.COOKIE_SECURE). Browsers may count http://localhost and http://127.0.0.1 as secure,
 and there such a cookie may be expired; this was not measured in a browser. That is why
 design C above accepts the one right value beside such a cookie rather than relying on
