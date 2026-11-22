@@ -2290,6 +2290,7 @@ def test_only_a_file_the_kernel_can_exec_is_started_through_the_wrapper(tmp_path
         assert gw_mod.execs_directly(Path(sys.executable).resolve())  # a real ELF program
     for f in (make("bare", b"echo 'svc: ok'\n"), make("gone", b"#!/nonexistent/sh\n"),
               make("relative", b"#!sh\n"), make("empty", b""),
+              make("crlf", b"#!/bin/sh\r\necho 'svc: ok'\r\n"),
               make("plain", b"#!/bin/sh\n", 0o644)):
         assert not gw_mod.execs_directly(f), f.name
         assert gw_mod.scored_argv(f) == [str(f)], f.name

@@ -71,8 +71,9 @@ ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 # pid left out): PID 1, the gateway (PID 1's child whose argv holds the gateway's path), the
 # gateway's children, and the Python that Docker's health check runs (python3 run-bounded,
 # then stack-gateway-check), waited for up to 30 s (it runs every 10 s). The health check's
-# sh itself and a child still in the scoring wrapper's sh are left out: each writes its
-# score as its first step, so a scan can catch it a moment before (review oom-gateway, 1-2).
+# sh itself and a child still in the scoring wrapper's sh, or not yet past the fork (it
+# still has the gateway's argv), are left out: each writes its score as its first step, so
+# a scan can catch it a moment before (review oom-gateway, round 1 LOW 1-2, round 2 LOW 3).
 # Prints one JSON line.
 SCORES = r'''
 import json, os, time
@@ -106,7 +107,8 @@ pid1 = [adj for pid, _, adj, _ in table if pid == 1]
 gw_pid = gateway[0][0] if len(gateway) == 1 else None
 print(json.dumps({"pid1": pid1, "gateway": [adj for _, adj in gateway],
                   "children": sorted({adj for _, ppid, adj, argv in table
-                                      if ppid == gw_pid and not scoring(argv)}),
+                                      if ppid == gw_pid and not scoring(argv)
+                                      and GATEWAY not in argv}),
                   "checks": sorted(set(checks))}))
 '''
 

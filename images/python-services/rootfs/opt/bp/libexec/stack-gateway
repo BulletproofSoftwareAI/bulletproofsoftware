@@ -552,7 +552,13 @@ def execs_directly(path: Path) -> bool:
     ELF binary or starts with "#!" and an absolute, executable interpreter. Only such a file
     is started through child_argv; anything else (no "#!", a missing interpreter, a
     directory) is started as before, so its exec fails the way it did, as an OSError, and
-    is never run by the wrapper's sh instead."""
+    is never run by the wrapper's sh instead. The "#!" line is read the kernel's way
+    (binfmt_script): up to a newline or NUL, the interpreter ending at a space or a tab, so
+    "#!/bin/sh\r" (a CRLF file) names "/bin/sh\r" and is refused. An approximation: a file
+    the kernel still refuses after these checks (a truncated ELF, another architecture's,
+    an interpreter that is itself a text file) reaches busybox ash's ENOEXEC fallback,
+    which runs it as an sh script. Every run and data/check the images ship starts with
+    "#!/bin/sh" or "#!/usr/bin/python3"."""
     try:
         if not (path.is_file() and os.access(path, os.X_OK)):
             return False
@@ -564,10 +570,11 @@ def execs_directly(path: Path) -> bool:
         return True
     if not head.startswith(b"#!"):
         return False
-    words = head[2:].split(b"\n", 1)[0].split()
-    if not words or not words[0].startswith(b"/"):
+    line = head[2:].split(b"\n", 1)[0].split(b"\0", 1)[0].lstrip(b" \t")
+    name = re.split(rb"[ \t]", line, maxsplit=1)[0]
+    if not name.startswith(b"/"):
         return False
-    interpreter = os.fsdecode(words[0])
+    interpreter = os.fsdecode(name)
     return os.path.isfile(interpreter) and os.access(interpreter, os.X_OK)
 
 
