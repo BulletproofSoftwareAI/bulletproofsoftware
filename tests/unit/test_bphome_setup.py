@@ -919,12 +919,16 @@ def test_a_non_document_setup_post_gets_no_form_page(fresh, monkeypatch):
 
 
 def test_a_setup_that_made_way_in_step_1_times_out(fresh, monkeypatch):
-    """Review b0on58v2, Low 1: step 1's own timed-out answer. The pending table may be full
-    of newer setups, and this one makes way between its put and its get. That answer is
-    the step 1 form, "Setup timed out", with a new bp_csrf cookie, and, fetched as a
-    non-document, 204 with nothing. Its call took `request` only after #73 met #58, in a
-    hunk git merged without a conflict (app.py, setup_password); without it, the answer
-    was a 500."""
+    """Review b0on58v2, Low 1: step 1's own timed-out answer, setup_password's defensive
+    `entry is None` branch.
+    - PendingTable cannot reach that branch today: a full table makes way before put stores
+      the new setup, and put and get run back to back with the same `now` (app.py says
+      why). So put is wrapped here to lose the entry it stores, which stands in for a setup
+      that is missing.
+    - The answer is the step 1 form, "Setup timed out", with a new bp_csrf cookie; fetched
+      as a non-document, it is a 204 with nothing.
+    - Its call took `request` only after #73 met #58, in a hunk git merged without a
+      conflict (app.py, setup_password); without it, the answer was a 500."""
     table = fresh.app.state.pending
     put = table.put
 

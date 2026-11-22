@@ -894,7 +894,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return setup_form(request, HASH_FAILED, address, 503)
         pending.put(bound, enrollment, answer, now)
         entry = pending.get(bound, now)
-        if entry is None:  # the table was full of newer setups and this one made way
+        # Defensive: not reachable through PendingTable today. A full table makes way before
+        # put stores the new setup, never after; put and get run back to back on the event
+        # loop, with no await between them and no thread using the table; and get's `now`
+        # is put's, so the 10 minutes cannot have run out. Kept so that a change to the
+        # table cannot turn a missing setup into an error.
+        if entry is None:
             return setup_form(request, SETUP_TIMED_OUT, status=400)
         # A choice stored before (a reset reopens setup and keeps judge/) is pre-selected
         # only while this check lists it.
