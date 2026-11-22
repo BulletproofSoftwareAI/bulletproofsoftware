@@ -11,9 +11,10 @@
 #   3. bp-claude-seed, then bp-claude-plugins (skipped without Claude Code); a failure of
 #      either is the light's amber reason, with the program's stderr line, and the terminal
 #      still starts: the user can see and repair it from there;
-#   4. exec ttyd with a constant argv and a fixed environment (env -i): its command is the
-#      shell itself, a login bash (no tmux since the owner's ruling W2: each socket has its
-#      own shell, which ends when the socket closes). bp's passwd shell is nologin, so SHELL
+#   4. exec ttyd with a constant argv and a fixed environment (env -i): its command is
+#      bp-login-shell, which sets SIGPIPE back to its default (ttyd ignores it, and the shell
+#      would inherit that) and execs a login bash (no tmux since the owner's ruling W2: each
+#      socket has its own shell, which ends when the socket closes). bp's passwd shell is nologin, so SHELL
 #      is set for the programs that read it (docs/base-images.md, "ttyd (Task 4.4)"). Never
 #      -I, -a, -c, -t: nothing a client or a variable sends can choose the page, the command
 #      or its arguments. -O is ttyd's own, weaker origin check; Caddy's exact one is the rule.
@@ -31,6 +32,7 @@ CHECK=/opt/bp/services/workspace/data/check
 SEED=/opt/bp/libexec/bp-claude-seed
 PLUGINS=/opt/bp/libexec/bp-claude-plugins
 TTYD=/opt/bp/libexec/ttyd
+LOGIN=/opt/bp/libexec/bp-login-shell
 WORK=/work
 
 say() {
@@ -87,4 +89,4 @@ printf 'ready\n' >"$STATE/phase"
 umask 022
 exec /usr/bin/env -i HOME=/home/bp CLAUDE_CONFIG_DIR=/data/claude \
 	PATH=/usr/local/bin:/usr/bin:/bin TERM=xterm-256color LANG=C.UTF-8 SHELL=/bin/bash \
-	"$TTYD" -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w "$WORK" /bin/bash -l
+	"$TTYD" -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w "$WORK" "$LOGIN"

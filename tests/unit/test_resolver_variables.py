@@ -159,6 +159,7 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/libexec/bp-claude-plugins": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-guard-run": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-login-shell": NO_CREDENTIAL,
     f"{INIT}/bin/healthcheck": LOCAL,
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
        for step in ("10-postgres-health-role", "20-qdrant-health-collection",

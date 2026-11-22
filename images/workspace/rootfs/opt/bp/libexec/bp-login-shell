@@ -1,0 +1,42 @@
+#!/usr/bin/python3 -I
+"""bp-login-shell: the Terminal page's shell, a login bash started with SIGPIPE and SIGXFSZ at
+their defaults (Task 4.4, the owner's ruling W2).
+
+ttyd 1.7.7 is built on libwebsockets 4.3, which ignores SIGPIPE in its own process
+(lws_plat_context_early_init, lib/plat/unix/unix-init.c). ttyd then starts its command with
+forkpty and execvp and resets no signal (src/pty.c, pty_spawn). An ignored signal stays ignored
+across exec, and a shell cannot reset a signal that was ignored when it started (POSIX, trap).
+So with ttyd starting /bin/bash -l itself, every program in the terminal ran with SIGPIPE
+ignored. Before W2, tmux started the shell and reset its panes' signals.
+
+The W2 browser trial (2026-11-21) hit this: `yes | head -c 5000000` printed every byte, and
+then the shell never reached the next command, in every engine. A program writing into a pipe
+whose reader has gone is not ended by SIGPIPE when SIGPIPE is ignored
+(tests/container/test_terminal.py measures both sides).
+
+This program is ttyd's command. It sets SIGPIPE back to its default, and SIGXFSZ too, which
+Python's start-up ignores (as subprocess's restore_signals does). Then it replaces itself with
+/bin/bash -l, so ps and the shell's $0 show the login bash, as before. Both the program and
+its arguments are constants; an argument on the command line is refused.
+"""
+import os
+import signal
+import sys
+
+SHELL = "/bin/bash"
+ARGV = [SHELL, "-l"]
+RESET = (signal.SIGPIPE, signal.SIGXFSZ)
+
+
+def main() -> int:
+    if len(sys.argv) != 1:
+        sys.stderr.write("bp-login-shell: takes no arguments\n")
+        return 2
+    for sig in RESET:
+        signal.signal(sig, signal.SIG_DFL)
+    os.execv(SHELL, ARGV)
+    return 1  # not reached: execv replaces this process or raises
+
+
+if __name__ == "__main__":
+    sys.exit(main())

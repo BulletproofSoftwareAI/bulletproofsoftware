@@ -27,7 +27,8 @@ pytestmark = pytest.mark.container
 
 SERVICE = "workspace"
 # The shell itself, a login bash: no tmux since the owner's ruling W2.
-TTYD_LINE = "/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work /bin/bash -l"
+TTYD_LINE = ("/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work "
+             "/opt/bp/libexec/bp-login-shell")
 TTYD_ENV = {"HOME=/home/bp", "CLAUDE_CONFIG_DIR=/data/claude", "PATH=/usr/local/bin:/usr/bin:/bin",
             "TERM=xterm-256color", "LANG=C.UTF-8", "SHELL=/bin/bash"}
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
@@ -208,6 +209,44 @@ def test_terminal_runs_as_bp_in_work(stack):
     lines = proc.stdout.splitlines()
     assert lines and lines[0].strip() == TTYD_LINE, proc.stdout
     assert set(line for line in lines[1:] if line) == TTYD_ENV, proc.stdout
+
+
+# The negative control of the test below, run by docker exec as bp in the same container: the
+# same pipe with SIGPIPE set to its default and then ignored (subprocess resets signals before
+# preexec_fn, so the ignore is the one the child starts with). Each runs in a session of its
+# own, killed as a group when the deadline passes.
+PIPE_CONTROL = """
+import os, signal, subprocess
+def run(handler):
+    p = subprocess.Popen(["sh", "-c", "yes | head -c 1 >/dev/null"], start_new_session=True,
+                         preexec_fn=lambda: signal.signal(signal.SIGPIPE, handler))
+    try:
+        return str(p.wait(timeout=5))
+    except subprocess.TimeoutExpired:
+        os.killpg(p.pid, signal.SIGKILL)
+        p.wait()
+        return "hung"
+print("DFL=" + run(signal.SIG_DFL) + " IGN=" + run(signal.SIG_IGN))
+"""
+
+
+def test_terminal_programs_start_with_sigpipe_at_its_default(stack):
+    """ttyd ignores SIGPIPE (libwebsockets) and resets nothing before it execs its command; with
+    tmux gone (the owner's ruling W2), bp-login-shell resets it, so a program run from the
+    terminal starts with SIGPIPE at its default and `yes | head` ends. The W2 trial's long
+    check saw the shell never return from `yes | head -c 5000000`. The control shows the same
+    pipe hangs with SIGPIPE ignored, so this test can tell the two apart."""
+    stack.wait_healthy()
+    out = run_in_terminal(stack, 'echo "IGN=$(sed -n "s/^SigIgn:[[:space:]]*//p" /proc/self/status)"; '
+                                 'yes | head -c 1 >/dev/null; echo "PIPE=$?"', "done")
+    ign = re.search(r"IGN=([0-9a-f]+)\b", out)
+    assert ign, out[-800:]
+    # SigIgn is a hex bit mask; bit signo-1 is set when the signal is ignored. SIGPIPE is 13.
+    assert int(ign.group(1), 16) & (1 << 12) == 0, ign.group(0)
+    assert re.search(r"PIPE=0", out), out[-800:]
+    control = stack.exec(SERVICE, ["python3", "-I", "-c", PIPE_CONTROL], user="7400", timeout_s=60)
+    assert control.returncode == 0, control.stderr
+    assert control.stdout.strip() == "DFL=0 IGN=hung", control.stdout
 
 
 def test_terminal_websocket_refuses_foreign_origin(stack):

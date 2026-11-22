@@ -525,8 +525,15 @@ documentation without running it. Slice S9 starts ttyd; this slice only ships it
 
 **No tmux since the owner's ruling W2 (2026-11-21).** The measurements below were made with the
 design's command, `tmux new -A -s main`, and are kept as measured. The run script now gives ttyd
-the shell itself, `/bin/bash -l` (a login bash, as tmux started one), with the same constant argv
-and environment otherwise. What that changes, inferred from the measurements below and **not
+`/opt/bp/libexec/bp-login-shell`, which execs `/bin/bash -l` (a login bash, as tmux started one),
+with the same constant argv and environment otherwise. bp-login-shell exists because ttyd 1.7.7
+ignores SIGPIPE (libwebsockets 4.3, `lws_plat_context_early_init`) and execs its command without
+resetting it (`src/pty.c`). tmux used to reset its panes' signals, so without tmux every program in
+the terminal inherited SIGPIPE ignored. The W2 trial's long check (2026-11-21) saw it in every
+engine: `yes | head -c 5000000` printed every byte, and the shell never reached the next command.
+bp-login-shell sets SIGPIPE and SIGXFSZ back to their defaults before the exec
+(tests/container/test_terminal.py, `test_terminal_programs_start_with_sigpipe_at_its_default`,
+with a control that ignores SIGPIPE). What that changes, inferred from the measurements below and **not
 measured with the shell yet** (tests/container/test_terminal.py and test_terminal_tools.py
 assert it): each
 client gets its own shell instead of sharing one session, the shell ends when its socket closes
@@ -593,7 +600,7 @@ start it with a constant argv and a fixed environment.
 is `/sbin/nologin` (`images/workspace/Dockerfile`). Measured with `SHELL` unset: the session
 opens but nothing typed is executed. With `SHELL=/bin/bash` the session is a login bash
 (`$0` is `-bash`). S9's run script must set `SHELL` to a constant (or ship a tmux
-`default-shell`). Since W2 ttyd starts `/bin/bash -l` itself, which does not depend on `SHELL`;
+`default-shell`). Since W2 ttyd starts `/bin/bash -l` through bp-login-shell, which does not depend on `SHELL`;
 the run script still sets `SHELL=/bin/bash`, a constant, for the programs in the shell that
 read it.
 

@@ -35,6 +35,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 WS = REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp"
 SERVICE = WS / "services" / "workspace"
 RUN = SERVICE / "run"
+LOGIN_SHELL = WS / "libexec" / "bp-login-shell"
 CHECK = SERVICE / "data" / "check"
 PROBE = SERVICE / "data" / "probe"
 INSTALLER = WS / "libexec" / "bp-claude-install"
@@ -44,8 +45,8 @@ TERMINAL_JS = HOME / "static" / "terminal.js"
 TERMINAL_HTML = HOME / "templates" / "terminal.html"
 
 TTYD_ARGV = ["-i", "127.0.0.1", "-p", "7681", "-b", "/terminal", "-W", "-O", "-m", "2", "-w"]
-# The shell itself, a login bash, with no tmux (the owner's ruling W2).
-TTYD_COMMAND = ["/bin/bash", "-l"]
+# bp-login-shell, which resets SIGPIPE and execs a login bash, with no tmux (the owner's ruling W2).
+TTYD_COMMAND = ["/opt/bp/libexec/bp-login-shell"]
 TTYD_ENV = {"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
             "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8",
             "SHELL": "/bin/bash"}
@@ -248,7 +249,8 @@ def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
     env = [w for w in exec_line[3:] if "=" in w]
     assert dict(w.split("=", 1) for w in env) == TTYD_ENV
     rest = exec_line[3 + len(env):]
-    assert rest == ['"$TTYD"', *TTYD_ARGV, '"$WORK"', *TTYD_COMMAND]
+    assert rest == ['"$TTYD"', *TTYD_ARGV, '"$WORK"', '"$LOGIN"']
+    assert re.search(r"^LOGIN=/opt/bp/libexec/bp-login-shell$", text, re.M)
     for flag in ("-I", "-a", "-c", "-t", "-H", "-u", "-g", "-S", "-B"):
         assert flag not in rest, flag
     assert re.search(r"^TTYD=/opt/bp/libexec/ttyd$", text, re.M)
@@ -259,6 +261,43 @@ def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
     assert re.search(r"^SEED=/opt/bp/libexec/bp-claude-seed$", text, re.M)
     assert re.search(r"^PLUGINS=/opt/bp/libexec/bp-claude-plugins$", text, re.M)
     assert text.startswith("#!/bin/sh\n") and os.access(RUN, os.X_OK)
+
+
+# --- bp-login-shell, ttyd's command ------------------------------------------------------------
+# ttyd ignores SIGPIPE (libwebsockets) and resets nothing before it execs its command, so the
+# shell and everything run from it would inherit SIGPIPE ignored (the W2 trial's long check).
+# tests/container/test_terminal.py measures it in the real terminal; these pin the program.
+
+
+def test_login_shell_resets_sigpipe_and_execs_exactly_a_login_bash(monkeypatch):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    calls = []
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append((path, list(argv))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGPIPE, signal.SIGXFSZ)}
+    try:
+        for sig in saved:
+            signal.signal(sig, signal.SIG_IGN)
+        shell.main()
+        after = {sig: signal.getsignal(sig) for sig in saved}
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    assert after == {signal.SIGPIPE: signal.SIG_DFL, signal.SIGXFSZ: signal.SIG_DFL}
+    assert calls == [("/bin/bash", ["/bin/bash", "-l"])]
+
+
+def test_login_shell_refuses_any_argument_and_is_a_constant_program(monkeypatch, capsys):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    calls = []
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append(path))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL), "-c", "id"])
+    assert shell.main() == 2 and calls == []
+    assert "takes no arguments" in capsys.readouterr().err
+    text = LOGIN_SHELL.read_text()
+    assert text.startswith("#!/usr/bin/python3 -I\n") and os.access(LOGIN_SHELL, os.X_OK)
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    assert "environ" not in code and "getenv" not in code
 
 
 # --- data/check -----------------------------------------------------------------------------

@@ -233,25 +233,28 @@ def test_the_page_in_a_browser(stack):
 # What each of browser_probe.py's PASTES must reach the shell as: bracketed by term.paste
 # (ghostty-web 0.4.0's own paste listener would send the text raw, ghostty-web.js:963), lines
 # ending in CR, and the second text's ESC [201~ stripped, the one split around it included.
-PASTED = [("/tmp/bp-paste0.bin", "one\ntwo\nthree", b"\x1b[200~one\rtwo\rthree\x1b[201~"),
-          ("/tmp/bp-paste.bin", "one\ntwo\nthree", b"\x1b[200~one\rtwo\rthree\x1b[201~"),
-          ("/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", b"\x1b[200~xy\x1b[201~")]
+PASTED = [("/tmp/bp-paste0.bin", "one\ntwo\nthree", "first", "DIV",
+           b"\x1b[200~one\rtwo\rthree\x1b[201~"),
+          ("/tmp/bp-paste.bin", "one\ntwo\nthree", "click", "DIV",
+           b"\x1b[200~one\rtwo\rthree\x1b[201~"),
+          ("/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", "textarea", "TEXTAREA",
+           b"\x1b[200~xy\x1b[201~")]
 READ_HEX = "import sys; print(open(sys.argv[1], 'rb').read().hex())"
 
 
 def check_paste(stack, paste) -> None:
     """The Terminal page's paste, through the real page, Caddy and ttyd to the shell: the probe
-    pasted once on the screen element and, after a click on the canvas, twice on the textarea,
-    each into a raw python3 read with a deadline at the prompt with mode 2004 on; the file it wrote in the workspace container holds every byte that arrived, so a
+    pasted on the screen element before any click, again after a click on the canvas (which
+    leaves the focus there), and once on the hidden textarea, each into a raw python3 read with a deadline at the prompt with mode 2004 on; the file it wrote in the workspace container holds every byte that arrived, so a
     second, raw copy or a byte after the closing bracket fails the comparison. Read as
     hex: exec hands back text, which would turn a CR into a newline."""
     assert paste is not None, "the probe did not paste (the screen did not draw)"
-    assert [p[:3] for p in paste] == [[file, text, i > 0] for i, (file, text, _)
-                                      in enumerate(PASTED)], paste
-    # The first went to the screen element (term.focus(); ghostty-web's raw path before the
-    # shim), the others to ghostty-web's hidden textarea after the click, where a real paste lands.
-    assert [p[3] for p in paste] == ["DIV", "TEXTAREA", "TEXTAREA"], paste
-    for file, _, want in PASTED:
+    assert [p[:3] for p in paste] == [[file, text, where] for file, text, where, _, _
+                                      in PASTED], paste
+    # The first two went to the screen element (term.focus(), then a click: ghostty-web's raw
+    # path before the shim, where a desktop paste lands), the last to the hidden textarea.
+    assert [p[3] for p in paste] == [tag for _, _, _, tag, _ in PASTED], paste
+    for file, _, _, _, want in PASTED:
         proc = stack.exec("workspace", ["python3", "-I", "-c", READ_HEX, file], user="7400")
         assert proc.returncode == 0, (file, proc.stderr)
         assert bytes.fromhex(proc.stdout.strip()) == want, (file, proc.stdout)
