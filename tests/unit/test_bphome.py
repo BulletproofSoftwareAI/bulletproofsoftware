@@ -60,7 +60,12 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # terminal's light (slice S9: "Terminal", the workspace container's), which checks
           # the installed version against the lock.
           "claude-install": "one-shot: it installs Claude Code once per release and exits; it has "
-                            "no service to light"}
+                            "no service to light",
+          # Marc's ruling (6), 2026-11-20: it makes bphome-data's judge/ on an older volume. Its
+          # outcome shows on the terminal's light: workspace waits for it to complete, so a
+          # refusal leaves the terminal down.
+          "judge-dir": "one-shot: it makes bphome-data's judge/ when it is missing and exits; it "
+                       "has no service to light"}
 # Task 8.1, review 1, finding 1: the services that wait for pre-init in place of init, so
 # that they can run for the backup before an upgrade (tests/unit/test_compose_config.py,
 # BEFORE_THE_GATE). pre-init runs the same version check as init and refuses a downgrade.

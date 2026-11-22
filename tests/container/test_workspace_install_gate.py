@@ -513,8 +513,9 @@ def test_install_of_missing_package_refused_and_logged(gate):
     release sends the refusal to the web approver and logs it as ONE line: its event is
     `approval-requested` (with no usable approver the same line's event is `registry-miss`,
     install_gate_guard.ask_approver at governance--v0.3.8), its reason the interface's
-    registry-miss reason followed by the request, its package fields the package's, its keys
-    sorted and its time in UTC. The command text is never logged. The lookup went to the
+    registry-miss reason followed by the request, the request's id in its own field
+    (`request`, since governance--v0.3.12), its package fields the package's, its keys sorted
+    and its time in UTC. The command text is never logged. The lookup went to the
     constant host through egress. npm's form is refused and sent to the approver as well, with
     no lookup at all: the release passes no npm install on its own, so it asks npm's registry
     nothing and logs no package for it."""
@@ -528,19 +529,21 @@ def test_install_of_missing_package_refused_and_logged(gate):
     lines = fx.parse_gate_log(text)[log_before:]
     assert len(lines) == 2, lines
     miss = fx.registry_miss("pypi", fx.MISSING, "1.0.0")
-    want = {**miss, "event": "approval-requested", "reason": f"{miss['reason']} (request {pip_rid})"}
+    want = fx.approval_requested(miss, pip_rid)
     got = [{k: v for k, v in line.items() if k != "at"} for line in lines
            if line.get("name") == fx.MISSING]
     assert got == [want], lines
     # The npm line is the one line with no package. The gate logs "<reason> (request <id>)" cut
     # at LOGGED_REASON_MAX characters (log_event's safe_reason at governance--v0.3.9), and npm's
     # reason alone is longer than that (measured 2026-11-20: 327 characters), so its request is
-    # cut off the log line (a lane 5 follow-up for governance 0.3.12); the deny still names it.
-    # The line must be exactly that cut of the deny's own reason with npm's request, so it is
-    # tied to this request whether or not the cut falls inside it.
+    # cut off the reason; since governance--v0.3.12 the line keeps it in its own field,
+    # `request` (lane 5's follow-up, closed), and that field must be the deny's request. The
+    # reason must still be exactly that cut of the deny's own reason with npm's request, so it
+    # is tied to this request whether or not the cut falls inside it.
     npm_lines = [line for line in lines if "name" not in line]
-    assert [sorted(line) for line in npm_lines] == [["at", "event", "reason"]], lines
+    assert [sorted(line) for line in npm_lines] == [["at", "event", "reason", "request"]], lines
     assert npm_lines[0]["event"] == "approval-requested", npm_lines
+    assert npm_lines[0]["request"] == npm_rid, (npm_rid, npm_lines)
     npm_reason = npm_lines[0]["reason"]
     assert npm_reason.startswith("the command mentions `npm`"), npm_lines
     denied, sep, _ = gate_reason(npm_verdict).rpartition(
@@ -590,7 +593,7 @@ def test_install_of_day_old_package_refused(gate):
     lines = gate_log(gate)[log_before:]
     assert [line for line in lines if line["event"] == "approval-requested"
             and line.get("name") == "bpfix-fresh" and AGE_AGO.search(line["reason"])
-            and line["reason"].endswith(f"(request {rid})")], lines
+            and line["reason"].endswith(f"(request {rid})") and line.get("request") == rid], lines
     fix_before = len(fixture_events(gate))
     for command in (pip("bpfix-fresh"), npm("bpfix-fresh@1.0.0"), npm("bpfix-fresh")):
         assert_sent(ask(gate, command), command)
@@ -755,11 +758,14 @@ def test_dispatch_refuses_unverified_install(gate):
     said = (proc.stdout + proc.stderr)[-3000:]
     lines = gate_log(gate)[log_before:]
     # The release logs the miss as the approver's request (event approval-requested, or
-    # registry-miss with no usable approver), its reason the interface's registry-miss reason.
+    # registry-miss with no usable approver), its reason the interface's registry-miss reason;
+    # as the approver's request, followed by that request, whose id is the line's own `request`
+    # field (governance--v0.3.12; the deny Claude Code saw is not read here).
     miss = fx.registry_miss("pypi", fx.MISSING, "1.0.0")["reason"]
     misses = [line for line in lines if line.get("name") == fx.MISSING
-              and line["event"] in ("approval-requested", "registry-miss")
-              and line["reason"].startswith(miss)]
+              and ((line["event"] == "approval-requested"
+                    and line["reason"].startswith(f"{miss} (request {line.get('request')})"))
+                   or (line["event"] == "registry-miss" and line["reason"].startswith(miss)))]
     assert misses, ("Claude Code's dispatch did not reach the install gate. If it asked for a "
                     "sign-in first, open call 2 is option (b): the row is Task 4.6's, "
                     f"docs/release-checklist.md row 4.1. Claude Code said: {said}")
@@ -1244,12 +1250,15 @@ def test_install_gate_destination_is_constant(gate):
     fix_before = len(fixture_events(gate))
     canary_before = len(fixture_events(gate, "index-canary"))
     egress_before = len(egress_log(gate))
+    miss_rids: list[str] = []
     for how, hostile_ask in (("registered", lambda c: ask(gate, c, env=HOSTILE_ENV)),
                              ("direct", lambda c: ask_guard_directly(gate, c, HOSTILE_ENV))):
         assert_passes(hostile_ask(pip("bpfix-locked==1.0.0")), (how, "bpfix-locked"))
         for command in (pip(f"{fx.MISSING}==1.0.0"), pip("bpfix-fresh==1.0.0"),
                         npm("bpfix-fresh@1.0.0"), npm("bpfix-locked@1.0.0")):
-            assert_sent(hostile_ask(command), (how, command))
+            rid = assert_sent(hostile_ask(command), (how, command))
+            if command == pip(f"{fx.MISSING}==1.0.0"):
+                miss_rids.append(rid)
     asked = requests(fixture_events(gate)[fix_before:])
     assert asked and {r[0] for r in asked} == {"pypi.org"}, asked
     assert asked.count(("pypi.org", "GET", f"/pypi/{fx.MISSING}/1.0.0/json", 404)) >= 2, asked
@@ -1257,12 +1266,14 @@ def test_install_gate_destination_is_constant(gate):
                                                   "true"], user=BP)
     assert "present" not in proc.stdout
     # Written during this test, one registry miss per run: where the config says, not anywhere.
-    # The release logs it as the approver's request (each run has its own session, so a new one).
-    miss = fx.registry_miss("pypi", fx.MISSING, "1.0.0")["reason"]
+    # The release logs it as the approver's request (each run has its own session, so a new one),
+    # each line that run's deny's request, in its reason and in its own field (governance--v0.3.12).
+    miss = fx.registry_miss("pypi", fx.MISSING, "1.0.0")
     misses = [line for line in gate_log(gate)[log_before:]
-              if line.get("event") == "approval-requested" and line.get("name") == fx.MISSING
-              and line["reason"].startswith(miss + " (request ")]
-    assert len(misses) == 2, misses
+              if line.get("event") == "approval-requested" and line.get("name") == fx.MISSING]
+    assert len(miss_rids) == 2 and len(set(miss_rids)) == 2, miss_rids
+    assert [{k: v for k, v in line.items() if k != "at"} for line in misses] == [
+        fx.approval_requested(miss, rid) for rid in miss_rids], (miss_rids, misses)
     unread_before = len(fixture_events(gate))
     for command in ON_THE_COMMAND:
         assert_sent(ask(gate, command), command)
@@ -1417,7 +1428,7 @@ def test_a_refusal_waits_for_the_approver_and_an_approval_passes_the_identical_c
     assert_passes(ask(gate, command, session=session), "approved: the same call")
     lines = gate_log(gate)[log_before:]
     assert [line for line in lines if line["event"] == "approved"
-            and f"(request {rid})" in line["reason"]], lines
+            and f"(request {rid})" in line["reason"] and line.get("request") == rid], lines
     for other in ({"cwd": "/work/elsewhere", "session": session}, {"session": new_session()}):
         assert_sent(ask(gate, command, **other), other)
     assert_sent(ask(gate, command + " ", session=session), "other bytes")

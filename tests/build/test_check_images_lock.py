@@ -100,14 +100,16 @@ def test_the_variables_match_compose_yaml():
     # -workspace image, so BP_WORKSPACE_IMAGE is read a second time, by the service right after
     # project-state (M4 slice S8: the exporter's container, which carries that image's build:
     # key; it was named workspace). M4 slice S9: the terminal, workspace, after claude-install,
-    # reads it a third time. No other variable is ever shared.
+    # reads it a third time. Marc's ruling (6), 2026-11-20: judge-dir, between claude-install and
+    # workspace, runs the init image, so BP_INIT_IMAGE is read once more there. No other
+    # variable is ever shared.
     # Task 8.2: the tools profile's one-shots (bp backup, restore, doctor) run the init
     # image too, read once more in the x-bp-tool-base anchor (before the services) that
     # every one of them merges.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
                      for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_INIT_IMAGE",
                                  "BP_NODE_SERVICES_IMAGE", "BP_INIT_IMAGE", "BP_INIT_IMAGE",
-                                 "BP_WORKSPACE_IMAGE", "BP_WORKSPACE_IMAGE",
+                                 "BP_WORKSPACE_IMAGE", "BP_WORKSPACE_IMAGE", "BP_INIT_IMAGE",
                                  "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
     tools = text.split("\nx-bp-tool-base: &bp-tool-base\n", 1)[1].split("\nx-bp-tool:", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in tools and "build:" not in tools

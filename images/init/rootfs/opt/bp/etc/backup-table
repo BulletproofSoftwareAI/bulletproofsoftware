@@ -66,5 +66,6 @@ front         none             -            Caddy alone: no volume and no secret
 # Task 4.10 and Task 4.1 (Milestone 4), merged from main.
 egress          none           -            keeps nothing on disk: its allow-list is in the image
 claude-install  none           claude-code  the installed Claude Code: claude-install downloads the pinned release again, from the image's lock, when it finds the volume empty
+judge-dir       none           -            a one-shot that writes only bphome-data's judge/, which the bphome row saves; it makes judge/ again on a start that finds it missing
 # The archives themselves; an archive never holds another archive.
 backup        none             backups      the archives live here

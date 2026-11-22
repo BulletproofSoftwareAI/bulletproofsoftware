@@ -3,6 +3,7 @@
 # build/check_component_pins.py fails the build when the component's pin moves or an
 # override goes stale.
 #
-# None: every pin of v1.2.15 has CPython 3.14 wheels for aarch64 and x86_64 and was uploaded
-# on or before 2026-11-01 (checked with build/lock_pypi.py on 2026-11-15), so the stack
-# installs the component's own set unchanged.
+# Every pin of v1.2.15 has CPython 3.14 wheels for aarch64 and x86_64 and was uploaded on or
+# before 2026-11-01 (checked with build/lock_pypi.py on 2026-11-15). One is changed for a
+# security fix (re-locked 2026-11-21); the rest are the component's own.
+opentelemetry-api 1.45.1 1.45.2 GHSA-mf5v-w3w3-f6cg (denial of service through quadratic-time traceparent parsing) affects <= 1.45.1; 1.45.2 is the patch release that fixes it, requires only typing-extensions>=4.5.0, wheel uploaded 2026-10-29, before the cutoff 2026-11-01

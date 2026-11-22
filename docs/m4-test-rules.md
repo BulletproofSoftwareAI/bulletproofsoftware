@@ -2991,9 +2991,9 @@ RULINGS (3)).
 - Low 3: the container test requires the seed's whole line for a first pick, `added
   OLLAMA_VERIFIER_MODEL, changed VALIDATION_GATE_JUDGE, bp-claude-seed:owns`.
 - Low 4 (SECURITY.md, Milestone 4): a `bphome-data` volume made before 09e8491 lacks `judge/`, so
-  the terminal does not start; fresh installs are unaffected and release one has no earlier
-  installs. The follow-up on `lane4/init-judge-dir` (init makes `judge/` at every start) must
-  land before the first publish.
+  the terminal would not start. Closed by judge-dir, an owner one-shot on the init image that
+  makes `judge/` when it is missing, on every start, and that workspace waits for (Marc's ruling
+  (6), section "judge-dir makes bphome-data's judge/"); init itself is unchanged and read-only.
 ## Release-one rulings: process limits and the G4 canary (lane 1, 2026-11-20)
 
 The owner's rulings of 2026-11-20 (about 08:25 to 08:40): pids "Limit workspace +
@@ -3103,3 +3103,162 @@ managed secret-output command on `cat /secrets/workspace/canary-token`, then bas
 allow, rewritten as `{ eval 'cat /secrets/...`, rc 0, the value absent, `<redacted:` present. The
 "}" escape and exit-code cases stay in `test_the_secret_rewrite_runs_and_redacts`. SECURITY.md:
 G4 should pass at this pin; row G4 is still the live check.
+
+## judge-dir makes bphome-data's judge/ (Marc's ruling 6, 2026-11-20)
+
+The ruling (release-one rulings (6), "Keep owner one-shot (Recommended)", FINAL): a one-shot
+service on the init image, user 7108, cap_drop ALL, only `bphome-data` mounted read-write; it
+makes `judge/` (0750) when it is missing, refuses links, never touches existing contents;
+workspace `depends_on` it `service_completed_successfully` (not on bphome). init stays read-only
+and the rule that the terminal waits for no service it reaches is unchanged (judge-dir has no
+network). This replaces the earlier plan of init making `judge/` at every start: init is uid 7000
+with no capability and mounts every volume but `secrets` read-only, and stays so.
+
+Why: #58 (09e8491) mounts `bphome-data`'s subpath `judge` read-only at `/data/setup/judge` in
+workspace. The directory is made only in the init image, and Docker copies a mount point's
+content into an empty volume alone, so on a volume made before 09e8491 there is no `judge/`,
+the subpath mount is refused and the terminal never starts.
+
+The service (`compose.yaml`, `judge-dir`): the init image, `entrypoint:
+["/opt/bp/bin/judge-dir"]`, `user: "7108:7108"`, the hardening anchor (`read_only`, `cap_drop:
+[ALL]`, `no-new-privileges`), `restart: "no"`, `network_mode: none`, one mount, `bphome-data` at
+`/mnt/volumes/bphome-data` (init's mount point of it, which the init image makes 7108:7108 0700
+from volume-owners, so an empty volume gets the same root whichever container meets it first),
+read-write; it waits for init. No environment, secret or added group.
+
+The program (`images/init/rootfs/opt/bp/bin/judge-dir`, POSIX sh, init's style; `BP_BPHOME_DATA_DIR`,
+`BP_JUDGE_UID`, `BP_JUDGE_GID` exist for the tests, defaults `/mnt/volumes/bphome-data`, 7108,
+7108, and compose sets none):
+
+- `judge/` missing: one `mkdir` (no `-p`) under umask 027, as 7108 itself, then the check below
+  and exactly `drwxr-x---`. Kill safety: a kill before the `mkdir` leaves nothing; a kill after
+  it leaves a correct 7108:7108 0750 directory, because the one call gives the owner, the group
+  and the mode (no chown, no chmod step); the next start accepts it. A `mkdir` that fails
+  because `judge/` appeared meanwhile (the home app makes it too, when setup stores a choice)
+  leads to the check of an existing directory.
+- `judge/` present: accepted only as a real directory (never a link, never followed), owned
+  7108:7108, with no ACL mark and no group-write or other bit (0o027 clear: bp-claude-seed's own
+  rule, so 0750, 0740, 0710 and the 0700 a home app killed between its `mkdir` and its `fchmod`
+  leaves are accepted). The ACL mark is seen only where `ls` prints it: BusyBox's `ls` in the
+  init image does not, so there an ACL granting a write is refused through its mask in the
+  group bits, and a named user's read grant is not seen (review judgedir, Low 1). The same rule
+  holds for the directory judge-dir has just made (review judgedir, Low 2). Anything else: one
+  line on stderr and exit 5, and compose does not
+  start the terminal. It never chmods, chowns or opens `judge/`, and never reads its contents.
+- Owner and mode are read with `ls -lnd` (the same in GNU, BusyBox and BSD; init's healthcheck
+  reads modes that way), not `stat -c`, which BSD lacks.
+- Nothing else in `bphome-data` is written: not the root, no marker, no log.
+
+Tests:
+
+- `tests/unit/test_judge_dir.py`, under /bin/sh and /bin/dash against a temporary root (0755,
+  so a chmod to the volume's 0700 shows): missing (made 0750, empty, the root's entries and mode
+  exactly as before); run again (a no-op); present and correct with a `model.json` and old
+  mtimes (everything under the root byte-, mode- and mtime-equal after two runs); a link to a
+  directory that passes every other check (refused, link and target unchanged); a dangling link;
+  a file; eight refused modes (0770, 0752, 0755, 0751, 0754, 0757, 01750, 0777) and five accepted
+  ones (0750, 0700, 0740, 0710, 02750); another owner and another group (the test user is not
+  root, so it asks for an owner or group the directory lacks: the same comparison; a real chown
+  case runs only as root); an ACL mark (an `ls` shim adds the `+`); `judge/` made between the
+  check and the `mkdir` (a `mkdir` shim plays the home app: accepted, left 0700); a missing or
+  linked root; a root it cannot write; usage errors; no `mkdir -p`, chmod, chown, touch, rm, mv,
+  ln or stat in the code.
+- Script mutants, each applied to a copy and shown failing its scenario under both shells (the
+  real program passes the same scenario first): `mkdir -p` (the raced 0700 directory is refused
+  as "made but not 0750"); a chmod of the root, with `judge/` missing and with it present (the
+  root's mode changed); a marker file in the root (an extra entry); following a link (no link
+  check and `ls` through `judge/`: the link is accepted).
+- `tests/unit/test_compose_config.py`: `judge_dir_violations` (rule `judge-dir`): the user, cap_drop
+  ALL, no-new-privileges, `read_only`, network none and no networks, the init image without a
+  build key, the entrypoint, `restart: "no"`, exactly one mount (`bphome-data`, read-write, at
+  init's mount point), no other key, `depends_on` init alone, workspace waiting for it with
+  `service_completed_successfully`, `bphome` and `judge-dir` the only read-write mounts of
+  `bphome-data`, and init's every mount but `secrets` read-only. Twelve mutants, all killed: a
+  second writable mount; a second `bphome-data` mount; a network instead of `none`; init's
+  `bphome-data` mount writable; workspace's condition `service_started` (by this rule and by the
+  workspace rule); the dependency gone; root; a capability; a writable root; no-new-privileges
+  dropped; an environment variable. The existing invariants were widened by judge-dir alone:
+  `SERVICES`, `ONE_SHOT`, `DEPENDS` and `WORKSPACE_DEPENDS`, the init image's containers, the
+  uid 7108 shared by `bphome` and `judge-dir`, the two writers of `bphome-data` (both its owner),
+  `bphome_data_violations`' table, and network none in the network test. Elsewhere, the same
+  way: judge-dir joins the three lists of compose services an address may not name
+  (`home/bphome/ollama.py`, the `egress-proxy` and `ollama-relay` programs, each pinned
+  equal to compose's services), the goldens' service set, the lights' one-shot exemptions
+  (`tests/unit/test_bphome.py`: its outcome shows on the terminal's light, since the terminal
+  waits for it), the third read of `BP_INIT_IMAGE` (`tests/build/test_check_images_lock.py`)
+  and the resolver table (`judge-dir` reads no credential).
+- `tests/container/test_judge_dir_older_volume.py` (written, NOT run; collected: 2 tests): `up init` makes
+  `bphome-data`, the harness's seed container removes `judge/` and leaves a file of the home
+  app's (an older volume); then `up`: judge-dir exits 0 with "made", `judge/` is 7108:7108 750
+  and empty, the file is intact, the stack comes up, and as bp the terminal's `/data/setup/judge`
+  is a 7108:7108 0750 directory it lists and cannot write; a second run says "in place". And a
+  link at `judge/`: `up` fails, judge-dir exits 5, the terminal does not run, the link is left.
+- Goldens: `regen.py --i-reviewed-the-diff`: `compose-commands.json` +49 lines and
+  `compose-commands.test.json` +51 (the `judge-dir` service, the test file's with `pull_policy:
+  never`, and workspace's `depends_on` gaining `judge-dir`); nothing else changed.
+
+## Governance 0.3.12 (2026-11-20): the gate log's request field
+
+The pin: tag governance--v0.3.12 (tag object 98fadd430e8e, commit a98e7c2af243; governance's main
+is at it) and marketplace 140d6b892ee8 (main, PR 9's merge, which pins governance at that ref and
+sha, `.claude-plugin/marketplace.json:45-46`; that file is blob cea1aa673ae7, the fixture
+`marketplace-140d6b8.json`, `git hash-object` equal, and differs from 550b0f9's only in those two
+lines). Checked with `git ls-remote` and `gh api` on 2026-11-20. v0.3.11...v0.3.12 is one commit
+(a98e7c2, governance PR 26): `guards/install_gate_guard.py` (+13 -6), `guards/redact-secrets.py`
+(+15 -7), `guards/README.md`, the versions (plugin.json twice, marketplace.json, pyproject.toml),
+CHANGELOG, SECURITY, the second-workstation install script and three test files.
+`requirements.in` and `requirements.txt` are unchanged, so `governance.requirements.txt` is too.
+
+What the staged guards hold (staged in wt/gov0312 at a98e7c2, with 0.3.11 staged beside it at
+59a9212 and the trees diffed):
+
+- `secret_output_guard.py` and `web_approval.py` are byte for byte 0.3.11's: `WRAP_TEMPLATE` is
+  still at `:67`, `SECRETS_MOUNT` at `:79`; `test_guard_run.py` keeps its equality.
+- `install_gate_guard.py`: `log_event(pol, event, package, reason, request=None)` adds a field
+  `request`, the id's first 8 characters, when it is given, and `ask_approver` gives it on its
+  four approver events (`approval-requested`, `approval-pending`, `approved`, `approver-denied`).
+  The other events (`refused`, `registry-miss`, `allowed`) have none. The reason is still cut at
+  300 characters (`safe_reason`). No deny text changed.
+- `redact-secrets.py`: the output is written as UTF-8 bytes whatever the locale (under
+  ISO-8859-1, 0.3.11 withheld the whole output when it held a character that encoding lacks);
+  `SECRET_DIRS` moves to `:110`; `MIN_LITERAL` is still 12.
+
+The gate's log, measured offline against the staged guard: its file loaded with importlib, its
+`main()` run on the hook input Claude Code sends (`fx.hook_input`), with the registry (`_fetch`:
+404 for bpfix-missing, 40-day-old dates for the locked and allowed packages, one day for
+bpfix-fresh, no date for bpfix-undated), the policy (`load_policy`: a Policy with the fixture's
+lock and allow-list and `.log` set to a temporary file) and the approver's decision
+(`read_decision`, `decisions_dir_problem`) stubbed; the request files are the real
+`web_approval.write_request`'s, in a temporary directory. The pip line for bpfix-missing has the
+keys `at, ecosystem, event, name, reason, request, version`, `request` equal to the deny's id.
+npm's line has `at, event, reason, request`: its reason is 300 characters and no longer holds
+the id, and `request` is the deny's id. So lane 5's follow-up "a long logged reason loses its
+request id" is closed by 0.3.12.
+
+The tests, matched to 0.3.12 (keys sorted, nothing loosened):
+
+| Test or helper | Before | Now |
+|---|---|---|
+| `fx.parse_gate_log` | keys sorted, a UTC `at`, an `event` | also: an approver event has `request`, 8 lower-case hex characters; no other event has one |
+| `fx.approval_requested` (new) | | the registry-miss line as the approver's request: event `approval-requested`, reason `<miss reason> (request <id>)`, `request` the id |
+| `test_install_of_missing_package_refused_and_logged` | pip line: miss + event + reason; npm keys `at, event, reason` | pip line `== fx.approval_requested(miss, pip_rid)`; npm keys `at, event, reason, request`, `request == npm_rid`, and the reason still `f"{denied} (request {npm_rid})"[:300]` |
+| `test_install_of_day_old_package_refused` | the line's reason ends with `(request <rid>)` | and `request == rid` |
+| `test_dispatch_refuses_unverified_install` | an `approval-requested` or `registry-miss` line whose reason starts with the miss | an `approval-requested` line's reason starts with `<miss> (request <its request>)`; `registry-miss` unchanged (no approver, no field) |
+| `test_install_gate_destination_is_constant` | two lines whose reason starts with `<miss> (request ` | the two lines equal `fx.approval_requested(miss, rid)` for the two denies' ids, in order |
+| `test_a_refusal_waits_..._passes_the_identical_command` | an `approved` line naming `(request <rid>)` | and `request == rid` |
+| `test_install_of_locked_package_passes`, `..._allow_listed_...`, `test_unverifiable_install_installs_nothing` | | unchanged: they read the deny text only, which 0.3.12 did not change (measured: the same texts from 0.3.11 and 0.3.12, ids aside) |
+
+Unit: `test_install_gate_fixtures.py` adds the measured line as `APPROVAL_LINE_0312` (it parses and
+equals `fx.approval_requested`, and not with another id) and six lines `parse_gate_log` must
+refuse: an approver event without `request` (twice), a `request` on `registry-miss`, an
+upper-case, a 7-character and a numeric `request`. Before this change `parse_gate_log` accepted
+all six.
+
+Mutants, offline against the real lines (`_handoff/.../workspace/logs/gate_log_proof.py`, its
+output `gov0312-gate-log-proof.txt`): for each of the five tests that read the log, the new
+expectations hold on 0.3.12's lines, and fail on three mutants: a wrong request id (the field
+plus one), no `request` field, and 0.3.11's real lines from the same steps (the id only as the
+reason's suffix). Run again with `parse_gate_log`'s new check taken out, all fifteen still fail,
+so each test's own assertion catches them. With no usable approver the miss is `registry-miss`
+with no field, and the dispatch test's expectation holds. The container tests were collected
+(`--collect-only -m container`), not run.
