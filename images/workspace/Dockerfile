@@ -54,7 +54,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 
 # governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
 # to the lock and to the seed plan; governance.sh refuses any other staged commit).
-ARG GOVERNANCE_COMMIT=b42d03508eabe97e95cb2c6e65e28172bde59827
+ARG GOVERNANCE_COMMIT=a98e7c2af243979838fd7024d0d4d3e91e83bb4a
 RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \
@@ -246,8 +246,8 @@ RUN install -d -o 0 -g 0 -m 0755 /data/approvals \
 
 # Governance's approver config (Task 4.5; lane 5's interface, CORRECTION section):
 # /usr/local/governance-lib/governance-approver.env, placed by COPY rootfs/ above. governance
-# 0.3.9's approval hook (guards/web_approval.py, unchanged since 0.3.7) reads this root-owned
-# file, and nothing else, whenever it exists (so does 0.3.9's install gate, Task 4.9, which
+# 0.3.12's approval hook (guards/web_approval.py, unchanged since 0.3.7) reads this root-owned
+# file, and nothing else, whenever it exists (so does 0.3.12's install gate, Task 4.9, which
 # sends every command it does not pass on its own to this approver), so the backend is chosen
 # by the image and never by a variable: the web approver, the approvals directory, the one
 # accepted decision owner (the home app, 7108) and the group a request file must carry to be
@@ -420,12 +420,22 @@ print("install gate policy:", p.directory, len(p.allow), "allowed,", len(p.lock)
 # Claude Code reads (it reads CLAUDE_CONFIG_DIR's settings.json and the project's, S0 facts,
 # claim 11); it holds context-guard's statusLine and the governance and context-guard data
 # directories, no secret and nothing the managed file owns (tests/unit/test_claude_seed.py).
-# The seed is root 0644 and the program root 0755, and the program's own reader accepts the
-# image's seed, so an image whose seed the program would refuse cannot be built.
+# Since Task 4.3's judge (2026-11-20; spec M4, open call N15 a) the same program also merges
+# /opt/bp/claude-seed/validation-gate-config.json (rootfs) into
+# /data/claude/validation-gate/config.json, validation-gate's per-user config: its judge on the
+# user's Ollama through the stack's relay (http://ollama-relay:8180/api/generate) and `claude -p`
+# as the fallback; the model is the one the user chose on the setup page (Marc's ruling,
+# 2026-11-20), read from /data/setup/judge/model.json at each start, and with no choice the judge
+# is `claude -p`. The judge's seed names no model. The seeds are root 0644 and the
+# program root 0755, and the program's own readers accept the image's seeds, so an image whose
+# seeds the program would refuse cannot be built.
 RUN set -eu; seed=/opt/bp/claude-seed/settings.json; prog=/opt/bp/libexec/bp-claude-seed; \
-    chown 0:0 "$seed" "$prog"; chmod 0644 "$seed"; chmod 0755 "$prog"; \
+    judge=/opt/bp/claude-seed/validation-gate-config.json; \
+    chown 0:0 "$seed" "$judge" "$prog"; chmod 0644 "$seed" "$judge"; chmod 0755 "$prog"; \
     [ -f "$seed" ] && [ ! -L "$seed" ] && [ "$(stat -c '%u:%g:%a' "$seed")" = "0:0:644" ] \
       || { echo "$seed is not a regular root 0644 file" >&2; exit 1; }; \
+    [ -f "$judge" ] && [ ! -L "$judge" ] && [ "$(stat -c '%u:%g:%a' "$judge")" = "0:0:644" ] \
+      || { echo "$judge is not a regular root 0644 file" >&2; exit 1; }; \
     [ -f "$prog" ] && [ ! -L "$prog" ] && [ "$(stat -c '%u:%g:%a' "$prog")" = "0:0:755" ] \
       || { echo "$prog is not a regular root 0755 file" >&2; exit 1; }; \
     python3 -I -B -c 'import importlib.machinery as m, importlib.util as u, sys; \
@@ -433,7 +443,9 @@ l = m.SourceFileLoader("bp_claude_seed", "/opt/bp/libexec/bp-claude-seed"); \
 c = u.module_from_spec(u.spec_from_loader("bp_claude_seed", l)); \
 sys.modules["bp_claude_seed"] = c; l.exec_module(c); \
 s = c.read_seed(c.Settings()); \
-print("claude seed settings:", ", ".join(sorted(s)))' \
+print("claude seed settings:", ", ".join(sorted(s))); \
+j = c.read_judge_seed(c.Settings()); \
+print("claude seed judge:", ", ".join(sorted(j)))' \
       || { echo "bp-claude-seed refuses the image's seed" >&2; exit 1; }
 # --- end of Task 4.3's block ------------------------------------------------------------------
 

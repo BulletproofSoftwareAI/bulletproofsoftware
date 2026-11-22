@@ -335,6 +335,9 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
     assert rows_before["bp_roundtrip"][0] == 1000 and rows_before["bp_roundtrip_live"][0] == 50
     assert rows_before["journal_mode"] == journal_mode
     assert before["bphome-data"]["admin.json"][0] == "file"
+    # The judge's directory (Marc's ruling, 2026-11-20): the init image or judge-dir makes it,
+    # 7108:7108 0750, and the restore below must bring it back as it was.
+    assert before["bphome-data"]["judge"] == ["dir", 0o750, 7108, 7108, 0, ""], before["bphome-data"]
     assert len(before["secrets"]) > 10 and len(before["work"]) >= 8
     # The terminal's own entries: bp's uid and bp's group, one folder and one file at least.
     assert {k: before["work"][k][2:4] for k in TERMINAL_ENTRIES} == {
@@ -371,6 +374,7 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
     stable = {target: {k: v for k, v in entries.items() if after[target].get(k) == v}
               for target, entries in before.items()}
     for target, keep in (("work", "roundtrip/src/main.py"), ("bphome-data", "admin.json"),
+                         ("bphome-data", "judge"),
                          ("event-router-data", "archives/bp-roundtrip.jsonl")):
         assert keep in stable[target], (target, sorted(stable[target]))
     assert stable["secrets"] == before["secrets"] and stable["work"] == before["work"]

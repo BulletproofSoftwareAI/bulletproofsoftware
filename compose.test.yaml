@@ -96,6 +96,8 @@ services:
     pull_policy: never
   pre-upgrade:
     pull_policy: never
+  judge-dir:
+    pull_policy: never
   event-router:
     pull_policy: never
   a2a-gateway:

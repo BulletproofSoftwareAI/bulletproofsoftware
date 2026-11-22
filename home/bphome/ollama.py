@@ -63,7 +63,9 @@ STACK_NAMES: tuple[str, ...] = ("init", "pre-init", "firststart", "postgres", "q
                                 # Milestone 2's services (the merge of Milestone 3).
                                 "runtime-security", "metrics-engine", "compliance",
                                 "docs-portal", "memory-setup", "memory", "memory-dashboard",
-                                "ollama-relay")
+                                "ollama-relay",
+                                # Marc's ruling (6), 2026-11-20: the one-shot that makes judge/.
+                                "judge-dir")
 
 CONNECT_S = 3.0
 TOTAL_S = 5.0

@@ -40,6 +40,8 @@ FORMS = ["@other not method GET HEAD POST", 'header @other Allow "GET, HEAD, POS
          'respond @other "method not allowed" 405']
 # The body limit of the three form paths. No other statement has one.
 BODY_LIMIT = ["request_body {", "max_size 8KB", "}"]
+# Release-one blocker 0: Caddy answers /favicon.ico itself, 204 with no upstream and no cookie.
+FAVICON = [*READ_ONLY, "respond 204"]
 KEYED = ("/api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke "
          "/api/a2a-gateway/api/v1/jobs/* /api/a2a-gateway/mcp")
 # The terminal's route (slice S9), as measured on Caddy 2.11.7 (docs/base-images.md, "The
@@ -185,6 +187,8 @@ def test_every_request_goes_through_the_gate_in_order():
         ('respond @badhost "misdirected request" 421', []),
         ("@front_health path /healthz/front", []),
         ("handle @front_health {", [*READ_ONLY, 'respond "front: ok: caddy answers" 200']),
+        ("@favicon path /favicon.ico", []),
+        ("handle @favicon {", FAVICON),
         ("@auth path /auth/*", []),
         ('respond @auth "Not found" 404', []),
         ("@open path /healthz /static/*", []),
@@ -313,6 +317,29 @@ def test_caddy_answers_healthz_front_itself():
     code = code_of(CADDYFILE.read_text()).splitlines()
     assert [line.strip() for line in code if "/healthz/front" in line] == [
         "@front_health path /healthz/front"]
+
+
+def test_caddy_answers_the_favicon_itself():
+    """Release-one blocker 0: a browser asks for /favicon.ico after every page. Sent on to the
+    last question it was 302 /setup (or /login), which the browser followed as an image, and
+    that form page's new bp_csrf cookie voided the form on screen. Caddy answers it itself:
+    204 to GET and HEAD, 405 with Allow to anything else, no upstream and no cookie, before
+    every forward_auth question and every relay to the home app."""
+    rows = statements()
+    firsts = [first for first, _ in rows]
+    inner = dict(rows)["handle @favicon {"]
+    assert inner == FAVICON == [*READ_ONLY, "respond 204"]
+    assert firsts.index("@favicon path /favicon.ico") + 1 == firsts.index("handle @favicon {")
+    assert not any(word in line for line in inner
+                   for word in ("reverse_proxy", "forward_auth", "Set-Cookie", "bphome"))
+    upstream = [i for i, (first, block) in enumerate(rows)
+                if "forward_auth" in " ".join([first, *block]) or
+                "reverse_proxy" in " ".join([first, *block])]
+    assert upstream and firsts.index("handle @favicon {") < min(upstream)
+    assert firsts.index("handle @favicon {") == firsts.index("handle @front_health {") + 2
+    code = code_of(CADDYFILE.read_text()).splitlines()
+    assert [line.strip() for line in code if "favicon" in line] == [
+        "@favicon path /favicon.ico", "handle @favicon {"]
 
 
 def test_each_service_api_goes_to_its_own_gateway():

@@ -270,6 +270,13 @@ def totp_code(key: str, step: int) -> str:
     return f"{(int.from_bytes(digest[offset:offset + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
 
 
+def step_2_fields(token: str, code: str, judge: str = "") -> dict[str, str]:
+    """The fields of the setup form's step 2, exactly the set the home app requires of
+    the code step ("" is no judge model): the one list, so that a test posting step 2 with
+    its own cookies cannot drift from Stack.setup_step2."""
+    return {"csrf": token, "step": "code", "code": code, "judge": judge}
+
+
 def cookie_from(headers: list[tuple[str, str]], name: str) -> str | None:
     """The value a response's Set-Cookie gives the cookie ``name``, or None."""
     for key, value in headers:
@@ -1275,8 +1282,10 @@ class Stack:
         return status, page, cookie, token
 
     def setup_step2(self, cookie: str, token: str, code: str, timeout_s: float = 30,
-                    ) -> tuple[int, list[tuple[str, str]], str]:
-        return self.post_form("/setup", {"csrf": token, "step": "code", "code": code},
+                    judge: str = "") -> tuple[int, list[tuple[str, str]], str]:
+        """Post step 2: the code and the judge select ("" is no judge model; Marc's ruling,
+        2026-11-20: a name of the Ollama's own list, or none)."""
+        return self.post_form("/setup", step_2_fields(token, code, judge),
                               f"{CSRF_COOKIE}={cookie}", timeout_s=timeout_s)
 
     @staticmethod
@@ -1285,10 +1294,11 @@ class Stack:
         found = _KEY_ON_PAGE.search(page)
         return found.group(1).replace(" ", "") if found else None
 
-    def setup_through_form(self, address: str = OLLAMA_STUB_URL) -> str:
+    def setup_through_form(self, address: str = OLLAMA_STUB_URL, judge: str = "") -> str:
         """Set the stack up through the real form (Task 3.3), against the stub Ollama of
         compose.ollama-stub.yaml: a random password, the key read off the step-2 page, a
-        code computed here. Keeps the admin (the record as the app wrote it, read back from
+        code computed here, and ``judge`` as the judge model ("" for none). Keeps the admin
+        (the record as the app wrote it, read back from
         its volume) and the session the form gave. Returns the step-2 page. A failure's
         message holds the status and the page's own sentence, never the password, the key
         or the code."""
@@ -1299,7 +1309,8 @@ class Stack:
             said = _SAID.search(page)
             raise HarnessError(f"step 1 of setup answered HTTP {status}: "
                                f"{(said.group(1) or said.group(2)) if said else 'no sentence'}")
-        status, headers, answer = self.setup_step2(cookie, token, self.next_code(key))
+        status, headers, answer = self.setup_step2(cookie, token, self.next_code(key),
+                                                   judge=judge)
         value = cookie_from(headers, SESSION_COOKIE)
         if status != 303 or dict(headers).get("Location") != "/" or not value:
             said = _SAID.search(answer)

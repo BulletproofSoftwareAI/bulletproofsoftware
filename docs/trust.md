@@ -80,17 +80,17 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
 
 1. **Stripping.** The one route that relays to docs-portal removes the client's
    `Authorization` and `X-Docs-Token` before anything else, before the `forward_auth` question
-   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:261-262`). No other route
+   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:277-278`). No other route
    relays to docs-portal. Next, still before the question, the route answers 404 for any path
    but the portal's pages and health (`/`, `/p/*`, `/healthz`) and 405 for any method but GET
-   and HEAD (`Caddyfile:263-267`). The portal's `/docs`, `/redoc` and `/openapi.json` load a
+   and HEAD (`Caddyfile:279-283`). The portal's `/docs`, `/redoc` and `/openapi.json` load a
    CDN script, which must not run on this origin. The portal has no other method, and the
    session cookie, now the route's only credential, must not send it work from a page on
    another local port (`SameSite=Strict` still sends it there; PR 62 review 1, Low 1).
 2. **The question.** That route asks the home app `/auth/docs-portal`, not `/auth/check`
-   (`Caddyfile:268-272`). The home app answers it with exactly `/auth/check`'s decision, from
+   (`Caddyfile:284-288`). The home app answers it with exactly `/auth/check`'s decision, from
    its own state and the `bp_session` cookie only: 302 `/setup` before setup, 302 `/login`
-   without a session (`home/bphome/app.py:986`, `auth_docs_portal`; `home/bphome/gate.py:61-62`).
+   without a session (`home/bphome/app.py:1038`, `auth_docs_portal`; `home/bphome/gate.py:61-62`).
    Only with a session is the answer 204, and only that 204 carries the token, in
    `X-Docs-Token`. The route has its own question so that the home app knows which route asks
    without reading a forwarded header (the gate never reads `X-Forwarded-*`).
@@ -98,23 +98,23 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
    `/secrets/bphome/docs-portal-token`: one row of `shared-secrets`
    (`images/init/rootfs/opt/bp/etc/shared-secrets:51`), group 7005, the subpath bphome already
    mounts read-only. It reads the file through the stack's one secret reader at every question
-   (`app.py:1073`), so a rotated value is picked up without a restart. A copy that cannot be read,
-   or is not one header value, keeps the route closed with 503 (`app.py:365`, `header_value`).
+   (`app.py:1125`), so a rotated value is picked up without a restart. A copy that cannot be read,
+   or is not one header value, keeps the route closed with 503 (`app.py:367`, `header_value`).
    bphome is not given docs-portal's group or directory.
 4. **Upstream only.** `copy_headers X-Docs-Token` puts the 204's value on the request Caddy
-   relays to docs-portal (`Caddyfile:271`). In the stand-in run on Caddy 2.11.7, a client
+   relays to docs-portal (`Caddyfile:287`). In the stand-in run on Caddy 2.11.7, a client
    copy of a `copy_headers` field was replaced, not kept (observed, not checked in Caddy's
    source). The explicit strip in (1) does not rely on that.
    The relay drops the `Cookie` header as before.
 5. **Never to a browser.** `header -X-Docs-Token` is the site's second statement
-   (`Caddyfile:166`), right after the `X-Bp-*` strip: Caddy defers a header deletion to the
+   (`Caddyfile:174`), right after the `X-Bp-*` strip: Caddy defers a header deletion to the
    response, so it covers every answer, Caddy's own, the home app's and docs-portal's. The
    token is never in the Caddyfile's text, in a compose variable, in an argv or in a log line.
 6. **front still holds no secret.** No secret group, no secrets mount, no volume
    (`compose.yaml:830-832`). The token passes through Caddy's memory for each relayed request,
    as the session cookie already does; it is never at rest in front.
 7. **Links under the prefix (docs-portal v0.2.7).** Caddy strips `/api/docs-portal` before the
-   relay (`Caddyfile:273`), so the portal must write that prefix into its own links. Owner's
+   relay (`Caddyfile:289`), so the portal must write that prefix into its own links. Owner's
    ruling (8) of 2026-11-20: `components.lock` pins v0.2.7 (`29ca728`, replacing v0.2.6
    `07d36d1`), which puts `DOCS_BASE_PATH` in front of every link and of the trailing-slash
    redirect's `Location` (its `app.py:73-133`, `:179-200`, `:595-680`). The value comes from
@@ -164,16 +164,16 @@ repository's own proof.
 ## What already holds
 
 - **No client can send a header that only Caddy sets.** `request_header -X-Bp-*` is the first
-  statement of the one `route` block (`Caddyfile:165`). Caddy then sets `X-Bp-Client-Ip`
+  statement of the one `route` block (`Caddyfile:173`). Caddy then sets `X-Bp-Client-Ip`
   itself on every request it sends to the home app. When bpcd's portal or the memory dashboard
   is routed (release two), its trust header must also be removed before its route's question,
   as docs-portal's two are.
 - **`/auth/*` is not routable from outside.** `@auth path /auth/*` answers 404 in Caddy
-  (`Caddyfile:179`); the home app answers `/auth/check`, `/auth/ready` and `/auth/docs-portal`
+  (`Caddyfile:195`); the home app answers `/auth/check`, `/auth/ready` and `/auth/docs-portal`
   only as Caddy's `forward_auth` sub-requests. Container test
   `tests/container/test_gate.py::test_auth_paths_not_routable`.
 - **The home app's pages are behind the session gate**, which it also applies itself on the
-  exact path (`gate.py:169`, `GateMiddleware`), so the gate does not rest on Caddy alone.
+  exact path (`gate.py:177`, `GateMiddleware`), so the gate does not rest on Caddy alone.
 - **Only the front door reaches a service.** Every upstream is a container's stack-gateway
   relay on `:8180`, which lets in only the names of its `BP_GATEWAY_ALLOW`. "Accepting only from
   127.0.0.1" in the plan's option 1 reads "accepting only from `front`" since plan Revision 8.
@@ -198,7 +198,9 @@ repository's own proof.
 - **The session gate does not cover every routed path.** Routed without a session: `/healthz`
   and `/static/*`, `/setup`, `/login`, `/logout` and `/approvals/decide` (the home app checks
   each post itself, and asks for the session on sign-out and on a decision, Task 5.2),
-  `/healthz/front`, and the two token-only service APIs, `/api/event-router/*` and the keyed
+  `/healthz/front` and `/favicon.ico` (Caddy's own answers, with no upstream: 204 for the
+  favicon, so a browser's request for it never meets the gate and is never sent to a form
+  page; release-one blocker 0, `SECURITY.md`), and the two token-only service APIs, `/api/event-router/*` and the keyed
   `/api/a2a-gateway/` routes, which ask `/auth/ready` and rely on the service's own token or
   `X-API-Key` (by design, for machine clients; `SECURITY.md`, "Service APIs and the sign-in").
   `/api/runtime-security/*`, `/api/metrics-engine/*` and compliance's two paths ask

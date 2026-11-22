@@ -128,6 +128,20 @@ RUN mkdir -p /state && chown 7000:7000 /state && chmod 0700 /state
 RUN mkdir /mnt/volumes/state/firststart && chown 7000:7000 /mnt/volumes/state/firststart \
  && chmod 0755 /mnt/volumes/state/firststart
 
+# The terminal (workspace) mounts bphome-data's judge directory by subpath, read-only, for the
+# user's choice of validation-gate's judge model, which the home app writes there (Marc's ruling,
+# 2026-11-20; home/bphome/setupform.py). Docker refuses a subpath that does not exist and the
+# terminal does not wait for the home app, so the directory is made here, as the state marker
+# directory above is: the home app's owner, 0750, so bp reads it through group 7108 and cannot
+# write it. Docker copies it into the empty volume at its first mount by a container of this
+# image at this path (pre-init or init at a start; judge-dir, which waits for init, never
+# first; restore-bphome in a restore, which accepts exactly this empty folder as fresh:
+# lib/bpbackup/restore.py PREMADE); a volume that already has content is left as it is, so on
+# a volume made before it existed judge-dir (compose.yaml, /opt/bp/bin/judge-dir; Marc's
+# ruling (6), 2026-11-20) makes it as the volume's owner.
+RUN mkdir /mnt/volumes/bphome-data/judge && chown 7108:7108 /mnt/volumes/bphome-data/judge \
+ && chmod 0750 /mnt/volumes/bphome-data/judge
+
 # The version (plan Task 8.2, decision 10): one file in every own image, from the one build
 # argument BP_VERSION. Its development value is in dev.env; a release build passes the
 # release's. bp names an archive after it and refuses to restore one written by a newer

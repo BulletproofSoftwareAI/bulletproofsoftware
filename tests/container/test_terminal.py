@@ -17,11 +17,14 @@ import os
 import re
 import socket
 import struct
+import subprocess
 import time
+import uuid
 
 import pytest
 
-from compose_harness import EXPECTED_AMBER, REPO_ROOT, SESSION_COOKIE, healthz_answer
+from compose_harness import (EXPECTED_AMBER, OLLAMA_STUB_FILE, OLLAMA_STUB_MODELS, REPO_ROOT,
+                             SESSION_COOKIE, healthz_answer)
 
 pytestmark = pytest.mark.container
 
@@ -405,3 +408,319 @@ def test_workspace_reaches_front_only_as_an_unauthenticated_client(stack):
     assert not [p for p in points if p.startswith("/data/bphome")], mounts
     assert [p for p in points if p == "/secrets" or p.startswith("/secrets/")] == [
         "/secrets/workspace"], mounts
+
+
+# --- Task 4.3 (2026-11-20; spec M4, open call N15 a): validation-gate's judge on the relay -----
+#
+# The terminal's judge reaches the user's Ollama through the stack's Ollama relay
+# (ollama-relay:8180, workspace on its gateway's list, the relay on agent), never through
+# egress. A stub Ollama outside the stack, on edge, as test_memory.py's roundtrip runs one:
+# it lists one model of "the user's" (no table names it: Marc's ruling, 2026-11-20, the judge
+# is the user's pick on the setup page), answers /api/generate with a PASS verdict, and prints
+# one JSON line per request (method, path, Host, header names, the body's model).
+STUB_MODEL = "users-own-judge:7b"
+JUDGE_STUB = r"""
+import json
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+MODEL = "users-own-judge:7b"
+class Stub(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    def answer(self, method):
+        length = int(self.headers.get("Content-Length") or 0)
+        body = self.rfile.read(length) if length else b""
+        try:
+            model = json.loads(body).get("model") if body else None
+        except ValueError:
+            model = "unreadable"
+        print(json.dumps({"method": method, "path": self.path, "host": self.headers.get("Host"),
+                          "headers": sorted(k.lower() for k in self.headers.keys()),
+                          "model": model}), flush=True)
+        if (method, self.path) == ("GET", "/api/tags"):
+            doc, status = {"models": [{"name": MODEL}]}, 200
+        elif (method, self.path) == ("POST", "/api/generate"):
+            doc, status = {"response": json.dumps({"verdict": "PASS", "reason": "stub"}),
+                           "done": True}, 200
+        else:
+            doc, status = {"error": "not found"}, 404
+        out = json.dumps(doc).encode()
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(out)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        self.wfile.write(out)
+    def do_GET(self):
+        self.answer("GET")
+    def do_POST(self):
+        self.answer("POST")
+    def log_message(self, *args):
+        pass
+print("stub: listening", flush=True)
+ThreadingHTTPServer(("0.0.0.0", 11434), Stub).serve_forever()
+"""
+
+# Run in the terminal's container as bp: validation-gate from the image's seed, as a hook of
+# Claude Code meets it (the run script's constants plus the managed env, its proxy variables
+# and NO_PROXY included), with the config bp-claude-seed wrote at the terminal's start. It
+# resolves the judge (auto) and asks it once.
+JUDGE_PROBE = r"""
+import json, os, sys
+managed = json.load(open("/etc/claude-code/managed-settings.json", encoding="utf-8"))
+os.environ.clear()
+os.environ.update({"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude", "LANG": "C.UTF-8",
+                   "TERM": "xterm-256color"})
+os.environ.update(managed["env"])
+sys.path.insert(0, "/opt/bp/claude-seed/marketplace/plugins/validation-gate")
+import completion_claim_gate as g
+backend, problem = g.resolve_judge()
+verdict = (g.call_verifier("All tests pass.", "(no transcript)", backend=backend)
+           if backend == "ollama" else None)
+print(json.dumps({"source": g.CONFIG_SOURCE, "problem": g.CONFIG_PROBLEM, "url": g.OLLAMA_URL,
+                  "model": g.OLLAMA_MODEL, "judge": g.JUDGE_SETTING, "metered": g.ALLOW_METERED,
+                  "backend": backend, "why": problem,
+                  "verdict": None if verdict is None else verdict.get("verdict")}))
+"""
+
+# One connection to HOST:PORT; what came back in five seconds ("" when the peer closed it).
+PEER_PROBE = r"""
+import json, socket, sys
+out = {}
+try:
+    s = socket.create_connection((sys.argv[1], int(sys.argv[2])), timeout=5)
+except OSError as exc:
+    print(json.dumps({"error": exc.__class__.__name__}))
+    sys.exit(0)
+out["ip"] = s.getsockname()[0]
+s.sendall(b"GET /api/tags HTTP/1.1\r\nHost: x\r\n\r\n")
+s.settimeout(5)
+try:
+    out["reply"] = s.recv(64).decode("latin-1")
+except OSError as exc:
+    out["reply"] = "error: " + exc.__class__.__name__
+s.close()
+print(json.dumps(out))
+"""
+
+RESOLVES = ("import socket, sys\nfor name in sys.argv[1:]:\n    try:\n"
+            "        socket.getaddrinfo(name, 8180)\n        print(name, 'resolved')\n"
+            "    except OSError:\n        print(name, 'no answer')\n")
+
+
+def stub_seen(name: str) -> list[dict]:
+    proc = subprocess.run(["docker", "logs", name], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr[-500:]
+    return [json.loads(line) for line in proc.stdout.splitlines() if line.startswith("{")]
+
+
+def test_the_judge_reaches_ollama_through_the_relay_and_nothing_new(stack_factory):
+    """With BP_OLLAMA_URL naming a stub Ollama outside the stack, and the stub's model picked as
+    the judge on the setup page (then a terminal restart, so the seed reads the choice): the
+    terminal's validation-gate reads the seeded config (/data/claude/validation-gate/
+    config.json), resolves its judge to Ollama at http://ollama-relay:8180/api/generate with
+    the chosen model, and gets the
+    stub's PASS through the relay, directly (NO_PROXY), not through egress; the stub saw only
+    the relay's requests, with no credential header. Nothing else is new: egress, also on
+    agent, gets no answer from the relay's gateway (nor does a stranger on agent); the relay
+    gets none from egress's; the terminal still resolves none of the internal services; and
+    egress's list in the image is the repository's."""
+    stack = stack_factory(start=False)
+    stub = f"{stack.project}-ollama-stub"
+    stack.env["BP_OLLAMA_URL"] = f"http://{stub}:11434"
+    stack.up()
+    try:
+        run = subprocess.run(["docker", "run", "-d", "--rm", "--pull", "never", "--name", stub,
+                              "--network", f"{stack.project}_edge", "--read-only",
+                              "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                              "--user", "7000:7000", "--entrypoint", "python3",
+                              stack.env["BP_INIT_IMAGE"], "-I", "-u", "-c", JUDGE_STUB],
+                             capture_output=True, text=True, timeout=120)
+        assert run.returncode == 0, run.stderr[-1000:]
+        stack.wait_healthy(setup=False)
+        stack.setup_through_form(address=f"http://{stub}:11434", judge=STUB_MODEL)
+        stack.compose("restart", SERVICE, check=True, timeout_s=120)
+        stack.wait_healthy()
+        deadline = time.monotonic() + 60
+        while "ollama-relay: on: relaying" not in stack.logs("ollama-relay"):
+            assert time.monotonic() < deadline, "the relay did not turn on"
+            time.sleep(2)
+
+        proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", JUDGE_PROBE], user="7400")
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        got = json.loads(proc.stdout.strip().splitlines()[-1])
+        assert got["source"] == "/data/claude/validation-gate/config.json", got
+        assert got["problem"] is None, got
+        assert got["url"] == "http://ollama-relay:8180/api/generate", got
+        assert got["model"] == STUB_MODEL and got["judge"] == "auto", got
+        assert got["metered"] is False, got
+        assert (got["backend"], got["verdict"]) == ("ollama", "PASS"), got
+
+        seen = stub_seen(stub)
+        assert ("GET", "/api/tags") in [(r["method"], r["path"]) for r in seen], seen
+        generate = [r for r in seen if (r["method"], r["path"]) == ("POST", "/api/generate")]
+        assert len(generate) == 1 and generate[0]["model"] == STUB_MODEL, seen
+        for request in seen:
+            assert request["host"] == f"{stub}:11434", request
+            # Accept-Encoding is Python urllib's own "identity" (train 2b, 2026-11-20): it names
+            # no one and carries nothing; a credential header would still fail here.
+            assert set(request["headers"]) <= {"host", "content-type", "accept",
+                                               "accept-encoding", "content-length",
+                                               "connection", "user-agent"}, request
+        # Directly, not through egress: egress answers a plain-HTTP request 405 and logs it;
+        # its own health probe sends a GET, so only a POST would be the judge's.
+        assert 'reason="method POST; only CONNECT is served"' not in stack.logs("egress")
+
+        # egress shares agent with the relay; the relay's gateway does not let it in.
+        refused = stack.exec("egress", ["/usr/bin/python3", "-I", "-c", PEER_PROBE,
+                                        "ollama-relay", "8180"])
+        assert refused.returncode == 0, refused.stderr[-1000:]
+        out = json.loads(refused.stdout)
+        assert out.get("reply") == "", out
+        assert (f"stack-gateway: refused a connection from {out['ip']} (allowed: bphome, "
+                f"memory, memory-dashboard, workspace and loopback)") in stack.logs("ollama-relay")
+        # A stranger on agent (standing for front, which has no Python) gets no answer either.
+        peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"
+        probe = subprocess.run(["docker", "run", "--rm", "--pull", "never", "--name", peer,
+                                "--network", f"{stack.project}_agent", "--read-only",
+                                "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                                "--user", "7000:7000", "--entrypoint", "python3",
+                                stack.env["BP_INIT_IMAGE"], "-I", "-c", PEER_PROBE,
+                                "ollama-relay", "8180"],
+                               capture_output=True, text=True, timeout=120)
+        assert probe.returncode == 0, probe.stderr[-1000:]
+        assert json.loads(probe.stdout).get("reply") == "", probe.stdout
+        # The relay gained no way out through agent: egress's gateway does not let it in.
+        relay_out = stack.exec("ollama-relay", ["/usr/bin/python3", "-I", "-c", PEER_PROBE,
+                                                "egress", "8180"])
+        assert relay_out.returncode == 0, relay_out.stderr[-1000:]
+        assert json.loads(relay_out.stdout).get("reply") == "", relay_out.stdout
+        # The terminal resolves the relay and still none of the internal services.
+        names = ["ollama-relay", "postgres", "qdrant", "valkey", "memory", "memory-dashboard",
+                 "event-router", "metrics-engine", "project-state", "claude-install"]
+        proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", RESOLVES, *names], user="7400")
+        rows = dict(line.split(" ", 1) for line in proc.stdout.splitlines())
+        assert rows == {n: ("resolved" if n == "ollama-relay" else "no answer") for n in names}, rows
+        # egress's list is unchanged: the image's file is the repository's, and names no Ollama.
+        listed = stack.exec("egress", ["cat", "/opt/bp/etc/egress/allow"]).stdout
+        repo = (REPO_ROOT / "images" / "python-services" / "rootfs" / "opt" / "bp" / "etc" /
+                "egress" / "allow").read_text()
+        assert listed == repo and "ollama" not in listed.lower()
+    finally:
+        subprocess.run(["docker", "rm", "-f", stub], capture_output=True, text=True, timeout=120)
+
+
+# Run in the terminal's container as bp: one request per argument (METHOD PATH), each on its
+# own connection straight to the relay's gateway (http.client uses no proxy), with a JSON body;
+# prints [status, body] for each.
+RELAY_REQUESTS = r"""
+import http.client, json, sys
+out = []
+for item in sys.argv[1:]:
+    method, path = item.split(" ", 1)
+    body = json.dumps({"model": "gemma4:26b", "name": "gemma4:26b", "prompt": "x",
+                       "stream": False}).encode()
+    c = http.client.HTTPConnection("ollama-relay", 8180, timeout=30)
+    c.request(method, path, body=body, headers={"Content-Type": "application/json"})
+    r = c.getresponse()
+    out.append([r.status, r.read().decode("utf-8", "replace")])
+    c.close()
+print(json.dumps(out))
+"""
+
+
+def test_the_relay_refuses_model_management_from_the_terminal(stack_factory):
+    """Review 1 of Task 4.3 (SECURITY.md, the relay's residual): the terminal reaches the same
+    six routes through the relay as every caller (ollama-relay ROUTES) and nothing else. With a
+    stub Ollama behind the relay, DELETE /api/delete and POST /api/pull from the terminal are
+    refused 403 with the relay's fixed body and never reach the stub; POST /api/generate does."""
+    stack = stack_factory(start=False)
+    stub = f"{stack.project}-ollama-stub"
+    stack.env["BP_OLLAMA_URL"] = f"http://{stub}:11434"
+    stack.up()
+    try:
+        run = subprocess.run(["docker", "run", "-d", "--rm", "--pull", "never", "--name", stub,
+                              "--network", f"{stack.project}_edge", "--read-only",
+                              "--cap-drop", "ALL", "--security-opt", "no-new-privileges:true",
+                              "--user", "7000:7000", "--entrypoint", "python3",
+                              stack.env["BP_INIT_IMAGE"], "-I", "-u", "-c", JUDGE_STUB],
+                             capture_output=True, text=True, timeout=120)
+        assert run.returncode == 0, run.stderr[-1000:]
+        stack.wait_healthy()
+        deadline = time.monotonic() + 60
+        while "ollama-relay: on: relaying" not in stack.logs("ollama-relay"):
+            assert time.monotonic() < deadline, "the relay did not turn on"
+            time.sleep(2)
+        proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", RELAY_REQUESTS,
+                                    "DELETE /api/delete", "POST /api/pull", "POST /api/generate"],
+                          user="7400")
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        delete, pull, generate = json.loads(proc.stdout.strip().splitlines()[-1])
+        refusal = json.dumps({"error": "the relay forwards only Ollama's API"})
+        assert delete == [403, refusal], delete
+        assert pull == [403, refusal], pull
+        assert generate[0] == 200 and json.loads(generate[1])["done"] is True, generate
+        seen = [(r["method"], r["path"]) for r in stub_seen(stub)]
+        assert ("POST", "/api/generate") in seen, seen
+        assert not [s for s in seen if s[1] in ("/api/delete", "/api/pull")], seen
+    finally:
+        subprocess.run(["docker", "rm", "-f", stub], capture_output=True, text=True, timeout=120)
+
+
+# --- Marc's ruling (2026-11-20): the judge's model is the user's choice ------------------------
+
+# As bp in the terminal's container: the home app's judge directory and file as bp sees them,
+# whether bp can write either, and validation-gate's config as bp-claude-seed wrote it.
+CHOICE_STATE = r"""
+import json, os, stat
+d, f, c = "/data/setup/judge", "/data/setup/judge/model.json", "/data/claude/validation-gate/config.json"
+def st(p):
+    s = os.lstat(p)
+    return [s.st_uid, s.st_gid, oct(stat.S_IMODE(s.st_mode)), stat.S_ISDIR(s.st_mode),
+            stat.S_ISLNK(s.st_mode)]
+out = {"dir": st(d), "dir_w": os.access(d, os.W_OK), "config": json.load(open(c, encoding="utf-8"))}
+if os.path.lexists(f):
+    out.update(file=st(f), file_w=os.access(f, os.W_OK), choice=json.load(open(f, encoding="utf-8")))
+print(json.dumps(out))
+"""
+
+
+def test_a_judge_chosen_on_the_setup_page_reaches_the_terminal_after_a_restart(stack_factory):
+    """Through bphome's real setup POST against the stub Ollama (compose.ollama-stub.yaml, which
+    lists example-model:1b): before setup the terminal's judge is claude-cli with no model; the
+    pick is judge/model.json in bphome-data, which the terminal sees read-only at
+    /data/setup/judge (the home app's 7108, 0750 and 0640, writable by bp in neither); after a
+    terminal restart validation-gate's config names the pick, with auto, owned by the seed."""
+    pick = OLLAMA_STUB_MODELS[0]
+    stack = stack_factory(extra_files=[OLLAMA_STUB_FILE])
+    stack.wait_healthy(setup=False)
+
+    def state() -> dict:
+        proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", CHOICE_STATE], user="7400")
+        assert proc.returncode == 0, proc.stderr[-2000:]
+        return json.loads(proc.stdout.strip().splitlines()[-1])
+
+    before = state()
+    assert before["dir"] == [7108, 7108, "0o750", True, False], before
+    assert before["dir_w"] is False and "choice" not in before, before
+    assert before["config"]["VALIDATION_GATE_JUDGE"] == "claude-cli", before
+    assert "OLLAMA_VERIFIER_MODEL" not in before["config"], before
+
+    stack.setup_through_form(judge=pick)
+    stack.compose("restart", SERVICE, check=True, timeout_s=120)
+    stack.wait_healthy()
+    after = state()
+    assert after["choice"] == {"schema": "bp-judge/1", "model": pick,
+                               "models": list(OLLAMA_STUB_MODELS)}, after
+    assert after["file"] == [7108, 7108, "0o640", False, False], after
+    assert after["file_w"] is False and after["dir_w"] is False, after
+    config = after["config"]
+    assert config["OLLAMA_VERIFIER_MODEL"] == pick and config["VALIDATION_GATE_JUDGE"] == "auto"
+    assert config["bp-claude-seed:owns"] == {"VALIDATION_GATE_JUDGE": "auto",
+                                             "OLLAMA_VERIFIER_MODEL": pick}, config
+    assert config["OLLAMA_URL"] == "http://ollama-relay:8180/api/generate", config
+    # The seed's line at that start named the keys and never the model, and refused nothing.
+    logs = stack.logs(SERVICE)
+    assert "bp-claude-seed: refused" not in logs
+    # Review 2, Low 3: the whole change of a first pick over the seed's own claude-cli
+    # (bp-claude-seed's describe(): added, then changed, key paths only).
+    assert ("/data/claude/validation-gate/config.json: added OLLAMA_VERIFIER_MODEL, changed "
+            "VALIDATION_GATE_JUDGE, bp-claude-seed:owns") in logs, logs[-2000:]

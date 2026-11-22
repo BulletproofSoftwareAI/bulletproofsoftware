@@ -69,6 +69,8 @@ PROGRAMS: dict[str, object] = {
     f"{INIT}/lib/qdrant-collection": CLEARS,
     f"{INIT}/lib/process-knowledge-collection": CLEARS,
     f"{INIT}/lib/qdrant-token": SENDS_NONE,
+    # Marc's ruling (6), 2026-11-20: judge-dir makes bphome-data's judge/, network none.
+    f"{INIT}/bin/judge-dir": NO_CREDENTIAL,
     # the service images: the gateway, for every service and check it starts
     GATEWAY: CLEARS,
     f"{PY}/libexec/a2a-gateway-serve": CLEARS,

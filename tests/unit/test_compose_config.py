@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import urllib.parse
 from pathlib import Path
 
 import pytest
@@ -43,14 +44,16 @@ SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 # (M4 slice S3) added claude-install, the Claude Code installer: a one-shot of the -workspace
 # image (open call N2, option a). M4 slice S8 (open call N1, option a): the project-state
 # exporter left the service named workspace for its own, project-state, under stack-gateway.
-# M4 slice S9 (Task 4.4): workspace is the browser terminal, bp under stack-gateway.
+# M4 slice S9 (Task 4.4): workspace is the browser terminal, bp under stack-gateway. Task 4.3
+# follow-up (Marc's ruling (6), 2026-11-20): judge-dir, the one-shot that makes bphome-data's
+# judge/ on an older volume.
 # Task 8.1 review 1, finding 1: pre-init, init's twin (`init early`), which the two stores
 # wait for, so that init can wait for the backup before an upgrade.
 SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
             "a2a-gateway", "project-state", "runtime-security", "metrics-engine", "compliance",
             "docs-portal", "memory", "memory-setup", "memory-dashboard", "ollama-relay", "bphome",
-            "front", "egress", "claude-install", "workspace"}
-ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup", "claude-install"}
+            "front", "egress", "claude-install", "workspace", "judge-dir"}
+ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup", "claude-install", "judge-dir"}
 # init and its twin pre-init (Task 8.1, review 1, finding 1): one block, two commands
 # (init_twin_violations); what a rule says of init's mounts and groups holds for both.
 INIT_TWINS = ("init", "pre-init")
@@ -449,8 +452,10 @@ def test_stores_only_on_internal_network():
         elif name == "ollama-relay":
             # M10's relay to the user's Ollama, in its own container since the merge of
             # Milestone 3: edge, its way out, and internal, where memory and
-            # memory-dashboard reach its gateway. Not work; nothing published.
-            assert nets == {"edge", "internal"}
+            # memory-dashboard reach its gateway; since Task 4.3 agent too, where the
+            # terminal's judge reaches it (spec M4, open call N15 a). Not work; nothing
+            # published.
+            assert nets == {"edge", "internal", "agent"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "project-state":
             # The exporter: the home app's network and no other (S8; it was workspace).
@@ -465,6 +470,10 @@ def test_stores_only_on_internal_network():
         elif name in INIT_TWINS:
             # init generates the secrets the stores read, so it runs before them, offline;
             # pre-init, its twin, before the stores (Task 8.1).
+            assert spec.get("network_mode") == "none" and not nets
+        elif name == "judge-dir":
+            # Marc's ruling (6), 2026-11-20: the one-shot that makes bphome-data's judge/
+            # reaches nothing.
             assert spec.get("network_mode") == "none" and not nets
         elif name == "firststart":
             # The store steps talk to Postgres and Qdrant (Task 2.1, spec call 1, rule split).
@@ -622,10 +631,12 @@ def test_stores_not_reachable_from_host_config():
 # light). Each later slice adds its member here, with its reason. The merge of Milestone 2
 # (main 9c6f52f): ollama-relay, memory's one way to the user's Ollama (Task 2.2, M10; owner
 # ruling), is on edge and internal on main (SERVICE_NETWORKS pins both), so it is the fourth
-# member of OUTSIDE, exactly.
+# member of OUTSIDE, exactly. Task 4.3 (spec M4, open call N15 a): ollama-relay joins agent, so
+# the terminal's validation-gate judge reaches the user's Ollama through it; agent is internal,
+# so the relay gains no route out (JUDGE_ROUTE pins its allow list and networks).
 OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
 NETWORK_MEMBERS = {"install": {"egress", "claude-install"},
-                   "agent": {"egress", "workspace", "front", "bphome"}}
+                   "agent": {"egress", "workspace", "front", "bphome", "ollama-relay"}}
 
 
 def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -848,6 +859,8 @@ def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
 # installed Claude Code through claude-install's own group, 7401 (volume-owners: claude-code
 # 7401 7401 0750). Task 4.5 (slice S10, lane 5's approvals): the terminal reads the 0640
 # decisions through the home app's 7108 (approval-decisions 7108 7108 0750, read-only), and
+# since Marc's ruling of 2026-11-20 the judge's model choice through the same group
+# (bphome-data's judge/ 7108:7108 0750, by subpath, read-only, JUDGE_CHOICE_MOUNT), and
 # bphome reads the requests through bp's 7400 (approval-requests 7400 7400 0750, read-only).
 # No other container adds one, besides a /work reader's work group (WORK_READERS:
 # docs-portal's 7300, Task 2.10).
@@ -1375,7 +1388,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # panel's numbers, M11), and Caddy routes none of their paths, so front left their lists
 # with the home app (the merge of Milestone 3, 2026-11-18).
 # ollama-relay (M10, its own container since the same merge): memory and memory-dashboard,
-# which call Ollama through it, and bphome, which reads its health for the light.
+# which call Ollama through it, and bphome, which reads its health for the light; since Task
+# 4.3 workspace, whose validation-gate judge calls Ollama through it (spec M4, N15 a).
 # egress (Task 4.10): the terminal and the Claude Code installer (spec M4, Task 4.10), and
 # bphome first: its light reads the gateway's :8099, which the same list guards, and bphome
 # already has its own route out on edge (Task 3.3), so the relay gives it nothing new. front
@@ -1386,22 +1400,26 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
          "memory-dashboard": ["bphome"], "bphome": ["front"],
-         "ollama-relay": ["bphome", "memory", "memory-dashboard"],
+         "ollama-relay": ["bphome", "memory", "memory-dashboard", "workspace"],
          "egress": ["bphome", "workspace", "claude-install"]}
 # The networks of a service container when they are not internal alone: the home app also
 # asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge,
 # and since slice S9 the terminal's light on agent. The Ollama relay (M10) reaches the user's
-# Ollama through edge, and nothing on work; egress is the workspace's way out (Task 4.10).
+# Ollama through edge, and nothing on work, and is on agent for the terminal's judge (Task
+# 4.3); egress is the workspace's way out (Task 4.10).
 SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
-                    "ollama-relay": {"edge", "internal"},
+                    "ollama-relay": {"edge", "internal", "agent"},
                     "egress": {"edge", "install", "agent"}}
 # The one service container that holds no secret and keeps no state, so it mounts nothing
 # at all (the merge of Milestone 3): the Ollama relay reads no credential and sends none.
 MOUNTS_NOTHING = {"ollama-relay"}
 # Service containers that hold no credential and so mount no secrets directory (Task 4.10).
 CREDENTIAL_FREE = {"egress"}
-# One-shots that share a uid by design (Revision 7): both are the init image as 7000.
-SHARED_UID = {"init", "pre-init", "firststart"}
+# The uids containers share by design: the init image's three one-shots as 7000 (init,
+# pre-init and firststart; Revision 7 and Task 8.1), and the home app's with judge-dir (Marc's
+# ruling (6), 2026-11-20: the owner of bphome-data's root makes its judge/ as itself, so no
+# chown step and no capability).
+SHARED_UIDS = ({"init", "pre-init", "firststart"}, {"bphome", "judge-dir"})
 
 
 def table_of(path: Path) -> dict[str, str]:
@@ -1498,7 +1516,7 @@ def test_service_uids_are_distinct_and_match_the_image_table():
             continue
         uids.setdefault(spec["user"].split(":")[0], []).append(name)
     for uid, holders in uids.items():
-        assert len(holders) == 1 or set(holders) == SHARED_UID, (uid, holders)
+        assert len(holders) == 1 or set(holders) in SHARED_UIDS, (uid, holders)
     gids = {gid for _, gid in read_table("secret-groups")}
     assert not gids & set(SERVICE_UIDS.values()) and not gids & set(ONESHOT_UIDS.values())
     assert not gids & set(uids), gids & set(uids)
@@ -1640,6 +1658,9 @@ VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
 }
 # Volumes with no long-running writer: the backups volume (tools only).
 NO_SERVICE_WRITER = {"backups"}
+# A volume's second writer outside the profiles: the one-shot that runs as its owner (Marc's
+# ruling (6), 2026-11-20: judge-dir makes bphome-data's judge/ on an older volume).
+OWNER_ONE_SHOTS = {"bphome-data": "judge-dir"}
 # Volumes whose one writer runs as the owner's uid but not its gid: /work, which the terminal's
 # user bp writes (M4 slice S9) and whose group is the exporter's (test_volume_owners_match_each_
 # writer, WORK_OWNER).
@@ -1679,6 +1700,14 @@ def volume_writer_violations(cfg: dict, raw: dict | None = None) -> list[str]:
         # pre-init is init's block with another command (init_twin_violations pins it):
         # one writer with init, not a second one.
         writers = [n for n in writers if not (n == "pre-init" and "init" in writers)]
+        # judge-dir (Marc's ruling (6), 2026-11-20) makes bphome-data's judge/ at every start,
+        # as the volume's owner: a second writer by design, a one-shot of the default profile.
+        co = OWNER_ONE_SHOTS.get(vol)
+        if co in writers:
+            spec = services(cfg)[co]
+            if spec.get("user") != f"{uid}:{gid}" or spec.get("restart") != "no":
+                out.append(f"{co} writes {vol} but is not a one-shot as its owner {uid}:{gid}")
+            writers = [n for n in writers if n != co]
         regular = []
         for name in writers:
             spec = services(cfg)[name]
@@ -1741,6 +1770,13 @@ def test_volume_owners_match_each_writer():
             for r in readers:
                 spec = services(cfg)[r]
                 assert gid in {spec["user"].split(":")[1], *(spec.get("group_add") or [])}, r
+            continue
+        if vol == "bphome-data":
+            # The home app, and since Marc's ruling (6) of 2026-11-20 judge-dir, the one-shot
+            # that makes judge/ on an older volume: both as the volume's owner.
+            assert sorted(writers) == ["bphome", "judge-dir"], (vol, writers)
+            for w in writers:
+                assert services(cfg)[w]["user"] == f"{uid}:{gid}", (vol, w)
             continue
         if vol == "backups":
             # Without the tools profile nothing writes it and nothing mounts it, init
@@ -2177,12 +2213,18 @@ def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 
 def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """bphome-data (Task 3.1; Milestone 3 spec 2.3): the home app's data, the admin record
-    first of all. bphome is its one writer, at /data/bphome; init mounts it read-only for the
-    volume check; no other service mounts it at all, and nobody mounts a part of it."""
+    first of all. bphome is its one writer, at /data/bphome; init, and pre-init, its twin,
+    mount it read-only for the volume check; since Marc's ruling of 2026-11-20 the terminal
+    mounts its judge/ alone, read-only, by subpath (JUDGE_CHOICE_MOUNT); since his ruling (6)
+    the same day judge-dir mounts it read-write at init's mount point of it, to make judge/
+    (judge_dir_violations pins the rest); no other service mounts it at all, and nobody mounts
+    another part of it."""
     out = []
     want = {"bphome": ("/data/bphome", False, None),
             "init": ("/mnt/volumes/bphome-data", True, None),
-            "pre-init": ("/mnt/volumes/bphome-data", True, None)}
+            "judge-dir": ("/mnt/volumes/bphome-data", False, None),
+            "pre-init": ("/mnt/volumes/bphome-data", True, None),
+            "workspace": JUDGE_CHOICE_MOUNT[2:]}
     got = {name: (v.get("target"), bool(v.get("read_only")), (v.get("volume") or {}).get("subpath"))
            for name, spec in services(cfg).items() for v in spec.get("volumes") or []
            if v.get("source") == "bphome-data"}
@@ -2193,6 +2235,45 @@ def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
                                     for v in spec.get("volumes") or []):
             out.append(f"{name} mounts something at /data/bphome")
     return out
+
+
+# The terminal's one view of the home app's data (Marc's ruling, 2026-11-20): the user's choice
+# of validation-gate's judge model, bphome-data's judge/ (7108:7108 0750; made by the init
+# image), read-only, at the path bp-claude-seed reads (CHOICE_DIR).
+JUDGE_CHOICE_MOUNT = ("volume", "bphome-data", "/data/setup/judge", True, "judge")
+JUDGE_CHOICE_PREMADE = ("RUN mkdir /mnt/volumes/bphome-data/judge && chown 7108:7108 "
+                        "/mnt/volumes/bphome-data/judge \\\n && chmod 0750 "
+                        "/mnt/volumes/bphome-data/judge\n")
+
+
+def judge_choice_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """workspace mounts bphome-data exactly once: judge/ by subpath, read-only, at
+    /data/setup/judge. A second mount of the volume, the whole volume, another subpath, another
+    path or a writable mount is a violation."""
+    spec = services(cfg).get("workspace") or {}
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []
+              if v.get("source") == "bphome-data"]
+    if mounts != [JUDGE_CHOICE_MOUNT]:
+        return [f"workspace mounts bphome-data as {mounts}, expected [{JUDGE_CHOICE_MOUNT}]"]
+    return []
+
+
+def test_the_terminal_reads_only_the_judge_choice_of_the_home_app_s_data():
+    """The one bphome-data mount in workspace is judge/, read-only, by subpath; the init image
+    makes that directory with the home app's owner, 0750 (bp reads it through 7108 and cannot
+    write it), after the table's mount points, as it makes state's marker directory; the path is
+    the one bp-claude-seed reads, and the uid the one it requires."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert judge_choice_violations(cfg) == []
+        assert "7108" in services(cfg)["workspace"]["group_add"]
+        assert services(cfg)["bphome"]["user"] == "7108:7108"
+    dockerfile = (REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
+    assert JUDGE_CHOICE_PREMADE in dockerfile, "the init image does not make bphome-data's judge/"
+    assert dockerfile.index("volume-owners creates") < dockerfile.index(JUDGE_CHOICE_PREMADE) \
+        < dockerfile.index("\nUSER 7000:7000\n")
+    seed = (WS_ROOTFS / "opt" / "bp" / "libexec" / "bp-claude-seed").read_text()
+    assert f'CHOICE_DIR = "{JUDGE_CHOICE_MOUNT[2]}"' in seed and "CHOICE_UID = 7108" in seed
 
 
 def test_bphome_data_has_one_writer_and_both_images_premake_it():
@@ -2212,6 +2293,77 @@ def test_bphome_data_has_one_writer_and_both_images_premake_it():
             "/data/bphome\n") in dockerfile
     store = (REPO_ROOT / "home" / "bphome" / "store.py").read_text()
     assert 'DATA_DIR = "/data/bphome"' in store and "environ" not in store
+
+
+# judge-dir (Task 4.3 follow-up; Marc's ruling (6), 2026-11-20, FINAL): the owner one-shot that
+# makes bphome-data's judge/ on a volume made before the judge's choice existed.
+JUDGE_DIR_MOUNT = ("volume", "bphome-data", "/mnt/volumes/bphome-data", False, None)
+JUDGE_DIR_KEYS = {"image", "container_name", "restart", "entrypoint", "command", "user",
+                  "network_mode", "volumes", "depends_on", "read_only", "cap_drop",
+                  "security_opt", "pull_policy"}
+
+
+def judge_dir_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """judge-dir runs the init image's /opt/bp/bin/judge-dir once, as 7108:7108, cap_drop ALL,
+    no-new-privileges, a read-only root, network none, with bphome-data its one mount, read-write,
+    and nothing else (no environment, secret, group, tmpfs or other key); it waits for init alone
+    and the terminal waits for it to complete. Outside the home app it is the one read-write
+    mount of bphome-data, and init still mounts every volume but secrets read-only."""
+    out = []
+    every = services(cfg)
+    spec = every.get("judge-dir")
+    if spec is None:
+        return ["there is no judge-dir service"]
+    extra = sorted(k for k in spec if k not in JUDGE_DIR_KEYS and spec[k] not in (None, [], {}))
+    if extra:
+        out.append(f"judge-dir sets {extra}")
+    init = every.get("init") or {}
+    if spec.get("image") != init.get("image") or "build" in spec:
+        out.append(f"judge-dir runs {spec.get('image')}, not the init image without a build key")
+    for key, want in (("user", "7108:7108"), ("cap_drop", ["ALL"]),
+                      ("security_opt", ["no-new-privileges:true"]), ("read_only", True),
+                      ("network_mode", "none"), ("restart", "no"),
+                      ("entrypoint", ["/opt/bp/bin/judge-dir"]), ("command", None)):
+        if spec.get(key) != want:
+            out.append(f"judge-dir {key} is {spec.get(key)!r}, expected {want!r}")
+    if spec.get("networks"):
+        out.append(f"judge-dir joins {sorted(spec['networks'])}")
+    mounts = [(v.get("type"), v.get("source"), v.get("target"), bool(v.get("read_only")),
+               (v.get("volume") or {}).get("subpath")) for v in spec.get("volumes") or []]
+    if mounts != [JUDGE_DIR_MOUNT]:
+        out.append(f"judge-dir mounts {mounts}, expected [{JUDGE_DIR_MOUNT}]")
+    deps = {s: d.get("condition") for s, d in (spec.get("depends_on") or {}).items()}
+    if deps != {"init": DONE}:
+        out.append(f"judge-dir waits for {deps}")
+    ws = (every.get("workspace") or {}).get("depends_on") or {}
+    if (ws.get("judge-dir") or {}).get("condition") != DONE:
+        out.append(f"workspace waits for judge-dir as {ws.get('judge-dir')}")
+    writers = sorted(name for name, s in every.items() for v in s.get("volumes") or []
+                     if v.get("source") == "bphome-data" and not v.get("read_only"))
+    if writers != ["bphome", "judge-dir"]:
+        out.append(f"bphome-data is mounted read-write by {writers}")
+    for v in init.get("volumes") or []:
+        if v.get("source") != "secrets" and not v.get("read_only"):
+            out.append(f"init mounts {v.get('source')} read-write")
+    return out
+
+
+def test_judge_dir_is_the_owner_one_shot_that_makes_judge():
+    """Marc's ruling (6): judge_dir_violations on the shipped stack, the test stack and a release
+    configuration; the init image ships the program, executable, and its constants are the
+    ones compose relies on (compose sets no environment for it)."""
+    for cfg in (base(), merged(), config("compose.yaml", env_file=None, **own_digest_env())):
+        assert judge_dir_violations(cfg) == []
+    program = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp" / "bin" / "judge-dir"
+    assert os.access(program, os.X_OK)
+    text = program.read_text()
+    assert text.startswith("#!/bin/sh\n")
+    for line in ("DATA=${BP_BPHOME_DATA_DIR:-/mnt/volumes/bphome-data}\n",
+                 "OWNER=${BP_JUDGE_UID:-7108}\n", "GROUP=${BP_JUDGE_GID:-7108}\n",
+                 "umask 027\n"):
+        assert line in text, line
+    assert JUDGE_DIR_MOUNT[2] == "/mnt/volumes/bphome-data"
+    assert [JUDGE_DIR_MOUNT[2]] in read_table("volume-mounts")
 
 
 def test_firststart_holds_exactly_the_four_copies():
@@ -2399,8 +2551,12 @@ DEPENDS = {
     # healthy (its one way out). The terminal waits for it (slice S9).
     "claude-install": {"init": DONE, "egress": HEALTHY},
     # Task 4.4 (slice S9): init (the volumes' owners) and the installed Claude Code. It waits
-    # for no service it reaches: egress may be down, and the light says so.
-    "workspace": {"init": DONE, "claude-install": DONE},
+    # for no service it reaches: egress may be down, and the light says so. Since Marc's
+    # ruling (6) of 2026-11-20 judge-dir too, which reaches nothing (network none): judge/ is
+    # then in bphome-data for the terminal's subpath mount.
+    "workspace": {"init": DONE, "claude-install": DONE, "judge-dir": DONE},
+    # Marc's ruling (6): after init (the volume check), and nothing else; not the home app.
+    "judge-dir": {"init": DONE},
 }
 
 
@@ -2556,7 +2712,7 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                 assert ("build" in spec) is (name == ROLE_BUILDER[role]), (role, name)
         own = {n for c in roles.values() for n in c}
         assert own == set(services(cfg)) - STORES, own
-    assert set(role_containers(base())["init"]) == {"init", "pre-init", "firststart"}
+    assert set(role_containers(base())["init"]) == {"init", "pre-init", "firststart", "judge-dir"}
     assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway",
                                                                 "runtime-security",
                                                                 "metrics-engine", "compliance",
@@ -2900,12 +3056,14 @@ WORKSPACE_MOUNTS = [
     # requests read-write, the decisions read-only (CORRECTION section of lane 5's interface).
     ("volume", "secrets", "/secrets/workspace", True, "workspace"),
     ("volume", "approval-requests", "/data/approvals/requests", False, None),
-    ("volume", "approval-decisions", "/data/approvals/decisions", True, None)]
+    ("volume", "approval-decisions", "/data/approvals/decisions", True, None),
+    # Marc's ruling (2026-11-20): the user's choice of the judge's model, bphome-data's judge/.
+    ("volume", "bphome-data", "/data/setup/judge", True, "judge")]
 # bp's groups beside its own 7400 (Task 4.5): claude-install's 7401 (the installed Claude Code,
 # S9), the home app's 7108 (the 0640 decisions, read-only) and its own secret group 7014.
 WORKSPACE_GROUPS = ["7401", "7108", "7014"]
 WORKSPACE_SECRET_GID = "7014"
-WORKSPACE_DEPENDS = {"init": DONE, "claude-install": DONE}
+WORKSPACE_DEPENDS = {"init": DONE, "claude-install": DONE, "judge-dir": DONE}
 TERMINAL_VOLUMES = {"claude-config": "/data/claude", "workspace-home": "/home/bp"}
 
 
@@ -2913,7 +3071,7 @@ def workspace_violations(cfg: dict) -> list[str]:
     """The terminal's container: the -workspace image without a build key, as bp (7400:7400)
     with claude-install's group 7401, the home app's 7108 and its own secret group 7014 (Task
     4.5), the gateway's three settings and no other variable (none of them a secret's), agent
-    only, exactly its seven volumes (one secrets directory, its own, read-only), Docker's init
+    only, exactly its eight volumes (one secrets directory, its own, read-only), Docker's init
     and a plain /tmp, the image's entrypoint (the gateway) and check, and nothing that could
     move a name, an address or what runs (no host entry, resolver, alias, port, command or
     entrypoint). It waits for init and claude-install."""
@@ -3123,6 +3281,70 @@ def test_workspace_secret_directory_is_its_own_and_holds_only_the_canary():
         assert not [k for k in (spec.get("environment") or {}) if SECRETISH.search(k)]
 
 
+# --- Task 4.3: validation-gate's judge on the stack's Ollama relay ---------------------------
+
+# Spec M4, open call N15 (a): the terminal's validation-gate judge reaches the user's Ollama
+# through the stack's Ollama relay, workspace added to its callers, and never through egress
+# (Ollama is not on egress's list). stack-gateway lets a peer in only when its address is one
+# that a name of BP_GATEWAY_ALLOW resolves to (stack-gateway, Gateway.allowed), so the relay's
+# list is exactly these four names: egress and front, which share agent with it, are not on it
+# and get no answer. The relay joins exactly edge (its way out), internal (memory's and
+# memory-dashboard's) and agent (workspace's); agent and internal are internal networks, so
+# agent gives it no second way out, and egress's own list (EGRESS_ENV) does not name it.
+JUDGE_ROUTE_ALLOW = ["bphome", "memory", "memory-dashboard", "workspace"]
+JUDGE_ROUTE_NETWORKS = {"edge", "internal", "agent"}
+JUDGE_SEED = (REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "claude-seed"
+              / "validation-gate-config.json")
+
+
+def judge_route_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """The relay's callers and networks are exactly the judge route's; workspace shares only
+    agent with it; nothing on either side sets an alias; egress's list never names the relay."""
+    out = []
+    relay = services(cfg).get("ollama-relay") or {}
+    env = relay.get("environment") or {}
+    allow = (env.get("BP_GATEWAY_ALLOW") or "").split(",")
+    if allow != JUDGE_ROUTE_ALLOW:
+        out.append(f"ollama-relay lets in {allow}, expected {JUDGE_ROUTE_ALLOW}")
+    if env.get("BP_GATEWAY_FORWARD") != "8180:11434":
+        out.append(f"ollama-relay relays {env.get('BP_GATEWAY_FORWARD')}, expected 8180:11434")
+    nets = relay.get("networks") or {}
+    if set(nets) != JUDGE_ROUTE_NETWORKS:
+        out.append(f"ollama-relay joins {sorted(nets)}, expected {sorted(JUDGE_ROUTE_NETWORKS)}")
+    workspace = services(cfg).get("workspace") or {}
+    for name, spec_nets in (("ollama-relay", nets), ("workspace", workspace.get("networks") or {})):
+        for net, opts in spec_nets.items():
+            if opts:
+                out.append(f"{name} sets {sorted(opts)} on {net}")
+    shared = set(workspace.get("networks") or {}) & set(nets)
+    if shared != {"agent"}:
+        out.append(f"workspace and ollama-relay share {sorted(shared)}, expected agent only")
+    if ((cfg.get("networks") or {}).get("agent") or {}).get("internal") is not True:
+        out.append("agent is not internal")
+    egress = ((services(cfg).get("egress") or {}).get("environment") or {})
+    if "ollama-relay" in (egress.get("BP_GATEWAY_ALLOW") or "").split(","):
+        out.append("egress lets ollama-relay in")
+    return out
+
+
+def test_the_judge_reaches_the_relay_and_nothing_else_new():
+    """The relay's allow list is exactly bphome, memory, memory-dashboard and workspace, its
+    networks exactly edge, internal and agent; egress's list and networks are unchanged; and
+    the URL the seed gives validation-gate is this relay's gateway (the compose service name
+    and the port its gateway listens on), so the seed and compose cannot drift apart."""
+    for cfg in (base(), merged()):
+        assert judge_route_violations(cfg) == []
+        relay = services(cfg)["ollama-relay"]
+        assert relay["environment"]["BP_GATEWAY_ALLOW"] == "bphome,memory,memory-dashboard,workspace"
+        assert set(relay["networks"]) == {"edge", "internal", "agent"}
+        assert services(cfg)["egress"]["environment"] == EGRESS_ENV
+        assert set(services(cfg)["egress"]["networks"]) == {"edge", "install", "agent"}
+        assert set(services(cfg)["workspace"]["networks"]) == {"agent"}
+    url = urllib.parse.urlsplit(json.loads(JUDGE_SEED.read_text(encoding="utf-8"))["OLLAMA_URL"])
+    listen = int(services(base())["ollama-relay"]["environment"]["BP_GATEWAY_FORWARD"].split(":")[0])
+    assert (url.scheme, url.hostname, url.port, url.path) == ("http", "ollama-relay", listen,
+                                                              "/api/generate")
+    assert url.hostname in services(base())
 # Process limits (owner ruling 2026-11-20, "Limit workspace + claude-install"): the terminal,
 # where the untrusted agent runs, gets 2048; the installer 512, a conservative value, not
 # measured at the install's peak (the conductor's correction of 2026-11-20: container suite
@@ -3185,13 +3407,77 @@ RULES = {
     "workspace": lambda cfg, raw: workspace_violations(cfg),
     "terminal-volumes": terminal_volume_violations,
     "approvals": approval_volume_violations,
+    "judge-route": judge_route_violations,
+    "judge-choice": judge_choice_violations,
+    "judge-dir": judge_dir_violations,
     "pids": lambda cfg, raw: pids_limit_violations(cfg),
 }
 # The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
 WORKSPACE_HEALTH = (
     "      # The gateway's one verdict on the terminal (child, data/check, relay probe).\n"
     '      test: ["CMD", "/opt/bp/bin/healthcheck"]')
+# judge-dir's one mount, with the two lines before it: since Task 8.2 restore-bphome mounts
+# bphome-data at the same target, so the mount line alone is not a unique anchor.
+JUDGE_DIR_LINE = ("    network_mode: none\n    volumes:\n"
+                  "      - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data}\n")
+JUDGE_DIR_DEPENDS = "      judge-dir:\n        condition: service_completed_successfully\n"
+JUDGE_CHOICE_LINE = ("      - {type: volume, source: bphome-data, target: /data/setup/judge, "
+                     "read_only: true, volume: {subpath: judge}}\n")
 MUTANTS = [
+    # Marc's ruling (2026-11-20): the terminal's one view of the home app's data.
+    ("judge-choice-writable", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("read_only: true, ", ""), "judge-choice"),
+    ("judge-choice-whole-volume", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace(", volume: {subpath: judge}", ""), "judge-choice"),
+    ("judge-choice-other-subpath", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: judge/.."), "judge-choice"),
+    ("judge-choice-other-path", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("/data/setup/judge", "/data/bphome"), "judge-choice"),
+    ("judge-choice-second-mount", JUDGE_CHOICE_LINE, JUDGE_CHOICE_LINE + JUDGE_CHOICE_LINE.replace(
+        "/data/setup/judge, read_only: true, volume: {subpath: judge}",
+        "/data/setup/all, read_only: true"), "judge-choice"),
+    ("judge-choice-gone", JUDGE_CHOICE_LINE, "", "judge-choice"),
+    ("judge-choice-on-bphome-data-rule", JUDGE_CHOICE_LINE,
+     JUDGE_CHOICE_LINE.replace("subpath: judge", "subpath: setup"), "bphome-data"),
+    # Marc's ruling (6): judge-dir, the owner one-shot that makes judge/.
+    ("judge-dir-second-writable-mount", JUDGE_DIR_LINE, JUDGE_DIR_LINE
+     + "      - {type: volume, source: claude-config, target: /mnt/volumes/claude-config}\n",
+     "judge-dir"),
+    ("judge-dir-second-bphome-data-mount", JUDGE_DIR_LINE, JUDGE_DIR_LINE
+     + "      - {type: volume, source: bphome-data, target: /data/bphome}\n", "judge-dir"),
+    ("judge-dir-joins-a-network", "    network_mode: none\n    volumes:\n      - {type: volume, "
+     "source: bphome-data, target: /mnt/volumes/bphome-data}\n",
+     "    networks: [internal]\n    volumes:\n      - {type: volume, "
+     "source: bphome-data, target: /mnt/volumes/bphome-data}\n", "judge-dir"),
+    ("judge-dir-init-bphome-data-writable",
+     "target: /mnt/volumes/bphome-data, read_only: true}", "target: /mnt/volumes/bphome-data}",
+     "judge-dir"),
+    ("judge-dir-depends-on-started", JUDGE_DIR_DEPENDS,
+     JUDGE_DIR_DEPENDS.replace("service_completed_successfully", "service_started"),
+     "judge-dir"),
+    ("judge-dir-depends-on-started-workspace-rule", JUDGE_DIR_DEPENDS,
+     JUDGE_DIR_DEPENDS.replace("service_completed_successfully", "service_started"),
+     "workspace"),
+    ("judge-dir-depends-on-gone", JUDGE_DIR_DEPENDS, "", "judge-dir"),
+    ("judge-dir-as-root", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "0:0"\n    network_mode: none\n', "judge-dir"),
+    # Review m56-65, LOW 2: #56's one-writer rule allows judge-dir as bphome-data's second
+    # writer only as a one-shot as the volume's owner (OWNER_ONE_SHOTS).
+    ("judge-dir-as-root-writers-rule", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "0:0"\n    network_mode: none\n', "writers"),
+    ("judge-dir-long-running-writers-rule",
+     '-judge-dir\n    restart: "no"\n', '-judge-dir\n    restart: unless-stopped\n', "writers"),
+    ("judge-dir-long-running",
+     '-judge-dir\n    restart: "no"\n', '-judge-dir\n    restart: unless-stopped\n', "judge-dir"),
+    ("judge-dir-gains-a-capability", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    cap_add: [CHOWN]\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-writable-root", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    read_only: false\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-new-privileges", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    security_opt: []\n    network_mode: none\n', "judge-dir"),
+    ("judge-dir-gains-environment", '    user: "7108:7108"\n    network_mode: none\n',
+     '    user: "7108:7108"\n    environment: {BP_BPHOME_DATA_DIR: /tmp}\n'
+     '    network_mode: none\n', "judge-dir"),
     # Task 8.1, review 1, finding 1: pre-init is init's block and nothing more.
     ("pre-init-gains-a-group", '    command: ["early"]\n',
      '    command: ["early"]\n    group_add: ["7020"]\n', "init-twin"),
@@ -3693,10 +3979,32 @@ MUTANTS = [
     ("requests-host-bind", "  approval-requests: {}",
      "  approval-requests: {driver: local, driver_opts: {type: none, o: bind, device: /root}}",
      "volumes"),
-    ("front-leaves-agent", "    networks: [edge, internal, agent]\n",
-     "    networks: [edge, internal]\n", "outside"),
+    ("front-leaves-agent", "    networks: [edge, internal, agent]\n    # Caddy opens the port",
+     "    networks: [edge, internal]\n    # Caddy opens the port", "outside"),
     ("project-state-on-agent-beside-the-terminal", "    networks: [work]\n",
      "    networks: [work, agent]\n", "project-state"),
+    # Task 4.3 (spec M4, N15 a): the judge's route is the relay, for workspace, and opens
+    # nothing else: the relay lets in no other agent member, keeps its three networks, and
+    # egress never lets the relay in.
+    ("relay-allows-egress", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace,egress"', "judge-route"),
+    ("relay-allows-front", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "front,bphome,memory,memory-dashboard,workspace"', "judge-route"),
+    ("relay-drops-workspace", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard"', "judge-route"),
+    ("relay-leaves-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: [edge, internal]\n    extra_hosts", "judge-route"),
+    ("relay-joins-install", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: [edge, internal, agent, install]\n    extra_hosts", "judge-route"),
+    ("relay-alias-on-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
+     "    networks: {edge: {}, internal: {}, agent: {aliases: [egress]}}\n    extra_hosts",
+     "judge-route"),
+    ("workspace-joins-internal-for-the-judge", "    networks: [agent]\n",
+     "    networks: [agent, internal]\n", "judge-route"),
+    ("egress-allows-the-relay", 'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"',
+     'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install,ollama-relay"', "judge-route"),
+    ("egress-allows-the-relay-egress-rule", 'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install"',
+     'BP_GATEWAY_ALLOW: "bphome,workspace,claude-install,ollama-relay"', "egress"),
     # Process limits (owner ruling 2026-11-20): the two limits exactly, and no third one.
     ("workspace-pids-raised", "    pids_limit: 2048\n", "    pids_limit: 4096\n", "pids"),
     ("workspace-pids-removed", "    pids_limit: 2048\n", "", "pids"),

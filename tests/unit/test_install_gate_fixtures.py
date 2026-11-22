@@ -412,10 +412,36 @@ def test_the_interfaces_log_line_parses_and_matches_registry_miss():
     assert npm["reason"] == "npm:ghost-package@1.0.0 does not exist in the registry (HTTP 404)"
 
 
+# The line the staged governance--v0.3.12 gate (a98e7c2, install_gate_guard.log_event) wrote for
+# bpfix-missing==1.0.0 with a usable approver, measured offline on 2026-11-20 (the registry's
+# 404, the policy and the approvals directory stubbed; docs/m4-test-rules.md, "Governance
+# 0.3.12").
+APPROVAL_LINE_0312 = ('{"at": "2026-11-20T04:48:00Z", "ecosystem": "pypi", "event": '
+                      '"approval-requested", "name": "bpfix-missing", "reason": "pypi:bpfix-missing'
+                      '==1.0.0 does not exist in the registry (HTTP 404) (request 6696fb66)", '
+                      '"request": "6696fb66", "version": "1.0.0"}')
+
+
+def test_the_gates_approval_line_parses_and_matches_approval_requested():
+    (line,) = fx.parse_gate_log(APPROVAL_LINE_0312)
+    want = fx.approval_requested(fx.registry_miss("pypi", fx.MISSING, "1.0.0"), "6696fb66")
+    assert {k: v for k, v in line.items() if k != "at"} == want
+    assert {k: v for k, v in line.items() if k != "at"} != fx.approval_requested(
+        fx.registry_miss("pypi", fx.MISSING, "1.0.0"), "6696fb67")
+
+
 @pytest.mark.parametrize("line", [
     '{"event": "refused", "at": "2026-11-18T09:00:00Z"}',
     '{"at": "2026-11-18 09:00:00", "event": "refused"}',
     '{"at": "2026-11-18T09:00:00Z"}', '["at"]', "not json",
+    # An approver event without its request id (0.3.11's line), or a request on another event.
+    APPROVAL_LINE_0312.replace(', "request": "6696fb66"', ""),
+    '{"at": "2026-11-20T04:48:00Z", "event": "approved", "reason": "approved (request 6696fb66)"}',
+    '{"at": "2026-11-20T04:48:00Z", "event": "registry-miss", "reason": "x", "request": "6696fb66"}',
+    # A request that is not the deny's 8 hex characters.
+    APPROVAL_LINE_0312.replace('"request": "6696fb66"', '"request": "6696FB66"'),
+    APPROVAL_LINE_0312.replace('"request": "6696fb66"', '"request": "6696fb6"'),
+    APPROVAL_LINE_0312.replace('"request": "6696fb66"', '"request": 66960066'),
 ])
 def test_parse_gate_log_refuses_a_line_off_the_interface(line):
     with pytest.raises((AssertionError, ValueError)):
