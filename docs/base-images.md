@@ -557,7 +557,8 @@ setting is **inferred** not to be the cause; the cause is unknown, and it did no
 trial runs 2 and 3 (2026-11-22, both at 958a972, with bp-login-shell) or in run 6 (2026-11-22, at 05327e3). SIGXFSZ is reset because Python's start-up ignores it; no
 test checks it. What that changes, inferred from the measurements below and asserted by
 tests/container/test_terminal.py and test_terminal_tools.py (both passed at 05327e3 in the W2
-trial's run 5, 2026-11-22): each
+trial's run 5, 2026-11-22, which ran them in one pytest with the trial, the checkout holding the
+two untracked trial files, `dirty=2`): each
 client gets its own shell instead of sharing one session, the shell ends when its socket closes
 (a reload starts a new one), the shell's `TERM` is ttyd's `xterm-256color`, the window title is
 ttyd's name for the new command, and `stty size` reports every row (no tmux status line).

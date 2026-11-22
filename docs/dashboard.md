@@ -113,14 +113,14 @@ The owner, 2026-11-14: "Can you embed the Ghostty library that was just OSS'd as
   - Unicode bytes typed into `cat`, and text pasted into `cat` arriving byte for byte;
   - é and ü, each by a key press, an input-method commit and a paste;
   - Reconnect: the socket broke without a reload, a typed command reached the new shell, and the screen was the plain one;
-  - the long session: no closed line, connected for TRIAL_LONG_S (600 s; measured 607.7 s, 606.5 s and 639.3 s), and a typed command arrived at the end;
+  - the long session: no closed line and no socket closed, connected for TRIAL_LONG_S (600 s; measured 607.7 s, 606.5 s and 639.3 s), and a typed command arrived at the end;
   - the paste into Claude Code's full-screen interface: still running, this run's fresh marker, writeText worked, exactly one ESC[200~ ... ESC[201~ pair, all three lines inside it, and the line breaks as CR.
 
   Claude Code 2.1.317 ran signed out. The stack checks were true. The Claude Code install downloaded from `downloads.claude.ai`, and after that egress was narrowed to allow only `api.anthropic.com` and `platform.claude.com`, a trial-only list. Before and after the engines there was no credential variable in any of the 17 services and no credentials file or `oauthAccount` in the workspace container.
 - Recorded in the trial but not asserted: resize and copy.
   - Copy on select worked in Playwright Chromium, by double-click and by drag. In the Playwright Firefox build the drag copied the marker but the double-click copied `A`. In the Playwright WebKit build the double-click and the drag both copied `A`, and the paste-back did not match.
-  - Resize: the columns followed the window width (114, 86, 154 and 114 at 1280x800, 800x600, 1600x1000 and 1280x800 again). The rows did not follow its height (35, 35, 48 and 48), the same in all three engines; the cause is unknown.
-- The terminal's container tests ran at the same commit without the harness (run 5): `test_terminal.py`, `test_terminal_tools.py` and `test_browser.py`, the one that drives the page in Playwright Chromium. Result: "1 failed, 20 passed, 1 skipped in 580.09s (0:09:40)". The 1 failure was the trial test, whose pinned Playwright image was missing in that run; run 6 is its rerun.
+  - Resize: the columns followed the window width (114, 86, 154 and 114 at 1280x800, 800x600, 1600x1000 and 1280x800 again). The rows did not shrink with the height (35, 35, 48 and 48: they grew at 1600x1000 but stayed 35 at 800x600 and 48 back at 1280x800), the same in all three engines; the cause is unknown.
+- The terminal's container tests ran in one pytest with the trial at the same commit plus the untracked harness (run 5, `dirty=2`): `test_terminal.py`, `test_terminal_tools.py` and `test_browser.py`, the one that drives the page in Playwright Chromium. All 20 of their tests passed (the progress line `Fs....................`: the trial's two tests first). Result: "1 failed, 20 passed, 1 skipped in 580.09s (0:09:40)". The 1 failure was the trial test, whose pinned Playwright image was missing in that run; run 6 is its rerun.
 - **Still open:**
   - a check by hand in real Safari and real Firefox (the Playwright Firefox and WebKit builds are not those browsers);
   - copy in the Firefox and WebKit builds, and the rows on resize (above).
