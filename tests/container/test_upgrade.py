@@ -304,7 +304,10 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
 def test_failed_migration_stops_and_keeps_backup(stack_factory, previous_image, tmp_path):
     """A migration that fails stops first start with its code: the data keeps its old
     version, the backup stays, the migration after it does not run, and nothing that
-    waits for firststart starts. The same command again resumes: the failed migration runs
+    waits for firststart starts. With the record still current (the cause is fixed outside
+    the data), the same command again resumes without a down step; the owner's line names
+    one for the stale case, which test_resume_with_a_stale_record_takes_a_second_backup
+    covers. The failed migration runs
     again in full, the next one runs, the version is written, nothing is backed up twice,
     and the stack comes up with its data."""
     stack = stack_factory(env=with_image(previous_image))
@@ -413,10 +416,12 @@ def test_resume_with_a_stale_record_takes_a_second_backup(stack_factory, previou
             ) in profiled_logs(stack, "pre-upgrade-begin"), evidence()
     assert stack.wait_exited("init") == 0, evidence()
     assert stack.wait_exited("firststart") == 0, evidence()
-    kept = sorted(archives(stack))
-    assert len(kept) == 2 and kept[0] == ARCHIVE, kept
+    # Order-free: "-" sorts before ".", so the time-stamped name would come first.
+    kept = archives(stack)
+    assert len(kept) == 2 and ARCHIVE in kept, kept
+    (second,) = [k for k in kept if k != ARCHIVE]
     assert re.fullmatch(rf"pre-upgrade-{re.escape(PREV_VERSION)}-[0-9]{{8}}T[0-9]{{6}}Z\.tar\.zst",
-                        kept[1]), kept
+                        second), kept
     now = state(stack)
     assert now["version"] == f"{dev_version()}\n"
     assert now["witness"] == ["test-upgrade backed-up", "test-upgrade backed-up", "test-after"]
