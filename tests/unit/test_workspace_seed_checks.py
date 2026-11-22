@@ -33,24 +33,31 @@ PROBE_SEED_LINE = 'seed = "/opt/bp/claude-seed"\n'
 PROBE_SCRATCH = '"/tmp/x"'
 
 
-def rootfs_dir(tmp_path: Path, names) -> Path:
+def rootfs_dir(tmp_path: Path, names, extra: str | None = None) -> Path:
     d = tmp_path / "rootfs-seed"
     d.mkdir()
     for name in names:
         (d / name).write_text("{}\n")
+    if extra == "subdirectory":
+        (d / "marketplace").mkdir()
+    elif extra is not None:
+        (d / extra).write_text("{}\n")
     return d
 
 
-def test_seed_differences_refuses_a_third_file_in_the_rootfs_seed_directory(tmp_path, monkeypatch):
-    """A rootfs manifest.json next to the two seeds is refused by name; the two seeds alone
-    are not (the control)."""
+def test_seed_differences_accepts_the_two_rootfs_seeds_alone(tmp_path, monkeypatch):
+    """The control: the two seeds and nothing else are not refused."""
     monkeypatch.setattr(plugins, "ROOTFS_SEED_DIR", rootfs_dir(tmp_path, plugins.ROOTFS_SEEDS))
     assert plugins.seed_differences({}, {}) == {
         "extra": [], "missing": sorted(plugins.ROOTFS_SEEDS), "changed": []}
-    third = tmp_path / "third"
-    third.mkdir()
+
+
+@pytest.mark.parametrize("extra", ["manifest.json", ".manifest.json", "subdirectory"])
+def test_seed_differences_refuses_a_third_entry_in_the_rootfs_seed_directory(tmp_path, monkeypatch,
+                                                                               extra):
+    """Any third entry next to the two seeds is refused: a file, a dotfile, a directory."""
     monkeypatch.setattr(plugins, "ROOTFS_SEED_DIR",
-                        rootfs_dir(third, (*plugins.ROOTFS_SEEDS, "manifest.json")))
+                        rootfs_dir(tmp_path, plugins.ROOTFS_SEEDS, extra))
     with pytest.raises(AssertionError, match="the rootfs seed directory holds"):
         plugins.seed_differences({}, {})
 
@@ -97,4 +104,4 @@ def test_seed_probe_fails_on_a_directory_it_cannot_list(tmp_path):
     finally:
         os.chmod(hidden, 0o755)
     assert proc.returncode != 0, proc.stdout
-    assert "PermissionError" in proc.stderr, proc.stderr
+    assert "PermissionError" in proc.stderr and str(hidden) in proc.stderr, proc.stderr
