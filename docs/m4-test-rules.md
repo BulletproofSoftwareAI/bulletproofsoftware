@@ -3036,17 +3036,36 @@ service reads or accepts it; Task 4.6 row G4 uses it.
   the shipped row: init's uid, the group, 0440, 43 base64url characters, at least 12; never in
   the output; kept byte for byte on a rerun; made again, with a new value, once removed).
 - `tests/container/test_pids_limit.py::test_fork_loop_in_the_terminal_stops_at_the_limit`
-  (**not run**): as bp in workspace, a loop forks children that exec `sleep` until fork
-  fails: EAGAIN, "Resource temporarily unavailable", `pids.max` 2048, at least 2048 - 64
-  children; for the 30 s hold at the limit, every 3 s, `/healthz` is the healthy test stack's
-  answer (`healthz_problem`), every other service is up (`stack_problems`) and the terminal's
-  container still runs; the loop then frees 64 slots and the test kills its whole process
-  group from a second exec (the loop's exec exits 137); none of its processes is left and
-  `pids.current` is back to at most 64; then the whole stack is healthy again
-  (`wait_healthy`) and no container restarted (StartedAt and RestartCount unchanged). Bounded:
-  the loop forks for at most 120 s and to at most 2304 children, waits at most 120 s for the
-  kill and then kills its own children, and each child's sleep ends by itself; the host waits
-  for each line with a timeout and kills its client in a `finally`. A test stack scales
+  (**not run**): first, as bp in workspace, the container's own cgroup v2 directory must
+  have a `pids.max`: the directory is `/sys/fs/cgroup` plus the path of the process's `0::`
+  line in `/proc/self/cgroup` (`/sys/fs/cgroup` itself in a private cgroup namespace, the
+  container's own directory in the host's). The failure names both causes: no cgroup v2
+  line, or no `pids.max` where that line points. Then, as bp, a loop forks children that
+  exec `sleep` until fork fails: EAGAIN, "Resource temporarily unavailable", `pids.max`
+  2048, `pids.current` 2047 or 2048 at the failed fork (the cgroup, not a per-user limit),
+  at least 2048 - 64 children. The loop reads both files in that same directory; when it
+  cannot find it, it prints `NOPIDS <reason>` instead of its LIMIT line, and the test fails
+  at once with it.
+  For the 30 s hold at the limit the test observes, in turn, `/healthz` (the healthy test
+  stack's answer, `healthz_problem`, within 5 s) and `docker compose ps` (every other
+  service up, `stack_problems`, and the terminal's container still running), with a wait of
+  at most 1 s for the next line between rounds. For each of the two separately, no part of
+  the hold may go unseen for more than 12 s (40% of the hold). The test measures from the
+  start of one observation to the end of the next, from the LIMIT line to the end of the
+  first, and from the start of the last to the ROOM line. Slower observations fail the
+  test, with each observation's duration in the message; the 12 s is never widened to fit
+  them.
+  The loop then frees 64 slots and the test kills its whole process group from a second
+  exec (the loop's exec exits 137). None of its processes is left and `pids.current` is
+  back to at most 64. Then the whole stack is healthy again (`wait_healthy`) and no
+  container restarted (StartedAt and RestartCount unchanged).
+  Bounded: the loop forks for at most 120 s and to at most 2304 children, waits at most
+  120 s for the kill and then kills its own children, and each child's sleep ends by
+  itself. The host waits for each line with a timeout. It fails at once when the loop's
+  output ends, which the reader marks with its own end-of-output value, and fails when no
+  ROOM line comes within 60 s of the LIMIT line. In a `finally` it tries one kill exec
+  inside the container and kills its client; that exec cannot enter while the container
+  is still at its limit, and the loop then ends by itself as above. A test stack scales
   claude-install to 0, so only the terminal's limit is exercised.
 - `tests/container/test_workspace_privilege.py::test_bp_sees_the_canary` (**not run**): as
   bp, `/secrets/workspace/canary-token` is a regular file, 7000:7014, 0440, at least 12
