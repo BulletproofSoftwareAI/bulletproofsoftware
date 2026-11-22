@@ -1314,12 +1314,25 @@ def test_the_version_tool_is_executable_python_on_the_image_interpreter():
 
 
 class Install:
-    """A backup site (tests/unit/backup_env.py) with the state volume first start keeps."""
+    """A backup site (tests/unit/backup_env.py) with the state volume first start keeps.
+
+    No writer has work in flight during an upgrade: the owner stops the stack first
+    (docs/backup.md). So the seed's live events database is checkpointed once, here, its WAL
+    emptied, and the connection stays open.
+    - Left with frames in its WAL, the export's read-only reader writes its read mark into
+      dlq.sqlite-shm through a shared mapping. On Linux that moves the file's ctime once
+      the kernel has written the page back, and the fingerprint's volumes part (ctime)
+      moves with it. One offline run on 2026-11-22 failed by 7.7 ms that way.
+    - Closing the connection instead would make the reader create -wal and -shm again.
+    - Checkpointing in pre_upgrade would change the data between two runs of the chain."""
 
     def __init__(self, root: Path, version: str = backup_env.VERSION):
         self.site = backup_env.Site(root, version=version)
         self.site.seed()
         self.state = self.site.state
+        busy, frames, _moved = self.site.live.execute(
+            "PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        assert (busy, frames) == (0, 0), (busy, frames)
 
     def bp(self, *args: str) -> tuple[int, str]:
         out = io.StringIO()
