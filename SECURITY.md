@@ -703,3 +703,34 @@ Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [do
 - The limit: `workspace` has `pids_limit: 2048`. It runs the untrusted agent as `bp`, so a fork loop there stops at 2048 tasks in that container (fork fails with EAGAIN) and cannot take the host's or the stack's process table; the rest of the stack stays up. `claude-install` has `pids_limit: 512`. That is a conservative value, not measured at the install's peak: container suite m44full1 sampled `docker stats` every 20 s and saw at most 3 tasks in 7 samples for the service and 1 for its one-off runs (`_handoff/2026-11-17/installer/pids-peaks-m44full1.tsv`), which is too thin to size it, because a short spike of the install could fall between two samples and the test stacks scale the service to 0, so the real download did not run there. Task 10.2's clean-machine run takes the measurement. No other service has a limit: the stack services (the stores, the Python and Node services, the home app, front, egress) run thread pools whose size follows the host's CPU count, so a fixed limit sized on one machine could stop one of them on a machine with more CPUs. The one-shot tools of Tasks 8.1 and 8.2 (backup, restore, status, doctor and the upgrade gates) have no limit either: each runs one short job and exits. A fork loop in one of them is not contained by a limit of its own; each runs only the stack's own code, as its own uid.
 - Why accepted: the agent's container is the one where code nobody reviewed runs, and the installer's limit is generous for one download and one unpack.
 - What would close it: limits for the stack services sized from a measurement on the largest host the release supports, and the installer's own value from Task 10.2's measurement.
+
+## Known limitations (Task 4.6: the release runbook)
+
+`docs/release-runbook.md` used its two review rounds (`runbook-46`). Round 2's findings, one Medium and five Low, are fixed in the commit after it, which no third round has reviewed (review cap). They are listed here as that cap asks.
+
+**The runbook's fixes after round 2 were not reviewed again.**
+
+- File: `docs/release-runbook.md`. The changes:
+  - Rows G6 to G7: bp's settings backup is never overwritten on a re-run, each tamper writes through `/tmp/s.json`, and there is a "stop anywhere" restore line.
+  - Row G3: the value's alphabet leaves out D, I, M, O, X and Y.
+  - G7's restore is on one line in a code block.
+  - Smaller changes: the wording "at the end of step 4", row 6.4's evidence, and one Claude Code behaviour is marked.
+- The limit: these lines are read by the author and by the owner's run only.
+- Why accepted: they are documentation for a manual run, not code. Each fix removes a way the runbook could lose bp's settings or fail a row while the guards work. The first signed-in run checks them.
+- A narrow fresh check of those fixes (`runbook-46-post`) found one more way to lose bp's settings. A backup left by an abandoned run would be put back over bp's newer settings in a later run. That is fixed in the next commit:
+  - G6 now refuses to start while a backup exists, and says what to do;
+  - the stop line removes the backup;
+  - the temporary file lives in bp's own config directory.
+  The check's six Lows are fixed with it.
+- A second narrow check (`runbook-46-postB`) found that the STOP branch left the choice to the owner's guess about dates. A wrong guess could delete the only good copy. Now G6's setup decides from what the settings contain:
+  - it always saves the current file first;
+  - if this runbook's tampering is still in it, it puts the copy back; otherwise it sets the old copy aside;
+  - nothing in G6 to G7 deletes a copy, except G7's last line after a restore.
+  The stop line comes before the setup block.
+- A third narrow check (`runbook-46-postC`) found that the stop line still overwrote the settings without checking them. A fourth (`runbook-46-postD`) found that the rows' tamper lines bypassed the checks. Every write to bp's settings in G6 to G7 now goes through one helper script that the owner writes (`/data/claude/.smoke-g6`: `setup`, `stop`, `tamper '<filter>'`, `end`). The helper:
+  - restores only over a tampered or invalid file (an empty file counts as invalid);
+  - saves the file it replaces first;
+  - tampers only from a copy that equals the settings or when the settings are already tampered;
+  - sets aside, never deletes, a copy that differs from the settings.
+  Residual, documented in the runbook: bp's own `disableAllHooks: true` is taken for tampering. The helper prints a `CHECK:` line and keeps the file.
+- What would close it: the first Task 4.6 run, recorded in `docs/release-checklist.md`, or a fresh review of the next change to the runbook.
