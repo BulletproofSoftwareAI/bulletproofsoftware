@@ -18,7 +18,7 @@ The governance key is read only into memory and sent in a header to ENDPOINT; th
 credentials are only checked by the reader and named to the initialiser by path. No value
 is printed.
 
-memory 1.1.20 drops a backend answer that carries a credential it holds ("credential in
+memory 1.1.22 drops a backend answer that carries a credential it holds ("credential in
 answer"): the initialiser reports it as a failed store (exit 3), and this check is red with
 that status, never with the answer.
 

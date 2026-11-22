@@ -294,11 +294,14 @@ def test_shared_secret_copies_match(stack):
         # Task 2.2, M8 and M11: the dashboard's copy of memory's Postgres password; bphome's
         # copy of the dashboard's read token.
         "memory/pg-password memory-dashboard/memory-pg-password same",
-        "memory-dashboard/read-token bphome/memory-dashboard-read-token same"]
-    # The rows in etc/secrets (20) plus the rows in etc/shared-secrets (15) plus the derived
-    # tokens (4): 39 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
+        "memory-dashboard/read-token bphome/memory-dashboard-read-token same",
+        # Task 3.4: bphome's copy of docs-portal's token, for the front door's question.
+        "docs-portal/token bphome/docs-portal-token same"]
+    # The rows in etc/secrets (21) plus the rows in etc/shared-secrets (16) plus the derived
+    # tokens (4): 41 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
     # copies; Task 2.2 slices A and B 4 secrets, 6 copies and memory-dashboard's Qdrant
-    # token; Task 2.3 compliance's 4 secrets and its 2 prefixed tokens).
+    # token; Task 2.3 compliance's 4 secrets and its 2 prefixed tokens; Task 3.2 bphome's
+    # session key; Task 3.4 bphome's copy of docs-portal's token).
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
     assert (health.returncode, health.stdout) == (0, secrets_in_place()), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
@@ -319,9 +322,9 @@ def test_shared_secret_copies_match(stack):
     # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel;
     # Task 2.2, M11: the copy of memory-dashboard's read token, for the Memory panel; Task
     # 3.2: the home app's own session key.
-    assert files == ["memory-dashboard-read-token", "metrics-engine-api-token",
-                     "postgres-bp-health", "project-state-token", "qdrant-token",
-                     "session-key", "valkey-health"], listing.stdout
+    assert files == ["docs-portal-token", "memory-dashboard-read-token",
+                     "metrics-engine-api-token", "postgres-bp-health", "project-state-token",
+                     "qdrant-token", "session-key", "valkey-health"], listing.stdout
     # Task 4.5: and bp's 7400, to read the governance hook's 0640 requests (no secret group).
     assert groups == ["7108", "7005", "7400"], listing.stdout
     # front, Caddy alone, has no secrets directory at all and only its own group.

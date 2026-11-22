@@ -11,6 +11,9 @@
 # Both architectures resolve to the same versions. Every wheel was uploaded on or before
 # 2026-11-01 (the 14-day cooldown; lock_pypi.py refuses a younger one).
 # build/check_component_pins.py checks this file against the component's own pins at build time.
+# v0.2.7 (locked 2026-11-20) has v0.2.6's requirements.txt byte for byte (git blob a97a888 at
+# both tags), so nothing here changed: check_component_pins.py on v0.2.7's file reports
+# "6 component pins match the lock (0 reviewed overrides, 34 locked packages)".
 
 # annotated-doc: aarch64 annotated_doc-0.0.5-py3-none-any.whl; x86_64 annotated_doc-0.0.5-py3-none-any.whl
 annotated-doc==0.0.5 \

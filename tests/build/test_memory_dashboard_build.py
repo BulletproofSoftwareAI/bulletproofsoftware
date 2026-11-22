@@ -40,10 +40,10 @@ DOCKERFILE = REPO / "images" / "python-services" / "Dockerfile"
 STAGED = REPO / ".build" / "components" / "memory"
 STAGED_REQS = STAGED / "packages" / "dashboard" / "app" / "requirements.txt"
 
-# packages/dashboard/app/requirements.txt at v1.1.20: eight version-only pins.
+# packages/dashboard/app/requirements.txt at v1.1.22: eight version-only pins.
 COMPONENT_PINS = {
     "fastapi": "0.140.0", "uvicorn": "0.54.0", "httpx": "0.28.1", "jinja2": "3.1.6",
-    "pyyaml": "6.0.3", "asyncpg": "0.32.0", "python-multipart": "0.0.32", "itsdangerous": "2.2.0",
+    "pyyaml": "6.0.3", "asyncpg": "0.32.0", "python-multipart": "0.0.33", "itsdangerous": "2.2.0",
 }
 # Their dependencies on CPython 3.14, at the versions the stack already locks elsewhere
 # (event-router, a2a-gateway, bphome), so one version of each runs in the stack.
@@ -93,7 +93,7 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
 
 
 def test_the_overrides_change_nothing():
-    """Every pin of v1.1.20's dashboard has CPython 3.14 wheels for both architectures and is
+    """Every pin of v1.1.22's dashboard has CPython 3.14 wheels for both architectures and is
     past the cooldown, so the stack installs the component's own versions."""
     assert ccp.overrides(OVERRIDES) == {}
 
@@ -112,7 +112,7 @@ def test_the_component_s_own_pins_are_in_the_lock():
 def test_the_committed_wheel_record_proves_the_cooldown():
     record = json.loads(RECORD.read_text())
     assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
-        "bp-wheel-record/1", "3.14", "2026-11-03", "2026-11-17")
+        "bp-wheel-record/1", "3.14", "2026-11-03", "2026-11-20")
     assert lp.verify_record(REQS, RECORD) == []
     assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS) | set(DEPENDENCIES)
     hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())

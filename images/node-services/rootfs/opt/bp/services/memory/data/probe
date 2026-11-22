@@ -6,7 +6,7 @@
 # gateway's own listener, another port) is unhealthy, even while the service's own check,
 # which asks 127.0.0.1:5681 directly, passes.
 # memory's governance bridge answers every request without its key 401 with this body
-# (governanceRequestHandler, memory v1.1.20); the probe carries no credential.
+# (governanceRequestHandler, memory v1.1.22); the probe carries no credential.
 # Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
 path /governance/health
 status 401

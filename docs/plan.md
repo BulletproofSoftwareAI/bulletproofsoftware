@@ -949,6 +949,62 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 
 > **Note, 2026-11-17.** `docs/trust.md` exists as a record: none of the three release-one services is in the stack yet, so no trust is built and each row reads "to decide when the service lands", with the reason. It also lists what already holds (Caddy removes `X-Bp-*`, `/auth/*` is not routable, the home app's pages are behind the session gate) and what does not (the two service APIs are routed without a session).
 
+> **Note, 2026-11-20 (branch `task/3.4-front-door-trust`; partly built; `docs/trust.md`).** All
+> three release-one services are now in compose. Task 3.4 is **not finished**; one row of three
+> is built. (1) docs-portal v0.2.6 (token only, its `app.py:81-112`): option 1 through the
+> front door, **built**. Its route removes the client's `Authorization` and `X-Docs-Token`,
+> asks the home app's `/auth/docs-portal` (the `/auth/check` decision; with a session the 204
+> carries the token, read from bphome's own copy, one `shared-secrets` row), copies it onto
+> the relayed request only, and every response drops `X-Docs-Token`; `front` still holds no
+> secret. (2) bpcd, compliance v0.1.0.dev11 (`--trusted-proxy` trusts a client address, not
+> an identity, `src/bpc/server/cli.py:234-236`): option 2, an identity header from the front
+> relay in v0.1.0.dev12, **still to do**. (3) memory dashboard: option 2, the trusted-header
+> session mode of memory v1.1.22 (bulletproof-memory PR 32). On branch
+> `task/3.4-memory-1.1.22` (stacked on PR 62; coordinator ruling 2026-11-20) `components.lock`
+> pins v1.1.22 (`a87dbf0`, replacing v1.1.20 `ab84968`), with its mode **off** in the stack:
+> neither the launcher nor compose sets `DASHBOARD_TRUSTED_HEADER_FILE` or `FORWARDED_ALLOW_IPS`
+> (`tests/unit/test_memory_dashboard_runtime.py`), and the front door routes none of its pages,
+> so release one has no dashboard sign-in through it. Routing it (not at all, its own loopback
+> port, or path-prefix support upstream) is the owner's open decision, **still to do**. The two
+> tests of (2) and (3) are skipped scaffolding naming what they wait for.
+> Decided autonomously on 2026-11-20 and accepted by the owner; the owner's TRUST HEADER GATE
+> asks of each trust change a test that a forged header from outside is refused and a
+> separate security review.
+
+> **Note, 2026-11-20 (branch `task/3.4-docs-portal-0.2.7`, stacked on `task/3.4-memory-1.1.22`;
+> `docs/trust.md`, item 7).** Owner's ruling (8): docs-portal honours an installer-set base
+> path. `components.lock` pins docs-portal v0.2.7 (`29ca728`, tag object `cbbd4f2`; it replaces
+> v0.2.6 `07d36d1`), whose links and trailing-slash redirect carry `DOCS_BASE_PATH`, read once
+> at start from configuration only. Its `requirements.txt` is v0.2.6's, so the venv lock is
+> unchanged. The launcher `docs-portal-serve` sets `DOCS_BASE_PATH=/api/docs-portal`, a
+> constant equal to the prefix the Caddyfile's docs-portal route strips, over whatever the
+> start environment holds (`tests/unit/test_docs_portal_runtime.py`, with mutants); the
+> relay probe's marker is `"version":"0.2.7"`. The token gate and the route are unchanged. So
+> a signed-in browser can follow the portal's links behind the front door, which closes PR 62
+> review 2's Low 4; a document's own absolute links still leave the prefix (`SECURITY.md`).
+> The container test that follows the links is written and compiled, not run on this branch.
+
+> **Note, 2026-11-20 (as built; branch `task/3.4-followups`, stacked on
+> `task/3.4-docs-portal-0.2.7`; `docs/trust.md`). Task 3.4 is done for release one.** The
+> owner's rulings of 2026-11-20:
+> - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
+>   Task 3.4.
+> - Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
+>   bpcd's portal UI. Home's panels cover both. Routing, and sub-path support for the memory
+>   dashboard, go to release two.
+>
+> So: (1) docs-portal has front-door trust, option 1, **built** (pull request #62, docs-portal
+> trust; pull request #67, the docs-portal v0.2.7 pin and its links under `/api/docs-portal`).
+> (2) bpcd and (3) the memory dashboard are **not routed in release one**, by the rulings; in
+> `docs/trust.md` each row reads "portal not routed in release one; one sign-in when it is".
+> Pull request #64 locks memory v1.1.22 with its trusted-header mode **off**. The four skipped
+> scaffolding tests of (2) and (3) stay `pytest.mark.skip`, name no header, and give the reason
+> "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see docs/trust.md". This
+> branch's pull request (stacked on #67) records the close and makes the base path rule count
+> every `reverse_proxy` in the docs-portal route (PR 67 review 2, Low 3). Routing bpcd's portal
+> and the memory dashboard, each with its trust and the owner's TRUST HEADER GATE, is release
+> two.
+
 ### Task 3.5: Health lights
 
 - `bphome.health.collect() -> list[Light]`, where each `Light` has `name`, `state` (green, amber or red) and `reason`. It runs every `data/check` with a 5 s timeout. Ollama gets its own light.

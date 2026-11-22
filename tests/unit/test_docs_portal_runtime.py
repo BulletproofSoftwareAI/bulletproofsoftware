@@ -11,7 +11,10 @@
   constant APP_ROOT; with the old variables pointing at a mimic, the mimic receives nothing;
 - the service directory /opt/bp/services/docs-portal/{run,data/check} (plan Revision 8,
   call 1): docs-portal's own container's gateway starts run as its one child and runs
-  data/check for the light and the container's health check.
+  data/check for the light and the container's health check;
+- the base path (owner's ruling (8), 2026-11-20; docs-portal v0.2.7): the launcher hands the
+  app DOCS_BASE_PATH=/api/docs-portal, a constant equal to the prefix the Caddyfile's
+  docs-portal route strips, whatever the start environment holds; with mutants.
 tests/container/test_docs_portal.py runs the same scripts in the image.
 """
 
@@ -35,7 +38,7 @@ TOKEN = "d" * 20 + "-docs-portal-EXAMPLE-0"
 
 
 class FakePortal(http.server.BaseHTTPRequestHandler):
-    """Answers like docs-portal v0.2.6; ``behaviour`` switches individual answers."""
+    """Answers like docs-portal v0.2.7; ``behaviour`` switches individual answers."""
 
     behaviour: dict = {}
 
@@ -53,7 +56,7 @@ class FakePortal(http.server.BaseHTTPRequestHandler):
         b = self.behaviour
         if self.path == "/healthz":
             # Compact, as Starlette's JSONResponse renders it (the relay probe's marker).
-            body = json.dumps({"status": b.get("status", "ok"), "version": "0.2.6"},
+            body = json.dumps({"status": b.get("status", "ok"), "version": "0.2.7"},
                               separators=(",", ":")).encode()
             self.reply(b.get("health_status", 200), body, "application/json")
             return
@@ -243,8 +246,9 @@ def test_check_and_launcher_have_one_fixed_endpoint():
     launcher binds the same constant and imports the app from one constant folder; neither
     reads a variable that could move either. The check reads only BP_SECRET (where the
     secret helper is) and BP_CHECK_REQUEST_TIMEOUT; the launcher BP_SECRET and DOCS_ROOT
-    (the folder the portal lists, set by the run script), and sets DOCS_PORTAL_TOKEN for
-    the app's import, then deletes it."""
+    (the folder the portal lists, set by the run script), sets DOCS_PORTAL_TOKEN for
+    the app's import, then deletes it, and sets DOCS_BASE_PATH from its constant (the base
+    path tests below)."""
     text = CHECK.read_text()
     assert text.count(SHIPPED_ENDPOINT) == 1
     assert env_names(text) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_names(text)
@@ -253,8 +257,8 @@ def test_check_and_launcher_have_one_fixed_endpoint():
     serve_text = SERVE.read_text()
     assert serve_text.count(SHIPPED_ENDPOINT) == 1, "the launcher does not bind the endpoint"
     assert serve_text.count(SHIPPED_APP_ROOT) == 1
-    assert env_names(serve_text) == ["BP_SECRET", "DOCS_PORTAL_TOKEN", "DOCS_ROOT"], \
-        env_names(serve_text)
+    assert env_names(serve_text) == ["BP_SECRET", "DOCS_BASE_PATH", "DOCS_PORTAL_TOKEN",
+                                     "DOCS_ROOT"], env_names(serve_text)
     assert 'os.environ.get("DOCS_PORTAL_TOKEN' not in serve_text
     for name in ("getenv", "BP_DOCS_PORTAL_HOST", "BP_DOCS_PORTAL_PORT", "BP_DOCS_PORTAL_APP"):
         assert name not in serve_text, name
@@ -269,7 +273,7 @@ def test_check_and_launcher_have_one_fixed_endpoint():
 STAND_IN_APP = '''
 import json, os
 SEEN = {"token": os.environ.get("DOCS_PORTAL_TOKEN"), "root": os.environ.get("DOCS_ROOT"),
-        "fetch": os.environ.get("DOCS_PORTAL_PDF_FETCH")}
+        "fetch": os.environ.get("DOCS_PORTAL_PDF_FETCH"), "base": os.environ.get("DOCS_BASE_PATH")}
 app = object()
 '''
 STAND_IN_UVICORN = '''
@@ -277,7 +281,8 @@ import json, os, sys
 def run(app, **kw):
     import app as m
     out = {"seen": m.SEEN, "kw": kw, "env_token": os.environ.get("DOCS_PORTAL_TOKEN"),
-           "env_fetch": os.environ.get("DOCS_PORTAL_PDF_FETCH")}
+           "env_fetch": os.environ.get("DOCS_PORTAL_PDF_FETCH"),
+           "env_base": os.environ.get("DOCS_BASE_PATH")}
     with open(os.environ["STAND_IN_OUT"], "w") as fh:
         json.dump(out, fh)
 '''
@@ -309,7 +314,8 @@ def test_launcher_hands_the_token_to_the_app_only_and_binds_loopback(stand_in, h
     assert proc.returncode == 0, proc.stderr
     got = json.loads(stand_in[2].read_text())
     # The app read the token at import, from this process's environment only...
-    assert got["seen"] == {"token": TOKEN, "root": str(stand_in[1]), "fetch": None}
+    assert got["seen"] == {"token": TOKEN, "root": str(stand_in[1]), "fetch": None,
+                           "base": "/api/docs-portal"}
     # ...and the variable is gone before the server runs, so no child inherits it.
     assert got["env_token"] is None
     # PDF export never fetches: the opt-in is removed before the app is imported.
@@ -376,7 +382,7 @@ def test_relay_probe_asks_the_public_health_route_for_this_release():
     gateway's one verdict sends through the relay; the gateway itself reads it (review 4
     moved read_probe from stack-gateway-check into stack-gateway). docs-portal's one route
     without the token is /healthz, which answers {"status": "ok", "version": <release>}
-    (app.py at v0.2.6) and no other service's answer holds docs-portal's version field, so
+    (app.py at v0.2.7) and no other service's answer holds docs-portal's version field, so
     that field, at the components.lock release, is the marker. FastAPI renders the dict
     through Starlette's JSONResponse, without spaces, which is what the marker is matched
     against."""
@@ -521,19 +527,19 @@ def docs_verdict(tmp_path):
 
 def test_verdict_green_only_when_the_relay_reaches_docs_portal(docs_verdict, portal, other):
     """Step A review 4: the gateway's verdict is the one health judge. With the relay on
-    docs-portal (the fake portal's /healthz at v0.2.6) every surface is green; with the
+    docs-portal (the fake portal's /healthz at v0.2.7) every surface is green; with the
     relay on another service's /healthz (status ok, another release) or on nothing, every
     surface is red, though docs-portal's own check passes."""
     port, _ = portal
     relay, status, text, child, entry = docs_verdict(port)
     assert (status, child, entry["state"]) == (200, 200, "green"), (text, entry)
     assert text == (f'stack-gateway: ok: docs-portal: docs-portal: ok: fine; relay :{relay} '
-                    f'reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.6")\n'), text
+                    f'reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.7")\n'), text
     relay, status, text, child, entry = docs_verdict(other)
     assert (status, child, entry["state"]) == (503, 503, "red"), (text, entry)
     assert entry["reason"] == (
         f'stack-gateway: the relay :{relay} does not reach docs-portal: GET /healthz answered '
-        f'HTTP 200, but the answer does not hold "version":"0.2.6" (is BP_GATEWAY_FORWARD\'s '
+        f'HTTP 200, but the answer does not hold "version":"0.2.7" (is BP_GATEWAY_FORWARD\'s '
         f"target docs-portal's port?)"), entry
     relay, status, text, child, entry = docs_verdict(free_port())
     assert (status, child, entry["state"]) == (503, 503, "red"), (text, entry)
@@ -657,23 +663,231 @@ CADDYFILE = (Path(__file__).resolve().parents[2] / "images" / "front" / "rootfs"
 def test_caddy_routes_the_docs_portal_api_to_its_own_gateway():
     """/api/docs-portal/* reaches the portal with the prefix stripped, through the relay of
     docs-portal's own container (docs-portal:8180, which relays to 127.0.0.1:8094 there).
-    Caddy adds and relaxes nothing: the portal enforces its own token (X-Docs-Token or a
-    bearer token), which the browser never holds. Since the merge of Milestone 3 the route
-    first asks the home app and drops the browser's Cookie, as every service route does; since
-    the owner's ruling of 2026-11-19 it asks /auth/check, so a request needs the admin's
-    session (302 /login without one) and then the portal's token."""
+    The portal enforces its own token (X-Docs-Token or a bearer token), which the browser
+    never holds. Since the merge of Milestone 3 the route first asks the home app and drops
+    the browser's Cookie, as every service route does; since the owner's ruling of
+    2026-11-19 a request needs the admin's session (302 /login without one). Since Task 3.4
+    (docs/trust.md) the front door supplies the token: the route removes the client's
+    Authorization and X-Docs-Token, asks /auth/docs-portal (the /auth/check decision, its 204
+    carrying the token) and copies X-Docs-Token onto the relayed request
+    (tests/unit/test_front_door_trust.py pins the rule with mutants). Before it asks, any path
+    but the portal's pages and health is 404 and any method but GET and HEAD is 405."""
     text = CADDYFILE.read_text()
     m = re.search(r"^\t\t@docs_portal path /api/docs-portal/\*\n"
                   r"\t\troute @docs_portal \{\n"
-                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/check\n"
-                  r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n\t\t\t\}\n"
+                  r"\t\t\trequest_header -Authorization\n\t\t\trequest_header -X-Docs-Token\n"
+                  r"\t\t\t@docs_elsewhere not path /api/docs-portal/ /api/docs-portal/healthz "
+                  r"/api/docs-portal/p/\*\n"
+                  r"\t\t\trespond @docs_elsewhere \"not found\" 404\n"
+                  r"\t\t\t@docs_write not method GET HEAD\n"
+                  r"\t\t\theader @docs_write Allow \"GET, HEAD\"\n"
+                  r"\t\t\trespond @docs_write \"method not allowed\" 405\n"
+                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/docs-portal\n"
+                  r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n"
+                  r"\t\t\t\tcopy_headers X-Docs-Token\n\t\t\t\}\n"
                   r"\t\t\turi strip_prefix /api/docs-portal\n"
                   r"\t\t\treverse_proxy (\S+) \{\n\t\t\t\theader_up -Cookie\n"
                   r"\t\t\t\}\n\t\t\}$", text, re.M)
     assert m, "no /api/docs-portal/* route in the Caddyfile"
     assert m.group(1) == "docs-portal:8180"
-    assert "Docs-Token" not in m.group(0) and text.count("docs-portal:8180") == 1
+    assert m.group(0).count("Docs-Token") == 2 and text.count("docs-portal:8180") == 1
     # /docs stays the home app's page: the portal's own pages are not routed there.
     assert "handle_path /docs" not in text and "handle /docs" not in text
     home = re.search(r"^\t\t@home path (.+)$", text, re.M)
     assert home and "/docs" in home.group(1).split()
+
+
+# --- the base path (owner's ruling (8), 2026-11-20; docs-portal v0.2.7) ------------------
+#
+# Caddy serves the portal under /api/docs-portal/ and strips the prefix before the relay, so
+# the portal's links must carry it: v0.2.7 writes DOCS_BASE_PATH in front of every link and
+# redirect. The launcher sets that variable from its constant BASE_PATH, over whatever the
+# start environment holds, before the app is imported; it never reads the variable.
+
+BASE_PATH = "/api/docs-portal"
+SHIPPED_BASE_PATH = f'BASE_PATH = "{BASE_PATH}"\n'
+SETS_BASE_PATH = 'os.environ["DOCS_BASE_PATH"] = BASE_PATH'
+# Start environments that try to move the portal's links: another prefix, none at all, another
+# host, and the prefix with a trailing "/" (which v0.2.7 refuses, stopping the start).
+HOSTILE_BASE_PATHS = ("/evil", "", "https://evil.example", f"{BASE_PATH}/")
+
+
+def caddy_docs_prefix(caddyfile: str) -> str | None:
+    """The prefix the Caddyfile's docs-portal route strips before its relay; None unless the
+    route strips exactly one prefix, that is the one its own path matcher names, and the strip
+    is the statement right before the relay to docs-portal:8180 (PR 67 review 1, Low 2: the
+    base path depends on that order). Every `reverse_proxy` in the route counts, at any depth
+    and with or without a `{` block, so that relay must be the route's only one (PR 67
+    review 2, Low 3)."""
+    route = re.search(r"^\t\t@docs_portal path (\S+)\n\t\troute @docs_portal \{\n(.*?)^\t\t\}$",
+                      caddyfile, re.M | re.S)
+    if not route:
+        return None
+    strips = re.findall(r"^\t\t\turi strip_prefix (\S+)$", route.group(2), re.M)
+    if len(strips) != 1 or route.group(1) != f"{strips[0]}/*":
+        return None
+    relays = re.findall(r"^\t+reverse_proxy (\S+)", route.group(2), re.M)
+    if relays != ["docs-portal:8180"] or not re.search(
+            rf"^\t\t\turi strip_prefix {re.escape(strips[0])}\n\t\t\treverse_proxy docs-portal:8180 \{{$",
+            route.group(2), re.M):
+        return None
+    return strips[0]
+
+
+def launcher_code(text: str) -> list[str]:
+    """The launcher's code lines, stripped: no module docstring, no comment."""
+    _, _, body = text.partition('"""\n\nfrom __future__')
+    assert body, "the launcher's docstring no longer ends before its imports"
+    return [line.strip() for line in body.splitlines()
+            if line.strip() and not line.lstrip().startswith("#")]
+
+
+def base_path_problems(launcher: str, caddyfile: str, run) -> list[str]:
+    """Every way the launcher's text and the Caddyfile break the base path rule; [] when they
+    keep it. The rule: the Caddyfile's docs-portal route strips exactly /api/docs-portal; the
+    launcher's BASE_PATH is that value; no code line of the launcher names DOCS_BASE_PATH but
+    the one that sets it from BASE_PATH; and, run by ``run(text, env)`` (which returns what
+    the app saw at import and what uvicorn.run saw), the launcher hands the app exactly
+    /api/docs-portal with no DOCS_BASE_PATH in its start environment and with each hostile
+    one."""
+    problems = []
+    prefix = caddy_docs_prefix(caddyfile)
+    if prefix != BASE_PATH:
+        problems.append(f"the Caddyfile's docs-portal route strips {prefix!r}, not {BASE_PATH!r}")
+    if launcher.count(SHIPPED_BASE_PATH) != 1:
+        problems.append(f"the launcher's BASE_PATH is not the constant {BASE_PATH!r}")
+    code = launcher_code(launcher)
+    if code.count(SETS_BASE_PATH) != 1:
+        problems.append("the launcher does not set DOCS_BASE_PATH from BASE_PATH once")
+    for line in code:
+        if "DOCS_BASE_PATH" in line and line != SETS_BASE_PATH:
+            problems.append(f"the launcher names DOCS_BASE_PATH in {line!r}")
+    for hostile in (None, *HOSTILE_BASE_PATHS):
+        env = {} if hostile is None else {"DOCS_BASE_PATH": hostile}
+        seen = run(launcher, env)
+        if seen != (BASE_PATH, BASE_PATH):
+            problems.append(f"with DOCS_BASE_PATH={hostile!r} in the start environment the app "
+                            f"saw {seen!r}")
+    return problems
+
+
+@pytest.fixture
+def run_launcher_text(stand_in, helper):
+    """run(text, env) -> (DOCS_BASE_PATH as the stand-in app saw it at import, as uvicorn.run
+    saw it), or ("exit N", stderr) when the launcher text failed; the text runs with its
+    APP_ROOT line naming the stand-in app."""
+    root, work, _ = stand_in
+    helper_path = helper()
+    runs = COPIES[-1] / "base-path-runs"
+    runs.mkdir()
+
+    def run(text: str, env: dict[str, str]) -> tuple[str | None, str | None]:
+        n = len(list(runs.iterdir()))
+        script, out = runs / f"serve-{n}", runs / f"out-{n}.json"
+        script.write_text(text.replace(SHIPPED_APP_ROOT, f"APP_ROOT = {str(root)!r}\n"))
+        script.chmod(0o755)
+        base = {"PATH": os.environ["PATH"], "BP_SECRET": str(helper_path),
+                "DOCS_ROOT": str(work), "STAND_IN_OUT": str(out)}
+        proc = subprocess.run([sys.executable, "-I", str(script)], capture_output=True,
+                              text=True, timeout=30, env={**base, **env})
+        if proc.returncode != 0 or not out.exists():
+            return (f"exit {proc.returncode}", proc.stderr[-300:])
+        got = json.loads(out.read_text())
+        return (got["seen"]["base"], got["env_base"])
+
+    return run
+
+
+def test_the_launcher_hands_the_app_the_caddyfile_s_prefix_as_a_constant(run_launcher_text):
+    """Owner's ruling (8), 2026-11-20: the portal's base path is exactly /api/docs-portal,
+    the value the Caddyfile's docs-portal route strips (`uri strip_prefix`, under the matcher
+    `/api/docs-portal/*`), and the launcher hands it to the app as a constant. A start
+    environment with DOCS_BASE_PATH set to another prefix, to empty, to another host or to
+    the prefix with a trailing slash changes nothing the app sees, at import or when the
+    server runs."""
+    launcher, caddyfile = SERVE.read_text(), CADDYFILE.read_text()
+    assert caddy_docs_prefix(caddyfile) == "/api/docs-portal"
+    assert "BASE_PATH = \"/api/docs-portal\"\n" in launcher
+    assert run_launcher_text(launcher, {}) == ("/api/docs-portal", "/api/docs-portal")
+    assert run_launcher_text(launcher, {"DOCS_BASE_PATH": "/evil"}) == (
+        "/api/docs-portal", "/api/docs-portal")
+    problems = base_path_problems(launcher, caddyfile, run_launcher_text)
+    assert problems == [], problems
+
+
+SET_LINE = '    os.environ["DOCS_BASE_PATH"] = BASE_PATH\n'
+IMPORT_LINE = "    from app import app  # noqa: E402\n"
+
+
+# Each mutant, and the start of a problem the rule must name for it. Every launcher mutant is
+# named by a run, not only by its text: the app saw another value with no variable in the
+# start environment (a wrong constant) or with the hostile "/evil" (the start environment
+# wins). A Caddyfile mutant is named by the route's prefix.
+SAW_WITHOUT = "with DOCS_BASE_PATH=None in the start environment the app saw ("
+SAW_HOSTILE = "with DOCS_BASE_PATH='/evil' in the start environment the app saw ("
+STRIP = "\t\t\turi strip_prefix /api/docs-portal\n"
+MATCHER = "\t\t@docs_portal path /api/docs-portal/*\n"
+MUTANTS = {
+    "trailing-slash": ("launcher", lambda t: t.replace(
+        SHIPPED_BASE_PATH, 'BASE_PATH = "/api/docs-portal/"\n'),
+        SAW_WITHOUT + "'/api/docs-portal/'"),
+    "other-prefix": ("launcher", lambda t: t.replace(
+        SHIPPED_BASE_PATH, 'BASE_PATH = "/api/docs"\n'), SAW_WITHOUT + "'/api/docs'"),
+    "not-set": ("launcher", lambda t: t.replace(SET_LINE, ""), SAW_HOSTILE + "'/evil'"),
+    "setdefault": ("launcher", lambda t: t.replace(
+        SET_LINE, '    os.environ.setdefault("DOCS_BASE_PATH", BASE_PATH)\n'),
+        SAW_HOSTILE + "'/evil'"),
+    "read-from-env": ("launcher", lambda t: t.replace(
+        SET_LINE, '    os.environ["DOCS_BASE_PATH"] = os.environ.get("DOCS_BASE_PATH") '
+                  'or BASE_PATH\n'), SAW_HOSTILE + "'/evil'"),
+    "set-after-import": ("launcher", lambda t: t.replace(SET_LINE, "").replace(
+        IMPORT_LINE, IMPORT_LINE + SET_LINE), SAW_HOSTILE + "'/evil', '/api/docs-portal')"),
+    "caddy-strips-other": ("caddyfile", lambda t: t.replace(
+        STRIP, STRIP.replace("/api/docs-portal", "/api/docs")),
+        "the Caddyfile's docs-portal route strips None"),
+    "caddy-moves-route": ("caddyfile", lambda t: t.replace(
+        MATCHER, MATCHER.replace("/api/docs-portal", "/api/docs-portal2")).replace(
+        STRIP, STRIP.replace("/api/docs-portal", "/api/docs-portal2")),
+        "the Caddyfile's docs-portal route strips '/api/docs-portal2'"),
+    # PR 67 review 2, Low 4: the strip must be the statement right before the relay to
+    # docs-portal:8180, and that must be the route's one relay.
+    "caddy-strip-after-relay": ("caddyfile", lambda t: t.replace(
+        "\t\t\turi strip_prefix /api/docs-portal\n\t\t\treverse_proxy docs-portal:8180 {\n"
+        "\t\t\t\theader_up -Cookie\n\t\t\t}\n",
+        "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n\t\t\t}\n"
+        "\t\t\turi strip_prefix /api/docs-portal\n"),
+        "the Caddyfile's docs-portal route strips None"),
+    "caddy-other-upstream": ("caddyfile", lambda t: t.replace(
+        "\t\t\treverse_proxy docs-portal:8180 {\n", "\t\t\treverse_proxy other:8180 {\n"),
+        "the Caddyfile's docs-portal route strips None"),
+    # PR 67 review 2, Low 3: a second relay with no `{` block, after the strip and the relay
+    # to docs-portal:8180, so the strip still sits right before that relay; only the count of
+    # every reverse_proxy in the route names it.
+    "caddy-second-blockless-relay": ("caddyfile", lambda t: t.replace(
+        "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n\t\t\t}\n",
+        "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n\t\t\t}\n"
+        "\t\t\treverse_proxy other:80\n"),
+        "the Caddyfile's docs-portal route strips None"),
+}
+
+
+@pytest.mark.parametrize("name", sorted(MUTANTS))
+def test_the_base_path_rule_fails_on_each_mutant(run_launcher_text, name):
+    """Each mutant of the launcher or the Caddyfile breaks the rule, and the rule names it:
+    a constant that is not the prefix, the variable left unset or taken from the start
+    environment (setdefault, a read with a fallback), set only after the app read it at
+    import, or a Caddyfile whose docs-portal route strips another prefix, strips after its
+    relay, relays to another upstream or relays a second time. For every launcher
+    mutant the failure is the behaviour, not only the text: the app saw another value."""
+    where, mutate, needle = MUTANTS[name]
+    launcher, caddyfile = SERVE.read_text(), CADDYFILE.read_text()
+    if where == "launcher":
+        mutant = mutate(launcher)
+        assert mutant != launcher, "the mutant did not apply"
+        launcher = mutant
+    else:
+        mutant = mutate(caddyfile)
+        assert mutant != caddyfile, "the mutant did not apply"
+        caddyfile = mutant
+    problems = base_path_problems(launcher, caddyfile, run_launcher_text)
+    assert [p for p in problems if p.startswith(needle)], problems
