@@ -918,6 +918,30 @@ def test_a_non_document_setup_post_gets_no_form_page(fresh, monkeypatch):
     assert audit_events(fresh) == ["setup-refused reason=code"] * 5
 
 
+def test_a_setup_that_made_way_in_step_1_times_out(fresh, monkeypatch):
+    """Review b0on58v2, Low 1: step 1's own timed-out answer. The pending table may be full
+    of newer setups, and this one makes way between its put and its get. That answer is
+    the step 1 form, "Setup timed out", with a new bp_csrf cookie, and, fetched as a
+    non-document, 204 with nothing. Its call took `request` only after #73 met #58, in a
+    hunk git merged without a conflict (app.py, setup_password); without it, the answer
+    was a 500."""
+    table = fresh.app.state.pending
+    put = table.put
+
+    def made_way(cookie, enrollment, ollama, now):
+        put(cookie, enrollment, ollama, now)
+        table.discard(cookie)
+
+    monkeypatch.setattr(table, "put", made_way)
+    answer, _cookie, _token = fresh.step1()
+    assert_step_1(answer, TIMED_OUT)
+    assert fresh.pending() == 0 and fresh.files() == []
+    cookie, token = fresh.form("/setup")
+    assert_told_nothing(fresh.post("/setup", password_fields(token), f"bp_csrf={cookie}",
+                                   extra=EMPTY_DEST), "made way in step 1")
+    assert fresh.pending() == 0
+
+
 def test_a_non_document_sign_in_gets_no_form_page(signed_up):
     """The same on /login: a wrong sign-in (401) and a locked-out one (429) fetched as a
     non-document are 204 with no body and no cookie; each failure is still counted and
