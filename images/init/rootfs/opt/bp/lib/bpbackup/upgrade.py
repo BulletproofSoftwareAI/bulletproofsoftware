@@ -523,10 +523,11 @@ def changed_since(print_: str, state: str, volumes: list[str] | None = None,
     the one it carries. The volumes are compared only when both name them.
 
     It reads change times, so it holds only while nothing but a start of the stack writes a
-    covered volume between the fingerprint and the check: SQLite reading a live WAL database
-    where it may write moves the -shm file's change time. Every one-shot of the upgrade
-    profile mounts each covered volume read-only (tests/unit/test_backup_compose.py,
-    fingerprint_write_violations)."""
+    covered volume between the fingerprint and the check. SQLite reading a live WAL database
+    where it may write can move them: it writes its read mark into the -shm file, and it
+    creates -wal and -shm again where they are missing, which moves the volume root's change
+    time. Every covered volume a one-shot of the upgrade profile mounts, it mounts read-only
+    (tests/unit/test_backup_compose.py, fingerprint_write_violations)."""
     then_state, then_volumes = _parts(print_)
     if state_newest(state, uid) > then_state:
         return True

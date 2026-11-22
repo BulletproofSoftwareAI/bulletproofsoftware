@@ -705,10 +705,12 @@ def test_restore_groups_kill_mutant(tmp_path, old, new):
 # bp upgrade's resume check (lib/bpbackup/upgrade.py, changed_since) calls a backup stale
 # when a change time on a volume it covers is later than the backup's fingerprint. Reading a
 # file does not move its change time, but reading a live WAL database through SQLite can,
-# where the mount lets it write: SQLite writes its read mark into the -shm file even to read
-# (tests/unit/test_migrations.py, Install). So no one-shot of the upgrade profile may mount a covered volume writable, even
-# one the table of exceptions to "one writer per volume" (VOLUME_WRITER_EXCEPTIONS) would
-# allow. The state volume's one writer there, pre-upgrade, writes only its record, under a
+# where the mount lets it write. SQLite writes its read mark into the -shm file even to
+# read, and creates -wal and -shm again where they are missing (tests/unit/test_migrations.py,
+# Install). In the stack the fingerprint sees each volume's root only (upgrade.py), so it is
+# the second that would show there: an entry made in the root moves the root's change time.
+# So no one-shot of the upgrade profile may mount a covered volume writable, even one the
+# table of exceptions to "one writer per volume" (VOLUME_WRITER_EXCEPTIONS) would allow. The state volume's one writer there, pre-upgrade, writes only its record, under a
 # folder the fingerprint skips (upgrade.STATE_SKIP; test_compose_config.py pins it).
 def fingerprint_write_violations(cfg: dict) -> list[str]:
     """Each mount, by a one-shot of the upgrade profile, of a volume the upgrade's fingerprint
