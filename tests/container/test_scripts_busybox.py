@@ -304,11 +304,15 @@ p emark "$(cat /t/se/firststart/alpha.done)"
 p eruns "$(runs e-alpha)"
 ev eev /t/se/firststart/log
 
-# f: no interpreter for the supervisor: the check is not run, exit 6, marker kept.
+# f: no supervisor for the check: the check is not run, exit 6, marker kept. With no
+# interpreter at all, the version comparison, which every mode runs first (Task 8.1),
+# fails closed already: exit 7, nothing run, nothing logged.
 step f alpha 10-alpha.sh
 echo 'exit 0' > /t/f/10-alpha.check
 premark f alpha
-rs f1 f BP_PYTHON=/t/no-python
+rs f1 f BP_RUN_BOUNDED=/t/no-run-bounded
+rs f2 f BP_PYTHON=/t/no-python
+p fmark "$(cat /t/sf/firststart/alpha.done)"
 p fruns "$(runs f-alpha)"
 ev fev /t/sf/firststart/log
 
@@ -460,6 +464,11 @@ def check_stores_scenario(stdout: str) -> dict[str, tuple[int, str, str]]:
 
     assert res["f1"][0] == 6, res["f1"]
     assert "cannot run the check of 10-alpha.sh under its time limit" in res["f1"][2]
+    # Task 8.1: the version gate runs before any step and fails closed (exit 7) when no
+    # interpreter can compare the versions (bin/init, "Versions and migrations").
+    assert res["f2"][0] == 7, res["f2"]
+    assert "cannot compare the data's version with the image's" in res["f2"][2], res["f2"]
+    assert res["fmark"][1] == "2026-01-01T00:00:00Z"
     assert res["fruns"][1] == "0"
     assert events("fev") == ["alpha check-error"]
 

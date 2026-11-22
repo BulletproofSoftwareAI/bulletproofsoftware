@@ -305,11 +305,29 @@ DEV_IMAGES = {"BP_INIT_IMAGE": REGISTRY + "init:dev",
               "BP_WORKSPACE_IMAGE": REGISTRY + "workspace:dev",
               "BP_FRONT_IMAGE": REGISTRY + "front:dev"}
 DEV_ENV_TEXT = "# comment\n\n" + "".join(f"{k}={v}\n" for k, v in DEV_IMAGES.items())
+DEV_VERSION = "0.0.0-dev"
 
 
 def test_dev_images_are_read_from_the_repo_dev_env():
     assert ch.dev_images() == DEV_IMAGES
     assert ch.parse_dev_env(DEV_ENV_TEXT) == DEV_IMAGES
+
+
+def test_dev_version_is_read_from_the_repo_dev_env():
+    """Task 8.2 (decision 10): dev.env holds one line that is not an image, the version a
+    development build carries. It is the only extra variable the file may set, once, and
+    it must be a version."""
+    assert ch.dev_version() == DEV_VERSION
+    with_version = DEV_ENV_TEXT + "BP_VERSION=1.2.3-rc.1\n"
+    assert ch.parse_dev_version(with_version) == "1.2.3-rc.1"
+    assert ch.parse_dev_env(with_version) == DEV_IMAGES
+    for text, problem in ((DEV_ENV_TEXT, "must set BP_VERSION once"),
+                          (with_version + "BP_VERSION=1.2.4\n", "is set twice"),
+                          (DEV_ENV_TEXT + "BP_VERSION=latest\n", "is not a version"),
+                          (DEV_ENV_TEXT + "BP_VERSION=1.2\n", "is not a version"),
+                          ("BP_VERSION=1.2.3\n", "must set exactly")):
+        with pytest.raises(ch.HarnessError, match=problem):
+            ch.parse_dev_version(text)
 
 
 @pytest.mark.parametrize("text, problem", [
@@ -334,14 +352,20 @@ def test_compose_env_sets_tag_and_drops_overrides():
             "COMPOSE_PROFILES": "all"}
     p = "bp-test-0123456789ab"
     env = ch.compose_env(base, None, p)
-    assert env == {"PATH": "/bin", **DEV_IMAGES, "BP_NAME_PREFIX": p}
+    # Task 8.2 (decision 10): BP_VERSION, the build argument of every own image, is always
+    # set too, from dev.env unless the caller has its own: these calls name no env file.
+    version = {"BP_VERSION": DEV_VERSION}
+    assert env == {"PATH": "/bin", **DEV_IMAGES, **version, "BP_NAME_PREFIX": p}
     # The caller's own reference is kept; an explicit tag replaces every reference's tag.
     own = {"BP_INIT_IMAGE": DEV_IMAGES["BP_INIT_IMAGE"].replace(":dev", ":rc1")}
-    assert ch.compose_env(own, None, p) == {**DEV_IMAGES, **own, "BP_NAME_PREFIX": p}
-    assert ch.compose_env({"BP_INIT_IMAGE": ""}, None, p) == {**DEV_IMAGES, "BP_NAME_PREFIX": p}
+    assert ch.compose_env(own, None, p) == {**DEV_IMAGES, **own, **version,
+                                            "BP_NAME_PREFIX": p}
+    assert ch.compose_env({"BP_INIT_IMAGE": ""}, None, p) == {**DEV_IMAGES, **version,
+                                                              "BP_NAME_PREFIX": p}
     assert ch.compose_env(own, "rc2", p) == {
         **{var: ref.replace(":dev", ":rc2") for var, ref in DEV_IMAGES.items()},
-        "BP_NAME_PREFIX": p}
+        **version, "BP_NAME_PREFIX": p}
+    assert ch.compose_env({"BP_VERSION": "1.2.3"}, None, p)["BP_VERSION"] == "1.2.3"
     for bad in ("", "a/b", "x@sha256:" + "0" * 64, "-x", "a b"):
         with pytest.raises(ValueError):
             ch.compose_env({}, bad, p)
@@ -396,6 +420,96 @@ def test_run_holds_the_service_name_only_when_asked(monkeypatch):
         ("run", "--rm", "--no-deps", "-T", "-u", "0", "--entrypoint", "/bin/sh", "--use-aliases",
          "init", "true"),
     ]
+
+
+def test_tool_args_run_a_tools_service_as_the_owner_does():
+    """Task 8.2: a tool is run with `--profile tools run --rm -T`, never builds or pulls,
+    and its arguments follow the service's name."""
+    assert ch.tool_args("backup") == ["--profile", "tools", "run", "--rm", "-T", "--pull",
+                                      "never", "backup"]
+    assert ch.tool_args("archive", ["get", "bp-1.0.0-20261118T000000Z.tar.zst"])[-3:] == [
+        "archive", "get", "bp-1.0.0-20261118T000000Z.tar.zst"]
+    for bad in ("", "-x", "a b", "../x"):
+        with pytest.raises(ValueError):
+            ch.tool_args(bad)
+    assert ch.down_args() == ["down", "-v", "--remove-orphans"]
+    assert ch.down_args(tools=True) == ["--profile", "tools", "down", "-v", "--remove-orphans"]
+
+
+def test_a_stack_that_ran_a_tool_is_torn_down_with_the_tools_profile(monkeypatch):
+    stack = ch.Stack("bp-test-0123456789ab")
+    calls: list = []
+    monkeypatch.setattr(stack, "compose", lambda *args, **kw: calls.append(args))
+    # m4net: a tool's run is addressed before it starts (test_compose_harness_addressing.py
+    # has the override itself).
+    monkeypatch.setattr(stack, "address", lambda refused=(): calls.append("address"))
+    stack.down()
+    assert calls == [("down", "-v", "--remove-orphans")]
+    def run(cmd, **kw):
+        calls.append((cmd[cmd.index("--profile"):], sorted(kw), kw["env"].get("BP_RESTORE_FILE")))
+        return ch.subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    monkeypatch.setattr(ch.subprocess, "run", run)
+    stack.tool("restore", env={"BP_RESTORE_FILE": "x.tar.zst"})
+    assert calls[-2] == "address"
+    assert calls[-1] == (["--profile", "tools", "run", "--rm", "-T", "--pull", "never", "restore"],
+                         ["capture_output", "cwd", "env", "stdin", "timeout"], "x.tar.zst")
+    stack.tool("archive", "put", "x.tar.zst", stdin=b"bytes")
+    assert calls[-1][1] == ["capture_output", "cwd", "env", "input", "timeout"]
+    stack.down()
+    assert calls[-1] == ("--profile", "tools", "down", "-v", "--remove-orphans")
+
+
+def test_the_upgrade_command_names_its_profile_and_so_does_the_teardown(monkeypatch):
+    """Task 8.1: the upgrade is `--profile upgrade up -d`, never built or pulled; a stack
+    that ran it is torn down with that profile, so its exited one-shots go too."""
+    assert ch.upgrade_args() == ["--profile", "upgrade", "up", "-d", "--no-build", "--pull",
+                                 "never"]
+    assert ch.down_args(upgrade=True) == ["--profile", "upgrade", "down", "-v",
+                                          "--remove-orphans"]
+    assert ch.down_args(tools=True, upgrade=True) == [
+        "--profile", "tools", "--profile", "upgrade", "down", "-v", "--remove-orphans"]
+    stack = ch.Stack("bp-test-0123456789ab")
+    calls: list = []
+    monkeypatch.setattr(stack, "compose", lambda *args, **kw: calls.append(args))
+    stack.upgrade()
+    assert calls[-1] == tuple(ch.upgrade_args())
+    stack.down()
+    assert calls[-1] == ("--profile", "upgrade", "down", "-v", "--remove-orphans")
+
+
+def test_stack_problems_leaves_exited_tool_containers_alone():
+    """Task 8.2: a run of a tool leaves its exited dependencies; they are no problem of the
+    stack when the caller names the tools, whatever their exit code, unless one still runs.
+    Without the names every such container is still reported."""
+    rows = [_row("init", "exited"), _row("postgres", "running", "healthy"),
+            _row("front", "running"), _row("backup-begin", "exited"),
+            {**_row("restore-bphome", "exited"), "ExitCode": 3}]
+    tools = {"backup-begin", "restore-bphome", "backup"}
+    assert ch.stack_problems(CONFIG, rows, tools) == []
+    assert ch.stack_problems(CONFIG, rows) == [
+        "backup-begin: container not in the compose config",
+        "restore-bphome: container not in the compose config"]
+    rows.append(_row("backup", "running"))
+    assert ch.stack_problems(CONFIG, rows, tools) == ["p-backup-1: the tool is still running"]
+
+
+def test_volume_read_command_mounts_the_volume_read_only_with_nothing_else():
+    cmd = ch.volume_read_command("bp-test-0123456789ab", "img:dev", "bphome-data", "7108:7108",
+                                 "print(1)", suffix="0123abcd")
+    assert cmd == ["docker", "run", "--rm", "-i", "--pull", "never", "--name",
+                   "bp-test-0123456789ab-read-0123abcd", "--network", "none", "--read-only",
+                   "--tmpfs", "/tmp", "--cap-drop", "ALL", "--security-opt",
+                   "no-new-privileges:true", "--user", "7108:7108", "--mount",
+                   "type=volume,source=bp-test-0123456789ab_bphome-data,target=/mnt/volume,"
+                   "readonly", "--entrypoint", "/usr/bin/python3", "img:dev", "-I", "-c",
+                   "print(1)"]
+    for kwargs in ({"project": "other"}, {"image": "a b"}, {"volume": "../x"}, {"user": "0:0"},
+                   {"user": "root"}, {"suffix": "zz"}):
+        args = {"project": "bp-test-0123456789ab", "image": "img:dev", "volume": "work",
+                "user": "7400:7300", "script": "pass", **kwargs}
+        with pytest.raises(ValueError):
+            ch.volume_read_command(**args)
 
 
 @pytest.mark.parametrize("service", ["", "-u", "a b", "x;y", "../front"])

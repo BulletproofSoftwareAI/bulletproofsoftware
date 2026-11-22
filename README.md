@@ -131,6 +131,59 @@ Do not add `-u`: the command refuses to run as another user than the home app's 
 
 The offline tests run with `python -m pytest -m "not container"`. The container tests (`-m container`) start their own `bp-test-*` stacks from the `:dev` images.
 
+## Backup, restore, status and doctor
+
+Four commands (plan Task 8.2). [docs/backup.md](docs/backup.md) has each one in full: what is in an archive, what is not and why, every line you see, and what a refusal means. A development checkout uses `--env-file dev.env` in place of `--env-file images.lock`.
+
+Back up the running stack. The archive, `bp-<version>-<UTC time>.tar.zst`, goes into the `backups` volume:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm backup
+```
+
+```
+bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume
+```
+
+The archive holds every secret of the install and is not encrypted ([SECURITY.md](SECURITY.md), "Backup and restore"). Symbolic links are saved as links and never followed; a project folder that holds a FIFO, a device or a socket stops the backup, and the command names it.
+
+Copy an archive out of the volume, or into the volume of another install:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm -T archive get bp-1.4.0-20261118T110640Z.tar.zst > bp-1.4.0-20261118T110640Z.tar.zst
+docker compose --env-file images.lock --profile tools run --rm -T archive put bp-1.4.0-20261118T110640Z.tar.zst < bp-1.4.0-20261118T110640Z.tar.zst
+```
+
+Restore into an install whose volumes are empty, in two commands, then start the stack. A volume that holds anything is refused and nothing is changed:
+
+```sh
+BP_RESTORE_FILE=bp-1.4.0-20261118T110640Z.tar.zst docker compose --env-file images.lock --profile tools run --rm restore
+docker compose --env-file images.lock --profile tools run --rm restore-stores
+docker compose --env-file images.lock up -d
+```
+
+The last line of the second command is:
+
+```
+bp restore: the restore of bp-1.4.0-20261118T110640Z.tar.zst is complete; start the stack: docker compose --env-file images.lock up -d
+```
+
+Print every light of the home page, one per line as `<name>: <colour> (<reason>)`:
+
+```sh
+docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status
+```
+
+```
+postgres: green (ok: bp_health logged in and ran SELECT 1)
+```
+
+Check the volumes, the memory Docker offers and this container's limits:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm doctor
+```
+
 ## Releasing
 
 A release is cut by the owner from his Mac with one script. It builds the five role images for linux/amd64 and linux/arm64, runs every check that blocks publishing, and publishes nothing unless it is told twice:
