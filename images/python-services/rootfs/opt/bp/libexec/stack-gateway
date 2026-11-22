@@ -554,9 +554,12 @@ def execs_directly(path: Path) -> bool:
     directory) is started as before, so its exec fails the way it did, as an OSError, and
     is never run by the wrapper's sh instead. The "#!" line is read the kernel's way
     (binfmt_script): up to a newline or NUL, the interpreter ending at a space or a tab, so
-    "#!/bin/sh\r" (a CRLF file) names "/bin/sh\r" and is refused. An approximation: a file
-    the kernel still refuses after these checks (a truncated ELF, another architecture's,
-    an interpreter that is itself a text file) reaches busybox ash's ENOEXEC fallback,
+    "#!/bin/sh\r" (a CRLF file) names "/bin/sh\r" and is refused. With no newline in its
+    256-byte buffer (zero-padded when the file is shorter), the kernel also needs a space, a
+    tab or a NUL after the name's start, the last byte included, or it takes the name as
+    truncated and refuses it; so is it here. An approximation: a file the kernel still
+    refuses after these checks (a truncated ELF, another architecture's, an interpreter
+    that is itself a text file with no "#!") reaches busybox ash's ENOEXEC fallback,
     which runs it as an sh script. Every run and data/check the images ship starts with
     "#!/bin/sh" or "#!/usr/bin/python3"."""
     try:
@@ -570,6 +573,9 @@ def execs_directly(path: Path) -> bool:
         return True
     if not head.startswith(b"#!"):
         return False
+    buf = head.ljust(256, b"\0")  # the kernel's buffer: zero-padded past a short file's end
+    if b"\n" not in buf and not re.search(rb"[ \t\0]", buf[2:].lstrip(b" \t")):
+        return False  # no end to the name within the buffer: the kernel's ENOEXEC
     line = head[2:].split(b"\n", 1)[0].split(b"\0", 1)[0].lstrip(b" \t")
     name = re.split(rb"[ \t]", line, maxsplit=1)[0]
     if not name.startswith(b"/"):
