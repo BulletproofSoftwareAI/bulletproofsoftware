@@ -1399,12 +1399,15 @@ def no_leftovers(tmp_path):
     while True:
         late = started_by(marker)
         kill_all(late)
+        # A survivor first seen on a re-scan also outlived the test (review lows r2, 1).
+        survivors += [s for s in late if s not in survivors]
         left = late + [(g, g, "process group") for g in groups if group_alive(g)]
         if not left or time.monotonic() > deadline:
             break
         time.sleep(0.05)
     assert left == [], f"still running after SIGKILL to their groups: {left} {errors}"
-    assert survivors == [], f"processes this test started outlived it (killed): {survivors}"
+    assert survivors == [], (f"processes this test started outlived it (killed): {survivors}"
+                             f" {errors}")
 
 
 def test_healthz_ends_the_whole_check_tree_at_its_time_limit(no_leftovers, start_gateway,
