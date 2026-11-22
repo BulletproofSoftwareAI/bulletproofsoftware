@@ -27,7 +27,19 @@
  * Input is onData only. xterm.js also had onBinary, for mouse reports in the X10 encoding
  * (bytes that are not UTF-8); ghostty-web 0.4.0 has no such event and sends no mouse report:
  * everything it sends (keys, paste, the wheel as arrow keys on the alternate screen, the
- * terminal's answers to queries) is a string through onData, so there is nothing to shim.
+ * terminal's answers to queries) is a string through onData, so onBinary needs no shim.
+ * Paste does: ghostty-web 0.4.0 listens for "paste" on the element given to term.open(), and
+ * that handler (ghostty-web.js:963, handlePaste) sends the clipboard's text raw, with no
+ * bracketed-paste markers, so a multi-line paste into a program that asked for them (bash,
+ * Claude Code: DEC mode 2004) would run line by line. Only the public term.paste() brackets
+ * the text, with ESC [200~ and ESC [201~, when the program set mode 2004 (ghostty-web.js:2408).
+ * So right after term.open(screen), one capture-phase "paste" listener on the screen (its hidden
+ * textarea is inside it, ghostty-web.js:2332) stops the event before either of ghostty-web's
+ * listeners sees it (the screen's own, and the textarea's at ghostty-web.js:2368), and
+ * sends the clipboard's text/plain through term.paste(), first cleaned by cleanPaste: every
+ * ESC [200~ and ESC [201~ removed, until none is left, so the pasted text cannot end the bracket
+ * early and be read as typed keys; then CR LF and LF turned into CR, as xterm.js prepares a
+ * paste, so each line arrives as Enter does.
  * When the socket closes, one plain line says so with a Reconnect button. There is no
  * automatic retry, and the button cannot start a new connection sooner than RETRY_MS after
  * the last one. Each connection is a new shell (no tmux since the owner's ruling W2), so a
@@ -39,8 +51,8 @@
  * If the engine does not start (the module or the WebAssembly does not load, or ghostty-web
  * is not the API this script expects), the console gets one fixed line, ENGINE_FAILED, and
  * the closed line shows its own fixed text with no Reconnect, which could not help: nothing
- * from the error itself is shown or logged. Clipboard and scrollback are ghostty-web's
- * defaults.
+ * from the error itself is shown or logged. Copy and scrollback are ghostty-web's defaults;
+ * paste is the shim above.
  */
 var MODULE_PATH = "/static/ghostty/ghostty-web.js";
 var SOCKET_PATH = "/terminal/ws";
@@ -49,6 +61,18 @@ var RETRY_MS = 5000;
 var RESET = "\x1bc";
 var ENGINE_FAILED = "terminal: the screen engine did not start";
 var ENGINE_FAILED_TEXT = "The terminal screen could not start. Reload the page to try again.";
+var PASTE_START = "\x1b[200~";
+var PASTE_END = "\x1b[201~";
+
+function cleanPaste(text) {
+  var clean = text;
+  var before;
+  do {
+    before = clean;
+    clean = clean.split(PASTE_START).join("").split(PASTE_END).join("");
+  } while (clean !== before);
+  return clean.replace(/\r?\n/g, "\r");
+}
 
 async function engine(screen) {
   var mod = await import(MODULE_PATH);
@@ -61,6 +85,14 @@ async function engine(screen) {
   var fit = new mod.FitAddon();
   term.loadAddon(fit);
   term.open(screen);
+  screen.addEventListener("paste", function (event) {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    var text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";
+    if (text) {
+      term.paste(cleanPaste(text));
+    }
+  }, true);
   return { term: term, fit: fit };
 }
 

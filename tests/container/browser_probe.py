@@ -74,6 +74,27 @@ TERMINAL_SCREEN = ("(() => { const c = document.getElementById('terminal-closed'
                    ".map(e => { const r = e.getBoundingClientRect();"
                    " return [Math.round(r.width), Math.round(r.height)]; }),"
                    " closed: c ? [c.hidden, c.textContent.trim()] : null}; })()")
+# The Terminal page's paste: ghostty-web 0.4.0's own paste listener sends the text raw, and
+# terminal.js's shim sends it through term.paste, which brackets it when mode 2004 is on. Each
+# entry: [file, text, bytes]. At the shell's prompt the probe types PASTE_COMMAND, which reads
+# exactly that many bytes, raw, into the file, then pastes the text; the test reads the file
+# from the workspace container. The command turns DEC mode 2004 on itself, before head: bash
+# turns it off when it runs a command. The second text holds ESC [201~ split around another, so
+# one pass of removal would leave one: it must arrive stripped.
+PASTES = [["/tmp/bp-paste.bin", "one\ntwo\nthree", 25],
+          ["/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", 14]]
+PASTE_COMMAND = ("printf '\\033[?2004h'; stty raw -echo; head -c {count} > {file}; stty sane; "
+                 "printf '\\033[?2004l'")
+# A synthetic paste on the focused element (after a click on the canvas, ghostty-web's hidden
+# textarea), else the screen; returns the tag it went to. Chromium takes clipboardData in the
+# ClipboardEvent constructor, and the probe runs Chromium only: whether Firefox and WebKit take
+# it there too is not measured, so this step is Chromium's.
+PASTE = ("text => { const dt = new DataTransfer(); dt.setData('text/plain', text);"
+         " const a = document.activeElement;"
+         " const e = a && a !== document.body ? a : document.getElementById('terminal-screen');"
+         " e.dispatchEvent(new ClipboardEvent('paste',"
+         " {clipboardData: dt, bubbles: true, cancelable: true}));"
+         " return e.tagName; }")
 
 
 def context(browser, base: str, **how):
@@ -115,6 +136,26 @@ def nav_walk(browser, base: str, scheme: str, out: dict) -> dict:
     return walk
 
 
+def terminal_paste(page, received: list) -> list:
+    """On /terminal once the screen drew: wait for the socket's first frame (ttyd answered the
+    first message, so typed keys reach the shell), click the canvas as a user does, then for
+    each of PASTES type its command and Enter, wait 1 s and paste its text. Returns [file, text,
+    bytes, the tag the paste went to] for each."""
+    for _ in range(150):
+        if received:
+            break
+        page.wait_for_timeout(100)
+    page.click("#terminal-screen canvas")
+    done = []
+    for file, text, count in PASTES:
+        page.keyboard.type(PASTE_COMMAND.format(count=count, file=file))
+        page.keyboard.press("Enter")
+        page.wait_for_timeout(1000)
+        done.append([file, text, count, page.evaluate(PASTE, text)])
+        page.wait_for_timeout(1000)
+    return done
+
+
 def watch(page, out: dict) -> None:
     page.on("request", lambda r: out["requests"].append(r.url))
     page.on("console", lambda m: out["console"].append([m.type, m.text]))
@@ -124,7 +165,7 @@ def watch(page, out: dict) -> None:
 def check(base: str, paths: list[str]) -> dict:
     out = {"requests": [], "console": [], "violations": [], "csp": {}, "status": {},
            "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None,
-           "band": None, "nav": {}, "terminal": None}
+           "band": None, "nav": {}, "terminal": None, "paste": None}
     with sync_playwright() as p:
         browser = p.chromium.launch()
         ctx = context(browser, base, viewport={"width": 1440, "height": 900},
@@ -132,6 +173,8 @@ def check(base: str, paths: list[str]) -> dict:
         ctx.add_init_script(VIOLATIONS)
         page = ctx.new_page()
         watch(page, out)
+        received = []
+        page.on("websocket", lambda ws: ws.on("framereceived", lambda f: received.append(len(f))))
         for path in paths:
             resp = page.goto(base + path, wait_until="networkidle")
             out["status"][path] = resp.status
@@ -144,6 +187,8 @@ def check(base: str, paths: list[str]) -> dict:
                 except Exception:  # noqa: BLE001  (Playwright's timeout; the record says why)
                     pass
                 out["terminal"] = page.evaluate(TERMINAL_SCREEN)
+                if page.evaluate(TERMINAL_DRAWN):
+                    out["paste"] = terminal_paste(page, received)
             out["violations"] += page.evaluate("window.__bpViolations")
             out["words"][path] = page.eval_on_selector_all("li.light", WORDS)
         page.goto(base + "/", wait_until="networkidle")

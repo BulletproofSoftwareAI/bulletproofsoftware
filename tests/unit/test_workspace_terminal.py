@@ -679,6 +679,34 @@ def test_terminal_js_loads_ghostty_web_and_its_wasm_from_this_app_only():
     assert "onBinary" not in code
 
 
+def test_a_paste_goes_through_term_paste_with_its_markers_stripped():
+    """ghostty-web 0.4.0's paste listener on the element given to term.open() sends the text
+    raw, without bracketed-paste markers (ghostty-web.js:963); only term.paste() brackets it
+    when the program set mode 2004 (:2408). So one capture-phase listener on the screen, right
+    after term.open(screen), stops the event before ghostty-web's listeners see it and sends
+    text/plain through term.paste(), with every ESC [200~ and ESC [201~ removed until none is
+    left (a paste cannot close the bracket early) and CR LF and LF turned into CR."""
+    code = js_code()
+    assert 'var PASTE_START = "\\x1b[200~";' in code and 'var PASTE_END = "\\x1b[201~";' in code
+    clean = code[code.index("function cleanPaste(text) {"):code.index("async function engine(screen) {")]
+    assert re.search(r"do \{\s*before = clean;\s*clean = clean\.split\(PASTE_START\)\.join\(\"\"\)"
+                     r"\.split\(PASTE_END\)\.join\(\"\"\);\s*\} while \(clean !== before\);", clean), clean
+    assert clean.rstrip().endswith('return clean.replace(/\\r?\\n/g, "\\r");\n}'), clean
+    body = code[code.index("async function engine(screen) {"):code.index("async function start() {")]
+    found = re.search(r"term\.open\(screen\);\n  screen\.addEventListener\(\"paste\", function \(event\) \{"
+                      r"(.*?)\n  \}, true\);\n  return \{ term: term, fit: fit \};", body, re.S)
+    assert found, "no capture-phase paste listener on the screen right after term.open(screen)"
+    listener = found.group(1)
+    for line in ("event.preventDefault();", "event.stopImmediatePropagation();",
+                 'var text = event.clipboardData ? event.clipboardData.getData("text/plain") : "";',
+                 "if (text) {\n      term.paste(cleanPaste(text));\n    }"):
+        assert line in listener, line
+    assert listener.index("event.stopImmediatePropagation();") < listener.index("term.paste(")
+    # The one paste listener and the one paste; nothing sends the text another way.
+    assert code.count('addEventListener("paste"') == 1 and code.count("term.paste(") == 1
+    assert code.count("cleanPaste(") == 2 and "term.input(" not in code
+
+
 @pytest.fixture
 def page_app(tmp_path):
     sys.path.insert(0, str(REPO_ROOT / "home"))

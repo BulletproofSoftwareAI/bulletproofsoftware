@@ -14,7 +14,8 @@ Checked on every page of the home app:
   - nothing scrolls sideways at 400 px;
   - the theme switch keeps the choice across a reload (localStorage, no cookie) and the
     page follows the system setting until a choice is made;
-  - the self-hosted fonts load; keyboard focus is visible.
+  - the self-hosted fonts load; keyboard focus is visible;
+  - a paste on the Terminal page reaches the shell bracketed, its own markers stripped.
 """
 
 from __future__ import annotations
@@ -185,6 +186,7 @@ def test_the_page_in_a_browser(stack):
     assert "could not start" not in screen["closed"][1], screen
     # The closed line is hidden: the socket did not close at once (no shell, or a refused one).
     assert screen["closed"][0] is True, screen
+    check_paste(stack, out["paste"])
 
     for key, lights in out["words"].items():
         if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):
@@ -226,6 +228,29 @@ def test_the_page_in_a_browser(stack):
     # which no script of the page can read.
     assert [(c["name"], c["httpOnly"]) for c in out["cookies"]] == [("bp_session", True)], \
         [c["name"] for c in out["cookies"]]
+
+
+# What each of browser_probe.py's PASTES must reach the shell as: bracketed by term.paste
+# (ghostty-web 0.4.0's own paste listener would send the text raw, ghostty-web.js:963), lines
+# ending in CR, and the second text's ESC [201~ stripped, the one split around it included.
+PASTED = [("/tmp/bp-paste.bin", "one\ntwo\nthree", b"\x1b[200~one\rtwo\rthree\x1b[201~"),
+          ("/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", b"\x1b[200~xy\x1b[201~")]
+READ_HEX = "import sys; print(open(sys.argv[1], 'rb').read().hex())"
+
+
+def check_paste(stack, paste) -> None:
+    """The Terminal page's paste, through the real page, Caddy and ttyd to the shell: the probe
+    clicked the canvas, ran `head -c N` raw at the prompt with mode 2004 on, and pasted; the
+    file `head` wrote in the workspace container holds exactly the bytes that arrived. Read as
+    hex: exec hands back text, which would turn a CR into a newline."""
+    assert paste is not None, "the probe did not paste (the screen did not draw)"
+    assert [p[:3] for p in paste] == [[file, text, len(want)] for file, text, want in PASTED], paste
+    # The click focused ghostty-web's hidden textarea, where a real paste lands.
+    assert [p[3] for p in paste] == ["TEXTAREA"] * len(PASTED), paste
+    for file, _, want in PASTED:
+        proc = stack.exec("workspace", ["python3", "-I", "-c", READ_HEX, file], user="7400")
+        assert proc.returncode == 0, (file, proc.stderr)
+        assert bytes.fromhex(proc.stdout.strip()) == want, (file, proc.stdout)
 
 
 def inside(box, bar, start: float, end: float) -> bool:

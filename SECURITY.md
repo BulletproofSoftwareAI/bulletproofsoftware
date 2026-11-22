@@ -274,6 +274,8 @@ The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and th
 - Why accepted: the owner's ruling W2 removed tmux with the move to ghostty-web. One fewer program runs as `bp`, the image has two fewer packages, and the shell and its jobs end with their socket inside the workspace container. A program the user starts detached from the shell (`nohup`, `setsid`, `disown`, or one that ignores SIGHUP) is not ended: it is re-parented in the container and stays until the container restarts (inferred from how ttyd ends its child; the trial checks it). Files under `/work` and Claude Code's own state on the `claude-config` volume survive.
 - What would close it: a session that outlives its socket, such as tmux again (docs/base-images.md, "xterm.js for the Terminal page", says what bringing it back changes).
 
+A paste on the Terminal page cannot close its own bracket: `home/bphome/static/terminal.js` removes every `ESC [200~` and `ESC [201~` from the pasted text before `term.paste` brackets it, so pasted text is never read as typed keys (docs/base-images.md, "ghostty-web for the Terminal page"; not yet measured in a browser).
+
 **The terminal reaches the internet through egress.**
 
 - File: `compose.yaml` (`workspace` on `agent`, egress's `BP_GATEWAY_ALLOW`).

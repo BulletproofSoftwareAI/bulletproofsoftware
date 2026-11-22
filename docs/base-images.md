@@ -814,7 +814,28 @@ no URL outside the package (no `http://` or `https://` string) and has no source
 names in 0.4.0's `index.d.ts`. **No `onBinary`:** ghostty-web 0.4.0 has no such event. xterm.js
 used it for mouse reports in the X10 encoding; every place ghostty-web 0.4.0 sends input (keys,
 paste, the wheel as arrow keys on the alternate screen, the engine's answers to queries) is a
-string through `onData`, and it encodes no mouse report, so there is nothing to shim.
+string through `onData`, and it encodes no mouse report, so `onBinary` needs no shim.
+
+**Paste is shimmed.** 0.4.0's input handler listens for `paste` on the element given to `open()`
+(`dist/ghostty-web.js` line 819) and its handler, `handlePaste` (line 963), sends the clipboard's
+text raw through `onData`, with no bracketed-paste markers; only the public `Terminal.paste()`
+wraps the text in `ESC [200~` and `ESC [201~` when the program set DEC mode 2004 (line 2408;
+`dist/index.d.ts` line 1560). bash and Claude Code set it, so a multi-line paste would arrive
+unbracketed and run line by line. The hidden textarea is inside that element (line 2332), and its
+own listener (line 2368) does call `paste()`. terminal.js adds one `paste` listener on
+`#terminal-screen` in the capture phase right after `term.open(screen)`: it calls
+`preventDefault()` and `stopImmediatePropagation()`, so neither of ghostty-web's listeners sees
+the event, and sends the text/plain through `term.paste()` after removing every `ESC [200~` and
+`ESC [201~`, repeated until none is left (so the text cannot end the bracket early and be read as
+typed keys), and turning CR LF and LF into CR, as xterm.js does. tests/unit/test_workspace_terminal.py
+(`test_a_paste_goes_through_term_paste_with_its_markers_stripped`) checks the listener, the
+`term.paste()` call, the removal and the newline mapping in the file.
+tests/container/test_browser.py (`check_paste`) is the measurement: in Chromium it clicks the
+canvas, runs `head -c N` raw at the shell's prompt with mode 2004 on, pastes `one`, `two`,
+`three` on three lines, and requires the file to hold exactly `ESC [200~one CR two CR three ESC
+[201~`; a second paste whose text holds `ESC [201~` (split around another) must arrive with it
+stripped. **Not yet measured in a browser:** the container test is written and has not run, and
+Firefox and Safari are left to the trial.
 
 **Reconnect resets the screen.** Without tmux each connection is a new shell, so the screen may
 still hold what the last program set (the alternate screen, a hidden cursor, mouse tracking,
