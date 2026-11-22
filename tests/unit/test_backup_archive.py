@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import tarfile
@@ -1345,3 +1346,154 @@ def test_the_guide_says_to_restore_only_archives_you_made():
                 "a program in the Postgres container",
                 "Qdrant parses the snapshots"):
         assert why in restore_section, why
+
+
+# --- the init image's own judge/ in bphome-data (Task 4.3 with Task 8.1/8.2) --------------
+# restore-bphome runs the init image with bphome-data at init's mount point, so Docker copies
+# the image's empty judge/ (images/init/Dockerfile) into the fresh volume before bp looks.
+
+BPHOME_TABLE = be.TABLE + "bphome    files            bphome-data\n"
+
+
+@pytest.fixture
+def home_pair(tmp_path):
+    """(site, fresh) with a bphome row; site's bphome-data holds the admin record and the
+    judge's choice in judge/ 0750 (as the home app writes them)."""
+    a = Site(tmp_path / "a", table_text=BPHOME_TABLE)
+    a.seed()
+    data = a.volume("bphome-data")
+    (data / "admin.json").write_text('{"admin": "record"}\n')
+    os.chmod(data / "admin.json", 0o600)
+    (data / "judge").mkdir()
+    (data / "judge" / "model.json").write_text('{"schema": "bp-judge/1"}\n')
+    os.chmod(data / "judge" / "model.json", 0o640)
+    os.chmod(data / "judge", 0o750)
+    yield a, Site(tmp_path / "b", table_text=BPHOME_TABLE)
+    if a.live is not None:
+        a.live.close()
+
+
+def premade_judge(volume, mode=0o750):
+    (volume / "judge").mkdir()
+    os.chmod(volume / "judge", mode)
+
+
+def test_the_image_s_empty_judge_counts_as_fresh_and_the_archive_s_comes_back(home_pair):
+    site, fresh = home_pair
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    premade_judge(fresh.volume("bphome-data"))
+    fresh.restore(name)
+    assert tree(fresh.volume("bphome-data")) == tree(site.volume("bphome-data"))
+    assert mode(fresh.volume("bphome-data") / "judge") == 0o750
+    assert (fresh.volume("bphome-data") / "judge" / "model.json").read_text() == \
+        '{"schema": "bp-judge/1"}\n'
+
+
+def test_an_archive_without_judge_leaves_none_and_judge_dir_makes_it_again(home_pair):
+    """A backup from before judge/ existed: the image's empty one goes, the volume is the
+    archive's (judge-dir makes judge/ at the next start, compose.yaml)."""
+    site, fresh = home_pair
+    for f in (site.volume("bphome-data") / "judge").iterdir():
+        f.unlink()
+    (site.volume("bphome-data") / "judge").rmdir()
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    premade_judge(fresh.volume("bphome-data"))
+    fresh.restore(name)
+    assert sorted(os.listdir(fresh.volume("bphome-data"))) == ["admin.json"]
+
+
+@pytest.mark.parametrize("make", ["content", "link", "mode-0755", "mode-0700", "file",
+                                  "other-volume"])
+def test_anything_but_the_image_s_empty_judge_is_not_fresh(home_pair, tmp_path, make):
+    site, fresh = home_pair
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    target = "home-data" if make == "other-volume" else "bphome-data"
+    vol = fresh.volume(target)
+    if make == "content":
+        premade_judge(vol)
+        (vol / "judge" / "model.json").write_text("{}\n")
+    elif make == "link":
+        (tmp_path / "elsewhere").mkdir()
+        os.chmod(tmp_path / "elsewhere", 0o750)
+        os.symlink(tmp_path / "elsewhere", vol / "judge")
+    elif make.startswith("mode-"):
+        premade_judge(vol, int(make[5:], 8))
+    elif make == "file":
+        (vol / "judge").write_text("")
+        os.chmod(vol / "judge", 0o750)
+    else:
+        premade_judge(vol)
+    before = tree(fresh.volumes)
+    results = fresh.phase_one(name)
+    service = "home" if make == "other-volume" else "bphome"
+    code, out = results[service]
+    assert code == 3, out
+    assert f"the volume {target} is not fresh: it holds 1 entry (judge)" in out
+    assert tree(fresh.volumes) == before, "a volume was written although one was not fresh"
+
+
+def test_a_refused_restore_leaves_the_image_s_judge_in_place(home_pair):
+    """The empty judge/ is removed only after the barrier: when another target is not
+    fresh, bphome-data keeps it and nothing is changed."""
+    site, fresh = home_pair
+    name = site.backup()
+    site.copy_archive_to(fresh, name)
+    premade_judge(fresh.volume("bphome-data"))
+    (fresh.volume("home-data") / "already-here").write_text("someone's data\n")
+    before = tree(fresh.volumes)
+    results = fresh.phase_one(name)
+    assert results["home"][0] == 3
+    assert results["bphome"][0] == 3 and "the restore was refused for home" in results["bphome"][1]
+    assert tree(fresh.volumes) == before
+
+
+def test_premade_is_the_init_image_s_judge_folder():
+    """restore.PREMADE names exactly what images/init/Dockerfile makes at bphome-data's
+    mount point, with its mode, and its owner is the volume's (volume-owners), which is
+    restore-bphome's uid:gid (compose.yaml)."""
+    dockerfile = (be.REPO_ROOT / "images" / "init" / "Dockerfile").read_text()
+    made = re.findall(r"mkdir (/mnt/volumes/[^ ]+) && chown (\d+):(\d+) \S+ \\\n \&\& chmod (0\d+) ",
+                      dockerfile)
+    premade = {(vol, name, mode) for vol, names in restore.PREMADE.items()
+               for name, mode in names.items()}
+    # Every entry the image makes inside a volume a files row restores (state/firststart is
+    # in the state volume, which no row restores).
+    from bpbackup import table as bptable
+    restored = {r.target for r in bptable.load(str(be.BP_ROOT / "etc" / "backup-table"))
+                if r.saved and r.kind in ("files", "sqlite")}
+    in_image = {(p.split("/")[3], "/".join(p.split("/")[4:]), int(m, 8))
+                for p, _u, _g, m in made if p.count("/") > 3 and p.split("/")[3] in restored}
+    assert premade == in_image == {("bphome-data", "judge", 0o750)}, (premade, made)
+    # Every literal path below /mnt/volumes/<volume>/ or /secrets/ that a non-comment line
+    # names is one of the parsed mkdir lines (so a mkdir -p, install -d or COPY to such a
+    # path fails here), and the rootfs has no tree there. Not caught: an entry made through a
+    # variable, a WORKDIR or a COPY to the mount point itself; the container round trip
+    # (tests/container/test_backup.py) restores into fresh volumes and would fail on one.
+    code = "\n".join(line for line in dockerfile.splitlines() if not line.lstrip().startswith("#"))
+    named = set(re.findall(r"(/mnt/volumes/[A-Za-z0-9_.-]+/[^\s\\;&|]+|/secrets/[^\s\\;&|]+)",
+                           code))
+    assert named == {p for p, *_ in made}, (named, made)
+    rootfs = be.REPO_ROOT / "images" / "init" / "rootfs"
+    assert not (rootfs / "mnt").exists() and not (rootfs / "secrets").exists()
+    owners = {r[0]: r[1:3] for r in (line.split() for line in (
+        be.REPO_ROOT / "images/init/rootfs/opt/bp/etc/volume-owners").read_text().splitlines())
+        if r and not r[0].startswith("#")}
+    assert [(u, g) for p, u, g, _m in made if p.endswith("/bphome-data/judge")] == \
+        [tuple(owners["bphome-data"])]
+
+
+@pytest.mark.parametrize("who", ["uid", "gid"])
+def test_a_judge_folder_of_another_owner_is_not_the_image_s(tmp_path, monkeypatch, who):
+    """The image's judge/ is the volume owner's, which restore-bphome runs as; one of
+    another uid or gid is not it (the unit tests cannot chown, so the process changes)."""
+    vol = tmp_path / "bphome-data"
+    vol.mkdir()
+    premade_judge(vol)
+    assert restore._premade(str(vol), "bphome-data", ["judge"]) == ["judge"]
+    assert restore._premade(str(vol), "home-data", ["judge"]) == []
+    real = os.geteuid() if who == "uid" else os.getegid()
+    monkeypatch.setattr(os, "geteuid" if who == "uid" else "getegid", lambda: real + 1)
+    assert restore._premade(str(vol), "bphome-data", ["judge"]) == []
