@@ -1,7 +1,8 @@
 """The front image's Caddy, built from source (Task 1.5 follow-up, decision D2), offline.
 
-- build/caddy/go.mod pins Caddy 2.11.7 with the fixed golang.org/x/net and
-  go-jose, on the Go toolchain build/third-party.lock pins, with no replace;
+- build/caddy/go.mod pins Caddy 2.11.7 with the fixed golang.org/x/net, go-jose,
+  chi and otel sdk/trace, on the Go toolchain build/third-party.lock pins, with no
+  replace;
 - go.sum holds the module and go.mod hash of every required module;
 - build/caddy/modules.published (written by build/check_go_cooldown.py) starts
   with the cutoff and records exactly the go.mod modules, each published on or
@@ -41,6 +42,10 @@ def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
     # The fixes trivy names for Caddy 2.11.7's release binary (docs/base-images.md).
     assert semver(mods["golang.org/x/net"]) >= (0, 62, 0)
     assert semver(mods["github.com/go-jose/go-jose/v4"]) >= (4, 1, 6)
+    # The Dependabot alerts fixed on 2026-11-21 (docs/base-images.md, decision D2).
+    assert semver(mods["github.com/go-chi/chi/v5"]) >= (5, 4, 0)  # GHSA-j6qf-3m9c-vwj3
+    assert semver(mods["go.opentelemetry.io/otel/sdk"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
+    assert semver(mods["go.opentelemetry.io/otel/trace"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
     go = re.search(r"^go (\S+)$", text, re.M)[1]
     assert go == fv.load(BUILD / "third-party.lock")["go"]["version"] == "1.26.10"
     assert not re.search(r"^\s*(replace|exclude|toolchain)\b", text, re.M)

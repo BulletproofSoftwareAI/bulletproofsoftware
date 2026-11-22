@@ -3,9 +3,10 @@
 - the Dockerfile's A2A_GATEWAY_COMMIT equals the components.lock commit, and the
   lock names the build script;
 - the venv lock pins every package by version and SHA-256, the overrides file
-  changes nothing (every pin of the component is past the cooldown on the stack's
-  Python), and build/check_component_pins.py reads the component's own
-  requirements.txt, which is uv's hash-pinned format;
+  changes one pin, opentelemetry-api 1.45.1 -> 1.45.2 for GHSA-mf5v-w3w3-f6cg (every
+  other pin of the component is past the cooldown on the stack's Python and kept),
+  and build/check_component_pins.py reads the component's own requirements.txt,
+  which is uv's hash-pinned format;
 - build/stage_component.py stages only the listed files (not the component's
   example registry or its deploy scripts) at the locked commit;
 - the stack's own registry and the install script.
@@ -75,11 +76,22 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
         assert re.search(rf"^# {name}: aarch64 \S+\.whl; x86_64 \S+\.whl$", text, re.M), name
 
 
-def test_the_lock_is_exactly_the_component_pins_and_overrides_change_nothing():
+# The one pin the stack changes (a2a-gateway.overrides): opentelemetry-api 1.45.1 is
+# affected by GHSA-mf5v-w3w3-f6cg; 1.45.2 is its patch release.
+OVERRIDDEN = {"opentelemetry-api": ("1.45.1", "1.45.2")}
+
+
+def test_the_lock_is_the_component_pins_with_the_one_reviewed_override():
     """Every pin of v1.2.15 has CPython 3.14 wheels for both architectures, so the stack
-    installs the component's own set (the cooldown is checked from the wheel record)."""
-    assert ccp.locked_pins(REQS) == COMPONENT_PINS
-    assert ccp.overrides(OVERRIDES) == {}
+    installs the component's own set but for one security patch (the cooldown is checked
+    from the wheel record)."""
+    assert ccp.overrides(OVERRIDES) == OVERRIDDEN
+    want = dict(COMPONENT_PINS, **{name: now for name, (_, now) in OVERRIDDEN.items()})
+    assert ccp.locked_pins(REQS) == want
+    assert ccp.problems(COMPONENT_PINS, ccp.locked_pins(REQS), ccp.overrides(OVERRIDES)) == []
+    # Without the override the component's own pin no longer matches the lock.
+    assert ccp.problems(COMPONENT_PINS, ccp.locked_pins(REQS), {}) == [
+        "opentelemetry-api: the component pins 1.45.1, the lock has 1.45.2"]
 
 
 # --- the wheel record: the cooldown, checked offline ------------------------------
@@ -95,7 +107,7 @@ def test_the_committed_wheel_record_proves_the_cooldown():
     days before the lock date."""
     record = json.loads(RECORD.read_text())
     assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
-        "bp-wheel-record/1", "3.14", "2026-11-01", "2026-11-15")
+        "bp-wheel-record/1", "3.14", "2026-11-01", "2026-11-21")
     assert lp.verify_record(REQS, RECORD) == []
     assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS)
     hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())
@@ -122,7 +134,7 @@ def _young(record, locked):
 
 
 def _late_cutoff(record, locked):
-    record["cutoff"] = "2026-11-02"
+    record["cutoff"] = "2026-11-08"
     return record, locked
 
 
@@ -167,7 +179,7 @@ def _no_x86(record, locked):
 
 @pytest.mark.parametrize("change, needle", [
     (_young, "pyyaml==6.0.3: pyyaml-6.0.3-"),
-    (_late_cutoff, "the cutoff 2026-11-02 is less than 14 days before the lock date 2026-11-15"),
+    (_late_cutoff, "the cutoff 2026-11-08 is less than 14 days before the lock date 2026-11-21"),
     (_swapped_lock_hash, "fastapi==0.162.0: locked hash"),
     (_swapped_record_hash, "fastapi==0.162.0: locked hash"),
     (_musl_wheel, "is not installable on CPython 3.14"),
