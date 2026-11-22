@@ -677,7 +677,7 @@ the core of it against the built image):
   terminal output (raw bytes). They arrive in that order after the first message.
 - Client to server, the first byte is the type, as a binary or a text frame: `0` input (raw
   bytes), `1` resize, followed by JSON `{"columns": 91, "rows": 27}` (`stty size` then printed
-  `26 91`: tmux keeps one row for its status line; without tmux, `27 91`, not measured yet), `2`
+  `26 91`: tmux keeps one row for its status line; without tmux, `27 91`, asserted by tests/container/test_terminal_tools.py, which passed at 05327e3 in the W2 trial's run 5), `2`
   pause, `3` resume. An unknown type is
   ignored. Input sent before the first JSON message closes the connection.
 - Pause did nothing observable in 1.7.7: after `2`, a 4 000 000-byte flood arrived whole within
@@ -850,7 +850,7 @@ string through `onData`, and it encodes no mouse report, so `onBinary` needs no 
 text raw through `onData`, with no bracketed-paste markers; only the public `Terminal.paste()`
 wraps the text in `ESC [200~` and `ESC [201~` when the program set DEC mode 2004 (line 2408;
 `dist/index.d.ts` line 1560). Which of the two a paste reached depended on focus. The hidden
-textarea is inside that element (line 2332). A click on the canvas focuses it (line 2333), but the
+textarea is inside that element (line 2332). A click on the canvas focuses it, but the
 selection manager's mousedown then focuses the screen element again, so a paste after a click
 lands on the element too (measured in the W2 trial, 2026-11-21; the note above `PASTES` in
 tests/container/browser_probe.py has the lines). Only a paste that reaches the textarea, which a
@@ -898,13 +898,17 @@ full-screen interface runs, then Reconnect.
 `aria-label`, `aria-multiline`, `autocapitalize`, `autocorrect`, `contenteditable`, `role`,
 `spellcheck` and `tabindex`, never sets `cssText`, and writes styles only as `element.style`
 properties, which `style-src` does not govern. So the page's policy drops xterm.js's
-`'unsafe-inline'` (next section). **Not verified in a browser:** this was read from the file;
+`'unsafe-inline'` (next section). This was read from the file;
 tests/container/test_browser.py is the measurement: on `/terminal` it fails on any policy
 violation or console error, and it also fails if the browser did not fetch
 `/static/ghostty/ghostty-web.js` and `/static/ghostty/ghostty-vt.wasm`, if no canvas with a box
 appears inside `#terminal-screen`, or if the closed line is showing (the engine failed, or the
 socket closed with no shell). A canvas with a box proves the engine started, not what it drew:
-the trial looks at the screen itself. The trial in docs/dashboard.md (Chrome, Safari, Firefox) is still to be run.
+the trial looks at the screen itself. Measured on 2026-11-22: test_browser.py passed in Playwright Chromium at
+05327e3 (the W2 trial's run 5). The trial's load checks (TERMINAL_CSP, no policy violation, no
+console error, a canvas with a box) were true in Playwright Chromium and the Playwright Firefox and
+WebKit builds (run 6; docs/dashboard.md, "Terminal"). Real Safari and real Firefox are still to be
+checked by hand.
 
 # bpcd's venv (Task 2.3, 2026-11-17)
 
@@ -1066,7 +1070,9 @@ WebAssembly (`WebAssembly.compile`); it allows no `eval` of JavaScript, and scri
 origin's files only. The WebAssembly file and the two modules come from this origin, which
 `default-src 'self'` already admits for the fetch and `script-src 'self'` for the imports.
 `style-src 'unsafe-inline'` is gone: ghostty-web sets no inline style the policy governs
-("ghostty-web for the Terminal page"). **Not measured in a browser yet**; the table below is
+("ghostty-web for the Terminal page"). Measured on 2026-11-22: no policy violation in test_browser.py
+(Playwright Chromium, the W2 trial's run 5) or in the trial's load checks (all three Playwright
+engines, run 6); real Safari and real Firefox are still to be checked by hand. The table below is
 slice S9's measurement with xterm.js, kept as measured, and is what the fallback needs.
 
 Measured in Playwright 1.64.1's headless Chromium 156 against the home app itself (FastAPI's
