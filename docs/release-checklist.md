@@ -135,7 +135,7 @@ real Safari and real Firefox: record each row once per browser, with the browser
 | B4 | Select `pasted` in the output, Cmd-C, paste it into the address bar. | The address bar shows `pasted`. |
 | B5 | `stty size`, make the window narrower, `stty size` again. | Fewer columns the second time; tmux's bar fits the width. |
 | B6 | `seq 1 200000; echo B6-END`, then `yes` and Ctrl-C after 3 seconds. | `B6-END` within 60 seconds; the prompt back within 5 seconds of Ctrl-C. How long each took. |
-| B7 | `export B7=kept`, `docker compose restart front` on the host, then Reconnect and `echo $B7`. | "The terminal is not connected." during the restart; `kept` after Reconnect. |
-| B8 | `claude` in `/work/smoke`, type `hello`, then `/exit`. | Claude Code's screen draws cleanly with the status line; `hello` in its prompt box; a readable shell prompt after. |
+| B7 | `export B7=kept`, `docker compose --env-file images.lock restart front` on the host, then Reconnect and `echo $B7`. | "The terminal is not connected." during the restart; `kept` after Reconnect. |
+| B8 | `claude` in `/work/smoke`, type `hello`, clear it, then `/exit`. | Claude Code's screen draws cleanly with the status line; `hello` in its prompt box; a readable shell prompt after. |
 | B9 | Leave the tab 10 minutes, then `echo B9-OK`. | `B9-OK`; the page never said it was not connected. |
 | B10 | Sign out, then open `/terminal`. | "Sign in to BPS.ai" both times; no terminal. |
