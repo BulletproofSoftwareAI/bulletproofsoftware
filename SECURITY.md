@@ -378,4 +378,9 @@ Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [do
   - Smaller changes: the wording "at the end of step 4", row 6.4's evidence, and one Claude Code behaviour is marked.
 - The limit: these lines are read by the author and by the owner's run only.
 - Why accepted: they are documentation for a manual run, not code. Each fix removes a way the runbook could lose bp's settings or fail a row while the guards work. The first signed-in run checks them.
+- A narrow fresh check of those fixes (`runbook-46-post`) found one more way to lose bp's settings. A backup left by an abandoned run would be put back over bp's newer settings in a later run. That is fixed in the next commit:
+  - G6 now refuses to start while a backup exists, and says what to do;
+  - the stop line removes the backup;
+  - the temporary file lives in bp's own config directory.
+  The check's six Lows are fixed with it.
 - What would close it: the first Task 4.6 run, recorded in `docs/release-checklist.md`, or a fresh review of the next change to the runbook.
