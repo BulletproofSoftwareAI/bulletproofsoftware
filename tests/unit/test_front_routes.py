@@ -3,7 +3,7 @@ slice S1: Caddy and the home app are two containers; Task 3.1: the setup-only ga
 
 Caddy runs every request through one ordered "route" block (Milestone 3 spec 2.2): it
 removes X-Bp-* headers, refuses a Host that is not this stack's, answers /healthz/front
-itself and /auth/* with 404, relays the open paths to the home app (the three form paths
+itself and /auth/* with 404, relays the open paths to the home app (the four form paths
 with a body of at most 8 KB), asks the home app's /auth/ready before relaying one of the two
 token-only service APIs (event-router, the keyed a2a-gateway routes) and its /auth/check
 before every other path, the four signed-in service APIs included, and only then relays the
@@ -35,10 +35,10 @@ HEALTHCHECK = FRONT / "opt" / "bp" / "bin" / "healthcheck"
 READ_ONLY = ["@write not method GET HEAD", 'header @write Allow "GET, HEAD"',
              'respond @write "method not allowed" 405']
 TO_HOME = ["reverse_proxy bphome:8180 {", "header_up X-Bp-Client-Ip {remote_host}", "}"]
-# Task 3.2: the three form paths also take a POST, and nothing else does.
+# Task 3.2: the four form paths also take a POST, and nothing else does.
 FORMS = ["@other not method GET HEAD POST", 'header @other Allow "GET, HEAD, POST"',
          'respond @other "method not allowed" 405']
-# The body limit of the three form paths. No other statement has one.
+# The body limit of the four form paths. No other statement has one.
 BODY_LIMIT = ["request_body {", "max_size 8KB", "}"]
 # Release-one blocker 0: Caddy answers /favicon.ico itself, 204 with no upstream and no cookie.
 FAVICON = [*READ_ONLY, "respond 204"]
@@ -218,7 +218,7 @@ def test_the_open_paths_are_the_gate_s_own():
     """What Caddy relays without asking is what the home app's gate leaves open, and nothing
     else: /healthz and the static files (GET and HEAD), and /setup and /login (Task 3.2:
     these also take a POST). /logout is relayed with them, because a POST passes on exactly
-    the app's three form paths; the app itself asks for the session there. The app's own
+    the app's four form paths; the app itself asks for the session there. The app's own
     check, /healthz/home, is open in the app (its container asks it) and not routed here;
     /auth/* is never relayed as a client's request."""
     rows = dict(statements())
