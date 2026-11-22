@@ -45,9 +45,13 @@ The child (calls 1 and 3):
     surface, green or not, until the gateway itself restarts: a crash loop is never hidden
     behind a run that holds. memory.events only counts; it never names the process the
     kernel killed. cgroup v1, a missing or malformed file: the counter is "unknown" and
-    nothing is called out of memory. The child gets an oom_score_adj 500 above the
-    gateway's (raising needs no capability), so under the container's limit the kernel
-    picks the service before the gateway that reports it;
+    nothing is called out of memory. The child gets an oom_score_adj 1000 above the
+    gateway's (at most 1000; raising needs no capability), written by the child itself
+    before it execs the run, so under the container's limit the kernel picks the service,
+    whatever its size, before the gateway at the container's base score of 0 that reports
+    it (CHILD_OOM_SCORE_BONUS has the formula and its bounds). Each data/check the gateway runs is
+    started the same way, and the image's health check raises its own score first, so
+    neither is left at the gateway's score beside it;
   - SIGTERM or SIGINT goes to the child's group and every adopted process; after
     BP_GATEWAY_STOP_GRACE seconds whatever is left is killed; then the gateway exits 0;
   - the gateway exits non-zero only for its own failures (a listener it cannot open, a
@@ -171,7 +175,15 @@ OOM_POLL_S = 1.0     # how often memory.events is read besides the child's start
 # for the rise before it is called a plain kill.
 OOM_SETTLE_S = 0.25
 OOM_REASON = "out of memory"
-CHILD_OOM_SCORE_BONUS = 500  # the child's oom_score_adj above the gateway's (at most 1000)
+# The oom_score_adj of the child and of each data/check, above the gateway's (at most 1000).
+# The kernel's choice under a memory limit is the process with the most rss + swap + page
+# tables + oom_score_adj * (the limit's pages // 1000), so at 1000 a process scores the
+# limit rounded down to a thousand pages (12000 of 12288 at 48m): more than a gateway at
+# the container's base score of 0 (compose sets none) holds below that, whatever the
+# child's own size. A base above 0 shrinks the margin to (1000 - base) / 1000 of the
+# limit. 500 was worth only half the limit: at 48m about 23 MB against the gateway's
+# 27 MB. Never a lowering (own + 1000 >= own; raise_oom_score keeps a higher value).
+CHILD_OOM_SCORE_BONUS = 1000
 NOTE_LIMIT = 200             # characters of the OOM note on a health line
 
 
@@ -514,17 +526,85 @@ def child_oom_score_adj(own: int) -> int:
     return max(-1000, min(1000, own + CHILD_OOM_SCORE_BONUS))
 
 
+def own_oom_score_adj() -> int | None:
+    """The gateway's own oom_score_adj, or None where there is none to read (off Linux)."""
+    try:
+        with open("/proc/self/oom_score_adj", encoding="ascii") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+# The child's first step: it writes its own score, then execs the service's run, so the
+# service never runs (or forks) at the gateway's score. Quiet when the write fails; the
+# gateway's raise_oom_score right after the start names why.
+CHILD_SCORE_SH = '{ echo "$1" > /proc/self/oom_score_adj; } 2>/dev/null; exec "$0"'
+
+
+def child_argv(run: Path, adj: int) -> list[str]:
+    """The argv that starts ``run`` with oom_score_adj ``adj`` from its first instruction.
+    The run itself gets no arguments, as before."""
+    return ["/bin/sh", "-c", CHILD_SCORE_SH, str(run), str(adj)]
+
+
+def execs_directly(path: Path) -> bool:
+    """Whether the kernel can exec ``path`` as it is: an executable regular file that is an
+    ELF binary or starts with "#!" and an absolute, executable interpreter. Only such a file
+    is started through child_argv; anything else (no "#!", a missing interpreter, a
+    directory) is started as before, so its exec fails the way it did, as an OSError, and
+    is never run by the wrapper's sh instead. The "#!" line is read the kernel's way
+    (binfmt_script): up to a newline or NUL, the interpreter ending at a space or a tab, so
+    "#!/bin/sh\r" (a CRLF file) names "/bin/sh\r" and is refused. An approximation: a file
+    the kernel still refuses after these checks (a truncated ELF, another architecture's,
+    an interpreter that is itself a text file) reaches busybox ash's ENOEXEC fallback,
+    which runs it as an sh script. Every run and data/check the images ship starts with
+    "#!/bin/sh" or "#!/usr/bin/python3"."""
+    try:
+        if not (path.is_file() and os.access(path, os.X_OK)):
+            return False
+        with open(path, "rb") as f:
+            head = f.read(256)
+    except OSError:
+        return False
+    if head.startswith(b"\x7fELF"):
+        return True
+    if not head.startswith(b"#!"):
+        return False
+    line = head[2:].split(b"\n", 1)[0].split(b"\0", 1)[0].lstrip(b" \t")
+    name = re.split(rb"[ \t]", line, maxsplit=1)[0]
+    if not name.startswith(b"/"):
+        return False
+    interpreter = os.fsdecode(name)
+    return os.path.isfile(interpreter) and os.access(interpreter, os.X_OK)
+
+
+def scored_argv(path: Path) -> list[str]:
+    """How the gateway starts its child or a data/check: through child_argv, at the raised
+    score from its first instruction, where there is a score to raise (Linux) and the file
+    execs directly; otherwise ``path`` alone, as before."""
+    own = own_oom_score_adj()
+    if own is None or not execs_directly(path):
+        return [str(path)]
+    return child_argv(path, child_oom_score_adj(own))
+
+
 def raise_oom_score(pid: int) -> str | None:
     """Raise child ``pid``'s oom_score_adj above the gateway's (Linux; raising needs no
-    capability): None when done, else why not. A process the child forked before this ran
-    keeps the gateway's score; a service's run execs its server, so there is none."""
+    capability): None when done, else why not. The child already wrote the same score
+    itself before its run started (child_argv); this second write confirms it holds and
+    gives the reason to log when it does not. It never lowers: a run that raised its own
+    score higher keeps it (the kernel would allow a lowering down to its floor)."""
     if not sys.platform.startswith("linux"):
         return f"not Linux: {sys.platform}"
     try:
         with open("/proc/self/oom_score_adj", encoding="ascii") as f:
             own = int(f.read().strip())
-        with open(f"/proc/{pid}/oom_score_adj", "w", encoding="ascii") as f:
-            f.write(str(child_oom_score_adj(own)))
+        with open(f"/proc/{pid}/oom_score_adj", encoding="ascii") as f:
+            current = int(f.read().strip())
+        target = child_oom_score_adj(own)
+        if current < target:
+            with open(f"/proc/{pid}/oom_score_adj", "w", encoding="ascii") as f:
+                f.write(str(target))
     except (OSError, ValueError) as exc:
         return f"{exc.__class__.__name__}: {getattr(exc, 'strerror', None) or exc}"
     return None
@@ -807,8 +887,11 @@ class Child:
         try:
             # Its own session and process group, so a stop or a restart reaches every
             # process the service started that stays in it.
+            # The child raises its own OOM score before its run starts (scored_argv). A run
+            # the kernel cannot exec as it is is started as before, so it fails the same way.
+            argv = scored_argv(self.run)
             self.proc = await self.reaper.spawn(
-                str(self.run), stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
+                *argv, stdin=asyncio.subprocess.DEVNULL, start_new_session=True)
         except OSError as exc:
             self.proc = None
             self.last_exit = f"could not start: {exc.__class__.__name__}"
@@ -997,7 +1080,10 @@ class Gateway:
         since = watch.claims() if watch is not None else None
         oom = False
         try:
-            code, out = await run_bounded([str(check)], self.service_timeout, self.reaper)
+            # Started like the child (scored_argv): at the raised score from its first
+            # instruction, so a check is the kernel's choice before the gateway.
+            code, out = await run_bounded(scored_argv(check), self.service_timeout,
+                                          self.reaper)
             # A check the kernel killed for memory is the check's kill, not the service's.
             if watch is not None and code is not None and is_sigkill(code):
                 oom = bool(await watch.rose(before, since))
