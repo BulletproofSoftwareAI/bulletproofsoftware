@@ -4,10 +4,12 @@
 
 `bulletproofsoftware` installs the whole Bulletproof Software toolset from one `compose.yaml`. That covers the memory, compliance, governance, event-router, metrics, agent-economics, a2a-gateway, runtime-security, markdown-for-agents, process-knowledge and docs services, plus Claude Code with the Bulletproof plugins. The services run as a private Docker Compose stack whose containers are named `bulletproofsoftware-*`, and only the front door is published, on `127.0.0.1:8080`. A three-input setup page takes a user from `docker compose up -d` to using everything. codehardener ships as its own `codehardener-*` stack, which works alone and joins this one when both run. The design is in [docs/design.md](docs/design.md) and the build plan in [docs/plan.md](docs/plan.md). `components.lock` pins the exact release and commit of every component that goes into the images.
 
+To install a release: [docs/install.md](docs/install.md). It covers signing in to the registry, the release files, Ollama, an SSH tunnel for a server, upgrade, backup and restore, and the measured minimums.
+
 ## Known limitations
 
 - Release one has no scheduler, so memory ships with no scheduled maintenance: none of memory's own scheduled workflows (consolidation, decay, backups and the rest, which its standalone stack runs in n8n) runs in this stack.
-- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file`, then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
+- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file` (for a release, set it in the shell instead, so that `images.lock` stays as released: [docs/install.md](docs/install.md#your-own-settings)), then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
 
 ## Development
 
@@ -128,6 +130,59 @@ Do not add `-u`: the command refuses to run as another user than the home app's 
 `docker compose up -d` no longer waits for `firststart`: it returns once the front door is up, while first start may still be running. `docker compose ps -a` shows `firststart` as exited with code 0 when it is done. The sample output above was recorded on 2026-11-16, before this change: its two last lines (`firststart Waiting`, `Exited`) come from that wait and have not been recorded again.
 
 The offline tests run with `python -m pytest -m "not container"`. The container tests (`-m container`) start their own `bp-test-*` stacks from the `:dev` images.
+
+## Backup, restore, status and doctor
+
+Four commands (plan Task 8.2). [docs/backup.md](docs/backup.md) has each one in full: what is in an archive, what is not and why, every line you see, and what a refusal means. A development checkout uses `--env-file dev.env` in place of `--env-file images.lock`.
+
+Back up the running stack. The archive, `bp-<version>-<UTC time>.tar.zst`, goes into the `backups` volume:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm backup
+```
+
+```
+bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume
+```
+
+The archive holds every secret of the install and is not encrypted ([SECURITY.md](SECURITY.md), "Backup and restore"). Symbolic links are saved as links and never followed; a project folder that holds a FIFO, a device or a socket stops the backup, and the command names it.
+
+Copy an archive out of the volume, or into the volume of another install:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm -T archive get bp-1.4.0-20261118T110640Z.tar.zst > bp-1.4.0-20261118T110640Z.tar.zst
+docker compose --env-file images.lock --profile tools run --rm -T archive put bp-1.4.0-20261118T110640Z.tar.zst < bp-1.4.0-20261118T110640Z.tar.zst
+```
+
+Restore into an install whose volumes are empty, in two commands, then start the stack. A volume that holds anything is refused and nothing is changed:
+
+```sh
+BP_RESTORE_FILE=bp-1.4.0-20261118T110640Z.tar.zst docker compose --env-file images.lock --profile tools run --rm restore
+docker compose --env-file images.lock --profile tools run --rm restore-stores
+docker compose --env-file images.lock up -d
+```
+
+The last line of the second command is:
+
+```
+bp restore: the restore of bp-1.4.0-20261118T110640Z.tar.zst is complete; start the stack: docker compose --env-file images.lock up -d
+```
+
+Print every light of the home page, one per line as `<name>: <colour> (<reason>)`:
+
+```sh
+docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status
+```
+
+```
+postgres: green (ok: bp_health logged in and ran SELECT 1)
+```
+
+Check the volumes, the memory Docker offers and this container's limits:
+
+```sh
+docker compose --env-file images.lock --profile tools run --rm doctor
+```
 
 ## Releasing
 

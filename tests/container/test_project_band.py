@@ -148,6 +148,21 @@ def light(stack, name: str) -> tuple[str, str]:
     return m.group(1), m.group(2)
 
 
+def wait_light(stack, name: str, contains: str, timeout_s: float = 60) -> tuple[str, str]:
+    """light() once its reason holds ``contains``: the light is the collector's verdict of
+    its last round (its "Checked:" time), not a read made for the page."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        state, reason = light(stack, name)
+        if contains in reason:
+            return state, reason
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"the {name} light did not read {contains!r} within "
+                               f"{timeout_s}s; last: {state}: "
+                               f"{re.sub(r'<[^>]+>', ' ', reason)[:600]}")
+        time.sleep(2)
+
+
 def read_secret(stack, service: str, name: str) -> str:
     proc = stack.run("init", [service, name], entrypoint=SECRET)
     assert proc.returncode == 0, f"secret {service} {name}: exit {proc.returncode}"
@@ -176,7 +191,9 @@ def test_band_shows_latest_run(stack):
             'pass</span>') in body
     # workflow_initiator holds free text, not a status: not a gate, and no chip for it.
     assert "workflow_initiator" not in body and "Text 325" not in body
-    state, reason = light(stack, "project-state")
+    # The band is read for each page; the light is the collector's last round, which can
+    # predate the seed: wait for a round that saw it.
+    state, reason = wait_light(stack, "project-state", "(a current run")
     # The light is the gateway's one verdict (child, the exporter's own check, relay probe);
     # green, its reason is the check's line.
     assert state == "green", reason

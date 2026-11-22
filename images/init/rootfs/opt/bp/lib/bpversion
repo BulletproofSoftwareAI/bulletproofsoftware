@@ -1,0 +1,136 @@
+#!/usr/bin/python3 -I
+"""bpversion: the version questions bin/init asks before it changes anything (Task 8.1).
+
+Usage:
+  bpversion relation IMAGE_VERSION_FILE STATE_DIR
+      Prints "<relation> <image version> <data version>", the data version "-" when none
+      is recorded; <relation> is none, same, older, newer, restoring or restored
+      (lib/bpbackup/upgrade.py, standing: semantic-version precedence, a pre-release below
+      its release; restoring and restored: the restore of older data, "Go back").
+  bpversion evidence STATE_DIR OLD_VERSION [VOLUMES_DIR]
+      Prints "current <archive> <sha256>" when the backup taken of the data at OLD_VERSION
+      before an upgrade (STATE_DIR/pre-upgrade/OLD_VERSION) is recorded and the data has not
+      changed since; "stale <archive> <sha256>" when it has (a start after the backup);
+      "none" when no backup was recorded. The data is the state volume and, with
+      VOLUMES_DIR, the file volumes of the archive mounted below it (VOLUMES_DIR/<volume>,
+      each saved row of kind files or sqlite of the backup table beside this tool,
+      ../etc/backup-table, the secrets aside: lib/bpbackup/upgrade.py, the fingerprint).
+  bpversion rebind STATE_DIR OLD_VERSION
+      Binds that record to the data as it is now (first start, when it stops before the
+      upgrade is complete).
+  bpversion restore-finished STATE_DIR ID_DIR
+      Prints "finished" when STATE_DIR/restored records a restore of older data as loaded
+      AND ID_DIR, the folder of the open restore's id (the backups volume's
+      .restore/restore_id, mounted alone), names the same archive (its SHA-256): a second
+      phase that was killed after it recorded "loaded" and before it removed .restore,
+      which running it again finishes (review round 1 of the follow-ups, finding 2; round
+      2: the folder alone is mounted, and it and the id must be this user's alone). Prints
+      "open" otherwise, also when no restore is open (no folder, no id).
+  bpversion lock FD
+      Takes an exclusive flock on the open file FD, without waiting (the store modes' lock,
+      bin/init). The lock belongs to that open file, which bin/init holds open until it
+      exits, so the kernel releases it when the runner ends, killed or not. Exit 9 when
+      another runner holds it. FD must be a regular file of this user's.
+
+A version is printed only after it matched x.y.z or x.y.z-tag, and an archive name only in
+the form bp writes, so nothing read from a volume reaches the log as it stands.
+Exit codes: 0 answered; 2 usage; 7 a version or a record that cannot be read or used: the
+message is one line on stderr, "init: ..."; 9 (lock) the lock is held.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import os
+import stat
+import sys
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+
+from bpbackup import table  # noqa: E402
+from bpbackup.layout import BpError, read_version  # noqa: E402
+from bpbackup.upgrade import (backup_status, covered_volumes, open_restore_id,  # noqa: E402
+                               rebind, restored, standing)
+
+# The image's backup table (/opt/bp/etc/backup-table, table.TABLE), found beside this tool
+# so that the offline tests read the same file in the tree.
+HERE = os.path.dirname(os.path.realpath(__file__))
+TABLE = os.path.normpath(os.path.join(HERE, "..", "etc", "backup-table"))
+
+REFUSED = 7
+HELD = 9
+
+
+def _rows() -> list[table.Row]:
+    try:
+        return table.load(TABLE)
+    except (table.TableError, OSError) as exc:
+        raise BpError(f"the backup table {TABLE} cannot be read: "
+                      f"{getattr(exc, 'strerror', None) or exc}") from None
+
+
+def _restore_finished(state: str, id_dir: str) -> bool:
+    """See restore-finished above."""
+    found = restored(state)
+    if found is None or found.phase != "loaded":
+        return False
+    return open_restore_id(id_dir) == found.sha256
+
+
+def _lock(fd: int) -> int:
+    """See lock above."""
+    try:
+        info = os.fstat(fd)
+    except OSError:
+        raise BpError("the lock of the state volume is not open") from None
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid():
+        raise BpError("the lock of the state volume is not a regular file of this user's")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return HELD
+    except OSError as exc:
+        raise BpError(f"the lock of the state volume cannot be taken: "
+                      f"{exc.strerror or exc.__class__.__name__}") from None
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    args = argv[1:]
+    try:
+        if len(args) == 3 and args[0] == "relation":
+            image = read_version(args[1])
+            rel, data = standing(image, args[2])
+            print(f"{rel} {image} {data or '-'}")
+            return 0
+        if len(args) in (3, 4) and args[0] == "evidence":
+            volumes = None if len(args) == 3 else [
+                os.path.join(args[3], name) for name in covered_volumes(_rows())]
+            status, found = backup_status(args[1], args[2], volumes=volumes)
+            print(status if found is None else f"{status} {found.archive} {found.sha256}")
+            return 0
+        if len(args) == 3 and args[0] == "rebind":
+            rebind(args[1], args[2])
+            return 0
+        if len(args) == 3 and args[0] == "restore-finished":
+            print("finished" if _restore_finished(args[1], args[2]) else "open")
+            return 0
+        if len(args) == 2 and args[0] == "lock" and args[1].isdigit():
+            return _lock(int(args[1]))
+    except BpError as exc:
+        print(f"init: {exc}; nothing was changed", file=sys.stderr)
+        return REFUSED
+    except OSError as exc:
+        print(f"init: the state volume cannot be read or written: "
+              f"{exc.strerror or exc.__class__.__name__}; nothing was changed", file=sys.stderr)
+        return REFUSED
+    print("usage: bpversion relation IMAGE_VERSION_FILE STATE_DIR | "
+          "evidence STATE_DIR OLD_VERSION [VOLUMES_DIR] | rebind STATE_DIR OLD_VERSION | "
+          "restore-finished STATE_DIR ID_DIR | lock FD",
+          file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

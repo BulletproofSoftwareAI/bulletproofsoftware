@@ -11,7 +11,9 @@
 # measured on Caddy 2.11.7, docs/base-images.md "The gate"):
 #   1. X-Bp-* request headers are removed: no client can send a header only Caddy
 #      sets. Caddy then sets X-Bp-Client-Ip, the peer address, on every request it
-#      sends to the home app.
+#      sends to the home app. X-Docs-Token, docs-portal's token, is removed from every
+#      response, whatever answered it (Task 3.4, docs/trust.md): it travels only from
+#      the home app's /auth/docs-portal answer to docs-portal's relay, never to a client.
 #   2. The Host must be localhost, 127.0.0.1, ::1 or front (this container's name on
 #      the stack's networks: the home app's front light and the browser tests use
 #      it), with any port; anything else, a trailing dot or no Host is 421. A web
@@ -20,8 +22,9 @@
 #                         upstream. This container's own Docker health check and
 #                         the home app's front light ask it; it says nothing
 #                         about the home app. GET and HEAD only (405 otherwise).
-#   4. /auth/*            404. The home app answers /auth/check and /auth/ready
-#                         only as the forward_auth requests below.
+#   4. /auth/*            404. The home app answers /auth/check, /auth/ready and
+#                         /auth/docs-portal only as the forward_auth requests
+#                         below.
 #   5. /healthz, /static/*
 #                         bphome, the home app, without asking first: the
 #                         whole stack's health (one line, no reasons) and the
@@ -84,8 +87,22 @@
 #                         script on this origin; the System view shows the
 #                         numbers; docs-portal (Task 2.10) enforces its own token
 #                         (X-Docs-Token or a bearer token), which no browser
-#                         holds, and its pages are not shown at /docs, which
-#                         stays the home app's page; compliance's bpcd (Task
+#                         holds: since Task 3.4 the front door supplies it
+#                         (docs/trust.md, option 1). The route first removes any
+#                         Authorization and X-Docs-Token the client sent, answers
+#                         404 for any path but the portal's pages and health
+#                         (/, /p/* and /healthz: its /docs, /redoc and
+#                         /openapi.json load a CDN script and stay closed, as
+#                         metrics-engine's root page does) and 405 for any
+#                         method but GET and HEAD (the portal has no other; a
+#                         session cookie alone must not send it work from
+#                         another page), then asks /auth/docs-portal, which
+#                         answers like /auth/check
+#                         and, with a session, 204 carrying the token in
+#                         X-Docs-Token; copy_headers puts that on the relayed
+#                         request only. No other question returns it and no
+#                         other route copies it. Its pages are not shown at /docs,
+#                         which stays the home app's page; compliance's bpcd (Task
 #                         2.3) at two paths only, its ledger health and the
 #                         read-only summary the Compliance panel will show, GET
 #                         and HEAD only (405 here otherwise; bpcd checks the
@@ -100,8 +117,9 @@
 #                         own token or key, and no other container is ever sent a
 #                         live admin session. The forward_auth question before
 #                         them keeps the cookies, as every request to bphome
-#                         does: /auth/check reads bp_session, and /auth/ready
-#                         reads nothing of the request.
+#                         does: /auth/check and /auth/docs-portal read
+#                         bp_session, and /auth/ready reads nothing of the
+#                         request.
 #                         Caddy sets no body limit on these routes, as before
 #                         Milestone 3: an event, an invoke or an MCP request
 #                         may be larger than a form, and each service decides
@@ -145,6 +163,7 @@
 :8080 {
 	route {
 		request_header -X-Bp-*
+		header -X-Docs-Token
 
 		@badhost not host localhost 127.0.0.1 ::1 front
 		respond @badhost "misdirected request" 421
@@ -239,9 +258,17 @@
 
 		@docs_portal path /api/docs-portal/*
 		route @docs_portal {
+			request_header -Authorization
+			request_header -X-Docs-Token
+			@docs_elsewhere not path /api/docs-portal/ /api/docs-portal/healthz /api/docs-portal/p/*
+			respond @docs_elsewhere "not found" 404
+			@docs_write not method GET HEAD
+			header @docs_write Allow "GET, HEAD"
+			respond @docs_write "method not allowed" 405
 			forward_auth bphome:8180 {
-				uri /auth/check
+				uri /auth/docs-portal
 				header_up X-Bp-Client-Ip {remote_host}
+				copy_headers X-Docs-Token
 			}
 			uri strip_prefix /api/docs-portal
 			reverse_proxy docs-portal:8180 {

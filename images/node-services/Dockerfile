@@ -40,7 +40,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 # memory's server package at the components.lock commit (Task 2.2, M3;
 # tests/build/test_memory_build.py ties this pin to the lock; memory.sh refuses any other staged
 # commit and checks the npm cooldown record offline before npm ci --ignore-scripts).
-ARG MEMORY_COMMIT=ab84968d79b4564663e59901ccf3690882fed1d3
+ARG MEMORY_COMMIT=a87dbf0e83ab1042581c2db1eb8d04d29ff1630f
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory.sh /tmp/bp-src/memory /opt/bp/memory \
@@ -162,6 +162,18 @@ RUN set -eu; \
         || { echo "the ownership search failed" >&2; exit 1; }; \
       if [ -n "$writable" ]; then echo "writable by $svc ($uid): $writable" >&2; exit 1; fi; \
     done
+
+# The version (plan Task 8.2, decision 10): one file in every own image, from the one build
+# argument BP_VERSION. Its development value is in dev.env; a release build passes the
+# release's. bp names an archive after it and refuses to restore one written by a newer
+# version; Task 8.1 compares it with /state/version. The build fails without a version.
+ARG BP_VERSION
+RUN set -eu; \
+    printf '%s\n' "${BP_VERSION:-}" | grep -Eqx \
+      '(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?' \
+      || { echo "BP_VERSION must be x.y.z or x.y.z-tag (dev.env has the development value)" >&2; exit 1; }; \
+    mkdir -p /opt/bp/etc; printf '%s\n' "$BP_VERSION" > /opt/bp/etc/version; \
+    chmod 0644 /opt/bp/etc/version
 
 # The image's default user is its builder container's (memory, Task 2.2); compose gives every
 # container its own (user:, from the same table). The gateway needs BP_SERVICE.

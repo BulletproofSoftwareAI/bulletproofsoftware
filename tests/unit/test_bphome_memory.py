@@ -68,7 +68,7 @@ DECISIONS = {"total": 7, "decisions": [
 
 
 class FakeDashboard(http.server.BaseHTTPRequestHandler):
-    """memory v1.1.20's dashboard behind its gateway, as the read token sees it."""
+    """memory v1.1.22's dashboard behind its gateway, as the read token sees it."""
     answers: dict = {}
     seen: list = []
 

@@ -412,6 +412,82 @@ def test_each_service_ships_its_run_and_its_check():
     assert ROUTER_RUN.read_text().splitlines()[-1] == "exec /opt/bp/libexec/event-router-serve"
 
 
+ROUTER_DLQ = "DLQ_PATH=/data/event-router/dlq.sqlite"
+ROUTER_EXEC = "exec /opt/bp/libexec/event-router-serve"
+
+
+def router_run_violations(text: str, tmp_path: Path) -> list[str]:
+    """Run event-router's run script (``text``) with its database in ``tmp_path`` and its
+    exec replaced by a probe, and list how what the router would create, or a dlq.sqlite
+    file an older volume holds, keeps bits for others or group write (Task 8.2: the
+    dead-letter queue may hold event payloads; a restore is faithful to these modes)."""
+    data = tmp_path / "data"
+    data.mkdir()
+    probe = tmp_path / "probe.out"
+    assert text.count(ROUTER_DLQ) == 1 and text.count(ROUTER_EXEC) == 1
+    script = tmp_path / "run"
+    script.write_text(text.replace(ROUTER_DLQ, f"DLQ_PATH={data}/dlq.sqlite").replace(
+        ROUTER_EXEC, f"exec /bin/sh -c 'umask > {probe}; : > {data}/new'"))
+    script.chmod(0o755)
+    # An older volume: the family at 0644, 0666, 0604; -shm is a link to a file elsewhere,
+    # which must keep its mode; a file of another name is not the router's to change.
+    old = {"dlq.sqlite": 0o644, "dlq.sqlite-wal": 0o666, "dlq.sqlite-journal": 0o604}
+    for name, mode in old.items():
+        (data / name).write_bytes(b"x")
+        (data / name).chmod(mode)
+    outside = tmp_path / "outside"
+    outside.write_bytes(b"x")
+    outside.chmod(0o644)
+    (data / "dlq.sqlite-shm").symlink_to(outside)
+    (data / "other.sqlite").write_bytes(b"x")
+    (data / "other.sqlite").chmod(0o644)
+    # Started with umask 022, a container's default, whatever this process's umask is.
+    proc = subprocess.run([str(script)], capture_output=True, text=True, timeout=30,
+                          stdin=subprocess.DEVNULL, env={"PATH": os.environ["PATH"]},
+                          umask=0o022)
+    if proc.returncode != 0:
+        return [f"the run script exited {proc.returncode}: {proc.stdout}{proc.stderr}"]
+    problems = []
+    for name in old:
+        mode = (data / name).stat().st_mode & 0o777
+        if mode & 0o027:
+            problems.append(f"{name} is {mode:o} after the start")
+    if (outside.stat().st_mode & 0o777) != 0o644:
+        problems.append("the chmod followed the link dlq.sqlite-shm")
+    if ((data / "other.sqlite").stat().st_mode & 0o777) != 0o644:
+        problems.append("a file of another name changed")
+    umask = int(probe.read_text().strip(), 8)
+    if umask != 0o027:
+        problems.append(f"the router runs with umask {umask:o}, not 027")
+    if (data / "new").stat().st_mode & 0o027:
+        problems.append(f"a new file is {(data / 'new').stat().st_mode & 0o777:o}")
+    return problems
+
+
+def test_router_run_creates_and_leaves_its_database_without_other_bits(tmp_path):
+    text = ROUTER_RUN.read_text()
+    assert "\numask 027\n" in text and text.index("\numask 027\n") < text.index(ROUTER_EXEC)
+    assert ('    if [ -f "$f" ] && [ ! -L "$f" ]; then\n'
+            '        if ! chmod g-w,o-rwx "$f"; then\n') in text
+    assert ('for f in "$DLQ_PATH" "$DLQ_PATH-wal" "$DLQ_PATH-shm" "$DLQ_PATH-journal"; do\n'
+            in text)
+    assert router_run_violations(text, tmp_path) == []
+
+
+@pytest.mark.parametrize("old, new", [
+    ("\numask 027\n", "\n"),                                       # no umask
+    ("\numask 027\n", "\numask 022\n"),                            # the image's default
+    ('        if ! chmod g-w,o-rwx "$f"; then\n', "        if false; then\n"),  # no chmod
+    ("chmod g-w,o-rwx", "chmod o-rwx"),                            # group write kept
+    (' && [ ! -L "$f" ]', ""),                                     # follows a link
+    ('"$DLQ_PATH" "$DLQ_PATH-wal"', '"$DLQ_PATH"'),                # the log left at 0666
+])
+def test_router_run_mutants_are_caught(tmp_path, old, new):
+    text = ROUTER_RUN.read_text()
+    assert text.count(old) == 1, old
+    assert router_run_violations(text.replace(old, new), tmp_path) != []
+
+
 def test_the_image_has_no_s6():
     """Call 1: the image drops s6-overlay. Since Milestone 3 (slice S1) front has none
     either (tests/unit/test_front_home_split.py and tests/container/test_images.py)."""

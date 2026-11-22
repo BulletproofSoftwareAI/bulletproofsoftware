@@ -1,0 +1,30 @@
+Migrations of the stack's data (plan Task 8.1). This release ships none: the set is empty.
+
+firststart (bin/init, `init stores`) runs the files NN-<name>.sh of this folder only when the
+data of the install is older than the image (/state/version against /opt/bp/etc/version), after
+the store steps, and only once the pre-upgrade one-shot has backed the data up
+(/state/pre-upgrade/<old>; docs/backup.md, "Upgrades"). This file is not a step and never runs.
+
+The rules are the store steps' rules (bin/init, the head of the file):
+- A name is NN-<name>.sh, <name> ^[a-z0-9][a-z0-9-]*$, unique; the order is NN, then the name.
+  The marker /state/migrations/<name>.done is keyed by <name>, so a migration may be
+  renumbered and is not run again.
+- Each runs once, with /bin/sh, as firststart's user (7000), with firststart's mounts and
+  network: the state volume, firststart's own secrets directory and the internal network. It
+  can change the stores (Postgres, Qdrant) with the credentials firststart holds. It cannot
+  write another service's volume; a migration of one needs a one-shot as that volume's owner,
+  which no release has built yet.
+- It must be safe to run again from any point: a migration that failed, or was killed before
+  its marker, runs again in full when the owner runs the upgrade command again.
+- NN-<name>.check beside it, when there is one, is run before a marked migration is skipped;
+  a non-zero exit means the marker is stale and the migration runs again.
+- The first one that fails stops first start. The data keeps its old version, the backup
+  stays in the backups volume, and nothing that waits for firststart starts.
+- On a new install, and after a restore, every migration is marked done without running
+  (logged "baseline"): the data was made by this version and has nothing to migrate.
+
+Order: by component, in the order of components.lock, the stack's own (bulletproofsoftware:
+init, the home app, the front door) first. Each migration names its component on one line
+"# component: <name>"; tests/unit/test_migrations.py checks every file here against that rule.
+A service whose data a migration changes must wait for firststart in compose.yaml
+(condition service_completed_successfully), as every service that uses a store already does.
