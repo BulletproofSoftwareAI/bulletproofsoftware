@@ -270,6 +270,13 @@ def totp_code(key: str, step: int) -> str:
     return f"{(int.from_bytes(digest[offset:offset + 4], 'big') & 0x7FFFFFFF) % 1_000_000:06d}"
 
 
+def step_2_fields(token: str, code: str, judge: str = "") -> dict[str, str]:
+    """The fields of the setup form's step 2, exactly the set the home app requires of
+    the code step ("" is no judge model): the one list, so that a test posting step 2 with
+    its own cookies cannot drift from Stack.setup_step2."""
+    return {"csrf": token, "step": "code", "code": code, "judge": judge}
+
+
 def cookie_from(headers: list[tuple[str, str]], name: str) -> str | None:
     """The value a response's Set-Cookie gives the cookie ``name``, or None."""
     for key, value in headers:
@@ -1278,8 +1285,7 @@ class Stack:
                     judge: str = "") -> tuple[int, list[tuple[str, str]], str]:
         """Post step 2: the code and the judge select ("" is no judge model; Marc's ruling,
         2026-11-20: a name of the Ollama's own list, or none)."""
-        return self.post_form("/setup", {"csrf": token, "step": "code", "code": code,
-                                         "judge": judge},
+        return self.post_form("/setup", step_2_fields(token, code, judge),
                               f"{CSRF_COOKIE}={cookie}", timeout_s=timeout_s)
 
     @staticmethod
