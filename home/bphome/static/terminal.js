@@ -84,6 +84,8 @@ async function start() {
     window.console.error(ENGINE_FAILED);
     again.hidden = true;
     again.disabled = true;
+    // This replaces the closed line's children, the Reconnect button with them: the two lines
+    // above are a belt for the case where it ever stops being a child. No Reconnect either way.
     closed.textContent = ENGINE_FAILED_TEXT;
     closed.hidden = false;
     return;

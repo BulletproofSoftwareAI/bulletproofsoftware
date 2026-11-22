@@ -835,9 +835,11 @@ full-screen interface runs, then Reconnect.
 properties, which `style-src` does not govern. So the page's policy drops xterm.js's
 `'unsafe-inline'` (next section). **Not verified in a browser:** this was read from the file;
 tests/container/test_browser.py is the measurement: on `/terminal` it fails on any policy
-violation or console error, unless the browser fetched `/static/ghostty/ghostty-web.js` and
-`/static/ghostty/ghostty-vt.wasm`, and unless a canvas with a box was drawn inside
-`#terminal-screen`. The trial in docs/dashboard.md (Chrome, Safari, Firefox) is still to be run.
+violation or console error, and it also fails if the browser did not fetch
+`/static/ghostty/ghostty-web.js` and `/static/ghostty/ghostty-vt.wasm`, if no canvas with a box
+appears inside `#terminal-screen`, or if the closed line is showing (the engine failed, or the
+socket closed with no shell). A canvas with a box proves the engine started, not what it drew:
+the trial looks at the screen itself. The trial in docs/dashboard.md (Chrome, Safari, Firefox) is still to be run.
 
 # bpcd's venv (Task 2.3, 2026-11-17)
 

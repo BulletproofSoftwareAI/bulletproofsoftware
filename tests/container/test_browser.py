@@ -183,6 +183,8 @@ def test_the_page_in_a_browser(stack):
     screen = out["terminal"]
     assert screen and any(w > 0 and h > 0 for w, h in screen["canvases"]), screen
     assert "could not start" not in screen["closed"][1], screen
+    # The closed line is hidden: the socket did not close at once (no shell, or a refused one).
+    assert screen["closed"][0] is True, screen
 
     for key, lights in out["words"].items():
         if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):

@@ -271,7 +271,7 @@ The terminal runs Claude Code as `bp` in `bulletproofsoftware-workspace`, and th
 
 - File: `images/workspace/rootfs/opt/bp/services/workspace/run` (ttyd's command, `/bin/bash -l`).
 - The limit: ttyd starts a new login shell for each socket and ends it (SIGHUP) when the socket closes. `-m 2` now means two independent shells, not two views of one session. A reload, a closed tab or a network drop ends whatever ran in the shell, Claude Code included, with any work it had not written to `/work`; Reconnect opens a new shell, and the page first resets the screen the last program left (`home/bphome/static/terminal.js`, `RESET`). Nothing persists or resumes a session.
-- Why accepted: the owner's ruling W2 removed tmux with the move to ghostty-web. One fewer program runs as `bp`, the image has two fewer packages, and no session outlives its socket inside the workspace container. Files under `/work` and Claude Code's own state on the `claude-config` volume survive.
+- Why accepted: the owner's ruling W2 removed tmux with the move to ghostty-web. One fewer program runs as `bp`, the image has two fewer packages, and the shell and its jobs end with their socket inside the workspace container. A program the user starts detached from the shell (`nohup`, `setsid`, `disown`, or one that ignores SIGHUP) is not ended: it is re-parented in the container and stays until the container restarts (inferred from how ttyd ends its child; the trial checks it). Files under `/work` and Claude Code's own state on the `claude-config` volume survive.
 - What would close it: a session that outlives its socket, such as tmux again (docs/base-images.md, "xterm.js for the Terminal page", says what bringing it back changes).
 
 **The terminal reaches the internet through egress.**
