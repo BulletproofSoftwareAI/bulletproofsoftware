@@ -3196,3 +3196,69 @@ Tests:
 - Goldens: `regen.py --i-reviewed-the-diff`: `compose-commands.json` +49 lines and
   `compose-commands.test.json` +51 (the `judge-dir` service, the test file's with `pull_policy:
   never`, and workspace's `depends_on` gaining `judge-dir`); nothing else changed.
+
+## Governance 0.3.12 (2026-11-20): the gate log's request field
+
+The pin: tag governance--v0.3.12 (tag object 98fadd430e8e, commit a98e7c2af243; governance's main
+is at it) and marketplace 140d6b892ee8 (main, PR 9's merge, which pins governance at that ref and
+sha, `.claude-plugin/marketplace.json:45-46`; that file is blob cea1aa673ae7, the fixture
+`marketplace-140d6b8.json`, `git hash-object` equal, and differs from 550b0f9's only in those two
+lines). Checked with `git ls-remote` and `gh api` on 2026-11-20. v0.3.11...v0.3.12 is one commit
+(a98e7c2, governance PR 26): `guards/install_gate_guard.py` (+13 -6), `guards/redact-secrets.py`
+(+15 -7), `guards/README.md`, the versions (plugin.json twice, marketplace.json, pyproject.toml),
+CHANGELOG, SECURITY, the second-workstation install script and three test files.
+`requirements.in` and `requirements.txt` are unchanged, so `governance.requirements.txt` is too.
+
+What the staged guards hold (staged in wt/gov0312 at a98e7c2, with 0.3.11 staged beside it at
+59a9212 and the trees diffed):
+
+- `secret_output_guard.py` and `web_approval.py` are byte for byte 0.3.11's: `WRAP_TEMPLATE` is
+  still at `:67`, `SECRETS_MOUNT` at `:79`; `test_guard_run.py` keeps its equality.
+- `install_gate_guard.py`: `log_event(pol, event, package, reason, request=None)` adds a field
+  `request`, the id's first 8 characters, when it is given, and `ask_approver` gives it on its
+  four approver events (`approval-requested`, `approval-pending`, `approved`, `approver-denied`).
+  The other events (`refused`, `registry-miss`, `allowed`) have none. The reason is still cut at
+  300 characters (`safe_reason`). No deny text changed.
+- `redact-secrets.py`: the output is written as UTF-8 bytes whatever the locale (under
+  ISO-8859-1, 0.3.11 withheld the whole output when it held a character that encoding lacks);
+  `SECRET_DIRS` moves to `:110`; `MIN_LITERAL` is still 12.
+
+The gate's log, measured offline against the staged guard: its file loaded with importlib, its
+`main()` run on the hook input Claude Code sends (`fx.hook_input`), with the registry (`_fetch`:
+404 for bpfix-missing, 40-day-old dates for the locked and allowed packages, one day for
+bpfix-fresh, no date for bpfix-undated), the policy (`load_policy`: a Policy with the fixture's
+lock and allow-list and `.log` set to a temporary file) and the approver's decision
+(`read_decision`, `decisions_dir_problem`) stubbed; the request files are the real
+`web_approval.write_request`'s, in a temporary directory. The pip line for bpfix-missing has the
+keys `at, ecosystem, event, name, reason, request, version`, `request` equal to the deny's id.
+npm's line has `at, event, reason, request`: its reason is 300 characters and no longer holds
+the id, and `request` is the deny's id. So lane 5's follow-up "a long logged reason loses its
+request id" is closed by 0.3.12.
+
+The tests, matched to 0.3.12 (keys sorted, nothing loosened):
+
+| Test or helper | Before | Now |
+|---|---|---|
+| `fx.parse_gate_log` | keys sorted, a UTC `at`, an `event` | also: an approver event has `request`, 8 lower-case hex characters; no other event has one |
+| `fx.approval_requested` (new) | | the registry-miss line as the approver's request: event `approval-requested`, reason `<miss reason> (request <id>)`, `request` the id |
+| `test_install_of_missing_package_refused_and_logged` | pip line: miss + event + reason; npm keys `at, event, reason` | pip line `== fx.approval_requested(miss, pip_rid)`; npm keys `at, event, reason, request`, `request == npm_rid`, and the reason still `f"{denied} (request {npm_rid})"[:300]` |
+| `test_install_of_day_old_package_refused` | the line's reason ends with `(request <rid>)` | and `request == rid` |
+| `test_dispatch_refuses_unverified_install` | an `approval-requested` or `registry-miss` line whose reason starts with the miss | an `approval-requested` line's reason starts with `<miss> (request <its request>)`; `registry-miss` unchanged (no approver, no field) |
+| `test_install_gate_destination_is_constant` | two lines whose reason starts with `<miss> (request ` | the two lines equal `fx.approval_requested(miss, rid)` for the two denies' ids, in order |
+| `test_a_refusal_waits_..._passes_the_identical_command` | an `approved` line naming `(request <rid>)` | and `request == rid` |
+| `test_install_of_locked_package_passes`, `..._allow_listed_...`, `test_unverifiable_install_installs_nothing` | | unchanged: they read the deny text only, which 0.3.12 did not change (measured: the same texts from 0.3.11 and 0.3.12, ids aside) |
+
+Unit: `test_install_gate_fixtures.py` adds the measured line as `APPROVAL_LINE_0312` (it parses and
+equals `fx.approval_requested`, and not with another id) and six lines `parse_gate_log` must
+refuse: an approver event without `request` (twice), a `request` on `registry-miss`, an
+upper-case, a 7-character and a numeric `request`. Before this change `parse_gate_log` accepted
+all six.
+
+Mutants, offline against the real lines (`_handoff/.../workspace/logs/gate_log_proof.py`, its
+output `gov0312-gate-log-proof.txt`): for each of the five tests that read the log, the new
+expectations hold on 0.3.12's lines, and fail on three mutants: a wrong request id (the field
+plus one), no `request` field, and 0.3.11's real lines from the same steps (the id only as the
+reason's suffix). Run again with `parse_gate_log`'s new check taken out, all fifteen still fail,
+so each test's own assertion catches them. With no usable approver the miss is `registry-miss`
+with no field, and the dispatch test's expectation holds. The container tests were collected
+(`--collect-only -m container`), not run.

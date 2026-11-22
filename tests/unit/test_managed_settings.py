@@ -419,7 +419,7 @@ def test_the_pinned_shell_is_one_the_image_has():
 
 def test_the_bash_tools_shell_is_the_images_bash():
     """CLAUDE_CODE_SHELL names /bin/bash, which the workspace's apk lock installs (Task 4.4,
-    bash 5.3): governance's secret-output rewrite needs bash or zsh (governance 0.3.9 to 0.3.11 state a
+    bash 5.3): governance's secret-output rewrite needs bash or zsh (governance 0.3.9 to 0.3.12 state a
     POSIX sh is not supported), so the Bash tool's shell is pinned instead of auto-detected."""
     lock = (REPO_ROOT / "build" / "wolfi-workspace.lock").read_text()
     assert re.search(r"^bash=\S+", lock, re.M), "bash (/bin/bash) is not in the lock"
