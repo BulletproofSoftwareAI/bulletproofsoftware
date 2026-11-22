@@ -1,7 +1,7 @@
 """Task 2.2 (M8, M10, M11, M12, M14): memory-dashboard in its own container, and what the user
 sees of it.
 
-memory v1.1.20's dashboard runs non-root (uid 7106, the -python-services image's table) on
+memory v1.1.22's dashboard runs non-root (uid 7106, the -python-services image's table) on
 127.0.0.1:8092 inside -memory-dashboard. Its gateway, stack-gateway, is the entrypoint: it
 starts the dashboard as its one child and is the container's only listener (relay :8180,
 health :8099), accepting only bphome (since the merge of Milestone 3). Its one secrets directory, /secrets/memory-dashboard
@@ -408,3 +408,42 @@ def test_the_ollama_relay_is_off_by_default(stack):
     assert direct.stdout.strip() == "ConnectionRefusedError", direct.stdout
     health = json.loads(dashboard(stack, "GET", "/health")[2])
     assert health["ollama"] == "unreachable" and health["status"] == "ok", health
+
+
+# --- Task 3.4: trust between the front door and the dashboard (docs/trust.md) -------------
+# Not built. components.lock pins memory v1.1.22 (a87dbf0; Task 3.4, coordinator ruling
+# 2026-11-20), whose dashboard has cookie login and a trusted-header sign-in
+# (packages/dashboard/app/main.py:601-695, app/trusted_header.py): on only when
+# DASHBOARD_TRUSTED_HEADER_FILE names a root-owned file that holds the header's name; the
+# header is honoured only from a loopback peer and only for DASHBOARD_USER, which must be set;
+# in that mode password login and cookies are refused; with it on, FORWARDED_ALLOW_IPS in the
+# environment refuses the start, and uvicorn runs with --no-proxy-headers. In the stack the mode
+# is OFF (tests/unit/test_memory_dashboard_runtime.py pins it) and the front door routes none of
+# the dashboard's pages. Owner's ruling, 2026-11-20 (Q2, "Not in release one"): the front door
+# routes neither the memory dashboard's UI nor bpcd's portal UI in release one; the home
+# page's panels cover both. Routing, and sub-path support for the dashboard, go to release
+# two; the header's name is chosen then, not here. Skipped, not xfail: neither can run before
+# then.
+
+TRUST_PENDING_MEMORY = ("Task 3.4: not routed in release one (owner's ruling 2026-11-20); "
+                        "see docs/trust.md")
+
+
+@pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
+def test_memory_dashboard_reachable_after_home_login_without_second_login(stack):
+    """After the home login, the dashboard's pages answer 200 with no dashboard login: the
+    front door's relay sets the trusted header for DASHBOARD_USER, which the dashboard
+    honours from its own loopback peer only."""
+    stack.wait_healthy()
+    pytest.fail(TRUST_PENDING_MEMORY)
+
+
+@pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
+def test_memory_dashboard_rejects_forged_header_from_outside(stack):
+    """TRUST HEADER GATE: a request from outside the stack that carries the trusted header,
+    for DASHBOARD_USER or another name, is stripped by Caddy and refused, without and with a
+    home session (with one, the forged value never replaces the front door's); a direct call
+    from another stack container with the header is refused (not a loopback peer); password
+    login and cookies are refused in header mode."""
+    stack.wait_healthy()
+    pytest.fail(TRUST_PENDING_MEMORY)

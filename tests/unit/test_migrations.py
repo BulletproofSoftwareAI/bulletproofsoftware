@@ -735,9 +735,10 @@ def test_init_refuses_older_data_whose_backup_is_stale(every_start, change):
     assert proc.stderr.splitlines() == [
         "init: the data of this install is version 1.3.0 and this image is 1.4.0: it needs "
         "an upgrade, and its backup pre-upgrade-1.3.0.tar.zst no longer matches it (a start "
-        "since then changed the data); nothing was changed. Upgrade with: docker compose "
-        "--env-file images.lock --profile upgrade up -d (it takes a new backup first; "
-        "docs/backup.md, \"Upgrades\")"]
+        "since then changed the data); nothing was changed. Stop the stack, keeping its "
+        "volumes: docker compose --env-file images.lock down; then upgrade with: docker "
+        "compose --env-file images.lock --profile upgrade up -d (it takes a new backup first, "
+        "while nothing writes the data; docs/backup.md, \"Upgrades\")"]
     assert not witness.exists()
 
 
@@ -1077,9 +1078,10 @@ def test_a_failed_migration_stops_keeps_the_old_version_and_a_rerun_resumes(up):
     assert proc.stderr.splitlines()[-1] == (
         "init: 20-memory-two.sh failed with exit code 4; first start stopped; the data stays "
         "at version 1.3.0 and its backup pre-upgrade-1.3.0.tar.zst is kept in the backups "
-        "volume. Run docker compose --env-file images.lock --profile upgrade up -d again to "
-        "resume once the cause is fixed, or go back to version 1.3.0 with that backup "
-        "(docs/backup.md, \"Go back\")")
+        "volume. Once the cause is fixed, stop the stack, keeping its volumes (docker compose "
+        "--env-file images.lock down), and run docker compose --env-file images.lock "
+        "--profile upgrade up -d again to resume, or go back to version 1.3.0 with that "
+        "backup (docs/backup.md, \"Go back\")")
     assert up.version() == "1.3.0\n"
     # Its own log lines are no start of the old release: on its way out it bound the
     # record to the data again (review 1, finding 2), so the same command resumes.
