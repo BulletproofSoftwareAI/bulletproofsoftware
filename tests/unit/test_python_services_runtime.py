@@ -1339,7 +1339,79 @@ def stubborn(pids: Path) -> str:
             f"while :; do sleep 0.1; done")
 
 
-def test_healthz_ends_the_whole_check_tree_at_its_time_limit(start_gateway, tmp_path):
+def group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def started_by(marker: str) -> list[tuple[int, int, str]]:
+    """(pid, pgid, argv) of every process whose argv names ``marker`` (a test's tmp_path):
+    a check script runs as ``/bin/sh <tmp_path>/.../check`` and its ``sh -c`` descendants
+    name the pid file under tmp_path. This process and the ``ps`` itself are left out."""
+    out = subprocess.run(["ps", "-A", "-ww", "-o", "pid=", "-o", "pgid=", "-o", "args="],
+                         capture_output=True, text=True, timeout=30, check=True).stdout
+    found = []
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and marker in parts[2] and int(parts[0]) != os.getpid():
+            found.append((int(parts[0]), int(parts[1]), parts[2]))
+    return found
+
+
+@pytest.fixture
+def no_leftovers(tmp_path):
+    """After the test, nothing it started may still run, pass or fail (2026-11-20: four
+    TERM-ignoring ``sleep 0.1`` loops from these tests were found re-parented to pid 1).
+    Request it before ``start_gateway`` so this runs after the gateways are stopped.
+    Every survivor's whole process group gets SIGKILL first (a check runs as the leader of
+    a session of its own, so its ``sleep`` children, which name no path, are in that group),
+    then the test fails naming them; it never leaves them running."""
+    yield
+    # The separator keeps .../test_x1 from also matching .../test_x10/... (review lows r1, 3).
+    marker = str(tmp_path) + os.sep
+    own = os.getpgrp()
+    groups: set[int] = set()
+    errors: list[str] = []
+
+    def kill_all(found):
+        # Every survivor found, on the first scan or a later one, gets SIGKILL (review lows
+        # r1, 1); one error does not stop the rest (review lows r1, 2).
+        for pid, pgid, _ in found:
+            try:
+                if pgid > 1 and pgid != own:
+                    groups.add(pgid)
+                    os.killpg(pgid, signal.SIGKILL)
+                else:
+                    os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            except OSError as e:
+                errors.append(f"{pid}/{pgid}: {e.__class__.__name__}")
+
+    survivors = started_by(marker)
+    kill_all(survivors)
+    deadline = time.monotonic() + 10
+    while True:
+        late = started_by(marker)
+        kill_all(late)
+        # A survivor first seen on a re-scan also outlived the test (review lows r2, 1).
+        survivors += [s for s in late if s not in survivors]
+        left = late + [(g, g, "process group") for g in groups if group_alive(g)]
+        if not left or time.monotonic() > deadline:
+            break
+        time.sleep(0.05)
+    assert left == [], f"still running after SIGKILL to their groups: {left} {errors}"
+    assert survivors == [], (f"processes this test started outlived it (killed): {survivors}"
+                             f" {errors}")
+
+
+def test_healthz_ends_the_whole_check_tree_at_its_time_limit(no_leftovers, start_gateway,
+                                                              tmp_path):
     """/healthz's verdict runs the service check; a check and a descendant that both ignore
     SIGTERM: at 4 s the gateway sends the check's process group SIGTERM, then SIGKILL, and
     answers only when the group is gone; nothing it started is left. Requests while it runs
@@ -1388,7 +1460,8 @@ def test_healthz_ends_what_a_finished_check_left_behind(start_gateway, tmp_path,
         kill_all(pids_in(pids))
 
 
-def test_healthz_services_ends_the_check_tree_and_its_leftovers(start_gateway, tmp_path, router):
+def test_healthz_services_ends_the_check_tree_and_its_leftovers(no_leftovers, start_gateway,
+                                                                tmp_path, router):
     """The service's data/check under /healthz/services: the same rules, SIGTERM then
     SIGKILL at 4 s for a tree that ignores SIGTERM, and a finished check's leftovers."""
     pids = tmp_path / "pids"
