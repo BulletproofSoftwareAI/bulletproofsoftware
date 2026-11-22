@@ -92,6 +92,7 @@ case "$1" in
     case "$2" in
       version) echo "github.com/docker/buildx v0.38.1 0dbe87f";;
       bake) f=; prev=
+        env > "$STUB/env-bake.log"
         for a in "$@"; do [ "$prev" = --metadata-file ] && f=$a; prev=$a; done
         cp "$STUB/metadata.json" "$f"
         python3 -c 'import json, sys
@@ -552,6 +553,16 @@ def test_the_build_is_one_bake_of_every_role_image_for_both_platforms(world):
     assert [a for t, a in calls(world) if t == "stage"] == ["a2a-gateway", "event-router"]
 
 
+def test_the_bake_builds_every_own_image_with_the_release_version(world):
+    # compose.yaml passes BP_VERSION to every own image's build as its version argument, and
+    # every own Dockerfile refuses an empty one: the bake must get the --version given, and
+    # not a BP_VERSION the caller's shell happens to hold.
+    assert run(world, "preflight", "components", "build",
+               env={"BP_VERSION": "9.9.9"}).returncode == 0
+    env = (world.stub / "env-bake.log").read_text()
+    assert re.findall(r"^BP_VERSION=(.*)$", env, re.M) == [VERSION]
+
+
 def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(world):
     assert run(world, "all").returncode == 0
     runs = [a for t, a in calls(world) if t == "pytest"]
@@ -569,6 +580,11 @@ def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(worl
     # image, not the :dev one (tests/container/test_scripts_busybox.py reads this variable).
     for env_log in envs:
         assert f"BP_BUSYBOX_IMAGE={NAME}init:{VERSION}\n" in env_log.read_text()
+    # The container harness reads BP_VERSION, else dev.env's development version, as the
+    # version the images under test carry (tests/container/compose_harness.py, compose_env):
+    # the suite must be told the release's.
+    for env_log in envs:
+        assert re.findall(r"^BP_VERSION=(.*)$", env_log.read_text(), re.M) == [VERSION]
     notes = (world.work / "release" / "notes.md").read_text()
     assert f"linux/{native} (native)" in notes and f"linux/{other} (emulated)" in notes
 
