@@ -1339,6 +1339,16 @@ def stubborn(pids: Path) -> str:
             f"while :; do sleep 0.1; done")
 
 
+def group_alive(pgid: int) -> bool:
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
 def started_by(marker: str) -> list[tuple[int, int, str]]:
     """(pid, pgid, argv) of every process whose argv names ``marker`` (a test's tmp_path):
     a check script runs as ``/bin/sh <tmp_path>/.../check`` and its ``sh -c`` descendants
@@ -1357,10 +1367,31 @@ def started_by(marker: str) -> list[tuple[int, int, str]]:
 def no_leftovers(tmp_path):
     """After the test, nothing it started may still run, pass or fail (2026-11-20: four
     TERM-ignoring ``sleep 0.1`` loops from these tests were found re-parented to pid 1).
-    Request it before ``start_gateway`` so this runs after the gateways are stopped."""
+    Request it before ``start_gateway`` so this runs after the gateways are stopped.
+    Every survivor's whole process group gets SIGKILL first (a check runs as the leader of
+    a session of its own, so its ``sleep`` children, which name no path, are in that group),
+    then the test fails naming them; it never leaves them running."""
     yield
-    survivors = started_by(str(tmp_path))
-    assert survivors == [], f"processes this test started outlived it: {survivors}"
+    marker = str(tmp_path)
+    survivors = started_by(marker)
+    own = os.getpgrp()
+    for pid, pgid, _ in survivors:
+        try:
+            if pgid > 1 and pgid != own:
+                os.killpg(pgid, signal.SIGKILL)
+            else:
+                os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    groups = {pgid for _, pgid, _ in survivors if pgid > 1 and pgid != own}
+    deadline = time.monotonic() + 10
+    while True:
+        left = started_by(marker) + [(g, g, "process group") for g in groups if group_alive(g)]
+        if not left or time.monotonic() > deadline:
+            break
+        time.sleep(0.05)
+    assert left == [], f"still running after SIGKILL to their groups: {left}"
+    assert survivors == [], f"processes this test started outlived it (killed): {survivors}"
 
 
 def test_healthz_ends_the_whole_check_tree_at_its_time_limit(no_leftovers, start_gateway,
