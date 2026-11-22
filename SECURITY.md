@@ -388,10 +388,10 @@ Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [do
   - if this runbook's tampering is still in it, it puts the copy back; otherwise it sets the old copy aside;
   - nothing in G6 to G7 deletes a copy, except G7's last line after a restore.
   The stop line comes before the setup block.
-- A third narrow check (`runbook-46-postC`) found that the stop line still overwrote the settings without checking them. A stale copy could therefore replace bp's newer settings. Every copy and restore now goes through one helper script that the runbook has the owner write (`/data/claude/.smoke-g6`, with `setup`, `stop` and `end`). The helper:
-  - restores only over a tampered or invalid file;
+- A third narrow check (`runbook-46-postC`) found that the stop line still overwrote the settings without checking them. A fourth (`runbook-46-postD`) found that the rows' tamper lines bypassed the checks. Every write to bp's settings in G6 to G7 now goes through one helper script that the owner writes (`/data/claude/.smoke-g6`: `setup`, `stop`, `tamper '<filter>'`, `end`). The helper:
+  - restores only over a tampered or invalid file (an empty file counts as invalid);
   - saves the file it replaces first;
-  - keeps the copy only while it matches the current settings;
-  - deletes nothing before `end`.
-  Residual, documented in the runbook: bp's own `disableAllHooks: true` is taken for tampering. The file is then saved as `smoke-pre-<time>` and named on screen, not lost.
+  - tampers only from a copy that equals the settings or when the settings are already tampered;
+  - sets aside, never deletes, a copy that differs from the settings.
+  Residual, documented in the runbook: bp's own `disableAllHooks: true` is taken for tampering. The helper prints a `CHECK:` line and keeps the file.
 - What would close it: the first Task 4.6 run, recorded in `docs/release-checklist.md`, or a fresh review of the next change to the runbook.
