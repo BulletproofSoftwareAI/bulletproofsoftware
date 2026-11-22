@@ -100,9 +100,10 @@ class Gate:
         return self.state() == COMPLETE
 
 
-def cookie(scope, name: str) -> str | None:
-    """The value of the cookie ``name`` in the request, or None when it is absent or the
-    request names it more than once (two values for one name: neither is trusted)."""
+def cookie_values(scope, name: str) -> list[str]:
+    """Every value of the cookie ``name`` in the request, in the order sent, from every
+    Cookie header of the ASGI ``scope``. The one cookie parser of the app: cookie below and
+    csrf.cookie_values both read through it."""
     found: list[str] = []
     for key, value in scope.get("headers") or ():
         if key.lower() != b"cookie":
@@ -111,6 +112,13 @@ def cookie(scope, name: str) -> str | None:
             cookie_name, sep, cookie_value = part.strip().partition("=")
             if sep and cookie_name == name:
                 found.append(cookie_value)
+    return found
+
+
+def cookie(scope, name: str) -> str | None:
+    """The value of the cookie ``name`` in the request, or None when it is absent or the
+    request names it more than once (two values for one name: neither is trusted)."""
+    found = cookie_values(scope, name)
     return found[0] if len(found) == 1 else None
 
 
