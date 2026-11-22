@@ -63,13 +63,17 @@ var ENGINE_FAILED = "terminal: the screen engine did not start";
 var ENGINE_FAILED_TEXT = "The terminal screen could not start. Reload the page to try again.";
 var PASTE_START = "\x1b[200~";
 var PASTE_END = "\x1b[201~";
+// The same two markers with the 8-bit CSI (U+009B), which some parsers also read as CSI.
+var PASTE_START_C1 = "\u009b200~";
+var PASTE_END_C1 = "\u009b201~";
 
 function cleanPaste(text) {
   var clean = text;
   var before;
   do {
     before = clean;
-    clean = clean.split(PASTE_START).join("").split(PASTE_END).join("");
+    clean = clean.split(PASTE_START).join("").split(PASTE_END).join("")
+      .split(PASTE_START_C1).join("").split(PASTE_END_C1).join("");
   } while (clean !== before);
   return clean.replace(/\r?\n/g, "\r");
 }

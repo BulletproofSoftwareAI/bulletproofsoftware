@@ -76,15 +76,19 @@ TERMINAL_SCREEN = ("(() => { const c = document.getElementById('terminal-closed'
                    " closed: c ? [c.hidden, c.textContent.trim()] : null}; })()")
 # The Terminal page's paste: ghostty-web 0.4.0's own paste listener sends the text raw, and
 # terminal.js's shim sends it through term.paste, which brackets it when mode 2004 is on. Each
-# entry: [file, text, bytes]. At the shell's prompt the probe types PASTE_COMMAND, which reads
-# exactly that many bytes, raw, into the file, then pastes the text; the test reads the file
-# from the workspace container. The command turns DEC mode 2004 on itself, before head: bash
-# turns it off when it runs a command. The second text holds ESC [201~ split around another, so
+# entry: [file, text, cap]. At the shell's prompt the probe types PASTE_COMMAND, which reads
+# raw for PASTE_READ_S seconds (or until cap characters, which a correct paste never reaches)
+# and writes everything that arrived to the file, then pastes the text; the test reads the file
+# from the workspace container and compares it whole, so a second, raw copy or anything after
+# the closing bracket fails it. The command turns DEC mode 2004 on itself, before the read:
+# bash turns it off when it runs a command. bash's read keeps the partial input on a timeout. The second text holds ESC [201~ split around another, so
 # one pass of removal would leave one: it must arrive stripped.
-PASTES = [["/tmp/bp-paste.bin", "one\ntwo\nthree", 25],
-          ["/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", 14]]
-PASTE_COMMAND = ("printf '\\033[?2004h'; stty raw -echo; head -c {count} > {file}; stty sane; "
-                 "printf '\\033[?2004l'")
+PASTE_READ_S = 2
+PASTES = [["/tmp/bp-paste.bin", "one\ntwo\nthree", 64],
+          ["/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", 64]]
+PASTE_COMMAND = ("printf '\\033[?2004h'; stty raw -echo; IFS= read -r -N {count} -t "
+                 + str(PASTE_READ_S) + " x; stty sane; printf '\\033[?2004l'; "
+                 "printf %s \"$x\" > {file}")
 # A synthetic paste on the focused element (after a click on the canvas, ghostty-web's hidden
 # textarea), else the screen; returns the tag it went to. Chromium takes clipboardData in the
 # ClipboardEvent constructor, and the probe runs Chromium only: whether Firefox and WebKit take
@@ -139,7 +143,7 @@ def nav_walk(browser, base: str, scheme: str, out: dict) -> dict:
 def terminal_paste(page, received: list) -> list:
     """On /terminal once the screen drew: wait for the socket's first frame (ttyd answered the
     first message, so typed keys reach the shell), click the canvas as a user does, then for
-    each of PASTES type its command and Enter, wait 1 s and paste its text. Returns [file, text,
+    each of PASTES type its command and Enter, wait 1.5 s and paste its text. Returns [file, text,
     bytes, the tag the paste went to] for each."""
     for _ in range(150):
         if received:
@@ -150,9 +154,10 @@ def terminal_paste(page, received: list) -> list:
     for file, text, count in PASTES:
         page.keyboard.type(PASTE_COMMAND.format(count=count, file=file))
         page.keyboard.press("Enter")
-        page.wait_for_timeout(1000)
+        page.wait_for_timeout(1500)
         done.append([file, text, count, page.evaluate(PASTE, text)])
-        page.wait_for_timeout(1000)
+        # The read's deadline, then the file write and the prompt, before the next command.
+        page.wait_for_timeout(PASTE_READ_S * 1000 + 1500)
     return done
 
 

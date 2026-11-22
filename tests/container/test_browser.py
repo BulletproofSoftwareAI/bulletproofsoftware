@@ -240,11 +240,12 @@ READ_HEX = "import sys; print(open(sys.argv[1], 'rb').read().hex())"
 
 def check_paste(stack, paste) -> None:
     """The Terminal page's paste, through the real page, Caddy and ttyd to the shell: the probe
-    clicked the canvas, ran `head -c N` raw at the prompt with mode 2004 on, and pasted; the
-    file `head` wrote in the workspace container holds exactly the bytes that arrived. Read as
+    clicked the canvas, ran a raw read with a deadline at the prompt with mode 2004 on, and
+    pasted; the file it wrote in the workspace container holds every byte that arrived, so a
+    second, raw copy or a byte after the closing bracket fails the comparison. Read as
     hex: exec hands back text, which would turn a CR into a newline."""
     assert paste is not None, "the probe did not paste (the screen did not draw)"
-    assert [p[:3] for p in paste] == [[file, text, len(want)] for file, text, want in PASTED], paste
+    assert [p[:3] for p in paste] == [[file, text, 64] for file, text, _ in PASTED], paste
     # The click focused ghostty-web's hidden textarea, where a real paste lands.
     assert [p[3] for p in paste] == ["TEXTAREA"] * len(PASTED), paste
     for file, _, want in PASTED:

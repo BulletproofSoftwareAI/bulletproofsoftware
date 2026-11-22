@@ -820,13 +820,20 @@ string through `onData`, and it encodes no mouse report, so `onBinary` needs no 
 (`dist/ghostty-web.js` line 819) and its handler, `handlePaste` (line 963), sends the clipboard's
 text raw through `onData`, with no bracketed-paste markers; only the public `Terminal.paste()`
 wraps the text in `ESC [200~` and `ESC [201~` when the program set DEC mode 2004 (line 2408;
-`dist/index.d.ts` line 1560). bash and Claude Code set it, so a multi-line paste would arrive
-unbracketed and run line by line. The hidden textarea is inside that element (line 2332), and its
-own listener (line 2368) does call `paste()`. terminal.js adds one `paste` listener on
+`dist/index.d.ts` line 1560). Which of the two a paste reached depended on focus. The hidden
+textarea is inside that element (line 2332), and a click on the canvas focuses it (line 2333); its
+own listener (line 2368) calls `preventDefault()` and `stopPropagation()` and then `paste()`, so a
+paste after a click was bracketed. But `term.focus()`, which terminal.js calls when the screen
+opens, focuses the element itself (line 2446), and a paste there went to `handlePaste` raw: into
+bash or Claude Code a multi-line paste ran line by line. Neither path removed markers from the
+text. Both listeners are added without options, so in the bubble phase (lines 819 and 2368).
+Ctrl/Cmd+V is left to the browser, which fires `paste` (line 857); there is no clipboard read in
+the key handler. A drop does not reach the program: the element cancels `beforeinput` (line 2329)
+and nothing listens for `input` or `drop`. terminal.js adds one `paste` listener on
 `#terminal-screen` in the capture phase right after `term.open(screen)`: it calls
 `preventDefault()` and `stopImmediatePropagation()`, so neither of ghostty-web's listeners sees
 the event, and sends the text/plain through `term.paste()` after removing every `ESC [200~` and
-`ESC [201~`, repeated until none is left (so the text cannot end the bracket early and be read as
+`ESC [201~` (and their 8-bit CSI forms, U+009B), repeated until none is left (so the text cannot end the bracket early and be read as
 typed keys), and turning CR LF and LF into CR, as xterm.js does. tests/unit/test_workspace_terminal.py
 (`test_a_paste_goes_through_term_paste_with_its_markers_stripped`) checks the listener, the
 `term.paste()` call, the removal and the newline mapping in the file.

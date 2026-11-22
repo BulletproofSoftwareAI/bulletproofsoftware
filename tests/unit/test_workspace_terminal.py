@@ -689,8 +689,10 @@ def test_a_paste_goes_through_term_paste_with_its_markers_stripped():
     code = js_code()
     assert 'var PASTE_START = "\\x1b[200~";' in code and 'var PASTE_END = "\\x1b[201~";' in code
     clean = code[code.index("function cleanPaste(text) {"):code.index("async function engine(screen) {")]
+    assert 'var PASTE_START_C1 = "\\u009b200~";' in code and 'var PASTE_END_C1 = "\\u009b201~";' in code
     assert re.search(r"do \{\s*before = clean;\s*clean = clean\.split\(PASTE_START\)\.join\(\"\"\)"
-                     r"\.split\(PASTE_END\)\.join\(\"\"\);\s*\} while \(clean !== before\);", clean), clean
+                     r"\.split\(PASTE_END\)\.join\(\"\"\)\s*\.split\(PASTE_START_C1\)\.join\(\"\"\)"
+                     r"\.split\(PASTE_END_C1\)\.join\(\"\"\);\s*\} while \(clean !== before\);", clean), clean
     assert clean.rstrip().endswith('return clean.replace(/\\r?\\n/g, "\\r");\n}'), clean
     body = code[code.index("async function engine(screen) {"):code.index("async function start() {")]
     found = re.search(r"term\.open\(screen\);\n  screen\.addEventListener\(\"paste\", function \(event\) \{"
