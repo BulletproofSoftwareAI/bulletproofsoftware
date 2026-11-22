@@ -2,9 +2,16 @@
 """memory-dashboard-serve: run memory's dashboard on 127.0.0.1:8092 (Task 2.2, M8).
 
 Started by /opt/bp/services/memory-dashboard/run, which stack-gateway runs as the container's
-own non-root user, memory-dashboard (7106). memory v1.1.20's packages/dashboard is installed
+own non-root user, memory-dashboard (7106). memory v1.1.22's packages/dashboard is installed
 under /opt/bp/memory-dashboard (build/components/memory-dashboard.sh) and started with its
 venv's Python as `uvicorn main:app`, one worker, stdin /dev/null.
+
+v1.1.22's trusted-header sign-in (app/trusted_header.py) stays off in the stack (Task 3.4,
+coordinator ruling 2026-11-20): the environment below names neither its header-file setting
+nor uvicorn's list of trusted forwarders, and tests/unit/test_memory_dashboard_runtime.py
+fails if either appears here or in compose's memory-dashboard environment. uvicorn runs with
+--no-proxy-headers, as the release's own image does (packages/dashboard/Dockerfile at a87dbf0),
+so the peer the dashboard sees is the TCP peer, never one taken from X-Forwarded-For.
 
 Four credentials, all from this container's one directory, /secrets/memory-dashboard:
   - memory-dashboard session-secret: signs the session cookie (SESSION_SECRET). No one can

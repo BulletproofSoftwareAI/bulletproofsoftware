@@ -2,4 +2,5 @@
 # stack changes, and why: "name component-version stack-version reason".
 # build/check_component_pins.py fails the build when the component's pin moves or an
 # override goes stale. None: every pin of v0.2.6 has CPython 3.14 wheels and was uploaded
-# before the cutoff (Task 2.0 ran the component's 148 tests on Python 3.14 unchanged).
+# before the cutoff (Task 2.0 ran the component's 148 tests on Python 3.14 unchanged). v0.2.7's
+# requirements.txt is v0.2.6's, byte for byte (checked 2026-11-20), so this still holds.

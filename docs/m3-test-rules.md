@@ -561,3 +561,149 @@ three paths that climb out of `/api/event-router/` answered 302 `/login` without
 signed-in route's answer, not the relay's). `/api/event-router/static/%2e%2e/x` is cleaned to
 `/api/event-router/x` and relayed to event-router as `/x`, an ordinary path of the token-only API,
 so it is not in the closed list.
+
+## Task 3.4, docs-portal: the front door supplies its token (branch `task/3.4-front-door-trust`, 2026-11-20)
+
+Plan option 1 through the front door (`docs/trust.md`): docs-portal's route removes the client's
+`Authorization` and `X-Docs-Token`, asks the home app's `/auth/docs-portal` (the `/auth/check`
+decision; with a session its 204 carries the token from bphome's own copy), copies
+`X-Docs-Token` onto the relayed request, and every response drops `X-Docs-Token`. A signed-in
+browser now reaches the portal with no token of its own, so the rules that said "a session
+without the token is the portal's 401" changed. No image was built and no container test was
+run on this branch; the container tests were edited, compiled and are run by the conductor.
+
+### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_front_routes.py::test_every_request_goes_through_the_gate_in_order` | the site starts with `request_header -X-Bp-*`; `route @docs_portal` is the `/auth/check` question, `uri strip_prefix`, the relay | `header -X-Docs-Token` is the second statement; `route @docs_portal` starts with the two strips and asks `/auth/docs-portal` with `copy_headers X-Docs-Token` (`DOCS_STRIP`, `DOCS_ASK`) | Task 3.4. |
+| `test_front_routes.py::test_caddy_sends_exactly_the_home_routes_to_bphome` | no `copy_headers` in the file | exactly one, `copy_headers X-Docs-Token` | The token reaches the portal on the relayed request only. |
+| `test_front_routes.py::test_each_service_api_goes_to_its_own_gateway`, `::test_four_service_apis_need_the_sign_in` | every signed-in route's first four lines ask `/auth/check`; `uri /auth/check` five times; the mutant puts docs-portal back on `/auth/ready` | docs-portal's question (after its strips) is `DOCS_ASK`; `uri /auth/check` four times and `uri /auth/docs-portal` once; the mutant uses runtime-security | The docs route has its own question. |
+| `test_front_routes.py::test_the_gate_statements_can_fail` | the moved `X-Bp-*` strip lands at index 2 | index 3 | One more statement before it. |
+| `tests/unit/test_docs_portal_runtime.py::test_caddy_routes_the_docs_portal_api_to_its_own_gateway` | the route's regex has the `/auth/check` question and no `Docs-Token` | the two strips, `/auth/docs-portal` and `copy_headers X-Docs-Token`; the header's name twice in the route | Task 3.4. |
+| `tests/unit/test_compose_config.py::test_bphome_holds_only_its_credentials`, `test_init_scripts.py::test_shipped_tables_name_the_bphome_credentials` | five copies to bphome | six: and `docs-portal token bphome` | bphome's own copy of the token. |
+| `test_compose_config.py::test_docs_portal_token_is_its_own_and_reaches_no_other_container` | renamed `::test_docs_portal_token_is_its_own_and_reaches_only_bphome`; no copy of the token | one copy, to bphome | The owner stays docs-portal. |
+| `tests/unit/test_bphome_docs.py::test_no_docs_portal_token_reaches_the_home_app_or_a_page` | renamed `::test_no_docs_portal_token_reaches_a_page`; bphome's directory holds no docs-portal value | the fixture holds the copy, and no page carries it | The copy exists now. |
+| `tests/container/test_docs_portal.py::test_docs_portal_requires_token` | removed: with a session, 401 without the token, 200 with it | replaced by the three tests below | A session alone is now 200. |
+| `tests/container/test_home.py`, `test_login.py`, `test_probe_credentials.py` (bphome's directory) | seven files | eight: and `docs-portal-token`, equal to `docs-portal/token` | The copy. |
+
+### Added
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_front_door_trust.py` | `docs_token_problems`, the Caddyfile rule (strip before the question on every route that relays to docs-portal; `copy_headers` and `/auth/docs-portal` there and nowhere else; `header -X-Docs-Token` the site's second statement; the header named nowhere else), with 17 mutants that each break it; `/auth/docs-portal` (302 `/setup`, 302 `/login`, 204 with the token only for a session, forged headers change nothing, 503 for an unreadable or unfit value); no other answer carries the token; serve() reads bphome's copy at every use; the compose and secret wiring (owner docs-portal, one copy to bphome, front without a secret). |
+| `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login` | after the home login the portal, its `/healthz` and a document answer 200 with no other credential; no answer carries `X-Docs-Token`; the token is in no body and no log. |
+| `tests/container/test_docs_portal.py::test_docs_portal_rejects_forged_header_from_outside` | TRUST HEADER GATE: seven forged `X-Docs-Token` and `Authorization` mixes (the real token or a guess): without a session 302 `/login` and never relayed; with one 200, so the client's bearer header was removed; `/auth/docs-portal` is 404 from outside. |
+| `tests/container/test_docs_portal.py::test_docs_portal_refuses_a_stack_container_without_the_token` | from front and bphome (the two peers docs-portal's relay lets in), no token or a guess is the portal's own 401. |
+| `tests/container/test_compliance.py`, `test_memory_dashboard.py`: `test_<svc>_reachable_after_home_login_without_second_login`, `test_<svc>_rejects_forged_header_from_outside` | skipped (not xfail) until compliance v0.1.0.dev12 is locked with its identity header, and (memory, since the section below) until the owner decides how the dashboard is routed. |
+
+Review 1 of pull request 62 (Low 1) added a path and method guard to the docs-portal route, between the strips and the question:
+
+- any path but `/`, `/p/*` and `/healthz` is 404, so the portal's `/docs`, `/redoc` and `/openapi.json`, which load a CDN script, stay closed;
+- any method but GET and HEAD is 405.
+
+Tests for the guard:
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_front_door_trust.py::test_the_docs_route_opens_only_the_portal_s_pages_and_reads` | the guard is there, before the question, and no wider; 7 mutants |
+| `tests/unit/test_front_routes.py` (`DOCS_GUARD`), `test_docs_portal_runtime.py::test_caddy_routes_the_docs_portal_api_to_its_own_gateway` | the route's statements and its regex include the guard |
+| `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login` | with a session: the API pages are 404 (`DOCS` too), and a POST is 405 with `Allow: GET, HEAD` |
+
+The 10-case stand-in run below was made before the guard. The guard is pinned offline by the tests above, and the container tests check it in train 3.
+
+The new Caddyfile was measured offline with Caddy 2.11.7 built from `build/caddy` (no docker):
+`caddy validate` exit 0, and against loopback stand-ins for the home app and docs-portal the
+portal saw only the front door's `X-Docs-Token`, no `Authorization` and no `Cookie`, with and
+without forged headers; no answer carried `X-Docs-Token`, though the stand-in portal sent one;
+`/auth/docs-portal` was Caddy's 404. The same check on a mutant without the `Authorization`
+strip and the response strip failed 4 of its 10 cases.
+
+### Task 3.4, memory dashboard: v1.1.22 locked, its trusted-header mode off (branch `task/3.4-memory-1.1.22`, 2026-11-20)
+
+Coordinator ruling, 2026-11-20: `components.lock` moves to memory v1.1.22 (`a87dbf0`, tag
+object `227db5b`; it replaces v1.1.20 `ab84968`), and the dashboard's new trusted-header mode
+stays off: compose's memory-dashboard environment stays exactly `BP_SERVICE`,
+`BP_GATEWAY_FORWARD` and `BP_GATEWAY_ALLOW: "bphome"`, and the front door routes none of its
+pages. Routing it is the owner's open decision. The launcher was already compatible with
+1.1.22: it sets neither the mode's file nor `FORWARDED_ALLOW_IPS`, and runs uvicorn with
+`--no-proxy-headers`, as the release's own image does; it was not changed but for its notes.
+No image was built and no container test was run on this branch.
+
+#### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/unit/test_memory_in_stack.py::test_memory_is_locked_to_the_stack_integration_release` | v1.1.20 at `ab84968` | v1.1.22 at `a87dbf0` | The lock bump. |
+| `tests/build/test_memory_dashboard_build.py::test_every_locked_package_is_pinned_by_version_and_sha256`, `::test_the_component_s_own_pins_are_in_the_lock` | `python-multipart` 0.0.32 | 0.0.33 | v1.1.22's own pin; the wheel was uploaded on 2026-10-31, before the cutoff 2026-11-03. |
+| `test_memory_dashboard_build.py::test_the_committed_wheel_record_proves_the_cooldown` | record locked on 2026-11-17 | 2026-11-20 | Regenerated with `build/lock_pypi.py` (cutoff 2026-11-03, unchanged). |
+| `tests/unit/test_bphome_ollama.py::test_required_models_name_the_locked_commits` | memory's model read at `ab84968` | at `a87dbf0` (`index.ts:423`, `EMBED_MODEL`, unchanged) | The commit pin follows the lock. |
+| `tests/unit/test_memory_dashboard_runtime.py::test_launcher_starts_uvicorn_with_files_constants_and_stdin_dev_null` | `HOSTILE` without the mode's variables | `HOSTILE` also sets `DASHBOARD_TRUSTED_HEADER_FILE` and `DASHBOARD_TRUSTED_HEADER`; neither reaches the dashboard | The start environment cannot turn the mode on. |
+| `tests/container/test_memory_dashboard.py`: the two Task 3.4 scaffolding tests | reason "needs memory 1.1.22 with the identity header" | "memory 1.1.22 is locked with its trusted-header mode off; routing the dashboard awaits the owner's decision" | Still skipped; still no header name. |
+
+`build/components/memory.npm-cooldown` was re-recorded with `build/check_npm_cooldown.py record`
+(cutoff 2026-11-03): one row changed, `@modelcontextprotocol/sdk` 1.32.1 to 1.32.2 (published
+2026-10-23), 270 packages.
+
+#### Added
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose` | the launcher's text and compose's resolved memory-dashboard environment name neither `DASHBOARD_TRUSTED_HEADER*` nor `FORWARDED_ALLOW_IPS` (nor uvicorn's `--forwarded-allow-ips` or `--proxy-headers`); the launcher keeps `--no-proxy-headers`; a start environment that sets the three variables starts the dashboard without them |
+| `test_memory_dashboard_runtime.py::test_the_off_rule_fails_when_the_mode_is_turned_on` | six mutants (the file setting or `FORWARDED_ALLOW_IPS` in the launcher's environment, `--proxy-headers`, `--forwarded-allow-ips`, and either variable in compose's environment): each is named by the rule |
+
+### Task 3.4, docs-portal: v0.2.7 locked, its base path `/api/docs-portal` (branch `task/3.4-docs-portal-0.2.7`, 2026-11-20)
+
+Owner's ruling (8), 2026-11-20: `components.lock` moves to docs-portal v0.2.7 (`29ca728`, tag
+object `cbbd4f2`; it replaces v0.2.6 `07d36d1`), which writes `DOCS_BASE_PATH` in front of every
+link and of the trailing-slash redirect's `Location`. The launcher sets it to `/api/docs-portal`,
+a constant equal to the prefix the Caddyfile's docs-portal route strips, over whatever the start
+environment holds. v0.2.7's `requirements.txt` is v0.2.6's, so the venv lock is unchanged. The
+token gate, the route and compose are unchanged. No image was built and no container test was run
+on this branch.
+
+#### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/build/test_docs_portal_build.py::test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script` | `07d36d1` | `29ca728` | The lock bump. |
+| `tests/unit/test_docs_portal_runtime.py::test_relay_probe_asks_the_public_health_route_for_this_release`, `::test_verdict_green_only_when_the_relay_reaches_docs_portal`; `tests/container/test_docs_portal.py` (`RELAY_OK`) | marker and fake portal `"version":"0.2.6"` | `"version":"0.2.7"` | The probe's marker is the locked release's version field. |
+| `test_docs_portal_runtime.py::test_launcher_hands_the_token_to_the_app_only_and_binds_loopback` | the stand-in app records the token, the root and the PDF opt-in | and `DOCS_BASE_PATH`, which must be `/api/docs-portal` | The launcher sets it. |
+| `test_docs_portal_runtime.py::test_check_and_launcher_have_one_fixed_endpoint` | the launcher names `BP_SECRET`, `DOCS_PORTAL_TOKEN`, `DOCS_ROOT` | and `DOCS_BASE_PATH` (set, never read) | The launcher sets it. |
+| `tests/container/test_docs_portal.py::test_docs_portal_reachable_after_home_login_without_second_login` | the index, `/healthz` and one document answer 200 | also: the index's link to the project and that page's link to `README.md` are followed and answer 200 from the portal; every `href` starting with `/` starts with `/api/docs-portal/`; `/api/docs-portal/p/demo-project/` is a 307 whose `Location` starts with `/api/docs-portal/` | v0.2.6's links left the prefix (PR 62 review 2, Low 4). |
+| `tests/unit/test_memory_dashboard_runtime.py::test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose` | two assertions on the test's own `DASHBOARD_ENV` and `ARGV_TAIL` | on the environment and argv captured from the run: no name or value and no argument turns the mode on; `--no-proxy-headers` is in the argv | PR 64 review, Low 1: the old two could not fail. |
+
+#### Added
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_docs_portal_runtime.py::test_the_launcher_hands_the_app_the_caddyfile_s_prefix_as_a_constant` | `base_path_problems`: the Caddyfile's docs-portal route strips exactly `/api/docs-portal` under its own matcher; the launcher's `BASE_PATH` is that constant; no code line of the launcher names `DOCS_BASE_PATH` but the one that sets it; run with a stand-in app, the launcher hands the app `/api/docs-portal` at import and when uvicorn runs, with no `DOCS_BASE_PATH` in its start environment and with `/evil`, empty, `https://evil.example` and `/api/docs-portal/` |
+| `test_docs_portal_runtime.py::test_the_base_path_rule_fails_on_each_mutant` | eight mutants, each named by the rule: the constant with a trailing `/` or another prefix; the variable not set, set with `setdefault`, read from the environment with a fallback, or set only after the import; the Caddyfile stripping another prefix, or the route moved to another one. Every launcher mutant is named by a run. |
+
+Six mutants of the shipped files (the constant, the set line removed, `setdefault`, the environment
+read with a fallback, the line moved after the import, the Caddyfile's strip) were also applied in
+place, outside the suite: each failed the base path test, and the files were restored.
+
+### Task 3.4, done for release one: bpcd and the memory dashboard not routed (branch `task/3.4-followups`, 2026-11-20)
+
+The owner's rulings of 2026-11-20: Q1, "Skip for release one": no compliance v0.1.0.dev12.
+bpcd's identity header is out of Task 3.4. Q2, "Not in release one": the front door routes
+neither the memory dashboard's UI nor bpcd's portal UI. Home's panels cover both. Routing, and
+sub-path support for the memory dashboard, go to release two. So the four scaffolding tests no
+longer wait for a release or a decision in release one; they stay skipped with the ruling as
+their reason, and still name no header. No image was built and no container test was run on
+this branch.
+
+#### Changed
+
+| Rule | Before | After | Why |
+|---|---|---|---|
+| `tests/container/test_compliance.py`: `test_compliance_reachable_after_home_login_without_second_login`, `test_compliance_rejects_forged_header_from_outside` (`TRUST_PENDING_COMPLIANCE`) | skipped, reason "Task 3.4: needs compliance v0.1.0.dev12 with the identity header; see docs/trust.md" | skipped, reason "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see docs/trust.md" | Rulings Q1 and Q2. |
+| `tests/container/test_memory_dashboard.py`: `test_memory_dashboard_reachable_after_home_login_without_second_login`, `test_memory_dashboard_rejects_forged_header_from_outside` (`TRUST_PENDING_MEMORY`) | skipped, reason "Task 3.4: memory 1.1.22 is locked with its trusted-header mode off; routing the dashboard awaits the owner's decision; see docs/trust.md" | skipped, reason "Task 3.4: not routed in release one (owner's ruling 2026-11-20); see docs/trust.md" | Ruling Q2. |
+| `tests/unit/test_docs_portal_runtime.py::test_the_launcher_hands_the_app_the_caddyfile_s_prefix_as_a_constant` (`caddy_docs_prefix`) | counted only `reverse_proxy X {` lines at exactly three tabs | counts every `reverse_proxy` in the route, at any depth, with or without a `{` block (`^\t+reverse_proxy (\S+)`); the relay to `docs-portal:8180` must be the only one | PR 67 review 2, Low 3. |
+
+#### Added
+
+| Test | What it pins |
+|---|---|
+| `tests/unit/test_docs_portal_runtime.py::test_the_base_path_rule_fails_on_each_mutant[caddy-second-blockless-relay]` | a second relay with no `{` block, `reverse_proxy other:80`, after the strip and the relay to `docs-portal:8180`, is named by the rule ("strips None"). It survived the old three-tab, block-only count, since the strip still sits right before that relay. The mutant test now holds 11 mutants: the eight above, the two of PR 67 review 2, Low 4 (`caddy-strip-after-relay`, `caddy-other-upstream`), and this one. |

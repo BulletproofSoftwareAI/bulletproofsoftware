@@ -45,14 +45,21 @@ DECIDE_PATH = "/approvals/decide"
 # This container's own health (data/check and the gateway's relay probe ask it; Caddy does
 # not route it) and the whole stack's one-line health.
 HEALTH_PATHS = ("/healthz", "/healthz/home")
-# Answered whatever the state of setup and without a session. /auth/check and /auth/ready
-# are not here: they pass the middleware because they give the gate's own answer (app.py),
-# never a page. /login answers 302 SETUP_PATH itself until setup is complete (app.py).
+# Answered whatever the state of setup and without a session. The /auth/ answers
+# (AUTH_PATHS) are not here: they pass the middleware because they give the gate's own
+# answer (app.py), never a page. /login answers 302 SETUP_PATH itself until setup is
+# complete (app.py).
 OPEN_PATHS = (SETUP_PATH, LOGIN_PATH, *HEALTH_PATHS)
 # The only paths that take a POST (app.ReadOnly); every other path is GET and HEAD.
 FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH, DECIDE_PATH)
 AUTH_CHECK = "/auth/check"
 AUTH_READY = "/auth/ready"
+# The question Caddy asks before it relays /api/docs-portal/* (Task 3.4, docs/trust.md): the
+# same decision as AUTH_CHECK, and with a session the 204 carries docs-portal's token for
+# Caddy to put on the relayed request. Its own path, so the app knows which route asks
+# without reading a forwarded header.
+AUTH_DOCS_PORTAL = "/auth/docs-portal"
+AUTH_PATHS = (AUTH_CHECK, AUTH_READY, AUTH_DOCS_PORTAL)
 STATIC_PREFIX = "/static/"
 
 # The states of setup, in the order /setup shows them.
@@ -161,7 +168,7 @@ def static_file(folder: str | os.PathLike, path: str) -> bool:
 
 class GateMiddleware:
     """Before routing, on the exact path: the open paths and real static files pass; so do
-    the two /auth answers; everything else passes only when setup is complete and the
+    the /auth answers; everything else passes only when setup is complete and the
     request carries a session, and is otherwise 302 to SETUP_PATH or LOGIN_PATH with no
     body."""
 
@@ -172,7 +179,7 @@ class GateMiddleware:
 
     def redirect(self, scope) -> str | None:
         path = scope["path"]
-        if path in OPEN_PATHS or path in (AUTH_CHECK, AUTH_READY):
+        if path in OPEN_PATHS or path in AUTH_PATHS:
             return None
         if static_file(self.static_dir, path):
             return None

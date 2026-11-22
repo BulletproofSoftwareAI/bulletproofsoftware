@@ -2,7 +2,7 @@
 """memory-serve: run memory's governance HTTP server on 127.0.0.1:5681 (Task 2.2, M4).
 
 Started by /opt/bp/services/memory/run, which stack-gateway runs as the container's own
-non-root user, memory (7500). memory v1.1.20 (`@bulletproofsoftware/memory-mcp`) is started
+non-root user, memory (7500). memory v1.1.22 (`@bulletproofsoftware/memory-mcp`) is started
 in its exec form, `node /opt/bp/memory/dist/index.js` (the target of the
 `bulletproof-memory` bin; docs/ADMINISTRATOR.md "Launching the server without secrets in the
 environment"), with stdin /dev/null: a daemon that serves only the governance HTTP bridge (a

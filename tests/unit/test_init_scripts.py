@@ -738,7 +738,10 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       # Task 2.2, M8, M9 and M11: the dashboard's two pools,
                                       # and its read token for the Memory panel.
                                       ["memory", "pg-password", "memory-dashboard"],
-                                      ["memory-dashboard", "read-token", "bphome"]]
+                                      ["memory-dashboard", "read-token", "bphome"],
+                                      # Task 3.4: the home app's copy of docs-portal's token,
+                                      # which its /auth/docs-portal answer gives Caddy.
+                                      ["docs-portal", "token", "bphome"]]
     assert ["metrics-engine", "api-token"] in rows("secrets")
     assert ["project-state", "token"] in rows("secrets")
     # The Qdrant tokens step 30 derives (bphome's, Task 2.2 memory-dashboard's), then the two

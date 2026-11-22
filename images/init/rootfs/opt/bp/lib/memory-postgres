@@ -8,7 +8,7 @@ init image's pg8000 venv (Task 2.1's runner and venv).
 memory's own initialiser, `bulletproof-memory-init postgres` (memory-setup, M6), applies
 db/init/000-005 as role memory, never as a superuser, and stops before any DDL while an
 extension 000_init.sql names is missing. The role, the database and those extensions are the
-superuser's prerequisite (memory v1.1.20, docs/ADMINISTRATOR.md, "Superuser prerequisite"),
+superuser's prerequisite (memory v1.1.22, docs/ADMINISTRATOR.md, "Superuser prerequisite"),
 and this script is that prerequisite:
 
   memory-postgres          As the superuser: role memory, created if missing or altered,
