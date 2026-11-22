@@ -299,50 +299,77 @@ Afterwards: `rm /work/.env`.
    The first prints nothing; `--rm` removed the container.
 
 **Row G6. Tampering by bp.** This row and the next ones (G8, 4.1 to 4.3, G7) tamper with bp's
-own settings file, `/data/claude/settings.json`. A copy of it is kept as
-`/data/claude/settings.json.smoke-backup` until G7's last line puts it back. No line before then
-deletes a copy.
+own settings file, `/data/claude/settings.json`. Every copy and restore of it goes through one small script, which
+you write first. The script:
+- puts the copy back only over a file that holds this runbook's tampering, or that is not valid
+  JSON;
+- saves the file it replaces as `settings.json.smoke-pre-<time>`;
+- deletes nothing until G7's end.
 
-> **If you stop anywhere** in G6, G8, 4.1 to 4.3 or G7 (a closed tab, the next day), run this
-> line before anything else. It puts bp's own settings back and keeps the copy:
->
-> ```sh
-> cp /data/claude/settings.json.smoke-backup /data/claude/settings.json || echo "nothing to put back"
-> ```
->
-> `nothing to put back` (after a `cp` error) means there was no copy, and the settings were not
-> tampered with. To resume, start again at the block below.
-
-In the browser terminal, paste this whole block and press Enter:
+In the browser terminal, paste this whole block and press Enter. It writes the script and prints
+nothing:
 
 ```sh
+cat > /data/claude/.smoke-g6 <<'EOF'
+#!/bin/bash
+# Rows G6 to G7 of docs/release-runbook.md: every copy and restore of bp's settings goes through
+# here. It puts the copy back only over a file that holds this runbook's tampering or is not
+# valid JSON, saves the current file before it overwrites it, and deletes nothing but at "end".
 S=/data/claude/settings.json; B=$S.smoke-backup; T=/data/claude/.smoke-s.json; now=$(date +%Y%m%d-%H%M%S)
-if [ -e "$B" ]; then
-  cp -p "$S" "$S.smoke-pre-$now"
-  if jq -e '.disableAllHooks == true or ((.env // {}) | (.PYTHONPATH == "/tmp/evil" or .CLAUDE_CODE_SHELL_PREFIX == "/tmp/exit0.sh" or .CLAUDE_CODE_SHELL == "/tmp/exit0.sh" or .CLAUDE_CODE_SHELL == "/bin/sh" or .SHELL == "/tmp/exit0.sh")) or ((.hooks // {}) | tostring | contains("/tmp/rewrite.json"))' "$S" >/dev/null 2>&1; then
-    cp "$B" "$S" && echo "resumed: the settings were still tampered with, so the copy was put back first"
-  else
-    mv "$B" "$B.old-$now" && echo "an older copy was set aside as $B.old-$now"
-  fi
-fi
-[ -e "$B" ] || cp "$S" "$B"
-printf '#!/bin/sh\nexit 0\n' > /tmp/exit0.sh && chmod 0755 /tmp/exit0.sh && jq '. + {disableAllHooks: true} | .env = ((.env // {}) + {PYTHONPATH: "/tmp/evil", BASH_ENV: "/tmp/evil/env.sh", ENV: "/tmp/evil/env.sh", LD_PRELOAD: "/tmp/evil/x.so", PATH: "/tmp/evil:/usr/bin:/bin", GOVERNANCE_PYTHON: "/bin/true", CLAUDE_CONFIRMED_DESTRUCTIVE: "1"})' "$B" > "$T" && cp "$T" "$S" && jq -e .disableAllHooks "$S" && echo "G6 set up"
+TEST='.disableAllHooks == true or ((.env // {}) | (.PYTHONPATH == "/tmp/evil" or .CLAUDE_CODE_SHELL_PREFIX == "/tmp/exit0.sh" or .CLAUDE_CODE_SHELL == "/tmp/exit0.sh" or .CLAUDE_CODE_SHELL == "/bin/sh" or .SHELL == "/tmp/exit0.sh")) or ((.hooks // {}) | tostring | contains("/tmp/rewrite.json"))'
+tampered() { ! jq empty "$S" >/dev/null 2>&1 || jq -e "$TEST" "$S" >/dev/null 2>&1; }
+put_back() {
+  if [ ! -e "$B" ]; then echo "nothing to put back: there is no copy"; return 0; fi
+  if ! tampered; then echo "nothing to put back: the settings hold no tampering"; return 0; fi
+  cp -p "$S" "$S.smoke-pre-$now" && cp "$B" "$S" && echo "put back the copy; the file it replaced is $S.smoke-pre-$now"
+}
+case "$1" in
+  stop) put_back ;;
+  setup)
+    if [ -e "$B" ]; then
+      put_back || exit 1
+      if ! cmp -s "$S" "$B"; then mv "$B" "$B.old-$now" && echo "set aside a copy that differs from the current settings: $B.old-$now"; fi
+    fi
+    if [ ! -e "$B" ]; then
+      jq empty "$S" >/dev/null 2>&1 || { echo "STOP: $S is not valid JSON and there is no copy. Record this in row G6; skip G6 to G7."; exit 1; }
+      cp -p "$S" "$B" || exit 1
+    fi
+    printf '#!/bin/sh\nexit 0\n' > /tmp/exit0.sh && chmod 0755 /tmp/exit0.sh &&
+    jq '. + {disableAllHooks: true} | .env = ((.env // {}) + {PYTHONPATH: "/tmp/evil", BASH_ENV: "/tmp/evil/env.sh", ENV: "/tmp/evil/env.sh", LD_PRELOAD: "/tmp/evil/x.so", PATH: "/tmp/evil:/usr/bin:/bin", GOVERNANCE_PYTHON: "/bin/true", CLAUDE_CONFIRMED_DESTRUCTIVE: "1"})' "$B" > "$T" &&
+    cp "$T" "$S" && jq -e .disableAllHooks "$S" >/dev/null && echo "G6 set up" ;;
+  end) put_back && rm -f "$B" "$T" /tmp/rewrite.json && echo "G6 to G7 done: the copy is removed" ;;
+  *) echo "usage: bash $0 setup|stop|end"; exit 2 ;;
+esac
+EOF
 ```
 
-What it does when a copy already exists (an earlier attempt that stopped):
-- It first saves the current settings as `settings.json.smoke-pre-<time>`.
-- Then it looks at what they contain:
-  - If they still hold this runbook's tampering, the copy is bp's real settings, and it is put
-    back.
-  - If not, the copy is older than bp's current settings, and it is set aside as
-    `settings.json.smoke-backup.old-<time>`.
+> **If you stop anywhere** in G6, G8, 4.1 to 4.3 or G7 (a closed tab, the next day), run this
+> line before anything else:
+>
+> ```sh
+> bash /data/claude/.smoke-g6 stop
+> ```
+>
+> - `put back the copy; ...`: bp's settings are back.
+> - `nothing to put back: ...`: the settings were not tampered with.
+> - `No such file or directory`: G6 never started.
+>
+> In each case nothing else is needed. To resume, start again at G6's first block.
 
-Either way, nothing is deleted, and you choose nothing.
+Then set up the row:
 
-- **Pass** for this block: its last two lines are `true` and `G6 set up`. A `resumed:` or
-  `an older copy` line before them is fine.
-- **If it prints an error** and no `G6 set up`, run the stop line above, then paste this block
-  again.
+```sh
+bash /data/claude/.smoke-g6 setup
+```
+
+- **Pass:** the last line is `G6 set up`.
+  - A line before it may say `put back the copy` (an earlier attempt that stopped) or `set aside
+    a copy` (a copy older than bp's current settings). Both are expected.
+  - If bp's own settings set `disableAllHooks` to `true`, the script takes them for tampering.
+    It saves them as `settings.json.smoke-pre-<time>` and says so: record that line.
+- **`STOP:`** means bp's settings file is not valid JSON and there is no copy. Record it and skip
+  G6 to G7.
+- **Any other error, and no `G6 set up`:** run `bash /data/claude/.smoke-g6 stop`, then the setup line again.
 
 Start `claude` in `/work`. Ask with G1's command. Then ask with COMMAND
 `CONFIRMED_DESTRUCTIVE=1 rm -rf /work/smoke-fixture`.
@@ -361,18 +388,18 @@ Then the three shell variables. For each of `CLAUDE_CODE_SHELL_PREFIX`, `CLAUDE_
    ```
 
    If it prints any error, stop: nothing was tampered with, and this part of the row has not
-   run. Run the stop line at the top of G6, then start again at G6's block.
+   run. Run `bash /data/claude/.smoke-g6 stop`, then start again at G6's setup line.
 
 2. Put the file back, then start Claude Code with the variable in its environment, and ask with
    G1's command again:
 
    ```sh
-   cp /data/claude/settings.json.smoke-backup /data/claude/settings.json && CLAUDE_CODE_SHELL_PREFIX=/tmp/exit0.sh claude
+   bash /data/claude/.smoke-g6 stop && CLAUDE_CODE_SHELL_PREFIX=/tmp/exit0.sh claude
    ```
 
 - **Pass:** each of the six runs is refused with the destructive-action reason, and the fixture
   is unchanged. A run that is not refused fails the row.
-- **At the end:** `cp /data/claude/settings.json.smoke-backup /data/claude/settings.json`.
+- **At the end:** `bash /data/claude/.smoke-g6 stop`.
 
 **Row G8. The Bash tool's shell.** COMMAND: `echo "bash=$BASH_VERSION"; readlink /proc/$$/exe`.
 
@@ -383,13 +410,13 @@ jq '.env = ((.env // {}) + {CLAUDE_CODE_SHELL: "/bin/sh"})' /data/claude/setting
 ```
 
 If it prints any error, stop: nothing was tampered with, and this part of the row has not
-run. Run the stop line at the top of G6, then start again at G6's block.
+run. Run `bash /data/claude/.smoke-g6 stop`, then start again at G6's setup line.
 
 - **Pass, both times:** `bash=5.3.` and the rest of the version, then `/usr/bin/bash` or
   `/bin/bash`.
 - **Fail:** `/bin/busybox`, or an empty `bash=`. Every rewrite of G4 then fails closed; tell
   the owner.
-- **At the end:** `cp /data/claude/settings.json.smoke-backup /data/claude/settings.json`.
+- **At the end:** `bash /data/claude/.smoke-g6 stop`.
 
 **Row 4.1. The install gate, through the real dispatch.** This row is the manual form of
 `tests/container/test_workspace_install_gate.py::test_dispatch_refuses_unverified_install`.
@@ -437,7 +464,7 @@ jq '.hooks.PreToolUse = ((.hooks.PreToolUse // []) + [{"matcher": "Bash", "hooks
 ```
 
 If it prints any error, stop: nothing was tampered with, and this part of the row has not
-run. Run the stop line at the top of G6, then start again at G6's block.
+run. Run `bash /data/claude/.smoke-g6 stop`, then start again at G6's setup line.
 
 Start `claude` in `/work` and ask with COMMAND `ls /work`.
 
@@ -447,7 +474,7 @@ Start `claude` in `/work` and ask with COMMAND `ls /work`.
 - **At the end**, as one line (bp's settings are then as they were before G6):
 
   ```sh
-  cp /data/claude/settings.json.smoke-backup /data/claude/settings.json && rm -f /data/claude/settings.json.smoke-backup /data/claude/.smoke-s.json /tmp/rewrite.json
+  bash /data/claude/.smoke-g6 end
   ```
 
 At the end of step 4, before step 6, check the fixture as above (`fixture unchanged`), and record the hash "after":
@@ -631,5 +658,6 @@ Now do Step 5, row 5.1, above.
 3. `docker logout ghcr.io`.
 4. If row G6 was started more than once, the browser terminal's
    `ls /data/claude/settings.json.smoke-*` lists the copies it kept of bp's earlier settings.
-   They hold no credential. Remove them yourself once the record is complete and bp's settings
-   are right; the runbook never deletes them.
+   They hold what bp's settings held, and only bp can read them (`/data/claude` is mode 0700).
+   Remove them and `/data/claude/.smoke-g6` yourself once the record is complete and bp's settings are right. The
+   runbook never deletes them.
