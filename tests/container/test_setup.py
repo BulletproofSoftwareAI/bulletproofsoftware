@@ -26,7 +26,7 @@ import urllib.parse
 import pytest
 
 from compose_harness import (CSRF_COOKIE, OLLAMA_STUB_FILE, OLLAMA_STUB_MODELS, OLLAMA_STUB_URL,
-                             REPO_ROOT, SESSION_COOKIE, cookie_from, totp_code)
+                             REPO_ROOT, SESSION_COOKIE, cookie_from, step_2_fields, totp_code)
 from test_first_start import container, wait_setup_page
 from test_login import AUDIT_LINE, PROC, audit_lines
 
@@ -175,7 +175,7 @@ def test_a_stale_csrf_cookie_does_not_block_setup(stub_stack):
     key = stack.key_on(page)
     assert status == 200 and key, (status, said(page))
     status, headers, body = stack.post_form(
-        "/setup", {"csrf": token, "step": "code", "code": stack.next_code(key)}, both)
+        "/setup", step_2_fields(token, stack.next_code(key)), both)
     assert (status, dict(headers).get("Location")) == (303, "/"), (status, said(body))
     assert cookie_from(headers, SESSION_COOKIE)
     events = [line.split(" bphome ")[1].split(" ip=")[0] for line in audit_lines(stack)]
