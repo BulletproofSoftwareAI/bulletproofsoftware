@@ -506,10 +506,11 @@ STATUS_LINE = re.compile(r"([a-z0-9-]+): ([a-z]+) \((.*)\)")
 # home app and `bp status` both run these checks"), and its bphome probe measures the app
 # collector's latest round at that moment. The page shows the entry the app's last round
 # stored, measured then. So the two may describe different rounds: train 3c saw "1 s ago"
-# from bp status against the page's "9 s ago". The page's number can be a round old even
-# for a round that has just started: the stack-gateway shares one verdict run among the
-# requests that arrive while it runs (shared_verdict), so the app's probe can join a run
-# that Docker's health check began before the new round's start was set. Each side holds
+# from bp status against the page's "9 s ago". The likely reason the page's number is a
+# round old for a round that has just started (not confirmed against train 3c's logs): the
+# stack-gateway shares one verdict run among the requests that arrive while it runs
+# (shared_verdict), so the app's probe can join a run that Docker's health check began
+# before the new round's start was set. Each side holds
 # only the product's promise: an ok bphome line is given only while the collector started
 # a round within STALE_AFTER_S (app.py). The bound is applied to every light, which
 # assumes only bphome's reason carries an age; today it is the only one that does (the

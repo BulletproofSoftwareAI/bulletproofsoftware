@@ -42,8 +42,9 @@ hmac.compare_digest. An extra value the request brings gives it nothing that one
 the same token would not; a request with no value of the token, or with two values that both
 validate it, is refused as before. A request with more than MAX_COOKIES (8) distinct values
 is treated as carrying none: a post is refused as a CSRF failure, and a GET of /setup finds
-no setup in progress under any of them and is answered as a request with no cookie (step 1,
-with a new cookie to a document).
+no setup in progress under any of them: a document gets step 1 with a new cookie, after the
+stale-path expiries below, and the setup stays pending until it expires, no longer bound to
+the browser's cookie.
 
 A GET of /setup between the two steps finds the setup under each distinct value: when
 exactly one value holds one, that value is the request's ``bound`` and the answer is the one
