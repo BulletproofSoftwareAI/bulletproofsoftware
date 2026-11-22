@@ -40,7 +40,26 @@ only a token the server issued for it (an HMAC under the session key that no oth
 compute), the origin check (rule 2) still runs first, and every value is compared, each with
 hmac.compare_digest. An extra value the request brings gives it nothing that one cookie with
 the same token would not; a request with no value of the token, or with two values that both
-validate it, is refused as before.
+validate it, is refused as before. A request with more than MAX_COOKIES (8) distinct values
+is treated as carrying none: a post is refused as a CSRF failure, and a GET of /setup finds
+no setup in progress under any of them.
+
+A GET of /setup between the two steps finds the setup under each distinct value: when
+exactly one value holds one, that value is the request's ``bound`` and the answer is the one
+for a single cookie (a navigation of the browser's own drops the setup; anything else gets
+the "still open" page and no cookie). When more than one does (it should not happen), a
+navigation drops them all and anything else is 204 with no cookie.
+
+A document GET of a form page that carries bp_csrf more than once also expires bp_csrf at
+Path=/setup and Path=/login (STALE_PATHS, expire_cookie), before the new Path=/ cookie
+(Marc's wording of the fix, 2026-11-20: "GET /setup expires stale bp_csrf cookies"). Only
+those two: a cookie is sent with a request only when its Path is a prefix of the request's
+path, so the only Path values under which a bp_csrf reaches /setup or /login are /, /setup
+and /login, and the form routes are the only paths whose cookie that matters. Path=/ is never
+expired, because the new cookie replaces it. A Set-Cookie removes only a cookie of the same
+name, domain and path, so a stale cookie held under another Domain attribute (one a server
+on another name of the host set) cannot be expired by this app by name at all: that is why
+design C above accepts the one right value beside it rather than relying on expiry.
 
 No message here repeats a header, a body or a token.
 """
@@ -55,10 +74,14 @@ import secrets
 import urllib.parse
 from collections.abc import Iterable, Mapping
 
-from . import sessions
+from . import gate, sessions
 
 COOKIE_NAME = "bp_csrf"
 COOKIE_BYTES = 32
+# At most this many distinct bp_csrf values are looked at in one request (candidates).
+MAX_COOKIES = 8
+# The paths besides / under which a stale bp_csrf is expired (expire_cookie).
+STALE_PATHS = ("/setup", "/login")
 MAX_BODY = 8192
 MAX_FIELDS = 8
 FORM_TYPE = "application/x-www-form-urlencoded"
@@ -212,29 +235,40 @@ def is_document(headers: Mapping[str, str] | Iterable[tuple[str, str]]) -> bool:
 
 def cookie_values(scope) -> list[str]:
     """Every bp_csrf value the request carries, in the order sent, from every Cookie header
-    of the ASGI ``scope``. gate.cookie, the generic reader, gives None for a name sent twice;
-    match_cookie chooses among these instead."""
-    found: list[str] = []
-    for key, value in scope.get("headers") or ():
-        if key.lower() != b"cookie":
-            continue
-        for part in value.decode("latin-1").split(";"):
-            name, sep, cookie_value = part.strip().partition("=")
-            if sep and name == COOKIE_NAME:
-                found.append(cookie_value)
-    return found
+    of the ASGI ``scope``: gate.cookie_values, the app's one cookie parser. gate.cookie gives
+    None for a name sent twice; match_cookie and candidates choose among these instead."""
+    return gate.cookie_values(scope, COOKIE_NAME)
+
+
+def candidates(values: Iterable[str]) -> list[str]:
+    """The distinct values of ``values`` in the order first sent, or none at all when there
+    are more than MAX_COOKIES of them: a request is never compared against an unbounded
+    list, and more than that is treated as no value."""
+    distinct = list(dict.fromkeys(values))
+    return distinct if len(distinct) <= MAX_COOKIES else []
+
+
+def expire_cookie(path: str) -> str:
+    """The Set-Cookie header value that expires a stale bp_csrf under ``path``, one of
+    STALE_PATHS, with the attributes of set_cookie. Path=/ is never expired: the new cookie
+    of the form page replaces it."""
+    if path not in STALE_PATHS:
+        raise ValueError("not a path a stale bp_csrf is expired under")
+    return (f"{COOKIE_NAME}=; Max-Age=0; HttpOnly; SameSite=Strict; Path={path}"
+            + ("; Secure" if sessions.COOKIE_SECURE else ""))
 
 
 def match_cookie(key: bytes, values: Iterable[str], submitted: object) -> str | None:
     """The one distinct value of ``values`` (the request's bp_csrf cookies) whose token is
-    ``submitted``, or None when none is or more than one is. Equal values count once. Every
-    value is compared with hmac.compare_digest, with no early return, so the time taken does
-    not say which matched; a malformed value is compared with a value no token equals."""
+    ``submitted``, or None when none is or more than one is, or when there are more than
+    MAX_COOKIES distinct values (candidates). Equal values count once. Every value is
+    compared with hmac.compare_digest, with no early return, so the time taken does not say
+    which matched; a malformed value is compared with a value no token equals."""
     if type(submitted) is not str:
         return None
     given = submitted.encode("utf-8", "replace")
     matched: list[str] = []
-    for value in dict.fromkeys(values):
+    for value in candidates(values):
         try:
             expected, real = token(key, value).encode("ascii"), True
         except ValueError:

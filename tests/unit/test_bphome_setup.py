@@ -34,6 +34,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_bphome_ollama as ol  # noqa: E402
 from bphome import admin, csrf, models, ollama, setupform, totp  # noqa: E402
 from bphome import app as home_app  # noqa: E402
+from bphome import gate as gates  # noqa: E402
 from bphome.gate import Gate  # noqa: E402
 from bphome.store import AdminRecord, Store, StoreError, parse_admin  # noqa: E402
 from test_bphome import secrets_dir  # noqa: E402,F401
@@ -905,11 +906,12 @@ def test_a_stale_csrf_cookie_does_not_block_setup(fresh):
     assert repeated.status == 200 and key_of(repeated) and STEP_2 in repeated.body
     assert fresh.app.state.pending.get(cookie, fresh.clock()) is not None
 
-    # A GET /setup navigation with two cookies still gets a fresh form and a new cookie.
+    # A GET /setup navigation with two cookies, one of which holds the setup, drops that
+    # setup as it would for one cookie, and the page says so (review 1, Medium).
     nav = ask(fresh.app, "GET", "/setup", [("Cookie", f"bp_csrf={stale}; bp_csrf={cookie}"),
                                            *NAVIGATION])
-    assert nav.status == 200 and STEP_1 in nav.body and INTERRUPTED not in nav.body
-    assert nav.cookie(CSRF_COOKIE) not in (None, cookie, stale) and fresh.pending() == 1
+    assert nav.status == 200 and f"<h2>{INTERRUPTED}</h2>" in nav.body
+    assert nav.cookie(CSRF_COOKIE) not in (None, cookie, stale) and fresh.pending() == 0
 
     # A stale value beside the right one: step 1 is accepted and kept under the right value,
     # and step 2 finds it there, the two values in the other order, in two Cookie headers.
@@ -925,6 +927,122 @@ def test_a_stale_csrf_cookie_does_not_block_setup(fresh):
     assert done.cookie(SESSION_COOKIE)
     events = audit_events(fresh)
     assert events == ["setup-refused reason=csrf"] * 6 + ["setup-complete"], events
+
+
+# The expiring Set-Cookie headers a document GET of a form page sends when the request
+# carries bp_csrf more than once (Marc's wording of the fix, 2026-11-20: "GET /setup expires
+# stale bp_csrf cookies"): the two paths of the form routes, never Path=/.
+EXPIRING = [f"bp_csrf=; Max-Age=0; HttpOnly; SameSite=Strict; Path={path}"
+            for path in ("/setup", "/login")]
+CROSS_SITE_NAVIGATION = [("Sec-Fetch-Mode", "navigate"), ("Sec-Fetch-Dest", "document"),
+                         ("Sec-Fetch-Site", "cross-site")]
+
+
+def password_fields(token: str) -> dict[str, str]:
+    return {"csrf": token, "step": "password", "password": PASSPHRASE, "password2": PASSPHRASE,
+            "ollama": URL}
+
+
+def test_a_stale_cookie_does_not_void_a_setup_between_its_steps(fresh):
+    """Review 1, Medium: with a stale bp_csrf beside O, step 1 is kept under O; a navigation
+    that another site started (a window a page on another local port opens) then gets the
+    "still open" page bound to O, with no cookie, exactly as with O alone; and step 2 with
+    O's token still finishes the setup."""
+    stale = csrf.new_cookie()
+    cookie, token = fresh.form("/setup")
+    jar = f"bp_csrf={stale}; bp_csrf={cookie}"
+    key = key_of(fresh.post("/setup", password_fields(token), jar))
+    away = ask(fresh.app, "GET", "/setup", [("Cookie", jar), *CROSS_SITE_NAVIGATION])
+    assert away.status == 200 and away.cookies() == [], (away.status, away.cookies())
+    assert f"<h2>{STILL_OPEN}</h2>" in away.body and INTERRUPTED not in away.body
+    assert CSRF_FIELD.search(away.body).group(1) == token
+    assert fresh.app.state.pending.get(cookie, fresh.clock()) is not None
+    done = fresh.post("/setup", fresh.code_fields(token, fresh.code_of(key)), jar)
+    assert (done.status, done.headers["location"]) == (303, "/"), (done.status, done.body[:200])
+
+
+def test_a_reload_with_a_stale_cookie_drops_the_setup(fresh):
+    """The same two cookies, then the browser's own reload: the setup is dropped and the page
+    says it was interrupted, with a new cookie after the expiring ones; step 2 with O's token
+    has nothing left to finish."""
+    stale = csrf.new_cookie()
+    cookie, token = fresh.form("/setup")
+    jar = f"bp_csrf={stale}; bp_csrf={cookie}"
+    key = key_of(fresh.post("/setup", password_fields(token), jar))
+    reload = ask(fresh.app, "GET", "/setup", [("Cookie", jar), *NAVIGATION])
+    assert reload.status == 200 and f"<h2>{INTERRUPTED}</h2>" in reload.body
+    assert STILL_OPEN not in reload.body and fresh.pending() == 0
+    assert reload.cookies()[:2] == EXPIRING and len(reload.cookies()) == 3, reload.cookies()
+    assert reload.cookie(CSRF_COOKIE) not in (None, stale, cookie)
+    assert_step_1(fresh.post("/setup", fresh.code_fields(token, fresh.code_of(key)), jar),
+                  TIMED_OUT)
+
+
+def test_two_setups_in_progress_in_one_request(fresh):
+    """Two values that each hold a setup (it should never happen): a navigation drops both and
+    says the setup was interrupted; anything else gets 204, no-store, no cookie, and both are
+    left as they are."""
+    first, first_token = fresh.form("/setup")
+    second, second_token = fresh.form("/setup")
+    key_of(fresh.post("/setup", password_fields(first_token), f"bp_csrf={first}"))
+    key_of(fresh.post("/setup", password_fields(second_token), f"bp_csrf={second}"))
+    jar = ("Cookie", f"bp_csrf={first}; bp_csrf={second}")
+    for method, headers in (("GET", []), ("GET", IMAGE), ("GET", CROSS_SITE_NAVIGATION),
+                            ("HEAD", NAVIGATION)):
+        answer = ask(fresh.app, method, "/setup", [jar, *headers])
+        assert (answer.status, answer.body, answer.cookies()) == (204, "", []), headers
+        assert answer.headers["cache-control"] == "no-store" and fresh.pending() == 2
+    nav = ask(fresh.app, "GET", "/setup", [jar, *NAVIGATION])
+    assert nav.status == 200 and f"<h2>{INTERRUPTED}</h2>" in nav.body and fresh.pending() == 0
+    assert nav.cookies()[:2] == EXPIRING and nav.cookie(CSRF_COOKIE) not in (None, first, second)
+
+
+def test_a_document_get_with_two_cookies_expires_the_stale_paths(fresh, signed_up):
+    """A document GET of /setup or /login that carries bp_csrf more than once also expires
+    bp_csrf at Path=/setup and Path=/login, before the new Path=/ cookie; Path=/ itself is
+    never expired (the new cookie replaces it). One cookie, or a non-document fetch, sends no
+    expiry."""
+    a, b = csrf.new_cookie(), csrf.new_cookie()
+    for app, path in ((fresh.app, "/setup"), (signed_up.app, "/login")):
+        for jar in (f"bp_csrf={a}; bp_csrf={b}", f"bp_csrf={a}; bp_csrf={a}"):
+            for headers in (NAVIGATION, []):
+                answer = ask(app, "GET", path, [("Cookie", jar), *headers])
+                cookies = answer.cookies()
+                assert answer.status == 200 and cookies[:2] == EXPIRING, (path, jar, cookies)
+                assert len(cookies) == 3 and answer.cookie(CSRF_COOKIE) not in (None, a, b)
+                assert cookies[2].endswith("Path=/") and "Max-Age" not in cookies[2]
+        one = ask(app, "GET", path, [("Cookie", f"bp_csrf={a}"), *NAVIGATION])
+        assert len(one.cookies()) == 1 and one.cookie(CSRF_COOKIE), one.cookies()
+        image = ask(app, "GET", path, [("Cookie", f"bp_csrf={a}; bp_csrf={b}"), *IMAGE])
+        assert (image.status, image.cookies()) == (204, [])
+    assert csrf.expire_cookie("/setup") == EXPIRING[0]
+    with pytest.raises(ValueError):
+        csrf.expire_cookie("/")
+
+
+def test_more_than_eight_csrf_values_are_refused(fresh):
+    """Review 1, Low 3: a post that carries more than 8 distinct bp_csrf values is refused as
+    any CSRF failure, before a token is checked; a GET treats it as no matching value."""
+    cookie, token = fresh.form("/setup")
+    others = [csrf.new_cookie() for _ in range(8)]
+    nine = "; ".join(f"bp_csrf={value}" for value in [*others, cookie])
+    eight = "; ".join(f"bp_csrf={value}" for value in [*others[:7], cookie, cookie])
+    assert_expired(fresh.post("/setup", password_fields(token), nine), "nine values")
+    assert fresh.pending() == 0 and fresh.stub.asked == []
+    key_of(fresh.post("/setup", password_fields(token), eight))
+    # Nine values, one of them holding the setup: no match, so a navigation gets a new form
+    # and the setup is left alone; eight values find it.
+    nav = ask(fresh.app, "GET", "/setup", [("Cookie", nine), *NAVIGATION])
+    assert nav.status == 200 and STEP_1 in nav.body and INTERRUPTED not in nav.body
+    assert fresh.app.state.pending.get(cookie, fresh.clock()) is not None
+    kept = ask(fresh.app, "GET", "/setup", [("Cookie", eight)])
+    assert f"<h2>{STILL_OPEN}</h2>" in kept.body and kept.cookies() == []
+    assert csrf.MAX_COOKIES == 8
+    assert csrf.match_cookie(SITE_KEY, [*others, cookie], token) is None
+    assert csrf.match_cookie(SITE_KEY, [*others[:7], cookie, cookie], token) == cookie
+    assert csrf.candidates([*others, cookie]) == []
+    assert csrf.candidates([cookie, cookie, others[0]]) == [cookie, others[0]]
+    assert audit_events(fresh) == ["setup-refused reason=csrf"]
 
 
 def test_a_stale_csrf_cookie_does_not_block_sign_in(signed_up):
@@ -955,6 +1073,12 @@ def test_the_duplicate_cookie_rule(monkeypatch):
                          (b"Cookie", f" bp_csrf={second} ; bp_csrf={first}".encode())]}
     assert csrf.cookie_values(scope) == [first, second, first]
     assert csrf.cookie_values({"headers": []}) == []
+    # One parser (review 1, Low 5): gate.cookie_values reads every cookie for both modules,
+    # and gate.cookie is built on it (a name sent twice is still no value).
+    assert csrf.cookie_values(scope) == gates.cookie_values(scope, csrf.COOKIE_NAME)
+    assert gates.cookie_values(scope, "a") == ["1"] and gates.cookie(scope, "a") == "1"
+    assert gates.cookie(scope, csrf.COOKIE_NAME) is None and gates.cookie(scope, "b") is None
+    assert '.split(";")' not in Path(csrf.__file__).read_text()
     token = csrf.token(SITE_KEY, second)
     assert csrf.match_cookie(SITE_KEY, [first, second, first], token) == second
     assert csrf.match_cookie(SITE_KEY, [second, second], token) == second

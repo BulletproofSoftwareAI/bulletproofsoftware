@@ -90,7 +90,7 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
 2. **The question.** That route asks the home app `/auth/docs-portal`, not `/auth/check`
    (`Caddyfile:284-288`). The home app answers it with exactly `/auth/check`'s decision, from
    its own state and the `bp_session` cookie only: 302 `/setup` before setup, 302 `/login`
-   without a session (`home/bphome/app.py:1017`, `auth_docs_portal`; `home/bphome/gate.py:61-62`).
+   without a session (`home/bphome/app.py:1038`, `auth_docs_portal`; `home/bphome/gate.py:61-62`).
    Only with a session is the answer 204, and only that 204 carries the token, in
    `X-Docs-Token`. The route has its own question so that the home app knows which route asks
    without reading a forwarded header (the gate never reads `X-Forwarded-*`).
@@ -98,7 +98,7 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
    `/secrets/bphome/docs-portal-token`: one row of `shared-secrets`
    (`images/init/rootfs/opt/bp/etc/shared-secrets:51`), group 7005, the subpath bphome already
    mounts read-only. It reads the file through the stack's one secret reader at every question
-   (`app.py:1104`), so a rotated value is picked up without a restart. A copy that cannot be read,
+   (`app.py:1125`), so a rotated value is picked up without a restart. A copy that cannot be read,
    or is not one header value, keeps the route closed with 503 (`app.py:367`, `header_value`).
    bphome is not given docs-portal's group or directory.
 4. **Upstream only.** `copy_headers X-Docs-Token` puts the 204's value on the request Caddy
@@ -173,7 +173,7 @@ repository's own proof.
   only as Caddy's `forward_auth` sub-requests. Container test
   `tests/container/test_gate.py::test_auth_paths_not_routable`.
 - **The home app's pages are behind the session gate**, which it also applies itself on the
-  exact path (`gate.py:169`, `GateMiddleware`), so the gate does not rest on Caddy alone.
+  exact path (`gate.py:177`, `GateMiddleware`), so the gate does not rest on Caddy alone.
 - **Only the front door reaches a service.** Every upstream is a container's stack-gateway
   relay on `:8180`, which lets in only the names of its `BP_GATEWAY_ALLOW`. "Accepting only from
   127.0.0.1" in the plan's option 1 reads "accepting only from `front`" since plan Revision 8.

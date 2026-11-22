@@ -531,6 +531,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         value = csrf.new_cookie()
         response = page(template, path, title, nav=(), status=status,
                         csrf=csrf.token(key, value), **extra)
+        # A document GET that brought bp_csrf more than once: the stale ones under the
+        # form routes' own paths are expired first, then the new Path=/ cookie replaces the
+        # one under / (csrf.py).
+        if request.method in ("GET", "HEAD") and len(csrf.cookie_values(request.scope)) > 1:
+            for stale_path in csrf.STALE_PATHS:
+                response.raw_headers.append(
+                    (b"set-cookie", csrf.expire_cookie(stale_path).encode()))
         response.raw_headers.append((b"set-cookie", csrf.set_cookie(value).encode()))
         return response
 
@@ -782,12 +789,26 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return setup_over(request)
         if state != gates.NO_ADMIN:
             return setup_state_page(state)
-        bound = gates.cookie(request.scope, csrf.COOKIE_NAME)
-        if pending.get(bound, clock()) is None:
+        # The setup in progress under each distinct bp_csrf value the request brought (a
+        # stale cookie may sit beside the one the setup is kept under; csrf.py).
+        now = clock()
+        held = [value for value in csrf.candidates(csrf.cookie_values(request.scope))
+                if pending.get(value, now) is not None]
+        if not held:
             return setup_form(request)
+        navigation = request.method == "GET" and csrf.is_navigation(request.headers.items())
+        if len(held) > 1:
+            # Two setups in one browser's request should not happen. A navigation of the
+            # browser's own drops them all; anything else is told nothing and gets no cookie.
+            if navigation:
+                for value in held:
+                    pending.discard(value)
+                return setup_form(request, interrupted=True)
+            return Response(status_code=204, headers={"cache-control": "no-store"})
+        bound = held[0]
         # A setup between its steps, met again by a GET. Its key was shown once and is not
         # shown again; the page offers "Start again" and says which of the two happened.
-        if request.method == "GET" and csrf.is_navigation(request.headers.items()):
+        if navigation:
             # The browser's own navigation (a reload, the back button, the address typed
             # in): the setup is dropped here, the page says it was interrupted, and the
             # button leads to a new form.
