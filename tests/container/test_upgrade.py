@@ -539,9 +539,11 @@ def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
     b.env["BP_INIT_IMAGE"] = previous_image
     b.up()
     # The restore brought back the first install's bphome-data, its admin record with it
-    # (backup-table, row bphome), and complete_setup keeps a record already there: the
-    # first install's admin signs in, as in test_backup's restore.
+    # (backup-table, row bphome): the first install's admin signs in with no setup, as in
+    # test_backup's restore, so the record must have come back with the data.
     b.admin, b._last_step = a.admin, a._last_step
-    b.wait_healthy()
+    b.wait_healthy(setup=False)
+    b.login()
+    assert b.http("/")[0] == 200
     assert read_kept(b) == "kept across versions\n"
     assert state(b)["version"] == f"{PREV_VERSION}\n"
