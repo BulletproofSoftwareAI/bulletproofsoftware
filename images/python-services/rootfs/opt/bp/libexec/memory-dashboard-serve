@@ -6,17 +6,30 @@ own non-root user, memory-dashboard (7106). memory v1.1.22's packages/dashboard 
 under /opt/bp/memory-dashboard (build/components/memory-dashboard.sh) and started with its
 venv's Python as `uvicorn main:app`, one worker, stdin /dev/null.
 
-v1.1.22's trusted-header sign-in (app/trusted_header.py) stays off in the stack (Task 3.4,
-coordinator ruling 2026-11-20): the environment below names neither its header-file setting
-nor uvicorn's list of trusted forwarders, and tests/unit/test_memory_dashboard_runtime.py
-fails if either appears here or in compose's memory-dashboard environment. uvicorn runs with
---no-proxy-headers, as the release's own image does (packages/dashboard/Dockerfile at a87dbf0),
-so the peer the dashboard sees is the TCP peer, never one taken from X-Forwarded-For.
+The dashboard inside the home app's frame (the owner's ruling W12, 2026-11-23; memory v1.1.24):
+  - DASHBOARD_BASE_PATH=/memory: the front door serves its pages under /memory/ and strips
+    the prefix before the relay (the Caddyfile's /memory/* route); the dashboard writes the
+    prefix into its links, fetches, redirects and cookie Path;
+  - DASHBOARD_READ_ONLY=true: PUT, PATCH and DELETE are refused before any route runs, and the
+    Memories page shows no Edit or Delete. The front door also passes only GET and HEAD, and
+    POST on /memory/api/search alone;
+  - the trusted-header sign-in (app/trusted_header.py, v1.1.22): DASHBOARD_TRUSTED_HEADER_FILE
+    names TRUSTED_HEADER_FILE, root-owned in the image (0644, its directory root 0755; the
+    Dockerfile checks both), holding X-Bp-User, the header the home app's /auth/identity
+    answer gives Caddy for a signed-in session (home/bphome/identity.py) and that Caddy
+    removes from every client request first. DASHBOARD_USER=admin, the one name it maps to.
+    The header is honoured only from a loopback peer: every caller arrives through this
+    container's stack-gateway relay, from 127.0.0.1, so the gateway's allow list is the trust
+    boundary, front and bphome only (compose; tests/unit/test_memory_dashboard_runtime.py pins
+    it). With the mode on, the dashboard accepts no cookie and refuses the password form.
+uvicorn runs with --no-proxy-headers, as the release's own image does, and uvicorn's list of
+trusted forwarders is never set (the dashboard refuses to start with it in this mode), so the
+peer the dashboard sees is the TCP peer, never one taken from X-Forwarded-For.
 
 Four credentials, all from this container's one directory, /secrets/memory-dashboard:
   - memory-dashboard session-secret: signs the session cookie (SESSION_SECRET). No one can
-    log in (DASHBOARD_PASS_HASH is not set, so every login is refused, and the front door
-    routes nothing to the dashboard's pages); a fixed key keeps a restart from changing it;
+    log in with a password (DASHBOARD_PASS_HASH is not set, and the trusted-header mode refuses
+    the form and every cookie); the dashboard still requires the key at start;
   - memory-dashboard read-token: the read-only credential the home app presents on GET
     /api/stats, /api/recent and /api/decisions (DASHBOARD_READ_TOKEN, file only);
   - memory-dashboard memory-pg-password: init's copy of role memory's Postgres password,
@@ -66,6 +79,7 @@ PYTHON = "/opt/bp/memory-dashboard/venv/bin/python3"
 SECRETS = "/secrets/memory-dashboard"
 ENDPOINT = ("127.0.0.1", 8092)
 APP_DIR = "/opt/bp/memory-dashboard/app"
+TRUSTED_HEADER_FILE = "/opt/bp/etc/memory-dashboard/trusted-header"
 SERVICE = "memory-dashboard"
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 TOKEN_SHAPE = re.compile(r"[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{43}")
@@ -93,6 +107,10 @@ DASHBOARD_ENV = {
     "DECISIONS_PG_USER": "memory",
     "DECISIONS_PG_DB": "memory",
     "MEMGRAPH_PROBE_ENABLED": "false",
+    "DASHBOARD_BASE_PATH": "/memory",
+    "DASHBOARD_READ_ONLY": "true",
+    "DASHBOARD_USER": "admin",
+    "DASHBOARD_TRUSTED_HEADER_FILE": TRUSTED_HEADER_FILE,
     "BPM_REQUIRED_VARS": "SESSION_SECRET DASHBOARD_READ_TOKEN QDRANT_API_KEY MEMPG_PASSWORD "
                          "DECISIONS_PG_PASSWORD MEMPG_USER MEMPG_DB DECISIONS_PG_USER "
                          "DECISIONS_PG_DB",

@@ -865,6 +865,32 @@ def test_init_mounts_secrets_read_write_and_others_read_only_subpaths():
 # No other container adds one, besides a /work reader's work group (WORK_READERS:
 # docs-portal's 7300, Task 2.10).
 READ_GROUPS = {"workspace": {"7401", "7108"}, "bphome": {"7400"}}
+# The two volumes the home app hands one file each through (W12c and W12, 2026-11-23;
+# home/bphome/shares.py): the step-up TOTP copy, group 7018, for compliance, and the Ollama
+# address, group 7019, for the relay. bphome owns and writes both (7108, 2750); the reader
+# mounts its one volume read-only. No other container holds either group or mounts either.
+SHARES = {"step-up": ("7018", "/secrets/step-up", "compliance"),
+          "settings": ("7019", "/settings", "ollama-relay")}
+SHARE_GROUPS = {"bphome": {"7018", "7019"}, "compliance": {"7018"}, "ollama-relay": {"7019"}}
+
+
+def test_the_share_volumes_reach_only_the_home_app_and_their_one_reader():
+    owners = {r[0]: r[1:] for r in read_table("volume-owners")}
+    cfg = base()
+    for volume, (gid, target, reader) in SHARES.items():
+        assert owners[volume] == ["7108", gid, "2750"], volume
+        assert gid not in dict(read_table("secret-groups")).values(), volume
+        holders = {name for name, spec in services(cfg).items()
+                   if gid in (spec.get("group_add") or [])}
+        assert holders == {"bphome", reader}, (volume, holders)
+        mounts = {name: [(m["target"], bool(m.get("read_only")), m.get("volume"))
+                         for m in spec.get("volumes") or []
+                         if isinstance(m, dict) and m.get("source") == volume]
+                  for name, spec in services(cfg).items()}
+        mounted = {name: m for name, m in mounts.items() if m}
+        assert mounted == {"bphome": [(target, False, None)], reader: [(target, True, None)],
+                           **{twin: [(f"/mnt/volumes/{volume}", True, None)] for twin in INIT_TWINS}}, \
+            (volume, mounted)
 
 
 def test_secret_groups_reach_only_their_owner_and_init():
@@ -883,7 +909,7 @@ def test_secret_groups_reach_only_their_owner_and_init():
         # (volume-owners: 7400:7300 0750, Task 2.10), and through nothing else.
         if name in WORK_READERS and primary != WORK_OWNER[1]:
             want.add(WORK_OWNER[1])
-        assert added - READ_GROUPS.get(name, set()) == want, name
+        assert added - READ_GROUPS.get(name, set()) - SHARE_GROUPS.get(name, set()) == want, name
         assert not READ_GROUPS.get(name, set()) & set(groups.values()), name
         assert primary not in set(groups.values()), name
 
@@ -963,8 +989,9 @@ def test_bphome_holds_only_its_credentials():
     assert [tuple(r) for r in read_table("derived-secrets") if r[0] == "bphome"] == [
         ("bphome", "qdrant-token")]
     assert dict(read_table("secret-groups"))["bphome"] == "7005"
-    # Its one secret group, 7005, and bp's 7400 (Task 4.5: the approval requests, READ_GROUPS).
-    assert services(base())["bphome"]["group_add"] == ["7005", "7400"]
+    # Its one secret group, 7005, bp's 7400 (Task 4.5: the approval requests, READ_GROUPS),
+    # and the groups of its two share volumes (W12c and W12: SHARE_GROUPS).
+    assert services(base())["bphome"]["group_add"] == ["7005", "7400", "7018", "7019"]
     front = services(base())["front"]
     assert not front.get("group_add") and secret_mounts(front) == []
 
@@ -1208,7 +1235,8 @@ def test_compliance_secrets_stay_in_its_own_directory():
     assert dict(read_table("secret-groups"))["compliance"] == "7011"
     for cfg in (base(), merged()):
         spec = services(cfg)["compliance"]
-        assert spec["user"] == "7104:7104" and spec["group_add"] == ["7011"]
+        # 7018 (W12c): the step-up volume's group, read-only (SHARES).
+        assert spec["user"] == "7104:7104" and spec["group_add"] == ["7011", "7018"]
         assert [(v["target"], v.get("read_only"), (v.get("volume") or {}).get("subpath"))
                 for v in secret_mounts(spec)] == [("/secrets/compliance", True, "compliance")]
         assert "7011" in services(cfg)["init"]["group_add"]
@@ -1388,10 +1416,12 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # v1.1.3 cannot send either target a token from a file, so neither lets it through yet.
 # docs-portal: front and bphome (Task 2.10; Caddy's /api/docs-portal/*).
 # compliance: front and bphome (Task 2.3; Caddy's /api/compliance/readyz and /v1/summary).
-# memory (M4) and memory-dashboard (M8): bphome only. Their one caller on Milestone 2 was the
-# home app inside front's container (the lights; memory-dashboard also for the Memory
-# panel's numbers, M11), and Caddy routes none of their paths, so front left their lists
-# with the home app (the merge of Milestone 3, 2026-11-18).
+# memory (M4): bphome only. Its one caller on Milestone 2 was the home app inside front's
+# container (the light), and Caddy routes none of its paths, so front left its list with the
+# home app (the merge of Milestone 3, 2026-11-18). memory-dashboard (M8): bphome (its light and
+# the Memory panel's numbers, M11) and, since W12 (2026-11-23), front again, for Caddy's
+# /memory/* route; its trusted-header sign-in makes this list the trust boundary
+# (test_memory_dashboard_runtime.py).
 # ollama-relay (M10, its own container since the same merge): memory and memory-dashboard,
 # which call Ollama through it, and bphome, which reads its health for the light; since Task
 # 4.3 workspace, whose validation-gate judge calls Ollama through it (spec M4, N15 a).
@@ -1404,7 +1434,7 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "a2a-gateway": ["front", "bphome"], "runtime-security": ["front", "bphome"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
-         "memory-dashboard": ["bphome"], "bphome": ["front"],
+         "memory-dashboard": ["front", "bphome"], "bphome": ["front"],
          "ollama-relay": ["bphome", "memory", "memory-dashboard", "workspace"],
          "egress": ["bphome", "workspace", "claude-install"]}
 # The networks of a service container when they are not internal alone: the home app also
@@ -1415,8 +1445,9 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
 SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
                     "ollama-relay": {"edge", "internal", "agent"},
                     "egress": {"edge", "install", "agent"}}
-# The one service container that holds no secret and keeps no state, so it mounts nothing
-# at all (the merge of Milestone 3): the Ollama relay reads no credential and sends none.
+# The one service container that holds no secret and keeps no state (the merge of Milestone
+# 3): the Ollama relay reads no credential and sends none. It mounts nothing but, since W12
+# (2026-11-23), the settings volume, read-only: the setup page's Ollama address (SHARES).
 MOUNTS_NOTHING = {"ollama-relay"}
 # Service containers that hold no credential and so mount no secrets directory (Task 4.10).
 CREDENTIAL_FREE = {"egress"}
@@ -1453,8 +1484,9 @@ def test_one_service_per_container():
     directory. Its only other volume is its own <name>-data (bphome-data for bphome, since
     Task 3.1), except bphome's read-only view of the first-start markers
     (state_mount_violations pins its shape) and docs-portal's read-only /work (Task 2.10).
-    The Ollama relay (MOUNTS_NOTHING) mounts no volume at all: not even a secrets directory,
-    as it has no secret."""
+    The Ollama relay (MOUNTS_NOTHING) mounts no secrets directory, as it has no secret, and
+    no volume but the settings volume, read-only (W12). bphome and compliance also mount
+    their share volumes (SHARES)."""
     names = set(SERVICE_UIDS) | set(image_services_table()) | set(ONESHOT_UIDS)
     for cfg in (base(), merged()):
         containers = service_containers(cfg)
@@ -1465,7 +1497,9 @@ def test_one_service_per_container():
             assert (service_tree(cfg, name) / name / "run").is_file(), name
             assert spec.get("init") is True, name
             if name in MOUNTS_NOTHING:
-                assert "volumes" not in spec and name not in SECRET_DIRS, (name, spec)
+                assert spec.get("volumes") == [{"type": "volume", "source": "settings",
+                                                "target": "/settings", "read_only": True}] \
+                    and name not in SECRET_DIRS, (name, spec)
                 continue
             mounts = [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
                       for m in secret_mounts(spec)]
@@ -1491,6 +1525,10 @@ def test_one_service_per_container():
                     # Task 4.5: the home app reads bp's requests, read-only.
                     assert name == "bphome" and vol["target"] == "/data/approvals/requests" \
                         and vol.get("read_only") is True, (name, vol)
+                elif vol.get("source") in SHARES:
+                    # W12c and W12: the home app's two hand-over volumes, pinned by
+                    # test_the_share_volumes_reach_only_the_home_app_and_their_one_reader.
+                    assert name in ("bphome", SHARES[vol["source"]][2]), (name, vol)
                 elif vol.get("source") == "work" and name in WORK_READERS:
                     # docs-portal's DOCS_ROOT (Task 2.10): the work volume, read-only, whole.
                     assert (vol["target"], vol.get("read_only"), vol.get("volume")) == \
@@ -1669,7 +1707,9 @@ OWNER_ONE_SHOTS = {"bphome-data": "judge-dir"}
 # Volumes whose one writer runs as the owner's uid but not its gid: /work, which the terminal's
 # user bp writes (M4 slice S9) and whose group is the exporter's (test_volume_owners_match_each_
 # writer, WORK_OWNER).
-WRITER_UID_ONLY = {"work"}
+# W12c and W12 (2026-11-23): the two share volumes, which the home app writes as 7108 with the
+# reader's group (7018, 7019) on each file.
+WRITER_UID_ONLY = {"work", "step-up", "settings"}
 
 
 def tools() -> dict:
@@ -1751,6 +1791,9 @@ def test_volume_owners_match_each_writer():
             # Task 8.2: the one root with a setgid bit, so that every part a tool writes
             # there, whichever uid it runs as, carries the tools' group.
             assert (uid, gid, mode) == ("7000", BACKUP_GID, "2770")
+        elif vol in SHARES:
+            # W12c and W12: the home app's, with the reader's group, setgid, closed to others.
+            assert (uid, gid, mode) == ("7108", SHARES[vol][0], "2750"), vol
         else:
             assert re.fullmatch(r"0[0-7]{3}", mode), (vol, mode)
         assert int(mode, 8) & 0o007 == 0, f"{vol} is world-accessible"
@@ -1775,6 +1818,13 @@ def test_volume_owners_match_each_writer():
             for r in readers:
                 spec = services(cfg)[r]
                 assert gid in {spec["user"].split(":")[1], *(spec.get("group_add") or [])}, r
+            continue
+        if vol in SHARES:
+            # The home app writes it as its uid; the files carry the volume's group, which
+            # bphome holds through group_add (SHARE_GROUPS).
+            assert writers == ["bphome"], (vol, writers)
+            spec = services(cfg)["bphome"]
+            assert spec["user"].split(":")[0] == uid and gid in spec["group_add"], vol
             continue
         if vol == "bphome-data":
             # The home app, and since Marc's ruling (6) of 2026-11-20 judge-dir, the one-shot
@@ -2210,10 +2260,14 @@ def test_the_upgrade_profile_reads_and_records_in_the_state_volume_as_its_owner(
 
 def relay_mount_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """The Ollama relay (the merge of Milestone 3) holds no secret and keeps no state, so any
-    mount on its container, a secrets directory included, is a violation."""
+    mount on its container, a secrets directory included, is a violation; the one exception,
+    since W12 (2026-11-23), is the settings volume at /settings, read-only, whole: the setup
+    page's Ollama address."""
     spec = services(cfg).get("ollama-relay") or {}
     return [f"ollama-relay mounts {vol.get('source')} at {vol.get('target')}"
-            for vol in spec.get("volumes") or []]
+            for vol in spec.get("volumes") or []
+            if (vol.get("source"), vol.get("target"), vol.get("read_only"), vol.get("volume")) !=
+            ("settings", "/settings", True, None)]
 
 
 def bphome_data_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -2447,10 +2501,11 @@ def test_memory_dashboard_s_compose_block_sets_only_the_gateway_and_no_volume():
     file (memory v1.1.22 reads its config and logs to stderr), so it has no volume but its
     secrets."""
     spec = services(base())["memory-dashboard"]
-    # Its caller is the home app (the light, and the Memory panel's read token), in bphome's
-    # container since Milestone 3; Caddy routes none of its pages, so front is not let in.
+    # Its callers are the home app (the light, and the Memory panel's read token), in bphome's
+    # container since Milestone 3, and since W12 (2026-11-23) front, for Caddy's /memory/*.
     assert spec["environment"] == {"BP_SERVICE": "memory-dashboard",
-                                   "BP_GATEWAY_FORWARD": "8180:8092", "BP_GATEWAY_ALLOW": "bphome"}
+                                   "BP_GATEWAY_FORWARD": "8180:8092",
+                                   "BP_GATEWAY_ALLOW": "front,bphome"}
     assert [v for v in spec["volumes"] if v["source"] != "secrets"] == []
     assert "build" not in spec
 
@@ -2942,10 +2997,11 @@ def test_scripts_take_secrets_only_from_their_own_files():
 # bp's home.
 # approval-decisions (Task 5.2): the governance decisions the home app writes.
 # approval-requests (Task 4.5): the governance hook's requests, written by bp in workspace.
+# step-up and settings (W12c and W12): the files the home app hands compliance and the relay.
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
            "metrics-engine-data", "memory-data", "work", "state", "runtime-security-data",
            "compliance-data", "bphome-data", "backups", "claude-code", "claude-config", "workspace-home",
-           "approval-decisions", "approval-requests"}
+           "approval-decisions", "approval-requests", "step-up", "settings"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:
@@ -3037,8 +3093,11 @@ def test_bphome_mounts_only_the_first_start_markers_read_only():
             # Task 5.2: the governance decisions, written here only (bphome/approvals.py).
             ("approval-decisions", "/data/approvals/decisions", False, None),
             # Task 4.5: bp's approval requests, read through bp's group 7400 (READ_GROUPS).
-            ("approval-requests", "/data/approvals/requests", True, None)]
-        assert bphome["group_add"] == ["7005", "7400"]
+            ("approval-requests", "/data/approvals/requests", True, None),
+            # W12c and W12: the two share volumes, written here only (SHARES).
+            ("step-up", "/secrets/step-up", False, None),
+            ("settings", "/settings", False, None)]
+        assert bphome["group_add"] == ["7005", "7400", "7018", "7019"]
         assert not services(cfg)["front"].get("volumes")
         assert state_mount_violations(cfg) == []
 
@@ -3667,10 +3726,15 @@ MUTANTS = [
      "bphome-data, target: /data/bphome, read_only: true}\n    # Caddy opens the port",
      "bphome-data"),
     # The Ollama relay holds no secret: a secrets mount on it is refused.
-    ("ollama-relay-mounts-secrets", "BP_OLLAMA_URL: \"${BP_OLLAMA_URL:-}\"}\n",
-     "BP_OLLAMA_URL: \"${BP_OLLAMA_URL:-}\"}\n    volumes:\n      - {type: volume, source: "
-     "secrets, target: /secrets/ollama-relay, read_only: true, volume: {subpath: "
-     "ollama-relay}}\n", "ollama-relay"),
+    ("ollama-relay-mounts-secrets",
+     "      - {type: volume, source: settings, target: /settings, read_only: true}\n",
+     "      - {type: volume, source: settings, target: /settings, read_only: true}\n"
+     "      - {type: volume, source: secrets, target: /secrets/ollama-relay, read_only: true, "
+     "volume: {subpath: ollama-relay}}\n", "ollama-relay"),
+    # W12: the relay may read the setup page's address, never write it.
+    ("ollama-relay-writes-settings",
+     "      - {type: volume, source: settings, target: /settings, read_only: true}\n",
+     "      - {type: volume, source: settings, target: /settings}\n", "ollama-relay"),
     ("bphome-data-undeclared-extra", "  bphome-data: {}", "  bphome-data: {}\n  bphome-data2: {}",
      "volumes"),
     # Task 8.2: a tool is an exception to the one-writer rule only behind the tools profile
@@ -3952,7 +4016,8 @@ MUTANTS = [
      "source: approval-requests, target: /data/approvals/requests}", "approvals"),
     ("bphome-no-requests", "      - {type: volume, source: approval-requests, "
      "target: /data/approvals/requests, read_only: true}\n", "", "approvals"),
-    ("bphome-no-requests-group", '    group_add: ["7005", "7400"]\n', '    group_add: ["7005"]\n',
+    ("bphome-no-requests-group", '    group_add: ["7005", "7400", "7018", "7019"]\n',
+     '    group_add: ["7005", "7018", "7019"]\n',
      "approvals"),
     ("bphome-reads-decisions-only",
      "source: approval-decisions, target: /data/approvals/decisions}",
@@ -4017,8 +4082,9 @@ MUTANTS = [
     ("claude-install-pids-unlimited", "    pids_limit: 512\n", "    pids_limit: -1\n", "pids"),
     ("project-state-gains-pids", '    group_add: ["7006"]\n',
      '    group_add: ["7006"]\n    pids_limit: 4096\n', "pids"),
-    ("bphome-gains-deploy-pids", '    group_add: ["7005", "7400"]\n',
-     '    group_add: ["7005", "7400"]\n    deploy: {resources: {limits: {pids: 4096}}}\n', "pids"),
+    ("bphome-gains-deploy-pids", '    group_add: ["7005", "7400", "7018", "7019"]\n',
+     '    group_add: ["7005", "7400", "7018", "7019"]\n'
+     '    deploy: {resources: {limits: {pids: 4096}}}\n', "pids"),
 ]
 
 

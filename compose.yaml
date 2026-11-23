@@ -167,6 +167,8 @@ x-init-base: &init-base
     - {type: volume, source: workspace-home, target: /mnt/volumes/workspace-home, read_only: true}
     - {type: volume, source: approval-decisions, target: /mnt/volumes/approval-decisions, read_only: true}
     - {type: volume, source: approval-requests, target: /mnt/volumes/approval-requests, read_only: true}
+    - {type: volume, source: step-up, target: /mnt/volumes/step-up, read_only: true}
+    - {type: volume, source: settings, target: /mnt/volumes/settings, read_only: true}
 
 services:
   init:
@@ -548,11 +550,15 @@ services:
     <<: *python-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-compliance
     user: "7104:7104"
-    group_add: ["7011"]
+    # 7018 (W12c, 2026-11-23, "One shared secret"): the step-up group. bpcd checks a step-up
+    # code against the home app's TOTP secret, /secrets/step-up/totp-secret on the step-up
+    # volume, read-only here and read at every step-up (bpcd serve --step-up-totp-secret-file).
+    group_add: ["7011", "7018"]
     environment: {BP_SERVICE: compliance, BP_GATEWAY_FORWARD: "8180:8740", BP_GATEWAY_ALLOW: "front,bphome"}
     volumes:
       - {type: volume, source: compliance-data, target: /data/compliance}
       - {type: volume, source: secrets, target: /secrets/compliance, read_only: true, volume: {subpath: compliance}}
+      - {type: volume, source: step-up, target: /secrets/step-up, read_only: true}
     depends_on: {<<: *after-init}
 
   # docs-portal (Task 2.10) in its own container (plan Revision 8): the documentation
@@ -657,7 +663,11 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-dashboard
     user: "7106:7106"
     group_add: ["7010"]
-    environment: {BP_SERVICE: memory-dashboard, BP_GATEWAY_FORWARD: "8180:8092", BP_GATEWAY_ALLOW: "bphome"}
+    # front (W12, 2026-11-23): Caddy's /memory/* route. Every relayed request reaches the
+    # dashboard from 127.0.0.1, where its trusted-header sign-in honours X-Bp-User, so this
+    # list is the trust boundary: front, which sets the header only from the home app's
+    # /auth/identity answer and removes every client's copy, and bphome, the home app itself.
+    environment: {BP_SERVICE: memory-dashboard, BP_GATEWAY_FORWARD: "8180:8092", BP_GATEWAY_ALLOW: "front,bphome"}
     volumes:
       - {type: volume, source: secrets, target: /secrets/memory-dashboard, read_only: true, volume: {subpath: memory-dashboard}}
     depends_on:
@@ -679,19 +689,26 @@ services:
   # memory and memory-dashboard (http://ollama-relay:8180, a constant of their launchers),
   # by bphome, for its light, and since Task 4.3 (spec M4, open call N15 a) by workspace:
   # validation-gate's judge in the terminal (the seed's validation-gate/config.json names
-  # http://ollama-relay:8180/api/generate). It holds no secret and keeps no state, so it
-  # mounts nothing. BP_OLLAMA_URL is the user's Ollama: http:// or https://, a host and a
-  # port, set in the file given to --env-file (no settings page); empty, the default, the
-  # relay is off and dials nothing (the judge then falls back to claude -p). edge is its way
+  # http://ollama-relay:8180/api/generate). It holds no secret and keeps no state. The
+  # user's Ollama (http:// or https://, a host and a port) is BP_OLLAMA_URL, the operator's
+  # override, set in the file given to --env-file; when that is empty, the address the setup
+  # page stored (W12, below); with neither, the relay is off and dials nothing (the judge
+  # then falls back to claude -p). edge is its way
   # out; host.docker.internal resolves as for bphome. internal is where memory and
   # memory-dashboard reach it, agent where workspace does: agent is internal, so it gives
   # the relay no route out, and egress's gateway does not let the relay in. The gateway
   # lets in only the addresses its four names resolve to, so egress and front, also on
   # agent, get no answer from it.
+  # W12 (2026-11-23, option a): with BP_OLLAMA_URL empty the relay uses the address the setup
+  # page stored, /settings/ollama-url, which the home app writes (shares.py). The settings
+  # volume, read-only, through group 7019 (bphome and this container only); it holds no secret.
   ollama-relay:
     <<: *python-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-ollama-relay
     user: "7109:7109"
+    group_add: ["7019"]
+    volumes:
+      - {type: volume, source: settings, target: /settings, read_only: true}
     environment: {BP_SERVICE: ollama-relay, BP_GATEWAY_FORWARD: "8180:11434", BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace", BP_OLLAMA_URL: "${BP_OLLAMA_URL:-}"}
     networks: [edge, internal, agent]
     extra_hosts: ["host.docker.internal:host-gateway"]
@@ -717,7 +734,9 @@ services:
     # 7400 is no secret group: bp's, through which the home app reads the governance
     # hook's 0640 requests (approval-requests, below; Task 4.5), and nothing else here
     # carries it.
-    group_add: ["7005", "7400"]
+    # 7018 and 7019 (W12c and W12, 2026-11-23): the groups of the step-up and settings
+    # volumes, so the files the home app writes there carry them (shares.py).
+    group_add: ["7005", "7400", "7018", "7019"]
     environment: {BP_SERVICE: bphome, BP_GATEWAY_FORWARD: "8180:8001", BP_GATEWAY_ALLOW: "front"}
     # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read
     # the store steps' markers that firststart writes: the second mount is that one
@@ -744,6 +763,8 @@ services:
       - {type: volume, source: bphome-data, target: /data/bphome}
       - {type: volume, source: approval-decisions, target: /data/approvals/decisions}
       - {type: volume, source: approval-requests, target: /data/approvals/requests, read_only: true}
+      - {type: volume, source: step-up, target: /secrets/step-up}
+      - {type: volume, source: settings, target: /settings}
     # internal: the stores and the service gateways the lights probe, and front, which the
     # front light asks. work: the project-state exporter's container, project-state, and
     # nothing else (plan Revision 6, call 19). edge (Task 3.3, Milestone 3 spec 2.5): the one network
@@ -1606,6 +1627,8 @@ services:
       - {type: volume, source: workspace-home, read_only: true, target: /mnt/volumes/workspace-home}
       - {type: volume, source: approval-decisions, read_only: true, target: /mnt/volumes/approval-decisions}
       - {type: volume, source: approval-requests, read_only: true, target: /mnt/volumes/approval-requests}
+      - {type: volume, source: step-up, read_only: true, target: /mnt/volumes/step-up}
+      - {type: volume, source: settings, read_only: true, target: /mnt/volumes/settings}
       - {type: volume, source: backups, read_only: true, target: /backups}
 
   # --- the profile upgrade: the backup before the migrations (Task 8.1) ----------------
@@ -1797,3 +1820,9 @@ volumes:
   # The governance approval requests (Task 4.5): written by bp in workspace only (7400:7400
   # 0750, volume-owners); bphome reads them.
   approval-requests: {}
+  # The home app's step-up TOTP copy for compliance (W12c) and the Ollama address for the relay
+  # (W12), one file each, written by bphome only (7108:7018 and 7108:7019, 2750, volume-owners).
+  # Both follow the home app's data: the copy exists while an admin does, the address while
+  # setup has one; so a backup needs neither, and the home app writes both again at start.
+  step-up: {}
+  settings: {}

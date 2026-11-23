@@ -407,6 +407,20 @@ RUN set -eu; \
 l = m.SourceFileLoader("egress_proxy", "/opt/bp/libexec/egress-proxy"); \
 p = u.module_from_spec(u.spec_from_loader("egress_proxy", l)); l.exec_module(p); \
 print("egress allow-list:", ", ".join(sorted(p.read_allow_list(p.ALLOW_LIST))))'
+# memory's dashboard signs a request in from the header this file names (W12, 2026-11-23;
+# memory-dashboard-serve's TRUSTED_HEADER_FILE). The dashboard refuses to start unless the file
+# and every directory of its path are root-owned and not writable by group or others, so the
+# build sets the modes and fails on anything else: whoever could change the file could choose
+# the header the dashboard believes.
+RUN set -eu; f=/opt/bp/etc/memory-dashboard/trusted-header; \
+    chmod 0755 /opt/bp/etc/memory-dashboard; chmod 0644 "$f"; \
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f is not a regular file" >&2; exit 1; }; \
+    [ "$(stat -c '%u:%g:%a:%h' "$f")" = "0:0:644:1" ] || { echo "$f is not root 0644 with one link" >&2; exit 1; }; \
+    for d in / /opt /opt/bp /opt/bp/etc /opt/bp/etc/memory-dashboard; do \
+      [ "$(stat -c '%u' "$d")" = 0 ] || { echo "$d is not root's" >&2; exit 1; }; \
+      [ $(( 0$(stat -c '%a' "$d") & 022 )) -eq 0 ] || { echo "$d is writable by group or others" >&2; exit 1; }; \
+    done; \
+    [ "$(cat "$f")" = "X-Bp-User" ] || { echo "$f does not name X-Bp-User" >&2; exit 1; }
 # The home app's data directory (Task 3.1; Milestone 3 spec 2.3), the mount point of the
 # bphome-data volume: its uid alone, 0700, the row in the init image's volume-owners. init
 # mounts the volume first and gives it this owner; the mount point carries it too, so the

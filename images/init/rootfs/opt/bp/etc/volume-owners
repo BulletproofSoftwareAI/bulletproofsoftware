@@ -45,6 +45,14 @@ workspace-home 7400 7400 0700
 # /data/approvals/decisions (Task 5.2): the home app writes the decisions; the
 # workspace reads them through group 7108 (0750; each file 0640).
 approval-decisions 7108 7108 0750
+# /secrets/step-up and /settings (the owner's rulings W12c and W12, 2026-11-23;
+# home/bphome/shares.py): the home app writes one file in each, 0440, with the volume's own
+# group: the step-up TOTP copy for compliance (group 7018: bphome and compliance only) and the
+# Ollama address for the relay (group 7019: bphome and ollama-relay only). setgid keeps the
+# group on what the home app writes; 0750 leaves others out. The home app refuses a directory
+# that is not its own, with that group and closed to others.
+step-up 7108 7018 2750
+settings 7108 7019 2750
 # /data/approvals/requests (Task 4.5, lane 5's interface): the governance hook writes the
 # requests as bp in the workspace (each file 0640, group 7400); the home app reads them
 # through group 7400 (0750).
