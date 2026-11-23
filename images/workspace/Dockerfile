@@ -421,14 +421,23 @@ print("install gate policy:", p.directory, len(p.allow), "allowed,", len(p.lock)
 # directory or file that is a link, not root's, or writable by group, others or the running
 # uid (the interface: _handoff/2026-11-17/governance/policy-files-interface.md, section 2).
 # The files are the governance plugin's own templates at the locked tag, copied from the seed
-# above, so a governance bump moves them with it. The build makes every directory root 0755
+# above, so a governance bump moves them with it: the four policy files and every manifest in
+# its state/manifests/ (unknown.yaml only at release one, and required: every hook resolves
+# CLAUDE_AGENT_ID, default "unknown"; in policy mode an agent with no manifest in the policy
+# directory gets the restrictive default). The build makes every directory root 0755
 # and every file root 0644, checks each with stat, refuses a link on the way from /, and
 # refuses anything else in the directory.
 RUN set -eu; s=/opt/bp/claude-seed/marketplace/plugins/governance/state; \
     d=/opt/bp/etc/governance/policy; \
     mkdir -p "$d/manifests"; \
-    for f in classification-patterns.yaml host-allowlist.yaml security-config.yaml tool-tiers.yaml \
-             manifests/unknown.yaml; do \
+    manifests=$(cd "$s/manifests" && ls -A | tr '\n' ' '); \
+    case "$manifests" in *unknown.yaml*) ;; *) echo "$s/manifests has no unknown.yaml" >&2; exit 1 ;; esac; \
+    files="classification-patterns.yaml host-allowlist.yaml security-config.yaml tool-tiers.yaml"; \
+    for m in $manifests; do \
+      case "$m" in *.yaml) ;; *) echo "$s/manifests/$m is not a .yaml manifest" >&2; exit 1 ;; esac; \
+      files="$files manifests/$m"; \
+    done; \
+    for f in $files; do \
       [ -f "$s/$f" ] && [ ! -L "$s/$f" ] || { echo "$s/$f is not a regular file" >&2; exit 1; }; \
       cp "$s/$f" "$d/$f"; \
     done; \
@@ -440,8 +449,7 @@ RUN set -eu; s=/opt/bp/claude-seed/marketplace/plugins/governance/state; \
         && [ -z "$(find "$p" -maxdepth 0 \( -perm -0020 -o -perm -0002 \))" ] \
         || { echo "$p is not a root directory that only root can write" >&2; exit 1; }; \
     done; \
-    for f in classification-patterns.yaml host-allowlist.yaml security-config.yaml tool-tiers.yaml \
-             manifests/unknown.yaml; do \
+    for f in $files; do \
       [ -f "$d/$f" ] && [ ! -L "$d/$f" ] && [ "$(stat -c '%u:%g:%a:%h' "$d/$f")" = "0:0:644:1" ] \
         || { echo "$d/$f is not a regular root 0644 file with one link" >&2; exit 1; }; \
       cmp -s "$s/$f" "$d/$f" || { echo "$d/$f is not governance's template" >&2; exit 1; }; \
@@ -450,8 +458,8 @@ RUN set -eu; s=/opt/bp/claude-seed/marketplace/plugins/governance/state; \
       || { echo "/opt/bp/etc/governance holds more than policy" >&2; exit 1; }; \
     [ "$(ls -A "$d" | tr '\n' ' ')" = "classification-patterns.yaml host-allowlist.yaml manifests security-config.yaml tool-tiers.yaml " ] \
       || { echo "$d holds more than the four policy files and manifests" >&2; exit 1; }; \
-    [ "$(ls -A "$d/manifests")" = unknown.yaml ] \
-      || { echo "$d/manifests holds more than unknown.yaml" >&2; exit 1; }; \
+    [ "$(ls -A "$d/manifests" | tr '\n' ' ')" = "$manifests" ] \
+      || { echo "$d/manifests is not exactly governance's manifests ($manifests)" >&2; exit 1; }; \
     echo "governance policy: $d, $(find "$d" -type f | wc -l) files, root 0644"
 # --- end of the policy files' block -----------------------------------------------------------
 

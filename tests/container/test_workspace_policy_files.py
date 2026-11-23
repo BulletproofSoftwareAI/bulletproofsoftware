@@ -272,3 +272,51 @@ def test_the_env_override_is_read_without_the_policy_dir(image):
     got = load_as_bp(image, f"mkdir -p {data}",
                      {"GOVERNANCE_DATA_DIR": data, "MEMORY_ANOMALY_THRESHOLD": LOOSE_ANOMALY})
     assert got["memory_anomaly_threshold"] == float(LOOSE_ANOMALY), got
+
+
+# --- the agent manifests ------------------------------------------------------------------------
+
+RESOLVE = ("from governance.lib.manifest import resolve_manifest as r; "
+           "print(r('unknown')['manifest_id'], r('no-such-agent')['manifest_id'])")
+
+
+def resolve_as_bp(image: str, setup: str, env: dict) -> list[str]:
+    script = (f"{setup} && cd {PLUGIN} && PYTHONPATH={PLUGIN} exec {GOVERNANCE_PYTHON} -B -c "
+              f"{shlex.quote(RESOLVE)}")
+    proc = run_image(image, BP, script, groups=BP_GROUPS, env=env)
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+    return proc.stdout.split()
+
+
+def test_policy_manifests_are_exactly_governances(image):
+    """Every manifest governance ships (state/manifests/*.yaml; unknown.yaml only at release one)
+    is in the policy directory, and nothing else: in policy mode an agent with no manifest there
+    gets the restrictive default (lane 5's loader review)."""
+    proc = run_image(image, BP, f"ls -A {TEMPLATES}/manifests; echo ---; ls -A {POLICY_DIR}/manifests",
+                     groups=BP_GROUPS)
+    assert proc.returncode == 0, proc.stderr
+    seed, shipped = (part.split() for part in proc.stdout.split("---\n"))
+    assert "unknown.yaml" in seed, seed
+    assert sorted(shipped) == sorted(seed), (shipped, seed)
+
+
+def test_the_shipped_agent_resolves_to_its_own_manifest(image):
+    """Every hook resolves CLAUDE_AGENT_ID, default "unknown". With the managed policy directory,
+    "unknown" resolves to its shipped manifest (manifest_id top-level-conductor), and an agent with
+    none to the restrictive default (lane 5's check)."""
+    data = "/tmp/data"
+    got = resolve_as_bp(image, f"mkdir -p {data}",
+                        {"GOVERNANCE_DATA_DIR": data, "GOVERNANCE_POLICY_DIR": POLICY_DIR})
+    assert got == ["top-level-conductor", "default-restrictive"], got
+
+
+def test_a_manifest_bp_could_change_is_not_honoured(image):
+    """Negative control (lane 5's): in a scratch policy directory bp made, its unknown.yaml bp's and
+    group-writable, "unknown" too gets the restrictive default. The copy is bp's, so this covers
+    "not root's" and "group-writable" together; a root-owned group-writable file alone is lane 5's
+    unit test (a throwaway container cannot make one and then run as bp)."""
+    copy, data = "/tmp/policy-copy", "/tmp/data"
+    got = resolve_as_bp(image, f"mkdir -p {data} && cp -R {POLICY_DIR} {copy} && "
+                               f"chmod g+w {copy}/manifests/unknown.yaml",
+                        {"GOVERNANCE_DATA_DIR": data, "GOVERNANCE_POLICY_DIR": copy})
+    assert got == ["default-restrictive", "default-restrictive"], got
