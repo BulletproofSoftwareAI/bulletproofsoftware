@@ -382,7 +382,8 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 - `build/caddy/main.go` is Caddy's own `cmd/caddy` program (the command plus the standard
   modules). `build/caddy/go.mod` requires `github.com/caddyserver/caddy/v2 v2.11.7`, raised
   only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`
-  (and, since 2026-11-21, `github.com/go-chi/chi/v5 v5.4.0` and otel v1.47.0, below).
+  (and, since 2026-11-21, `github.com/go-chi/chi/v5 v5.4.0` and otel v1.47.0, and since
+  2026-11-23 `github.com/klauspost/compress v1.20.2`, below).
   x/net 0.62.0's own `go.mod` requires x/crypto v0.58.0, x/sys v0.49.0, x/term v0.47.0 and
   x/text v0.43.0, and x/text v0.43.0 requires x/sync v0.24.0, so those five moved with it
   (published 2026-09-23 to 2026-10-09) and nothing else did.
@@ -401,6 +402,11 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   v0.92.0, does not compile with `smallstep/certificates` v0.30.2, its newest) and
   `otel/sdk/log` v0.22.0 (the fix is v1.47.0, a v0 to v1 move); SECURITY.md, "Known
   limitations (Go modules of the front image's Caddy)".
+  On 2026-11-23 the Code Hardener scan of main 158194e gave grype HIGH CVE-2026-116591 in
+  `github.com/klauspost/compress` v1.20.1 (indirect). It moved to v1.20.2, the fixed release
+  (published 2026-10-12), the same way (`go get`, then `go mod tidy`, under Go 1.27.0 with
+  `GOTOOLCHAIN=local`; the `go` line stayed `1.26.10` and `go mod verify` passed), and nothing
+  else moved. v1.20.4 (2026-11-09) was still inside the cooldown.
 - Every module the build can compile (164, every `require` of the tidy `go.mod`; the binary
   compiles 160 of them) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,

@@ -18,6 +18,9 @@ The owner's rulings of 2026-11-20 (relayed by the coordinating session):
 
 - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
   Task 3.4.
+  - Marc's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
+    cut; v0.1.0.dev12 as released (5dee791) carries only the Code Hardener fixes, and
+    components.lock pins it.
 - Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
   bpcd's portal UI. Home's panels cover both. Routing, and sub-path support for the memory
   dashboard, go to release two.
@@ -50,7 +53,8 @@ reasons are "Task 3.4: not routed in release one (owner's ruling 2026-11-20); se
 docs/trust.md". Neither names a header: each name is the component release's own, chosen when
 that service is routed.
 
-The memory dashboard's trusted-header mode, as the locked v1.1.22 has it (checked at `a87dbf0`:
+The memory dashboard's trusted-header mode, as v1.1.22 has it and the locked v1.1.23 keeps it
+(`trusted_header.py` unchanged; checked at `a87dbf0`:
 `packages/dashboard/app/trusted_header.py`, `main.py:80-92`, `:262-283`, `:618-619`):
 - it is on only when `DASHBOARD_TRUSTED_HEADER_FILE` names a root-owned file that holds the
   header's name;
@@ -115,8 +119,8 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
    as the session cookie already does; it is never at rest in front.
 7. **Links under the prefix (docs-portal v0.2.7).** Caddy strips `/api/docs-portal` before the
    relay (`Caddyfile:289`), so the portal must write that prefix into its own links. Owner's
-   ruling (8) of 2026-11-20: `components.lock` pins v0.2.7 (`29ca728`, replacing v0.2.6
-   `07d36d1`), which puts `DOCS_BASE_PATH` in front of every link and of the trailing-slash
+   ruling (8) of 2026-11-20: `components.lock` pinned v0.2.7 (`29ca728`, replacing v0.2.6
+   `07d36d1`; v0.2.8, `17df9e8`, since 2026-11-23, keeps it), which puts `DOCS_BASE_PATH` in front of every link and of the trailing-slash
    redirect's `Location` (its `app.py:73-133`, `:179-200`, `:595-680`). The value comes from
    configuration only, read once at start, never from a request header. The launcher sets it
    to `BASE_PATH = "/api/docs-portal"`, a constant (`docs-portal-serve:50`), before the app is
@@ -214,6 +218,9 @@ repository's own proof.
   docs-portal's token says only "the front door sent this", not who is signed in. Memory
   v1.1.22's trusted header stays off, and compliance v0.1.0.dev12 is skipped (owner's ruling
   Q1, 2026-11-20); the first identity header comes when a portal is routed, in release two.
+  Marc's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
+  cut; v0.1.0.dev12 as released (5dee791) carries only the Code Hardener fixes, and
+  components.lock pins it.
 - **The terminal's container is a client of the front door.** `workspace` and `front` share the
   `agent` network, so the agent in the terminal can open `front:8080` without a session and try
   the sign-in form, under a failed sign-in limit of its own address (SECURITY.md). It holds no

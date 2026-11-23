@@ -9,7 +9,8 @@ name was read, ``<repo>@<commit>:<file>:<line> (<variable>)``: the component's o
 configuration, or its code default where the staged component has no example file, at the
 commit ``components.lock`` pins. Read on 2026-11-17; memory's row again on 2026-11-18 at
 the lock's v1.1.20 commit, whose staged tree has no example file (the merge of Milestone 2),
-and on 2026-11-20 at v1.1.22's (Task 3.4): the same name, at the same line.
+on 2026-11-20 at v1.1.22's (Task 3.4): the same name, at the same line; and on 2026-11-23
+at v1.1.23's: the same name, now at line 432 (the time limits added above it).
 tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
 the name has been read again at the new commit.
 
@@ -34,8 +35,8 @@ __all__ = ["REQUIRED_MODELS", "missing"]
 REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
     # memory's embedding model.
     ("memory", "nomic-embed-text",
-     "bulletproof-memory@a87dbf0e83ab1042581c2db1eb8d04d29ff1630f:"
-     "packages/mcp-server/src/index.ts:423 "
+     "bulletproof-memory@7b0653bec73bcbd893169f94b7e64ab93913ea9a:"
+     "packages/mcp-server/src/index.ts:432 "
      "(EMBED_MODEL)"),
 )
 

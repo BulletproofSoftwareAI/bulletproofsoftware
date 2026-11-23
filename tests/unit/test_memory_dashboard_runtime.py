@@ -241,7 +241,8 @@ def test_launcher_refuses_a_missing_secret(world):
 # loopback request in from a header once DASHBOARD_TRUSTED_HEADER_FILE names a root-owned file
 # holding the header's name; with the mode on, FORWARDED_ALLOW_IPS refuses the start, and a
 # bare DASHBOARD_TRUSTED_HEADER is always refused. Its image runs uvicorn with
-# --no-proxy-headers. Coordinator ruling, 2026-11-20: the lock is v1.1.22 and the mode is OFF
+# --no-proxy-headers. Coordinator ruling, 2026-11-20: the lock is v1.1.22 (v1.1.23 since
+# 2026-11-23, the same trusted_header.py) and the mode is OFF
 # in the stack; routing the dashboard through the front door is the owner's open decision. So
 # neither the launcher nor compose's memory-dashboard environment names any of these, and
 # uvicorn never takes the peer from X-Forwarded-For (no --proxy-headers, no forwarder list).

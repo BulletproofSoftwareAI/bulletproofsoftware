@@ -40,7 +40,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 # memory's server package at the components.lock commit (Task 2.2, M3;
 # tests/build/test_memory_build.py ties this pin to the lock; memory.sh refuses any other staged
 # commit and checks the npm cooldown record offline before npm ci --ignore-scripts).
-ARG MEMORY_COMMIT=a87dbf0e83ab1042581c2db1eb8d04d29ff1630f
+ARG MEMORY_COMMIT=7b0653bec73bcbd893169f94b7e64ab93913ea9a
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory.sh /tmp/bp-src/memory /opt/bp/memory \
@@ -155,7 +155,8 @@ RUN set -eu; \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py /usr/bin/node /usr/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
-    cat /opt/bp/etc/services /opt/bp/etc/oneshots | while read -r svc uid rest; do \
+    users=$(cat /opt/bp/etc/services /opt/bp/etc/oneshots); \
+    printf '%s\n' "$users" | while read -r svc uid rest; do \
       case $svc in '' | '#'*) continue ;; esac; \
       writable=$(find /opt/bp -xdev \( -user "$uid" -o -perm -0002 \
         -o \( -group "$uid" -perm -0020 \) \) ! -type l) \

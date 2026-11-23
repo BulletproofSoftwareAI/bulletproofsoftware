@@ -688,7 +688,9 @@ place, outside the suite: each failed the base path test, and the files were res
 ### Task 3.4, done for release one: bpcd and the memory dashboard not routed (branch `task/3.4-followups`, 2026-11-20)
 
 The owner's rulings of 2026-11-20: Q1, "Skip for release one": no compliance v0.1.0.dev12.
-bpcd's identity header is out of Task 3.4. Q2, "Not in release one": the front door routes
+bpcd's identity header is out of Task 3.4. (Marc's ruling of 2026-11-23, "Pin dev12": the
+identity-header dev12 Q1 skipped was never cut; v0.1.0.dev12 as released (5dee791) carries
+only the Code Hardener fixes, and components.lock pins it.) Q2, "Not in release one": the front door routes
 neither the memory dashboard's UI nor bpcd's portal UI. Home's panels cover both. Routing, and
 sub-path support for the memory dashboard, go to release two. So the four scaffolding tests no
 longer wait for a release or a decision in release one; they stay skipped with the ruling as
