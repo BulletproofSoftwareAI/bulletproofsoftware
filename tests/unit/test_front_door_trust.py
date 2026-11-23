@@ -267,7 +267,8 @@ def test_auth_docs_portal_is_the_session_gate():
     /auth/, which Caddy answers 404 from outside, and decided by the same Access.redirect as
     /auth/check."""
     assert gate_module.AUTH_DOCS_PORTAL == "/auth/docs-portal"
-    assert gate_module.AUTH_PATHS == ("/auth/check", "/auth/ready", "/auth/docs-portal")
+    assert gate_module.AUTH_PATHS == ("/auth/check", "/auth/ready", "/auth/docs-portal",
+                                      "/auth/identity", "/auth/compliance")
     assert "@auth path /auth/*" in [first for first, _ in statements()]
     assert gate_module.AUTH_DOCS_PORTAL not in gate_module.OPEN_PATHS
     assert home_app.DOCS_TOKEN_HEADER == "x-docs-token"

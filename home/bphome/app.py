@@ -90,7 +90,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from . import approvals as approvals_module
-from . import audit, csrf, ollama, setupform, totp
+from . import audit, csrf, identity, ollama, setupform, totp
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
@@ -99,7 +99,7 @@ from .audit import Audit
 from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
                    accept_sign_in, refuse_sign_in, sign_in)
 from .collector import Collector, ProbeError
-from .gate import (AUTH_CHECK, AUTH_DOCS_PORTAL, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
+from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
                    LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
 from .memory import MemoryCache
@@ -348,6 +348,10 @@ DOCS_PORTAL_TOKEN_FILE = "docs-portal-token"
 DOCS_TOKEN_HEADER = "x-docs-token"
 # Unreadable or unfit for a header: the answer names neither the file's content nor its path.
 DOCS_TOKEN_UNAVAILABLE = "the documentation portal's token cannot be read\n"
+# compliance's identity key (W12): init makes it in compliance's directory, shared-secrets
+# copies it here; /auth/compliance signs X-Bp-Identity with it (identity.py).
+COMPLIANCE_IDENTITY_KEY_FILE = "compliance-identity-key"
+IDENTITY_KEY_UNAVAILABLE = "compliance's identity key cannot be read\n"
 
 _TEMPLATES = jinja2.Environment(
     loader=jinja2.FileSystemLoader(Path(__file__).with_name("templates")),
@@ -457,7 +461,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                audit_stream: TextIO | None = None,
                ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check,
                approvals: Approvals | None = None,
-               docs_portal_token: Callable[[], str] | None = None) -> FastAPI:
+               docs_portal_token: Callable[[], str] | None = None,
+               compliance_identity_key: Callable[[], str] | None = None) -> FastAPI:
     """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
     None keeps the panel "Not read by this page". ``session_key`` signs sessions and
     form tokens: serve() passes the stack's
@@ -1119,6 +1124,34 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return PlainTextResponse(DOCS_TOKEN_UNAVAILABLE, status_code=503)
         return Response(status_code=204, headers={DOCS_TOKEN_HEADER: token})
 
+    # W12 (identity.py): the question in front of /memory/*. The same decision as /auth/check;
+    # only with a session does the 204 say who is signed in, for Caddy to copy onto that one
+    # route. There is one admin, so the value is a constant.
+    @route(AUTH_IDENTITY)
+    async def auth_identity(request: Request) -> Response:
+        location = access.redirect(request.scope)
+        if location is not None:
+            return Response(status_code=302, headers={"location": location})
+        return Response(status_code=204, headers={identity.USER_HEADER: identity.USER})
+
+    # W12 (identity.py): the question in front of /compliance/*. As /auth/identity, but the
+    # 204 carries the signed assertion bpcd verifies. A key that cannot be read, or is not
+    # 32 bytes of base64url, keeps the route closed (503): it is never relayed unsigned.
+    @route(AUTH_COMPLIANCE)
+    async def auth_compliance(request: Request) -> Response:
+        location = access.redirect(request.scope)
+        if location is not None:
+            return Response(status_code=302, headers={"location": location})
+        try:
+            if compliance_identity_key is None:
+                raise ProbeError("no reader for compliance's identity key")
+            key = identity.key_of(compliance_identity_key())
+        except (ProbeError, ValueError) as exc:
+            print(f"bphome: {exc}", file=sys.stderr)
+            return PlainTextResponse(IDENTITY_KEY_UNAVAILABLE, status_code=503)
+        return Response(status_code=204,
+                        headers={identity.COMPLIANCE_HEADER: identity.assertion(key, clock())})
+
     @route(AUTH_READY)
     async def auth_ready() -> Response:
         if gate.complete():
@@ -1189,7 +1222,8 @@ def serve() -> int:
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
                      session_key=key, placeholders=placeholders,
-                     docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE))
+                     docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
+                     compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE))
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0
