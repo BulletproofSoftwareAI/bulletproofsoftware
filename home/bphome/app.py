@@ -252,9 +252,9 @@ APPROVALS_TITLE = "Approvals"
 DECISION_NOT_SAVED = ("The decision could not be recorded: the home app cannot write its data "
                       "directory. Nothing was decided. Run docker compose logs bphome.")
 DECISION_NOT_SYNCED = ("The decision was saved and takes effect, but the home app could not "
-                       "flush the approvals directory to disk. If this computer loses power "
-                       "before it does, the decision can be lost. Run docker compose logs "
-                       "bphome.")
+                       "flush the decisions directory to disk, and it does not try again. "
+                       "Until the system writes it out, a power loss can lose the decision. "
+                       "Run docker compose logs bphome.")
 # The audit reason of each refusal by approvals.decide (DecisionRefused.kind).
 REFUSAL_EVENTS = {"malformed": audit.APPROVAL_REFUSED_MALFORMED,
                   "not-waiting": audit.APPROVAL_REFUSED_STALE,

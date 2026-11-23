@@ -238,6 +238,13 @@ Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 f
 - Why accepted: it fails safe: with no decision file the hook denies when the request expires. The opposite order would let a decision take effect with no line at all.
 - What would close it: a second line after publishing ("published"), so that a decision line without it reads as not made.
 
+**A decision can be published but not yet durable.**
+
+- File: `home/bphome/approvals.py` (`decide`), `home/bphome/app.py`.
+- The limit: after the rename, the decisions directory is synced once. When that fsync fails, the decision stands and the hook can act on it, but a power loss before the system writes the directory out can drop it. The app writes `approval-not-synced id=… by=…` after the decision's line and tells the approver; it does not retry the sync.
+- Why accepted: it fails safe. A decision lost this way leaves no file, and the hook denies when the request expires.
+- What would close it: retrying the directory sync until it succeeds before answering.
+
 **Each open approvals page polls the requests directory.**
 
 - File: `home/bphome/approvals.py` (`pending`), `home/bphome/app.py` (`approval_events`).

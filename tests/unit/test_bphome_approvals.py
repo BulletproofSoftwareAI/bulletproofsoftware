@@ -387,7 +387,7 @@ def test_page_says_a_decision_not_synced_was_made(site, dirs, monkeypatch):
     fail_directory_sync(monkeypatch, decisions)
     r = post_decision(client, RID, "approve", page=page)
     assert r.status_code == 200, r.status_code
-    assert "saved and takes effect" in r.text and "could not be saved" not in r.text
+    assert "saved and takes effect" in r.text and "Nothing was decided" not in r.text
     assert (decisions / f"{RID}.json").exists()
     log = (data_dir / "audit.log").read_text()
     assert f"approval-not-synced id={RID} by={ADMIN}" in log
