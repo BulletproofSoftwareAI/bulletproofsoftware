@@ -875,6 +875,13 @@ def test_stopped_reason_ok_takes_exactly_the_collectors_two_reasons():
         "refused": ("red", "compliance: not reachable: connection refused"),
         "unresolved": ("red", "compliance: not reachable: the name does not resolve")}
     assert all(ch.stopped_reason_ok("compliance", r.reason) for r in got.values())
+
+    async def hangs():  # the collector's own cap cuts it off; the 4 in the reason is CAP_S
+        await asyncio.sleep(10)
+
+    short = Collector([], store=None, cap=0.05)
+    assert asyncio.run(short.run_source(Source("x", ("compliance",), hangs)))[
+        "compliance"].reason == "compliance: no answer within 0.05 s"
     for near_miss in ("compliance: no answer within 5 s", "compliance: no answer within 4 s.",
                       "compliance: no answer within 4 s after 2 tries",
                       "qdrant: no answer within 4 s", "xcompliance: no answer within 4 s",
