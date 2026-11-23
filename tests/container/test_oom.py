@@ -12,7 +12,7 @@ The memory limit is set only on this test's stack, on the target's own container
 override passed to the harness (compose.test.yaml is shared by every test stack). Swap is
 limited to the same value (memswap_limit), so the kernel kills instead of swapping.
 
-Two variants, both deterministic:
+Two variants (the second retries a kernel race, below):
 - test_oom_killed_service_reported: the limit is well below what the service needs to start
   and above what the gateway and a Docker health check need together, so the service itself
   is killed during every start (a crash loop), by its own allocations. The child sets its own
@@ -32,7 +32,11 @@ Two variants, both deterministic:
   gateway's children (the service, a data/check) and a running Docker health check at 1000.
   Then a process exec'd into the container raises its own oom_score_adj to 1000 (allowed
   without a capability) and allocates until the kernel kills it. The service survives: its
-  light stays green and carries the note with the count, so the kill is visible.
+  light stays green and carries the note with the count, so the kill is visible. The kernel
+  can take a second victim in the same episode (train 7, 2026-11-22: two kills 2.2 ms apart,
+  the second the service; F-OOM): every attempt's report is checked for what it counts
+  (oom_outcome.py), and the scenario runs again on a fresh stack, up to NOTE_ATTEMPTS times,
+  until one kill is the only one. Each attempt that is not is a warning in the run's log.
 No allocation endpoint is shipped in the image: the allocator is the test's own exec.
 """
 
@@ -43,11 +47,13 @@ import json
 import re
 import subprocess
 import time
+import warnings
 from pathlib import Path
 
 import pytest
 
 from compose_harness import HarnessError
+from oom_outcome import ISO, check_note_outcome, note_pattern
 
 pytestmark = pytest.mark.container
 
@@ -66,7 +72,8 @@ ALLOCATE = ("open('/proc/self/oom_score_adj', 'w').write('1000')\n"
 SERVICES_FROM_FRONT = ("import http.client as h; c = h.HTTPConnection('" + SERVICE + "', 8099, "
                        "timeout=10); c.request('GET', '/healthz/services'); r = c.getresponse(); "
                        "print(r.status); print(r.read().decode())")
-ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+# One kill is the claim; a second victim in the same OOM episode is retried on a fresh stack.
+NOTE_ATTEMPTS = 3
 # Every process's oom_score_adj in the container, read from /proc by an exec'd scan (its own
 # pid left out): PID 1, the gateway (PID 1's child whose argv holds the gateway's path), the
 # gateway's children, and the Python that Docker's health check runs (python3 run-bounded,
@@ -205,7 +212,10 @@ def test_oom_killed_service_reported(stack_factory, tmp_path):
     assert f"stack-gateway: {SERVICE} out of memory (" in stack.logs(SERVICE)
 
 
-def test_oom_kill_of_another_process_is_a_note(stack_factory, tmp_path):
+def note_attempt(stack_factory, tmp_path: Path) -> tuple[object, str, dict]:
+    """One run of the note scenario on a fresh stack: the scores, the allocator's kill, then
+    the gateway's report once the note is there. Returns the stack, the outcome
+    ("single"/"multi", oom_outcome.check_note_outcome) and the entry."""
     stack = stack_factory(extra_files=[memory_override(tmp_path, NOTE_LIMIT)])
     stack.wait_healthy()
     started = inspect(stack, "{{.State.StartedAt}}")
@@ -228,10 +238,49 @@ def test_oom_kill_of_another_process_is_a_note(stack_factory, tmp_path):
             break
         assert time.monotonic() < deadline, report
         time.sleep(1)
-    assert (status, entry["state"], entry["restarts"], entry["last_exit"]) == (
-        200, "green", 0, None), entry
-    assert re.search(r"; note: out of memory 1 time since the gateway started, 0 of them the "
-                     rf"service; last {ISO}$", entry["reason"]), entry
-    assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (1, 0), entry
+    outcome = check_note_outcome(SERVICE, status, entry)
+    if outcome == "single":
+        # A kill counted after that read (a late second victim) must not pass as one: read
+        # again once the gateway has polled memory.events (OOM_POLL_S 1 s) and settled
+        # (OOM_SETTLE_S 0.25 s), and require the same report (review oomnote round 1, LOW 2).
+        time.sleep(3)
+        again_status, report = services_report(stack)
+        again = report["services"][0]
+        if check_note_outcome(SERVICE, again_status, again) != "single":
+            outcome, entry = "multi", again
+        else:
+            keys = ("state", "restarts", "last_exit")
+            assert ({k: again[k] for k in keys}, again["oom"]["kills"],
+                    again["oom"]["service_kills"]) == ({k: entry[k] for k in keys},
+                                                      entry["oom"]["kills"],
+                                                      entry["oom"]["service_kills"]), (
+                entry, again)
+    # Whatever the kernel took, the gateway was not among it: the container never restarted.
     assert inspect(stack, "{{.State.StartedAt}}") == started, "the container restarted"
+    assert inspect(stack, "{{.RestartCount}}") == "0"
+    return stack, outcome, entry
+
+
+def test_oom_kill_of_another_process_is_a_note(stack_factory, tmp_path):
+    seen = []
+    for attempt in range(1, NOTE_ATTEMPTS + 1):
+        stack, outcome, entry = note_attempt(stack_factory, tmp_path)
+        oom = entry["oom"]
+        seen.append(f"attempt {attempt}: {outcome}, kills {oom['kills']}, service_kills "
+                    f"{oom['service_kills']}, {entry['state']}: {entry['reason']}")
+        if outcome == "single":
+            break
+        warnings.warn(f"OOM note: more than one victim, so run again on a fresh stack: "
+                      f"{seen[-1]}")
+        down = stack.down()
+        assert down.returncode == 0, f"down before the next attempt: {down.stderr.strip()}"
+    else:
+        pytest.fail(f"no attempt of {NOTE_ATTEMPTS} had the allocator as the only victim:\n"
+                    + "\n".join(seen))
+    if attempt > 1:
+        warnings.warn(f"OOM note passed on attempt {attempt}: " + " | ".join(seen))
+    # The claim itself, as before the retry: one kill, not the service's, the service green.
+    assert (entry["state"], entry["restarts"], entry["last_exit"]) == ("green", 0, None), entry
+    assert re.search(note_pattern(1, 0), entry["reason"]), entry
+    assert (entry["oom"]["kills"], entry["oom"]["service_kills"]) == (1, 0), entry
     stack.wait_healthy(timeout_s=60)
