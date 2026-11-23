@@ -22,7 +22,7 @@
 # Refs read from the remote with git ls-remote on 2026-11-14; compliance's, memory's,
 # process-knowledge-mcp's and docs-portal's again on 2026-11-23 (v0.1.0.dev13, v1.1.23,
 # v1.0.6, v0.2.8: the Code Hardener fix releases); compliance's, memory's and docs-portal's
-# once more on 2026-11-23 (v0.1.0.dev14, v1.1.24, v0.2.9: the pages inside the frame, W12).
+# once more on 2026-11-23 (v0.1.0.dev14, v1.1.25, v0.2.9: the pages inside the frame, W12).
 
 [components.a2a-gateway]
 # main 75ad8b1f6a19 is ahead of the tag
@@ -133,12 +133,16 @@ commit = "eab752a2eb86991244ee470f86c9d64e975adc9f"
 containers = ["workspace"]
 
 [components.memory]
-# main is at the tag commit (2026-11-23). v1.1.24 (W12): the dashboard's DASHBOARD_BASE_PATH
+# main is at the tag commit (2026-11-23). v1.1.25 (the coordinator's rule of 2026-11-23: tagged
+# before the final train, with the home app reading its nulls): /api/stats answers null, never
+# 0, for a number it could not read, and "unread" names what (home/bphome/memory.py shows
+# "could not be read"). No npm or Python requirement changed. Read with git ls-remote on
+# 2026-11-23: refs/tags/v1.1.25^{} is this commit (66a7fa8, the merge of #45). v1.1.24 (W12): the dashboard's DASHBOARD_BASE_PATH
 # (links, redirects and its cookie's Path under /memory), DASHBOARD_READ_ONLY (PUT, PATCH and
 # DELETE refused), frame-ancestors 'self' and X-Frame-Options SAMEORIGIN on every answer, and
 # Chart.js and d3 served from its own app/static/vendor instead of a CDN. No npm or Python
 # requirement changed since v1.1.23. Read with git ls-remote on 2026-11-23:
-# refs/tags/v1.1.24^{} is this commit (97982f5, the merge of release PR #44). Before it, v1.1.23: the Code Hardener findings of v1.1.22
+# refs/tags/v1.1.24^{} was 97982f5, the merge of release PR #44. Before it, v1.1.23: the Code Hardener findings of v1.1.22
 # (hono 4.13.16 and @hono/node-server 2.1.6, a literal procedure-template substitution, time
 # limits on Qdrant and Ollama calls and on the dashboard's Postgres statements); the
 # dashboard's requirements.txt is v1.1.22's. It replaces v1.1.22 (a87dbf0, Task 3.4: the
@@ -146,8 +150,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.24"
-commit = "97982f5e7e80a0cd5f0eda317a4bdd82b967ab21"
+tag = "v1.1.25"
+commit = "66a7fa85bffa9ca9cd352fe8d1cc4b52a91088a0"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 

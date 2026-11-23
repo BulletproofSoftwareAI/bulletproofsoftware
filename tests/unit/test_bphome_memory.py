@@ -187,6 +187,62 @@ def test_live_counts_tiers_recent_kinds_and_decision_titles(panel):
         ("GET", p, f"Bearer {TOKEN}") for p in memory.PATHS)
 
 
+# memory v1.1.25 (CHANGELOG "Changed"): /api/stats may answer null for a number it could not
+# read, and "unread" names what it could not read. Each null is "could not be read" on the
+# page, never 0, and the total is not given while a tier is unknown.
+@pytest.mark.parametrize("change, shown, gone", [
+    ({"tier_counts": {**STATS["tier_counts"], "hot": None}, "unread": ["the tier counts"]},
+     ["Hot could not be read", "Total could not be read · 5 added today · 2 conflicts",
+      "Warm 2"], ["14 memories", "11 memories", "Hot 0"]),
+    ({"tier_counts": {k: None for k in STATS["tier_counts"]}, "unread": ["the tier counts"]},
+     ["Hot could not be read", "Working could not be read", "Total could not be read"],
+     ["0 memories", "Hot 0"]),
+    ({"conflict_count": None, "timeline": [],
+      "unread": ["the memories (projects, timeline, meta-memories, stale, conflicts, most accessed)"]},
+     ["14 memories · Added today could not be read · Conflicts could not be read"],
+     ["0 conflicts", "0 added today"]),
+    ({"timeline": [], "unread": ["the memories (projects, timeline, meta-memories, stale, "
+                                 "conflicts, most accessed)"]},
+     ["Added today could not be read"], ["0 added today"]),
+    ({"conflict_count": None}, ["Conflicts could not be read", "Added today could not be read"],
+     ["0 conflicts"]),
+    ({"counts": {"long_term": None}, "pipeline": None, "meta_count": None, "stale_count": None,
+      "hot_count": None, "corpora": None, "sensitivity": None, "type_breakdown": None,
+      "unread": ["the counts of long_term"]},
+     ["14 memories · 5 added today · 2 conflicts"], []),
+])
+def test_a_number_the_dashboard_could_not_read_is_never_shown_as_0(panel, dashboard, change,
+                                                                   shown, gone):
+    _, answers = dashboard
+    answers["/api/stats"] = (200, {**STATS, **change})
+    panel.ask()
+    html = panel.html()
+    assert state_of(html) == "live", html
+    for line in shown:
+        assert line in html, (line, html)
+    for line in gone:
+        assert line not in html, (line, html)
+
+
+@pytest.mark.parametrize("change", [
+    {"unread": "the tier counts"}, {"unread": [5]},
+    {"tier_counts": {**STATS["tier_counts"], "hot": -1}},
+    {"tier_counts": None},
+])
+def test_null_is_the_one_new_shape(panel, dashboard, change):
+    _, answers = dashboard
+    answers["/api/stats"] = (200, {**STATS, **change})
+    panel.ask()
+    assert state_of(panel.html()) == "down"
+
+
+def test_a_missing_conflict_count_is_the_wrong_shape_not_unread(panel, dashboard):
+    _, answers = dashboard
+    answers["/api/stats"] = (200, {k: v for k, v in STATS.items() if k != "conflict_count"})
+    panel.ask()
+    assert state_of(panel.html()) == "down"
+
+
 def test_the_two_off_lines_are_always_said_green_with_their_text(panel):
     for ask in (False, True):
         if ask:

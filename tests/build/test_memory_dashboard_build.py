@@ -9,7 +9,7 @@ memory, at the components.lock commit; it refuses any other) under /opt/bp/memor
   cutoff, 14 days before the lock date);
 - a venv on the stack's Python from that file only (--require-hashes --only-binary=:all:
   --no-deps), pip check, pip removed;
-- only app/*.py, app/templates, app/static (v1.1.24's vendored scripts), config.yaml, LICENSE
+- only app/*.py, app/templates, app/static (the vendored scripts, since v1.1.24), config.yaml, LICENSE
   and NOTICE are copied, byte-compiled,
   and the app must import with the venv's Python (no setting, no secret).
 The runtime stage copies the finished tree only.

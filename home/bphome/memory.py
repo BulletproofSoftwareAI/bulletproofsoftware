@@ -19,6 +19,11 @@ is untrusted text: checked, redacted of every current credential value and escap
 credentials is dropped whole, as memory's dashboard drops a store's answer that holds one
 of its own ("credential in answer").
 
+A number the dashboard could not read (memory v1.1.25: null in tier_counts and
+conflict_count, an empty timeline that its "unread" list names) is shown as "could not be
+read", never as 0, and the total is then not given: a sum that leaves a tier out would read as
+the whole store (UNREAD).
+
 Every failure is the panel's error state with a fixed line and a fix (a refused
 credential, any status but 200, such as the dashboard's own 502 for a "credential in
 answer" refusal, an answer of the wrong shape, no answer): never a crash and never the
@@ -67,6 +72,7 @@ DOWN_FIX = ("Run docker compose logs memory-dashboard to see why, then docker co
             "memory-dashboard")
 STALE_FIX = ("The panel has not been refreshed. Run docker compose logs front, then docker "
              "compose restart front")
+UNREAD = "could not be read"
 OFF_LINES = ("Rekor publication: off. Proofs stay in this stack.",
              "Memgraph probe: off. This stack runs no graph tier.")
 
@@ -94,6 +100,11 @@ def count(value) -> int:
     return value
 
 
+def count_or_unread(value) -> int | None:
+    """A count, or None for the null memory v1.1.25 answers when it could not read it."""
+    return None if value is None else count(value)
+
+
 def word(value, secrets: list[str]) -> str:
     """A short label (a memory's type or project): a string, cleaned, at most MAX_WORD."""
     if not isinstance(value, str):
@@ -109,12 +120,21 @@ def day(value) -> str:
 
 
 def normalize_stats(doc, today: str) -> dict:
-    if not isinstance(doc, dict) or not isinstance(doc.get("tier_counts"), dict):
+    """The panel's numbers. None is a number the dashboard could not read (v1.1.25): a tier,
+    the conflicts (from its scroll), today's additions (the scroll's timeline, empty when it
+    failed: its "unread" list, strings, names the timeline), and the total whenever a tier is
+    None. conflict_count must be present; a missing key is the wrong shape, not "unread"."""
+    if not isinstance(doc, dict) or not isinstance(doc.get("tier_counts"), dict) \
+            or "conflict_count" not in doc:
+        raise Shape
+    unread = doc.get("unread", [])
+    if not isinstance(unread, list) or not all(isinstance(u, str) for u in unread):
         raise Shape
     tiers_in = doc["tier_counts"]
     for value in tiers_in.values():
-        count(value)
-    tiers = [(label, count(tiers_in.get(key, 0))) for key, label in TIERS]
+        count_or_unread(value)
+    tiers = [(label, count_or_unread(tiers_in.get(key, 0))) for key, label in TIERS]
+    conflicts = count_or_unread(doc["conflict_count"])
     timeline = doc.get("timeline", [])
     if not isinstance(timeline, list):
         raise Shape
@@ -130,8 +150,10 @@ def normalize_stats(doc, today: str) -> dict:
             added = count(n)
         else:
             count(n)
-    return {"total": sum(n for _, n in tiers), "today": added,
-            "conflicts": count(doc.get("conflict_count")), "tiers": tiers}
+    if conflicts is None or any("timeline" in u for u in unread):
+        added = None  # the timeline comes from the scroll that could not be read
+    total = None if any(n is None for _, n in tiers) else sum(n for _, n in tiers)
+    return {"total": total, "today": added, "conflicts": conflicts, "tiers": tiers}
 
 
 def normalize_recent(doc, secrets: list[str]) -> list[str]:
@@ -271,8 +293,11 @@ def panel_view(cache: MemoryCache, now: float, when) -> dict:
         return {**base, "state": "down", "word": word_, "dot": "red", "line": cache.error,
                 "last_good": when(cache.fetched_at), "fix": cache.fix or DOWN_FIX}
     s, r, d = cache.view["stats"], cache.view["recent"], cache.view["decisions"]
+    totals = [f"Total {UNREAD}" if s["total"] is None else plural(s["total"], "memory", "memories"),
+              f"Added today {UNREAD}" if s["today"] is None else f"{s['today']} added today",
+              f"Conflicts {UNREAD}" if s["conflicts"] is None
+              else plural(s["conflicts"], "conflict", "conflicts")]
     return {**base, "state": "live", "word": "Live", "dot": "green",
-            "totals": [plural(s["total"], "memory", "memories"), f"{s['today']} added today",
-                       plural(s["conflicts"], "conflict", "conflicts")],
-            "tiers": s["tiers"], "recent": r, "decisions": d["recent"],
+            "totals": totals,
+            "tiers": [(label, UNREAD if n is None else n) for label, n in s["tiers"]], "recent": r, "decisions": d["recent"],
             "decisions_total": plural(d["total"], "decision", "decisions") + " recorded"}
