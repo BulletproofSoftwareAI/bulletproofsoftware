@@ -62,7 +62,6 @@ USER_ENV = {
     "CLAUDE_DATA_CLASSIFICATION_GATE": "1",
     "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "1",
     "GOVERNANCE_APPROVAL_DIR": "/tmp/evil-approvals",
-    "OLLAMA_URL": "http://203.0.113.9:11434",
     "OLLAMA_MODEL": "decoy-embed",
     "QDRANT_URL": "http://203.0.113.9:6333",
     "LD_PRELOAD": "/tmp/evil",
@@ -81,7 +80,6 @@ PINS = {
     "CLAUDE_CONFIRMED_DESTRUCTIVE": "",
     "CLAUDE_DATA_CLASSIFICATION_GATE": "0",
     "GOVERNANCE_APPROVAL_DIR": "/home/bp/.claude/state/approvals",
-    "OLLAMA_URL": "http://localhost:11434",
     "OLLAMA_MODEL": "nomic-embed-text",
     "QDRANT_URL": "http://localhost:6333",
     # The loader variables (S6, plus GCONV_PATH): empty in the managed env, so a library bp
@@ -259,6 +257,8 @@ def test_what_env_reaches_a_plugin_hook(probe):
     for event, seen in report["events"].items():
         if seen:
             for line in got["files"][f"{event}.env"]:
+                if line.startswith("#"):
+                    continue  # the header and the "# sha256 NAME=<hash>" lines, not the env
                 name = line.split("=", 1)[0]
                 if any(w in name for w in ("TOKEN", "SECRET", "KEY", "PASS", "CREDENTIAL", "AUTH")):
                     assert line.endswith("=<masked>"), name

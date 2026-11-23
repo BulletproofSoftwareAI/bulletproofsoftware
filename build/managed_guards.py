@@ -89,10 +89,11 @@ LIMITS = ("TIMEOUT_S", "REAP_S")
 # CLAUDE_CODE_SHELL is the Bash tool's, pinned to /bin/bash because governance's secret-output
 # rewrite needs bash or zsh: m38-s44, 2026-11-20), the
 # wrapper CLAUDE_CODE_SHELL_PREFIX (it wraps every shell-form hook command; env-vars page), and
-# what could load code into that shell or into /usr/bin/env.
+# what could load code into that shell or into /usr/bin/env (GCONV_PATH: glibc's
+# iconv modules, 2026-11-23).
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/sh", "LD_PRELOAD": "",
-    "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
+    "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "GCONV_PATH": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "/bin/bash", "PYTHONPATH": "",
 }
 DIR_MODE = 0o755

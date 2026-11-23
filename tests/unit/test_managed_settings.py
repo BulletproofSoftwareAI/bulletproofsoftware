@@ -137,13 +137,22 @@ POLICY_DIR = "/opt/bp/etc/governance/policy"
 #   check would refuse every audit write (the hooks' emitter has no token), blinding the audit trail;
 # - GOVERNANCE_APPROVAL_DIR: today's default, bp's ~/.claude/state/approvals (approval_gate_hook.py
 #   :155-159), the store whose direct writes the gate refuses; repointed, that refusal would move.
-# - OLLAMA_URL, OLLAMA_MODEL, QDRANT_URL (lane 5 and 9e, 2026-11-23 ~09:0x): the endpoints whose
-#   answers memory integrity and threat detection use for an allow decision (read at
-#   security_config.py:400-403, qdrant_client.py:140 on governance main f6d599b). Where each value
-#   comes from: the shipped workspace sets none of the three for governance (compose.yaml sets only
-#   the relay's own BP_OLLAMA_URL; the seed's validation-gate-config.json is another component's
-#   config file, not env; services/workspace/run sets none), so each is governance's default.
-#   Nothing answers on localhost in the workspace, so these checks degrade today, and still do.
+# - OLLAMA_MODEL, QDRANT_URL (lane 5 and 9e, 2026-11-23): the endpoints whose answers memory
+#   integrity and threat detection use for an allow decision (security_config.py:402-403,
+#   qdrant_client.py:140 at governance--v0.3.13, 5cc1831). Each is governance's default: the shipped
+#   workspace sets neither (services/workspace/run, compose.yaml and the image set none), and every
+#   other reader in the image wants the same value or reads another name (2026-11-23 sweep of the
+#   staged components: conductor-kernel defaults QDRANT_URL to http://localhost:6333,
+#   scripts/lib/paths.sh:240 and lib/stream/stream-state-get.sh:47; validation-gate reads
+#   OLLAMA_VERIFIER_MODEL and SUBAGENT_GATE_MODEL, not OLLAMA_MODEL). Nothing answers on localhost
+#   in the workspace, so these checks degrade to allow today, and still do.
+# Not pinned: OLLAMA_URL (review policy-bump r1, HIGH). validation-gate reads the same name from the
+#   env before its config file (completion_claim_gate.py:155-158 and :193, subagent_completion_gate.py
+#   :360), and wants the full generate URL the seed gives it (http://ollama-relay:8180/api/generate,
+#   validation-gate-config.json), where governance wants a base URL; one pin cannot serve both, and
+#   a managed value would replace the judge's. Known gap, release two: in policy mode governance
+#   reads its Ollama endpoint only from the root policy file (SECURITY.md). It opens no new hole:
+#   with nothing answering, the embedding checks already allow.
 # Not pinned: GOVERNANCE_DATA_DIR (the seed sets it, and the seed must not set what the managed file
 # pins; bp owns the directory anyway, and in policy mode no policy is read from it); the audit DB
 # (inside that directory); GOVERNANCE_LEGACY_ROOTS (its automatic list includes the current plugin
@@ -157,7 +166,6 @@ GOVERNANCE_PINS = {
     "CLAUDE_DATA_CLASSIFICATION_GATE": "0",
     "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "0",
     "GOVERNANCE_APPROVAL_DIR": "/home/bp/.claude/state/approvals",
-    "OLLAMA_URL": "http://localhost:11434",
     "OLLAMA_MODEL": "nomic-embed-text",
     "QDRANT_URL": "http://localhost:6333",
 }

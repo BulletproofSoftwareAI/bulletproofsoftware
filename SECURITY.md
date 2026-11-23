@@ -372,7 +372,7 @@ A paste on the Terminal page cannot close its own bracket: `home/bphome/static/t
 
 **A command the secret-output guard rewrites does not run in the terminal (resolved by governance 0.3.9, Task 4.9).**
 
-- File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: a98e7c2, v0.3.12, since 2026-11-20; 59a9212, v0.3.11, 567e79b, v0.3.10, b42d035, v0.3.9, and 45de049, v0.3.8, before it), `WRAP_TEMPLATE` (line 51 at v0.3.9, line 65 at v0.3.10, line 67 at v0.3.11 and v0.3.12, the file unchanged in v0.3.12); `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.
+- File: governance's `guards/secret_output_guard.py` (pinned in `components.lock`: 5cc1831, v0.3.13, since 2026-11-23; a98e7c2, v0.3.12, 59a9212, v0.3.11, 567e79b, v0.3.10, b42d035, v0.3.9, and 45de049, v0.3.8, before it), `WRAP_TEMPLATE` (line 51 at v0.3.9, line 65 at v0.3.10, line 67 at v0.3.11, v0.3.12 and v0.3.13, the file unchanged in v0.3.12 and v0.3.13); `tests/container/test_workspace_guards.py::test_the_secret_rewrite_runs_and_redacts`.
 - The limit, as it was (0.3.4 to 0.3.8): the guard wrapped a command that may print a secret as `{ CMD` + newline + `; } 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]}"`. bash refuses a `;` at the start of a line ("syntax error near unexpected token `;'", bash 3.2 and 5.3), and the terminal's Bash tool runs bash, so such a command failed with that error instead of running with its output redacted. zsh accepts the shape, which is why it worked on a Mac. Found by container suite m38-s44 (2026-11-20).
 - Why it was accepted until then: it failed closed. The command never ran, so nothing was printed and nothing leaked. The test checked that exact failure (and that the value is not in the output) and reported it as an expected failure while the pinned guard had the shape.
 - How it is resolved: governance 0.3.9 (tag governance--v0.3.9, commit b42d035; marketplace d733bf9) rewrites the command as `{ CMD` + newline + `} 2>&1 | python3 …redact-secrets.py ; exit "${PIPESTATUS[0]:-${pipestatus[-2]}}"`, and it is pinned in `components.lock`. 0.3.9 supports bash and zsh only (a POSIX sh runs the command and the redactor, then fails at the `exit` with "Bad substitution", after the redacted output), so the managed `env` pins the Bash tool's shell, `CLAUDE_CODE_SHELL=/bin/bash` (the image's bash 5.3; `/bin/sh` here is busybox ash), instead of leaving it to auto-detection. The test's `"\n;"` branch now applies only to an older pin: with 0.3.9 it runs the full redaction check (exit 0, the value replaced by `<redacted:…>`); written, not yet run in a container. The staged guard's rewrite, run offline with the Mac's `/bin/bash` 3.2, exits 0 with the value redacted (docs/m4-test-rules.md, "Governance 0.3.9").
@@ -458,6 +458,18 @@ governance--v0.3.12's install gate (unchanged from v0.3.8 to v0.3.11; v0.3.12 al
 - The limit: the registry misses and approver outcomes are written by the terminal's own account, which can edit or delete them.
 - Why accepted: the gate runs as `bp`, so any file it can append to, `bp` can change; the approval requests in `/data/approvals/requests` are `bp`'s too.
 - What would close it: shipping the log to a store `bp` cannot write.
+
+## Known limitations (governance's root-owned policy, 2026-11-23)
+
+The workspace ships governance's policy files root-owned in `/opt/bp/etc/governance/policy` and sets `GOVERNANCE_POLICY_DIR` in the managed settings' `env`, with the names governance reads pinned there too (governance--v0.3.13; `tests/unit/test_managed_settings.py` gives each value's source).
+
+**`bp` can still choose governance's Ollama endpoint.**
+
+- File: `images/workspace/rootfs/etc/claude-code/managed-settings.json` (no `OLLAMA_URL`); governance's `governance/lib/security/security_config.py:401` (`OLLAMA_URL`, env first, in every mode).
+- The limit: bp's own settings `env` can set `OLLAMA_URL`, and governance's memory-integrity and threat-detection embedding checks then ask that endpoint.
+- Why it is not pinned: validation-gate reads the same name from the env before its config file (`completion_claim_gate.py:155-158` and `:193`, `subagent_completion_gate.py:360`) and wants the full generate URL the seed gives it (`http://ollama-relay:8180/api/generate`), where governance wants a base URL. A managed value would replace the judge's URL, and one value cannot serve both (review policy-bump r1, High).
+- Why accepted: it opens no new hole. Nothing answers on governance's default endpoint in the workspace, so those embedding checks already allow (`memory_integrity.py:382-384`, `threat_detection.py:185-187`); another endpoint cannot make them more permissive. Signature matching (`threat_detection.py:128-146`) does not use it and still blocks.
+- What would close it (release two): in policy mode, governance reads its Ollama endpoint only from the root-owned policy file.
 
 ## Backup and restore (Task 8.2)
 

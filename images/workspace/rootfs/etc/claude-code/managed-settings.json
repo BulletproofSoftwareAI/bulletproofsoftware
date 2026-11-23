@@ -45,7 +45,6 @@
     "CLAUDE_DATA_CLASSIFICATION_GATE": "0",
     "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "0",
     "GOVERNANCE_APPROVAL_DIR": "/home/bp/.claude/state/approvals",
-    "OLLAMA_URL": "http://localhost:11434",
     "OLLAMA_MODEL": "nomic-embed-text",
     "QDRANT_URL": "http://localhost:6333"
   },

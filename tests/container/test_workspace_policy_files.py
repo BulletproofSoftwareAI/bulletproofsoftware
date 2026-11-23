@@ -395,7 +395,8 @@ def test_a_real_pre_tool_event_carries_no_venv_note(image):
     assert lines and lines[0] == f"policy dir={POLICY_DIR}", proc.stdout + proc.stderr
     lines = lines[1:]
     assert lines and lines[-1] == "wrapper rc=0", proc.stdout + proc.stderr
-    json.loads("\n".join(lines[:-1]) or "null")  # the hook's answer is JSON
+    answer = json.loads("\n".join(lines[:-1]))  # pre_tool_check.py prints one on every path
+    assert isinstance(answer, dict), answer
     for text in (proc.stderr, log):
         assert not any(n in text for n in VENV_NOTES), text
 
