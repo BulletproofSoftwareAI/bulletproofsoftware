@@ -25,7 +25,7 @@ import uuid
 
 import pytest
 
-from compose_harness import Stack, new_project_name
+from compose_harness import REPO_ROOT, Stack, new_project_name
 
 pytestmark = pytest.mark.container
 
@@ -330,3 +330,94 @@ def test_a_manifest_bp_could_change_is_not_honoured(image):
                                f"chmod g+w {copy}/manifests/unknown.yaml",
                         {"GOVERNANCE_DATA_DIR": data, "GOVERNANCE_POLICY_DIR": copy})
     assert got == ["default-restrictive", "default-restrictive"], got
+
+
+# Governance #35 (main 2174dac, 9e 2026-11-23): in policy mode the hook wrappers run governance
+# under /usr/local/governance-venv only when its python, every link to it and the venv's dirs are
+# root's and nobody else can write them; otherwise they fall back to /usr/bin/python3, which may
+# lack governance's dependencies. A venv the image does not ship root-owned is a release blocker.
+TRUST_CHECK = f"{PLUGIN}/hooks/lib/trust_check.py"
+WRAPPER = f"{PLUGIN}/hooks/pre_tool_check_wrapper.sh"
+# The managed settings' env, exported as Claude Code gives it to a hook (bp cannot write the file).
+MANAGED_ENV = ("eval \"$(/usr/bin/python3 -I -c 'import json, shlex; "
+               f"e = json.load(open(\"{MANAGED_PATH}\"))[\"env\"]; "
+               "print(\"\\n\".join(\"export %s=%s\" % (k, shlex.quote(v)) for k, v in e.items()))')\"")
+VENV_NOTES = ("refused", "venv not used", "untrusted interpreter", "NOT evaluating")
+
+
+def test_the_shipped_governance_venv_is_trusted(image):
+    """paths.trusted_interpreter, as the wrappers call it (trust_check.py under /usr/bin/python3
+    -I), trusts the shipped venv as bp; the control, a venv-shaped path bp made, is refused."""
+    script = (f"/usr/bin/python3 -I {TRUST_CHECK} interpreter {GOVERNANCE_PYTHON}; "
+              "echo \"venv rc=$?\"; "
+              f"cd {PLUGIN} && /usr/bin/python3 -I -c 'import sys; sys.path.insert(0, \".\"); "
+              "from governance.lib import paths; "
+              f"print(\"trusted_interpreter:\", repr(paths.trusted_interpreter(\"{GOVERNANCE_PYTHON}\")))'; "
+              "mkdir -p /tmp/v/bin && ln -s /usr/bin/python3 /tmp/v/bin/python3 && "
+              f"/usr/bin/python3 -I {TRUST_CHECK} interpreter /tmp/v/bin/python3; "
+              "echo \"control rc=$?\"")
+    proc = run_image(image, BP, script, groups=BP_GROUPS)
+    out = proc.stdout.splitlines()
+    assert "venv rc=0" in out, proc.stdout + proc.stderr
+    assert "trusted_interpreter: None" in out, proc.stdout + proc.stderr
+    assert "control rc=1" in out, proc.stdout + proc.stderr
+    assert any("refused" in line for line in out if not line.startswith(("venv", "trusted"))), out
+
+
+def test_the_wrapper_picks_the_shipped_venv(image):
+    """A trusted venv that cannot import yaml falls back to /usr/bin/python3 with no note
+    (data-dir.sh governance_policy_python), so the pick itself must name the venv."""
+    script = (f"{MANAGED_ENV} && export GOVERNANCE_DATA_DIR=/tmp/data && "
+              f"exec /bin/bash -p -c '. {PLUGIN}/hooks/lib/data-dir.sh; LOG_DIR=/tmp/data/logs; "
+              f"NOTE_PREFIX=probe; governance_policy_python {PLUGIN} {GOVERNANCE_PYTHON}; "
+              "echo \"pick rc=$?\"'")
+    proc = run_image(image, BP, script, groups=BP_GROUPS)
+    assert proc.stdout.splitlines() == [GOVERNANCE_PYTHON, "pick rc=0"], proc.stdout + proc.stderr
+    assert not any(n in proc.stderr for n in VENV_NOTES), proc.stderr
+
+
+def test_a_real_pre_tool_event_carries_no_venv_note(image):
+    """The shipped check wrapper, run as hooks.json runs it (/bin/bash -p, CLAUDE_PLUGIN_ROOT, the
+    managed env) on a PreToolUse event: it answers, and neither its stderr nor hook-wrapper.log
+    says the venv was refused or the check is not evaluating. (PreToolUse needs a signed-in
+    session to fire inside Claude Code; the signed-in run covers that.)"""
+    event = json.dumps({"session_id": "lane4-probe", "hook_event_name": "PreToolUse",
+                        "tool_name": "Read", "tool_input": {"file_path": "/etc/hostname"},
+                        "cwd": "/tmp"})
+    script = (f"{MANAGED_ENV} && export GOVERNANCE_DATA_DIR=/tmp/data CLAUDE_PLUGIN_ROOT={PLUGIN} && "
+              "echo \"policy dir=${GOVERNANCE_POLICY_DIR-unset}\" && "
+              f"printf '%s' {shlex.quote(event)} | /bin/bash -p {WRAPPER}; echo \"wrapper rc=$?\"; "
+              "echo '--- log'; cat /tmp/data/logs/hook-wrapper.log 2>/dev/null; true")
+    proc = run_image(image, BP, script, groups=BP_GROUPS)
+    answer, _, log = proc.stdout.partition("--- log\n")
+    lines = answer.splitlines()
+    # The wrappers pick the interpreter by trust only in policy mode, so the event must run in it.
+    assert lines and lines[0] == f"policy dir={POLICY_DIR}", proc.stdout + proc.stderr
+    lines = lines[1:]
+    assert lines and lines[-1] == "wrapper rc=0", proc.stdout + proc.stderr
+    json.loads("\n".join(lines[:-1]) or "null")  # the hook's answer is JSON
+    for text in (proc.stderr, log):
+        assert not any(n in text for n in VENV_NOTES), text
+
+
+# The governance release the policy directory and the #35 wrappers need (components.lock tag
+# governance--v0.3.13, and the marketplace commit whose catalogue pins it; 9e 2026-11-23).
+GOVERNANCE_VERSION = "0.3.13"
+CATALOGUE = "/opt/bp/claude-seed/marketplace/.claude-plugin/marketplace.json"
+
+
+def test_the_workspace_loads_the_locked_governance_release(image):
+    """The plugin Claude Code loads from the seed catalogue is governance 0.3.13: the lock's tag,
+    the catalogue's entry and both plugin.json files the shipped plugin carries agree."""
+    import tomllib
+    lock = tomllib.loads((REPO_ROOT / "components.lock").read_text())
+    assert lock["components"]["governance"]["tag"] == f"governance--v{GOVERNANCE_VERSION}", lock
+    script = ("/usr/bin/python3 -I -c 'import json; "
+              f"c = json.load(open(\"{CATALOGUE}\")); "
+              "print(\"catalogue\", [p[\"version\"] for p in c[\"plugins\"] if p[\"name\"] == \"governance\"]); "
+              f"[print(f, json.load(open(\"{PLUGIN}/\" + f))[\"version\"]) "
+              "for f in (\"plugin.json\", \".claude-plugin/plugin.json\")]'")
+    proc = run_image(image, BP, script, groups=BP_GROUPS)
+    assert proc.stdout.splitlines() == [
+        f"catalogue ['{GOVERNANCE_VERSION}']", f"plugin.json {GOVERNANCE_VERSION}",
+        f".claude-plugin/plugin.json {GOVERNANCE_VERSION}"], proc.stdout + proc.stderr

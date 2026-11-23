@@ -62,6 +62,13 @@ USER_ENV = {
     "CLAUDE_DATA_CLASSIFICATION_GATE": "1",
     "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "1",
     "GOVERNANCE_APPROVAL_DIR": "/tmp/evil-approvals",
+    "OLLAMA_URL": "http://203.0.113.9:11434",
+    "OLLAMA_MODEL": "decoy-embed",
+    "QDRANT_URL": "http://203.0.113.9:6333",
+    "LD_PRELOAD": "/tmp/evil",
+    "LD_AUDIT": "/tmp/evil",
+    "LD_LIBRARY_PATH": "/tmp/evil",
+    "GCONV_PATH": "/tmp/evil",
 }
 # The managed pins the SHIPPED managed file sets (tests/unit/test_managed_settings.py,
 # GOVERNANCE_PINS and GOVERNANCE_POLICY_DIR): each must reach the hook over bp's loose value.
@@ -74,6 +81,16 @@ PINS = {
     "CLAUDE_CONFIRMED_DESTRUCTIVE": "",
     "CLAUDE_DATA_CLASSIFICATION_GATE": "0",
     "GOVERNANCE_APPROVAL_DIR": "/home/bp/.claude/state/approvals",
+    "OLLAMA_URL": "http://localhost:11434",
+    "OLLAMA_MODEL": "nomic-embed-text",
+    "QDRANT_URL": "http://localhost:6333",
+    # The loader variables (S6, plus GCONV_PATH): empty in the managed env, so a library bp
+    # names in its settings env is never loaded into a hook (release-runbook G6 plants
+    # LD_PRELOAD the same way, by hand).
+    "LD_PRELOAD": "",
+    "LD_AUDIT": "",
+    "LD_LIBRARY_PATH": "",
+    "GCONV_PATH": "",
 }
 MASKED_PINS = ("GOVERNANCE_SECRETS_HELPER", "GOVERNANCE_AUDIT_REQUIRE_TOKEN")
 EVENTS = ("SessionStart", "UserPromptSubmit")

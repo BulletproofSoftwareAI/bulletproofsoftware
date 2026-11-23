@@ -38,13 +38,13 @@ SCRIPT = BUILD / "components" / "governance.sh"
 PLAN = BUILD / "components" / "claude-seed.json"
 SEED_COMPONENTS = ("marketplace", "conductor-kernel", "conductor-dev", "context-guard",
                    "governance", "orchestrator", "validation-gate")
-# governance's requirements.txt at governance--v0.3.12 (a98e7c2a; unchanged since v0.3.6's),
+# governance's requirements.txt at governance--v0.3.13 (5cc1831b; v0.3.6's but portalocker 4.4.2),
 # pip-compile's hash-pinned
 # output: these are its 21 pins (httpx with the http2 extra).
 COMPONENT_PINS = {
     "annotated-types": "0.8.0", "anyio": "4.14.2", "certifi": "2026.10.18", "grpcio": "1.83.0",
     "h11": "0.16.0", "h2": "4.4.1", "hpack": "4.2.0", "httpcore": "1.0.9", "httpx": "0.28.1",
-    "hyperframe": "6.1.0", "idna": "3.18", "numpy": "2.4.6", "portalocker": "3.2.0",
+    "hyperframe": "6.1.0", "idna": "3.18", "numpy": "2.4.6", "portalocker": "4.4.2",
     "protobuf": "7.35.1", "pydantic": "2.13.4", "pydantic-core": "2.46.4", "pyyaml": "6.0.3",
     "qdrant-client": "1.20.0", "typing-extensions": "4.16.0", "typing-inspection": "0.4.2",
     "urllib3": "2.8.0",
@@ -184,7 +184,7 @@ def test_the_lock_is_exactly_the_component_pins_and_overrides_change_nothing():
 def test_the_committed_wheel_record_proves_the_cooldown():
     record = json.loads(RECORD.read_text())
     assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
-        "bp-wheel-record/1", "3.14", "2026-11-04", "2026-11-18")
+        "bp-wheel-record/1", "3.14", "2026-11-04", "2026-11-23")
     assert lp.verify_record(REQS, RECORD) == []
     assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS)
     hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())

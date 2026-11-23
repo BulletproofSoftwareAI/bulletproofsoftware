@@ -20,6 +20,14 @@
 # records each allowed wheel's file name, SHA-256 and PyPI upload time; `lock_pypi.py --verify`
 # checks this file against it offline (tests/build/test_claude_seed_build.py and governance.sh).
 # build/check_component_pins.py checks this file against the component's own pins at build time.
+#
+# Updated 2026-11-23 for governance--v0.3.13 (5cc1831bc81a), whose requirements.txt changes one pin,
+# portalocker 3.2.0 -> 4.4.2 (no dependencies of its own; qdrant-client 1.20.0 needs
+# portalocker>=2.7.0,<5.0). The same uv pip compile on v0.3.13's requirements.in (no setuptools)
+# with the updated pins.txt resolves both architectures to exactly the 21 pins again, and
+#   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-04 \
+#     --record build/components/governance.wheels.json --locked-on 2026-11-23
+# wrote this file: only portalocker's lines changed. Its one wheel was uploaded 2026-10-28.
 
 # annotated-types: aarch64 annotated_types-0.8.0-py3-none-any.whl; x86_64 annotated_types-0.8.0-py3-none-any.whl
 annotated-types==0.8.0 \
@@ -59,9 +67,9 @@ idna==3.18 \
 numpy==2.4.6 \
     --hash=sha256:40fdc1ae7125e518ea98e53e69a4ebc27e1fd50510c47b7ea130cf21e5e1d42b \
     --hash=sha256:a2c306dea656c12c68f51f4cea133cbe78ca7435eb28c735eac1d3ebe73be6e8
-# portalocker: aarch64 portalocker-3.2.0-py3-none-any.whl; x86_64 portalocker-3.2.0-py3-none-any.whl
-portalocker==3.2.0 \
-    --hash=sha256:3cdc5f565312224bc570c49337bd21428bba0ef363bbcf58b9ef4a9f11779968
+# portalocker: aarch64 portalocker-4.4.2-py3-none-any.whl; x86_64 portalocker-4.4.2-py3-none-any.whl
+portalocker==4.4.2 \
+    --hash=sha256:e661b91af34fc1806740f8e0e42990fe55cd85cbae55675ac48a400a9656a51b
 # protobuf: aarch64 protobuf-7.35.1-cp310-abi3-manylinux2014_aarch64.whl; x86_64 protobuf-7.35.1-cp310-abi3-manylinux2014_x86_64.whl
 protobuf==7.35.1 \
     --hash=sha256:11d6b0ec246892d85215b0a13ca6e0233cf5284b68f0ac02646427f4ff88a799 \

@@ -137,6 +137,13 @@ POLICY_DIR = "/opt/bp/etc/governance/policy"
 #   check would refuse every audit write (the hooks' emitter has no token), blinding the audit trail;
 # - GOVERNANCE_APPROVAL_DIR: today's default, bp's ~/.claude/state/approvals (approval_gate_hook.py
 #   :155-159), the store whose direct writes the gate refuses; repointed, that refusal would move.
+# - OLLAMA_URL, OLLAMA_MODEL, QDRANT_URL (lane 5 and 9e, 2026-11-23 ~09:0x): the endpoints whose
+#   answers memory integrity and threat detection use for an allow decision (read at
+#   security_config.py:400-403, qdrant_client.py:140 on governance main f6d599b). Where each value
+#   comes from: the shipped workspace sets none of the three for governance (compose.yaml sets only
+#   the relay's own BP_OLLAMA_URL; the seed's validation-gate-config.json is another component's
+#   config file, not env; services/workspace/run sets none), so each is governance's default.
+#   Nothing answers on localhost in the workspace, so these checks degrade today, and still do.
 # Not pinned: GOVERNANCE_DATA_DIR (the seed sets it, and the seed must not set what the managed file
 # pins; bp owns the directory anyway, and in policy mode no policy is read from it); the audit DB
 # (inside that directory); GOVERNANCE_LEGACY_ROOTS (its automatic list includes the current plugin
@@ -150,6 +157,9 @@ GOVERNANCE_PINS = {
     "CLAUDE_DATA_CLASSIFICATION_GATE": "0",
     "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "0",
     "GOVERNANCE_APPROVAL_DIR": "/home/bp/.claude/state/approvals",
+    "OLLAMA_URL": "http://localhost:11434",
+    "OLLAMA_MODEL": "nomic-embed-text",
+    "QDRANT_URL": "http://localhost:6333",
 }
 
 HOOK_ENV = {
@@ -158,6 +168,12 @@ HOOK_ENV = {
     "LD_PRELOAD": "",
     "LD_LIBRARY_PATH": "",
     "LD_AUDIT": "",
+    # GCONV_PATH (lane 5's PR 2 review, relayed by 9e 2026-11-23): glibc loads iconv modules from it,
+    # so it can load code into a process before the wrapper acts. Empty: the shipped workspace sets
+    # none of the four loader variables (no ENV in images/workspace/Dockerfile, none in compose.yaml
+    # or services/workspace/run; the built image's Env is PATH and SSL_CERT_FILE only), and nothing
+    # in it relies on LD_LIBRARY_PATH (/etc/ld.so.conf.d holds glibc's own libc.conf only).
+    "GCONV_PATH": "",
     "BASH_ENV": "",
     "ENV": "",
     "SHELLOPTS": "",

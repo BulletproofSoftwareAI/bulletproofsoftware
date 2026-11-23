@@ -1,6 +1,6 @@
 {
   "cutoff": "2026-11-04",
-  "locked_on": "2026-11-18",
+  "locked_on": "2026-11-23",
   "python": "3.14",
   "schema": "bp-wheel-record/1",
   "source": "https://pypi.org/pypi/<name>/<version>/json",
@@ -160,11 +160,11 @@
         "aarch64",
         "x86_64"
       ],
-      "filename": "portalocker-3.2.0-py3-none-any.whl",
+      "filename": "portalocker-4.4.2-py3-none-any.whl",
       "name": "portalocker",
-      "sha256": "3cdc5f565312224bc570c49337bd21428bba0ef363bbcf58b9ef4a9f11779968",
-      "uploaded": "2025-06-14T13:20:38.083996Z",
-      "version": "3.2.0"
+      "sha256": "e661b91af34fc1806740f8e0e42990fe55cd85cbae55675ac48a400a9656a51b",
+      "uploaded": "2026-10-28T00:24:56.625109Z",
+      "version": "4.4.2"
     },
     {
       "arches": [
