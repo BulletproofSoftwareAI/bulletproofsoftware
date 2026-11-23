@@ -90,7 +90,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from . import approvals as approvals_module
-from . import audit, csrf, identity, ollama, setupform, totp
+from . import audit, csrf, identity, ollama, setupform, shares, totp
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
@@ -462,7 +462,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check,
                approvals: Approvals | None = None,
                docs_portal_token: Callable[[], str] | None = None,
-               compliance_identity_key: Callable[[], str] | None = None) -> FastAPI:
+               compliance_identity_key: Callable[[], str] | None = None,
+               share_files: bool = False) -> FastAPI:
     """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
     None keeps the panel "Not read by this page". ``session_key`` signs sessions and
     form tokens: serve() passes the stack's
@@ -482,6 +483,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
     store = gate.store
+
+    def publish_shares() -> None:
+        """W12c and W12 (shares.py): the step-up TOTP copy and the Ollama address follow the
+        data directory. serve() turns it on; a problem is one line in the log, and setup or
+        sign-in never fails on it (the step-up and the relay then say what is missing)."""
+        if share_files:
+            for line in shares.sync(store):
+                print(f"bphome: {line}", file=sys.stderr)
     # Once, before anything here writes: a temp file a killed write left is removed.
     try:
         store.sweep()
@@ -505,6 +514,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
+        # A recreated volume or a changed record is repaired at the next start (shares.py).
+        await asyncio.to_thread(publish_shares)
         task = asyncio.create_task(collector.run_forever()) if start_collector else None
         app.state.collector_task = task
         try:
@@ -1002,6 +1013,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 # call, so no request can carry a session of theirs yet and it is /login.
                 pending.clear()
                 note(audit.SETUP_COMPLETE, ip, now)
+                publish_shares()
                 return setup_over(request)
             except StoreError:
                 return notice(503, SETUP_TITLE, SETUP_NOT_SAVED, SETUP_PATH, "Open setup")
@@ -1010,6 +1022,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                                  preselect=choice)
             pending.clear()
         note(audit.SETUP_COMPLETE, ip, now)
+        publish_shares()
         value = sessions.issue(record.admin_id, now)
         return Response(status_code=303, headers={
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
@@ -1223,7 +1236,8 @@ def serve() -> int:
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
                      session_key=key, placeholders=placeholders,
                      docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
-                     compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE))
+                     compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE),
+                     share_files=True)
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

@@ -30,7 +30,7 @@ import os
 import time
 from typing import Callable, TextIO
 
-from . import audit, ollama, ratelimit, setupform, totp
+from . import audit, ollama, ratelimit, setupform, shares, totp
 from .audit import Audit
 from .ollama import OllamaAnswer
 from .store import ADMIN_FILE, Store, StoreError
@@ -85,10 +85,18 @@ def set_ollama_url(store: Store, stdin: TextIO, stdout: TextIO, stderr: TextIO,
     try:
         setupform.write_ollama(store, answer, now)
         Audit(store, stdout).write(audit.OLLAMA_URL_SET, LOCAL, now)
+        sync_shares(store, stderr)
     except StoreError as exc:
         print(f"{NAME}: {exc.reason}", file=stderr)
         return 1
     return 0
+
+
+def sync_shares(store: Store, stderr: TextIO) -> None:
+    """W12c and W12 (shares.py): the step-up copy goes with the admin record, the relay's
+    address follows ollama.json. A problem is one line; the command's own change stands."""
+    for line in shares.sync(store):
+        print(f"{NAME}: {line}", file=stderr)
 
 
 def remove(store: Store, names: tuple[str, ...]) -> list[str]:
@@ -125,6 +133,7 @@ def reset(store: Store, stdin: TextIO, stdout: TextIO, stderr: TextIO,
         # The line first: a reset that cannot be recorded does not happen.
         Audit(store, stdout).write(audit.ADMIN_RESET, LOCAL, clock())
         removed = remove(store, RESET_FILES)
+        sync_shares(store, stderr)
     except StoreError as exc:
         print(f"{NAME}: {exc.reason}", file=stderr)
         return 1
