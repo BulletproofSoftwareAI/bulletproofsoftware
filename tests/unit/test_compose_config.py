@@ -953,8 +953,10 @@ def test_bphome_holds_only_its_credentials():
     assert [r for r in read_table("secrets") if r[0] == "bphome"] == [["bphome", "session-key"]]
     assert [r for r in read_table("shared-secrets") if r[0] == "bphome"] == []
     assert not [r for r in read_table("shared-secrets") if "session-key" in r]
+    # W12 (2026-11-23): plus the copy of compliance's identity key, which signs the
+    # X-Bp-Identity assertion of its /auth/compliance answer (identity.py).
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
-        ("docs-portal", "token", "bphome"),
+        ("compliance", "identity-key", "bphome"), ("docs-portal", "token", "bphome"),
         ("memory-dashboard", "read-token", "bphome"), ("metrics-engine", "api-token", "bphome"),
         ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
         ("valkey", "health", "bphome")]
@@ -1192,14 +1194,17 @@ def test_compliance_secrets_stay_in_its_own_directory():
     copied in or out: the home app's panel shows the light and holds no summary token in
     this build, and who else gets the TOTP secret (its QR) is Milestone 3's. Each later
     reader is one shared-secrets row."""
+    # W12 (2026-11-23): plus identity-key, which bpcd verifies X-Bp-Identity with.
     assert sorted(r[1] for r in read_table("secrets") if r[0] == "compliance") == [
-        "admin-password", "ingest-seed", "summary-seed", "totp-secret"]
+        "admin-password", "identity-key", "ingest-seed", "summary-seed", "totp-secret"]
     assert sorted(r[1] for r in read_table("derived-secrets") if r[0] == "compliance") == [
         "ingest-token", "summary-token"]
     assert [tuple(r) for r in read_table("prefixed-secrets")] == [
         ("compliance", "ingest-token", "ingest-seed", "bpci"),
         ("compliance", "summary-token", "summary-seed", "bpcr")]
-    assert [r for r in read_table("shared-secrets") if "compliance" in (r[0], r[2])] == []
+    # The one copy (W12): its identity key, to bphome, which signs; nothing is copied in.
+    assert [r for r in read_table("shared-secrets") if "compliance" in (r[0], r[2])] == [
+        ["compliance", "identity-key", "bphome"]]
     assert dict(read_table("secret-groups"))["compliance"] == "7011"
     for cfg in (base(), merged()):
         spec = services(cfg)["compliance"]

@@ -741,7 +741,10 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       ["memory-dashboard", "read-token", "bphome"],
                                       # Task 3.4: the home app's copy of docs-portal's token,
                                       # which its /auth/docs-portal answer gives Caddy.
-                                      ["docs-portal", "token", "bphome"]]
+                                      ["docs-portal", "token", "bphome"],
+                                      # W12: the copy of compliance's identity key, which
+                                      # signs its /auth/compliance answer.
+                                      ["compliance", "identity-key", "bphome"]]
     assert ["metrics-engine", "api-token"] in rows("secrets")
     assert ["project-state", "token"] in rows("secrets")
     # The Qdrant tokens step 30 derives (bphome's, Task 2.2 memory-dashboard's), then the two
