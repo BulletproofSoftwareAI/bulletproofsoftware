@@ -1,0 +1,5 @@
+{
+  "name": "hook-env-probe",
+  "version": "0.0.1",
+  "description": "Test-only probe: records the environment Claude Code hands plugin hooks (lane 5 / lane 4, policy-files env hardening). Never ship."
+}
