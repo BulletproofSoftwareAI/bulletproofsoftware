@@ -54,7 +54,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 
 # governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
 # to the lock and to the seed plan; governance.sh refuses any other staged commit).
-ARG GOVERNANCE_COMMIT=a98e7c2af243979838fd7024d0d4d3e91e83bb4a
+ARG GOVERNANCE_COMMIT=5cc1831bc81a992144d0b24cd6aab017b4741a65
 RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \
@@ -411,6 +411,57 @@ assert p.cooldown_days == g.MIN_COOLDOWN_DAYS == 14 and p.log.startswith("/data/
 print("install gate policy:", p.directory, len(p.allow), "allowed,", len(p.lock), "locked; proxy", p.proxy, "; log", p.log)' \
       || { echo "the install gate refuses the shipped policy" >&2; exit 1; }
 # --- end of Task 4.9's block ------------------------------------------------------------------
+
+# --- Governance's policy files, root-owned (Marc, 2026-11-23: "Fix both for release one") -----
+# governance reads its four policy files (classification-patterns, host-allowlist,
+# security-config, tool-tiers) and the unknown-agent manifest from its data directory,
+# /data/claude/governance, which bp owns, so the agent could loosen its own guard. With
+# GOVERNANCE_POLICY_DIR set (managed settings `env`, root's; never the seed settings bp owns)
+# it reads them from /opt/bp/etc/governance/policy instead, and refuses (strict defaults) a
+# directory or file that is a link, not root's, or writable by group, others or the running
+# uid (the interface: _handoff/2026-11-17/governance/policy-files-interface.md, section 2).
+# The files are the governance plugin's own templates at the locked tag, copied from the seed
+# above, so a governance bump moves them with it: the four policy files and every manifest in
+# its state/manifests/ (unknown.yaml only at release one, and required: every hook resolves
+# CLAUDE_AGENT_ID, default "unknown"; in policy mode an agent with no manifest in the policy
+# directory gets the restrictive default). The build makes every directory root 0755
+# and every file root 0644, checks each with stat, refuses a link on the way from /, and
+# refuses anything else in the directory.
+RUN set -eu; s=/opt/bp/claude-seed/marketplace/plugins/governance/state; \
+    d=/opt/bp/etc/governance/policy; \
+    mkdir -p "$d/manifests"; \
+    manifests=$(cd "$s/manifests" && ls -A | tr '\n' ' '); \
+    case " $manifests " in *" unknown.yaml "*) ;; *) echo "$s/manifests has no unknown.yaml" >&2; exit 1 ;; esac; \
+    files="classification-patterns.yaml host-allowlist.yaml security-config.yaml tool-tiers.yaml"; \
+    for m in $manifests; do \
+      case "$m" in *.yaml) ;; *) echo "$s/manifests/$m is not a .yaml manifest" >&2; exit 1 ;; esac; \
+      files="$files manifests/$m"; \
+    done; \
+    for f in $files; do \
+      [ -f "$s/$f" ] && [ ! -L "$s/$f" ] || { echo "$s/$f is not a regular file" >&2; exit 1; }; \
+      cp "$s/$f" "$d/$f"; \
+    done; \
+    chown -R 0:0 /opt/bp/etc/governance; \
+    chmod 0755 /opt/bp/etc/governance "$d" "$d/manifests"; \
+    find "$d" -type f -exec chmod 0644 {} +; \
+    for p in / /opt /opt/bp /opt/bp/etc /opt/bp/etc/governance "$d" "$d/manifests"; do \
+      [ -d "$p" ] && [ ! -L "$p" ] && [ "$(stat -c '%u' "$p")" = 0 ] \
+        && [ -z "$(find "$p" -maxdepth 0 \( -perm -0020 -o -perm -0002 \))" ] \
+        || { echo "$p is not a root directory that only root can write" >&2; exit 1; }; \
+    done; \
+    for f in $files; do \
+      [ -f "$d/$f" ] && [ ! -L "$d/$f" ] && [ "$(stat -c '%u:%g:%a:%h' "$d/$f")" = "0:0:644:1" ] \
+        || { echo "$d/$f is not a regular root 0644 file with one link" >&2; exit 1; }; \
+      cmp -s "$s/$f" "$d/$f" || { echo "$d/$f is not governance's template" >&2; exit 1; }; \
+    done; \
+    [ "$(ls -A /opt/bp/etc/governance)" = policy ] \
+      || { echo "/opt/bp/etc/governance holds more than policy" >&2; exit 1; }; \
+    [ "$(ls -A "$d" | tr '\n' ' ')" = "classification-patterns.yaml host-allowlist.yaml manifests security-config.yaml tool-tiers.yaml " ] \
+      || { echo "$d holds more than the four policy files and manifests" >&2; exit 1; }; \
+    [ "$(ls -A "$d/manifests" | tr '\n' ' ')" = "$manifests" ] \
+      || { echo "$d/manifests is not exactly governance's manifests ($manifests)" >&2; exit 1; }; \
+    echo "governance policy: $d, $(find "$d" -type f | wc -l) files, root 0644"
+# --- end of the policy files' block -----------------------------------------------------------
 
 # --- Task 4.3 (M4 slice S7): the seed settings ------------------------------------------------
 # /opt/bp/claude-seed/settings.json (rootfs) is what /opt/bp/libexec/bp-claude-seed (rootfs)

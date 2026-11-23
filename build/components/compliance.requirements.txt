@@ -12,7 +12,9 @@
 #   python3 build/lock_pypi.py resolved.txt --cutoff 2026-10-31
 # Both architectures resolve to the same versions. Every wheel was uploaded on or before
 # 2026-10-31 (the 14-day cooldown, pinned 2026-11-15; lock_pypi.py refuses a younger one).
-# Re-checked 2026-11-17 for v0.1.0.dev11 (Task 2.3), whose pyproject.toml declares the same
+# Re-checked 2026-11-23 for v0.1.0.dev13 and v0.1.0.dev12 (their pyproject.toml changes only
+# the version) and
+# 2026-11-17 for v0.1.0.dev11 (Task 2.3), whose pyproject.toml declares the same
 # requirements as v0.1.0.dev10: the same two commands (uv 0.9.26) gave the same 47 versions on
 # both architectures, and lock_pypi.py gave the same pins, hashes and wheel comments.
 # build/check_component_ranges.py checks this file against the component's declared ranges at

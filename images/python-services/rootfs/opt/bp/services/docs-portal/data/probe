@@ -7,8 +7,8 @@
 # service's own check, which asks 127.0.0.1:8094 directly, passes.
 # docs-portal's one route without its token is /healthz, {"status":"ok","version":
 # "<release>"} rendered compact; its version field at the components.lock release
-# (v0.2.7) is the marker (tests/unit/test_docs_portal_runtime.py ties the two).
+# (v0.2.8) is the marker (tests/unit/test_docs_portal_runtime.py ties the two).
 # Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
 path /healthz
 status 200
-contains "version":"0.2.7"
+contains "version":"0.2.8"

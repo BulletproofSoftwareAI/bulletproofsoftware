@@ -21,7 +21,8 @@
 #   1. SRC/COMMIT must equal COMMIT: a stale or foreign staging is refused.
 #   2. The component's own pins (its requirements.txt) must match
 #      build/components/governance.requirements.txt, apart from the reviewed lines in
-#      governance.overrides (there are none); the committed wheel record must prove the cooldown.
+#      governance.overrides (one: portalocker, kept at 3.2.0); the committed wheel record must prove
+#      the cooldown.
 #   3. A venv on the stack's Python, filled with pip --require-hashes --only-binary=:all:
 #      --no-deps from that file (every wheel pinned by SHA-256), then `pip check`, then pip
 #      itself is uninstalled from the venv.

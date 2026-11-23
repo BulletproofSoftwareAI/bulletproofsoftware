@@ -117,12 +117,71 @@ GUARD_TIMEOUT = 30
 # bash or zsh only and /bin/sh here is busybox (container suite m38-s44, 2026-11-20); a lower
 # file cannot change it, and if it reaches hooks too, it names the image's own bash. SHELL: the docs do not say an empty value is safe, so it is
 # pinned to /bin/sh, which the image has (busybox, build/wolfi-workspace.lock).
+# Governance's policy files (Marc, 2026-11-23, "Fix both for release one"; the interface:
+# _handoff/2026-11-17/governance/policy-files-interface.md, section 1): the root-owned directory
+# the workspace image ships them in. Set here, in the managed file, and nowhere bp can write.
+POLICY_DIR = "/opt/bp/etc/governance/policy"
+# Governance's kill switches and repoints, pinned to their strict values (9e's ruling of 2026-11-23
+# after the hook-env probe: bp's own settings `env` reaches plugin hooks, and a managed value wins
+# for the same name; values and readers from lane 5, governance's loader branch):
+# - CLAUDE_AGENT_ID: the manifest every hook resolves (pre_tool_check.py:54 and four more);
+# - GOVERNANCE_HUMAN_GATE_MODE: anything but "audit" blocks (pre_tool_check.py:144);
+# - GOVERNANCE_PYTHON: the wrappers' own default venv (pre_tool_check_wrapper.sh:25);
+# - GOVERNANCE_SECRETS_HELPER: SOURCED by the wrappers when readable (pre_tool_check_wrapper.sh:54-56);
+#   its default is bp's ~/.claude/scripts/vault-env.sh, so it names a path that does not exist in
+#   a root-owned directory (no Qdrant from the hook: one note per session);
+# - CLAUDE_CONFIRMED_DESTRUCTIVE: any non-empty value confirms (destructive_action_guard.py:78), so
+#   empty is the only not-confirmed value (bp-guard-run clears it for the managed guards anyway);
+# - CLAUDE_DATA_CLASSIFICATION_GATE, GOVERNANCE_AUDIT_REQUIRE_TOKEN: "0", today's value (each is on
+#   only for 1/true/yes: approval_gate_hook.py:303, audit_bus.py:64-65). Turned on by bp, the token
+#   check would refuse every audit write (the hooks' emitter has no token), blinding the audit trail;
+# - GOVERNANCE_APPROVAL_DIR: today's default, bp's ~/.claude/state/approvals (approval_gate_hook.py
+#   :155-159), the store whose direct writes the gate refuses; repointed, that refusal would move.
+# - OLLAMA_MODEL, QDRANT_URL (lane 5 and 9e, 2026-11-23): the endpoints whose answers memory
+#   integrity and threat detection use for an allow decision (security_config.py:402-403,
+#   qdrant_client.py:140 at governance--v0.3.13, 5cc1831). Each is governance's default: the shipped
+#   workspace sets neither (services/workspace/run, compose.yaml and the image set none), and every
+#   other reader in the image wants the same value or reads another name (2026-11-23 sweep of the
+#   staged components: conductor-kernel defaults QDRANT_URL to http://localhost:6333,
+#   scripts/lib/paths.sh:240 and lib/stream/stream-state-get.sh:47; validation-gate reads
+#   OLLAMA_VERIFIER_MODEL and SUBAGENT_GATE_MODEL, not OLLAMA_MODEL). Nothing answers on localhost
+#   in the workspace, so these checks degrade to allow today, and still do.
+# Not pinned: OLLAMA_URL (review policy-bump r1, HIGH). validation-gate reads the same name from the
+#   env before its config file (completion_claim_gate.py:155-158 and :193, subagent_completion_gate.py
+#   :360), and wants the full generate URL the seed gives it (http://ollama-relay:8180/api/generate,
+#   validation-gate-config.json), where governance wants a base URL; one pin cannot serve both, and
+#   a managed value would replace the judge's. Known gap, release two: in policy mode governance
+#   reads its Ollama endpoint only from the root policy file (SECURITY.md). It opens no new hole:
+#   with nothing answering, the embedding checks already allow.
+# Not pinned: GOVERNANCE_DATA_DIR (the seed sets it, and the seed must not set what the managed file
+# pins; bp owns the directory anyway, and in policy mode no policy is read from it); the audit DB
+# (inside that directory); GOVERNANCE_LEGACY_ROOTS (its automatic list includes the current plugin
+# root, so a pin would change first-run migration); the thresholds (ignored in policy mode).
+GOVERNANCE_PINS = {
+    "CLAUDE_AGENT_ID": "unknown",
+    "GOVERNANCE_HUMAN_GATE_MODE": "block",
+    "GOVERNANCE_PYTHON": "/usr/local/governance-venv/bin/python3",
+    "GOVERNANCE_SECRETS_HELPER": "/opt/bp/etc/governance/no-secrets-helper",
+    "CLAUDE_CONFIRMED_DESTRUCTIVE": "",
+    "CLAUDE_DATA_CLASSIFICATION_GATE": "0",
+    "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "0",
+    "GOVERNANCE_APPROVAL_DIR": "/home/bp/.claude/state/approvals",
+    "OLLAMA_MODEL": "nomic-embed-text",
+    "QDRANT_URL": "http://localhost:6333",
+}
+
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
     "SHELL": "/bin/sh",
     "LD_PRELOAD": "",
     "LD_LIBRARY_PATH": "",
     "LD_AUDIT": "",
+    # GCONV_PATH (lane 5's PR 2 review, relayed by 9e 2026-11-23): glibc loads iconv modules from it,
+    # so it can load code into a process before the wrapper acts. Empty: the shipped workspace sets
+    # none of the four loader variables (no ENV in images/workspace/Dockerfile, none in compose.yaml
+    # or services/workspace/run; the built image's Env is PATH and SSL_CERT_FILE only), and nothing
+    # in it relies on LD_LIBRARY_PATH (/etc/ld.so.conf.d holds glibc's own libc.conf only).
+    "GCONV_PATH": "",
     "BASH_ENV": "",
     "ENV": "",
     "SHELLOPTS": "",
@@ -155,6 +214,8 @@ EXPECTED = {
         "NO_PROXY": DIRECT,
         "no_proxy": DIRECT,
         **HOOK_ENV,
+        "GOVERNANCE_POLICY_DIR": POLICY_DIR,
+        **GOVERNANCE_PINS,
     },
     "hooks": {
         "PreToolUse": [
@@ -409,6 +470,17 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
     assert set(env) == set(EXPECTED["env"])
 
 
+def test_env_points_governance_at_the_root_owned_policy(settings):
+    """GOVERNANCE_POLICY_DIR names the image's root-owned policy directory, so governance reads its
+    policy files from there and not from /data/claude/governance, which bp owns (the interface,
+    section 1). A managed `env` value overrides the same variable from the shell and from every
+    lower settings file (S0 facts claim 2), so bp can neither unset nor redirect it; the seed
+    settings, which bp owns, must not set it at all."""
+    assert settings["env"]["GOVERNANCE_POLICY_DIR"] == POLICY_DIR
+    seed = json.loads((ROOTFS / "opt/bp/claude-seed/settings.json").read_text(encoding="utf-8"))
+    assert "GOVERNANCE_POLICY_DIR" not in seed.get("env", {}), seed
+
+
 def test_the_pinned_shell_is_one_the_image_has():
     """SHELL is pinned to /bin/sh, which busybox provides; busybox is in the workspace's apk
     lock, the one the build installs exactly (install_wolfi_python.sh refuses any other set)."""
@@ -469,6 +541,14 @@ def name_words(name: str) -> set[str]:
     return {w.lower() for w in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|[0-9]+", name)}
 
 
+# The two governance pins whose names hold a secret word, with their only allowed values: a helper
+# path that must not exist, and the flag that keeps the audit token check off (today's value).
+NAMED_NOT_SECRETS = {
+    "GOVERNANCE_SECRETS_HELPER": "/opt/bp/etc/governance/no-secrets-helper",
+    "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "0",
+}
+
+
 def test_no_secret_looking_value(settings):
     """No value looks like a credential, and no key that names one carries a value. The file
     is world-readable by design, so nothing in it may be secret."""
@@ -478,6 +558,11 @@ def test_no_secret_looking_value(settings):
             for pattern in SECRET_VALUE:
                 assert not pattern.search(value), (path, pattern.pattern)
         if name_words(leaf) & SECRET_WORDS:
+            if leaf in NAMED_NOT_SECRETS:
+                # A governance pin whose NAME holds a secret word: its value is fixed exactly,
+                # so it can never carry one.
+                assert value == NAMED_NOT_SECRETS[leaf], (path, value)
+                continue
             assert value in ("", None, True, False), (path, value)
     # The detectors themselves.
     assert name_words("ANTHROPIC_API_KEY") & SECRET_WORDS
@@ -767,3 +852,17 @@ def test_only_the_relay_is_reached_directly_and_everything_else_through_egress(s
         assert route(env, url) == egress, url
     without = {k: v for k, v in env.items() if k.lower() != "no_proxy"}
     assert route(without, "http://ollama-relay:8180/api/generate") == egress
+
+
+def test_env_pins_governances_kill_switches_and_repoints(settings):
+    """Each pin holds its strict value in the managed `env`, which beats bp's own settings `env` for
+    the same name (hook-env probe, 2026-11-23); each is today's effective value. The helper the
+    wrappers would source names a path that must not exist; the data directory stays the seed's."""
+    env = settings["env"]
+    for name, value in GOVERNANCE_PINS.items():
+        assert env[name] == value, name
+    helper = env["GOVERNANCE_SECRETS_HELPER"]
+    assert helper.startswith("/opt/bp/etc/governance/"), helper
+    assert not (ROOTFS / helper.lstrip("/")).exists(), helper
+    for name in ("GOVERNANCE_DATA_DIR", "GOVERNANCE_AUDIT_DB", "GOVERNANCE_LEGACY_ROOTS"):
+        assert name not in env, name

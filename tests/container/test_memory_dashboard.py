@@ -411,8 +411,8 @@ def test_the_ollama_relay_is_off_by_default(stack):
 
 
 # --- Task 3.4: trust between the front door and the dashboard (docs/trust.md) -------------
-# Not built. components.lock pins memory v1.1.22 (a87dbf0; Task 3.4, coordinator ruling
-# 2026-11-20), whose dashboard has cookie login and a trusted-header sign-in
+# Not built. components.lock pins memory v1.1.23 (7b0653b; v1.1.22 from Task 3.4, coordinator
+# ruling 2026-11-20, whose trusted-header code v1.1.23 keeps), whose dashboard has cookie login and a trusted-header sign-in
 # (packages/dashboard/app/main.py:601-695, app/trusted_header.py): on only when
 # DASHBOARD_TRUSTED_HEADER_FILE names a root-owned file that holds the header's name; the
 # header is honoured only from a loopback peer and only for DASHBOARD_USER, which must be set;

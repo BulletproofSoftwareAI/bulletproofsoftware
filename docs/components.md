@@ -20,24 +20,26 @@ It reads every pinned commit from its remote with `git ls-remote` and prints
 component's default branch (`main` for all of them) was at the pinned commit when this page
 was written (2026-11-22), from the GitHub compare of the pinned commit with the default
 branch. A component whose default branch is ahead still goes into the images at its pin.
+The compliance, memory, process-knowledge-mcp and docs-portal rows were read again on 2026-11-23 with
+git ls-remote, when each default branch was at its new pin.
 
 | Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-22 |
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.2.15` | `d61014a` | python-services | 1 commit ahead |
 | agent-economics | bulletproof-agent-economics | `v1.1.6` | `cc5bf48` | node-services | 2 commits ahead |
-| compliance | bulletproof-compliance | `v0.1.0.dev11` | `ff7c5f3` | python-services, workspace | 1 commit ahead |
+| compliance | bulletproof-compliance | `v0.1.0.dev13` | `2e5ef70` | python-services, workspace | at the pin |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.10` | `df1b2fa` | workspace | at the pin |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.10` | `17dcc0b` | workspace | at the pin |
 | context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | at the pin |
-| docs-portal | bulletproof-docs-portal | `v0.2.7` | `29ca728` | python-services | at the pin |
+| docs-portal | bulletproof-docs-portal | `v0.2.8` | `17df9e8` | python-services | at the pin |
 | event-router | bulletproof-event-router | `v1.1.3` | `e6a6e87` | python-services | at the pin |
-| governance | bulletproof-governance-plugin | `governance--v0.3.12` | `a98e7c2` | workspace | at the pin |
+| governance | bulletproof-governance-plugin | `governance--v0.3.13` | `5cc1831` | workspace | at the pin |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.5` | `9cd4c73` | browser | 2 commits ahead |
-| marketplace | bulletproof-marketplace | no tag; `main` | `140d6b8` | workspace | at the pin |
-| memory | bulletproof-memory | `v1.1.22` | `a87dbf0` | workspace, node-services, python-services | at the pin |
+| marketplace | bulletproof-marketplace | no tag; `main` | `eab752a` | workspace | at the pin |
+| memory | bulletproof-memory | `v1.1.23` | `7b0653b` | workspace, node-services, python-services | at the pin |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.0` | `a29de4d` | python-services | 1 commit ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.2.13` | `f78d64e` | workspace | at the pin |
-| process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.5` | `46a08b8` | workspace | at the pin |
+| process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.6` | `c840744` | workspace | at the pin |
 | runtime-security | bulletproof-runtime-security | `v2.0.9` | `afe8078` | python-services | at the pin |
 | validation-gate | bulletproof-validation-gate | `validation-gate--v0.3.12` | `b2a0d39` | workspace | at the pin |
 
