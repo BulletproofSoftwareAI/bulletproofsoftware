@@ -155,7 +155,8 @@ RUN set -eu; \
              /opt/bp/lib/secret /opt/bp/lib/secretfile.py /usr/bin/node /usr/bin/python3; do \
       [ -x "$f" ] || { echo "missing or not executable: $f" >&2; exit 1; }; \
     done; \
-    cat /opt/bp/etc/services /opt/bp/etc/oneshots | while read -r svc uid rest; do \
+    users=$(cat /opt/bp/etc/services /opt/bp/etc/oneshots); \
+    printf '%s\n' "$users" | while read -r svc uid rest; do \
       case $svc in '' | '#'*) continue ;; esac; \
       writable=$(find /opt/bp -xdev \( -user "$uid" -o -perm -0002 \
         -o \( -group "$uid" -perm -0020 \) \) ! -type l) \

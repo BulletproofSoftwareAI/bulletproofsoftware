@@ -251,6 +251,10 @@ RETRY_MS = 3000
 APPROVALS_TITLE = "Approvals"
 DECISION_NOT_SAVED = ("The decision could not be recorded: the home app cannot write its data "
                       "directory. Nothing was decided. Run docker compose logs bphome.")
+DECISION_NOT_SYNCED = ("The decision was saved and takes effect, but the home app could not "
+                       "flush the decisions directory to disk, and it does not try again. "
+                       "Until the system writes it out, a power loss can lose the decision. "
+                       "Run docker compose logs bphome.")
 # The audit reason of each refusal by approvals.decide (DecisionRefused.kind).
 REFUSAL_EVENTS = {"malformed": audit.APPROVAL_REFUSED_MALFORMED,
                   "not-waiting": audit.APPROVAL_REFUSED_STALE,
@@ -715,8 +719,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             log.write(event, ip, now, rid=form["id"], by=session[1])
 
         try:
-            await asyncio.to_thread(approvals.decide, form["id"], approve, session[1],
-                                    form["sha"], record)
+            synced = await asyncio.to_thread(approvals.decide, form["id"], approve,
+                                             session[1], form["sha"], record)
         except DecisionRefused as refused:
             if refused.recorded:
                 # The decision's own line is in the log: say that it was not saved.
@@ -729,6 +733,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return await approvals_page(request, message=refused.line, status=status)
         except StoreError:
             return await approvals_page(request, message=DECISION_NOT_SAVED, status=503)
+        if not synced:
+            # Made, but not yet safe on disk: the log and the page say so.
+            with contextlib.suppress(StoreError, ValueError):
+                log.write(audit.APPROVAL_NOT_SYNCED, ip, now, rid=form["id"], by=session[1])
+            return await approvals_page(request, message=DECISION_NOT_SYNCED)
         return Response(status_code=303, headers={"location": APPROVALS_PATH})
 
     @route("/system")

@@ -39,6 +39,7 @@ import json
 import re
 import sys
 import urllib.request
+from pathlib import Path
 
 ARCHES = ("aarch64", "x86_64")
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9._+!-]+)$")
@@ -150,7 +151,7 @@ def locked_hashes(path: str) -> dict[str, tuple[str, set[str]]]:
     """Per package of a file this script wrote: its version and its set of hashes."""
     out: dict[str, tuple[str, set[str]]] = {}
     current = None
-    for line in open(path, encoding="utf-8"):
+    for line in Path(path).read_text(encoding="utf-8").split("\n"):
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
@@ -177,7 +178,7 @@ def verify_record(locked_path, record_path, python: str | None = None) -> list[s
     """
     problems: list[str] = []
     try:
-        record = json.loads(open(record_path, encoding="utf-8").read())
+        record = json.loads(Path(record_path).read_text(encoding="utf-8"))
         locked = locked_hashes(str(locked_path))
         cutoff_day = dt.date.fromisoformat(record["cutoff"])
         locked_on = dt.date.fromisoformat(record["locked_on"])
@@ -239,7 +240,7 @@ def verify_main(argv: list[str]) -> int:
         print(f"lock_pypi: {p}", file=sys.stderr)
     if problems:
         return 1
-    record = json.loads(open(argv[1], encoding="utf-8").read())
+    record = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
     print(f"lock_pypi: {len(locked_hashes(argv[0]))} packages, {len(record['wheels'])} wheels, "
           f"every one uploaded on or before {record['cutoff']}, {COOLDOWN_DAYS}+ days before the "
           f"lock date {record['locked_on']}")
@@ -268,7 +269,7 @@ def main(argv: list[str] | None = None) -> int:
     locked_on = args.locked_on or dt.datetime.now(dt.timezone.utc).date().isoformat()
     record: list[dict] = []
     pins = []
-    for line in open(args.resolved, encoding="utf-8"):
+    for line in Path(args.resolved).read_text(encoding="utf-8").split("\n"):
         line = line.split("#", 1)[0].strip()
         if not line:
             continue
