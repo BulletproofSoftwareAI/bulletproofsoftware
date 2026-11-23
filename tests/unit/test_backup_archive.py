@@ -1497,3 +1497,49 @@ def test_a_judge_folder_of_another_owner_is_not_the_image_s(tmp_path, monkeypatc
     real = os.geteuid() if who == "uid" else os.getegid()
     monkeypatch.setattr(os, "geteuid" if who == "uid" else "getegid", lambda: real + 1)
     assert restore._premade(str(vol), "bphome-data", ["judge"]) == []
+
+
+# --- the backups folder's own sync (Code Hardener, 2026-11-23) ---------------------------
+
+def failing_folder_sync(monkeypatch, errno_value: int = 5) -> list[int]:
+    """os.fsync fails with ``errno_value`` for a folder and works for a file; the folders
+    it was asked to sync."""
+    real = os.fsync
+    folders: list[int] = []
+
+    def fsync(fd: int) -> None:
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            folders.append(fd)
+            raise OSError(errno_value, os.strerror(errno_value))
+        real(fd)
+
+    monkeypatch.setattr(os, "fsync", fsync)
+    return folders
+
+
+def test_a_backup_whose_folder_cannot_be_synced_is_not_reported_as_saved(site, monkeypatch):
+    code, out = site.bp("backup", "begin")
+    assert code == 0, out
+    for row in site.rows:
+        if row.saved and row.kind != "pg-dump":
+            code, out = site.bp("export", row.service)
+            assert code == 0, out
+    site.postgres_part()
+    folders = failing_folder_sync(monkeypatch)
+    code, out = site.bp("backup")
+    assert folders, "the backups folder was never synced"
+    assert code == layout.FAILED, out
+    assert "was written to the backups volume, but the volume could not save it to disk" in out
+    assert os.strerror(5) in out
+
+
+def test_a_put_whose_folder_cannot_be_synced_is_not_reported_as_stored(fresh, monkeypatch):
+    folders = failing_folder_sync(monkeypatch)
+    code, out = fresh.bp("archive", "put", "x.tar.zst", stdin=io.BytesIO(b"some bytes"))
+    assert folders, "the backups folder was never synced"
+    assert code == layout.FAILED, out
+    assert "x.tar.zst was written to the backups volume, but the volume could not save it" in out
+    # The control: with the folder's sync working, the same put succeeds.
+    monkeypatch.undo()
+    code, out = fresh.bp("archive", "put", "y.tar.zst", stdin=io.BytesIO(b"some bytes"))
+    assert code == 0, out

@@ -328,7 +328,7 @@ def assemble(backups: str, rows: list[Row], uid: int | None = None,
         _forget(tmp)
         raise
     remove_tree(os.path.join(backups, STAGING))
-    _sync_dir(backups)
+    _sync_dir(backups, run["name"] + SUFFIX)
     return {"name": run["name"] + SUFFIX, "path": final, "size": size,
             "sha256": digest.hexdigest(), "manifest": manifest}
 
@@ -354,12 +354,18 @@ def _forget(path: str) -> None:
         pass
 
 
-def _sync_dir(path: str) -> None:
+def _sync_dir(path: str, name: str) -> None:
+    """Make the new entry ``name`` in the folder ``path`` durable. The file's own bytes were
+    synced before it was linked in; without this sync its name can still be lost when the
+    machine stops, so a failure here is an error, not a success (files.py syncs a restored
+    volume's root the same way)."""
     fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
     try:
         os.fsync(fd)
-    except OSError:
-        pass
+    except OSError as exc:
+        raise BpError(f"{name} was written to the backups volume, but the volume could not "
+                      f"save it to disk ({exc.strerror or exc}); it can be lost if the machine "
+                      f"stops now. Check the disk before relying on it") from None
     finally:
         os.close(fd)
 
@@ -423,7 +429,7 @@ def put(backups: str, name: str, source) -> tuple[int, str]:
     except BaseException:
         _forget(tmp)
         raise
-    _sync_dir(backups)
+    _sync_dir(backups, name)
     return size, digest.hexdigest()
 
 
