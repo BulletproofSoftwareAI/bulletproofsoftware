@@ -46,6 +46,8 @@ def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
     assert semver(mods["github.com/go-chi/chi/v5"]) >= (5, 4, 0)  # GHSA-j6qf-3m9c-vwj3
     assert semver(mods["go.opentelemetry.io/otel/sdk"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
     assert semver(mods["go.opentelemetry.io/otel/trace"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
+    # The Code Hardener scan of main 158194e, 2026-11-23 (docs/base-images.md).
+    assert semver(mods["github.com/klauspost/compress"]) >= (1, 20, 2)  # CVE-2026-116591
     go = re.search(r"^go (\S+)$", text, re.M)[1]
     assert go == fv.load(BUILD / "third-party.lock")["go"]["version"] == "1.26.10"
     assert not re.search(r"^\s*(replace|exclude|toolchain)\b", text, re.M)
