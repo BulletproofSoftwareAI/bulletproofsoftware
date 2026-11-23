@@ -233,7 +233,7 @@ class Approvals:
     # -- deciding --------------------------------------------------------------------------
 
     def decide(self, id: str, approve: bool, by: str, shown_sha256: str | None = None,
-               record: Callable[[], None] | None = None) -> None:
+               record: Callable[[], None] | None = None) -> bool:
         """Write decisions/<id>.json: {id, decision, by, decided, request_sha256}, mode 0640,
         owned by this app's uid, group-readable by the workspace (group 7108), written to a
         temporary name and renamed. ``by`` is the signed-in admin's id. ``shown_sha256`` is
@@ -241,7 +241,9 @@ class Approvals:
         written. ``record`` (the audit line) runs after the decision is on disk under its
         temporary name and before it is published; when it raises, the decision is removed
         and the exception goes on, so no decision takes effect without its audit line.
-        DecisionRefused when there is nothing to decide."""
+        DecisionRefused when there is nothing to decide. Returns True when the decision is
+        published and the directory synced; False when it is published (the hook can act on
+        it) but the directory could not be synced, so a power loss can still lose it."""
         if not valid_id(id):
             raise DecisionRefused("That is not a request.", "malformed")
         if not isinstance(by, str) or not _BY.fullmatch(by):
@@ -298,7 +300,8 @@ class Approvals:
                 finally:
                     os.close(dfd)
             except OSError:
-                pass
+                return False
+            return True
 
     def sweep(self) -> None:
         """Remove temporary files a killed decide() left (this app is their only writer)."""

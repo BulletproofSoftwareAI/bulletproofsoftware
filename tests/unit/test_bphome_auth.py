@@ -665,7 +665,9 @@ ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset",
                 "approval-approve", "approval-deny", "approval-refused reason=csrf",
                 "approval-refused reason=malformed", "approval-refused reason=not-waiting",
                 "approval-refused reason=changed", "approval-refused reason=not-saved",
-                "approval-not-saved"}
+                "approval-not-saved",
+                # Code Hardener: a decision published whose directory was not synced.
+                "approval-not-synced"}
 REQUEST_ID = "0123456789abcdef0123456789abcdef"
 ADMIN_ID = "EXAMPLE-admin-id-22chr"
 STAMP = "2027-01-15T08:00:00Z"  # NOW
