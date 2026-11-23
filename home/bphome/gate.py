@@ -54,7 +54,7 @@ OPEN_PATHS = (SETUP_PATH, LOGIN_PATH, *HEALTH_PATHS)
 FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH, DECIDE_PATH)
 AUTH_CHECK = "/auth/check"
 AUTH_READY = "/auth/ready"
-# The question Caddy asks before it relays /api/docs-portal/* (Task 3.4, docs/trust.md): the
+# The question Caddy asks before it relays /docs/* (Task 3.4 and W12, docs/trust.md): the
 # same decision as AUTH_CHECK, and with a session the 204 carries docs-portal's token for
 # Caddy to put on the relayed request. Its own path, so the app knows which route asks
 # without reading a forwarded header.

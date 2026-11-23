@@ -46,6 +46,10 @@ EXAMPLE = "D" * 20 + "-docs-portal-EXAMPLE-val"
 DOCS_ROUTE = "route @docs_portal {"
 DOCS_RELAY = "reverse_proxy docs-portal:8180 {"
 QUESTION = "forward_auth bphome:8180 {"
+# W12 (2026-11-23): the two other headers a frame route copies from the home app's answer,
+# each on its own route only.
+FRAME_COPIES = {"route @memory_frame {": "copy_headers X-Bp-User",
+                "route @compliance_frame {": "copy_headers X-Bp-Identity"}
 
 
 # --- the Caddyfile ------------------------------------------------------------------------
@@ -101,7 +105,7 @@ def docs_token_problems(text: str) -> list[str]:
         if first in relays:
             continue
         for line in (first, *inner):
-            if "copy_headers" in line:
+            if "copy_headers" in line and line != FRAME_COPIES.get(first):
                 problems.append(f"{first}: copies a header ({line})")
             if "/auth/docs-portal" in line:
                 problems.append(f"{first}: asks /auth/docs-portal")
@@ -120,11 +124,12 @@ def test_the_caddyfile_keeps_the_docs_token_rule():
     text = CADDYFILE.read_text()
     assert docs_token_problems(text) == []
     inner = dict(statements())[DOCS_ROUTE]
-    assert inner == [*DOCS_STRIP, *DOCS_GUARD, *DOCS_ASK, "uri strip_prefix /api/docs-portal",
+    assert inner == [*DOCS_STRIP, *DOCS_GUARD, *DOCS_ASK, "uri strip_prefix /docs",
                      DOCS_RELAY, "header_up -Cookie", "}"]
     code = code_of(text)
     assert code.count("docs-portal:8180") == 1, "a second way to docs-portal"
-    assert code.count("copy_headers") == 1 and code.count("/auth/docs-portal") == 1
+    assert code.count("copy_headers") == 1 + len(FRAME_COPIES)
+    assert code.count("/auth/docs-portal") == 1
     # The value itself is never in the file: only its header's name.
     assert not re.search(r"X-Docs-Token\s+\S*[A-Za-z0-9_-]{20,}", code)
 
@@ -175,12 +180,12 @@ def test_the_docs_route_opens_only_the_portal_s_pages_and_reads():
     but GET and HEAD, before it asks; mutants that drop, widen or move either guard are
     caught."""
     text = CADDYFILE.read_text()
-    paths = "not path /api/docs-portal/ /api/docs-portal/healthz /api/docs-portal/p/*"
+    paths = "not path /docs/ /docs/healthz /docs/p/*"
     mutants = {
         "no path guard": mutate(text, "".join(GUARD.splitlines(True)[:2]), ""),
         "no method guard": mutate(text, "".join(GUARD.splitlines(True)[2:]), ""),
-        "the API pages open": mutate(text, paths, paths + " /api/docs-portal/docs*"),
-        "every path open": mutate(text, paths, "not path /api/docs-portal/*"),
+        "the API pages open": mutate(text, paths, paths + " /docs/docs*"),
+        "every path open": mutate(text, paths, "not path /docs/*"),
         "POST allowed": mutate(text, "@docs_write not method GET HEAD",
                                "@docs_write not method GET HEAD POST"),
         "guard after the question": mutate(text, GUARD + DOCS_QUESTION, DOCS_QUESTION + GUARD),
@@ -231,9 +236,9 @@ def test_the_token_header_never_reaches_a_response():
         "only on the docs route": mutate(text, site, "").replace(
             STRIP_FIRST, STRIP_FIRST + "\t\t\theader -X-Docs-Token\n", 1),
         "a response sets it": mutate(
-            text, "\t\t\turi strip_prefix /api/docs-portal\n",
+            text, "\t\t\turi strip_prefix /docs\n",
             "\t\t\theader X-Docs-Token {http.request.header.X-Docs-Token}\n"
-            "\t\t\turi strip_prefix /api/docs-portal\n"),
+            "\t\t\turi strip_prefix /docs\n"),
         "the relay sends it down": mutate(
             text, "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n",
             "\t\t\treverse_proxy docs-portal:8180 {\n\t\t\t\theader_up -Cookie\n"
@@ -257,7 +262,7 @@ def assert_no_docs_value(answer, what) -> None:
     assert EXAMPLE not in body and EXAMPLE not in " ".join(headers.values()), what
 
 
-FORGED = {"X-Forwarded-Uri": "/api/docs-portal/", "X-Forwarded-Method": "GET",
+FORGED = {"X-Forwarded-Uri": "/docs/", "X-Forwarded-Method": "GET",
           "Authorization": "Bearer " + "g" * 43, "X-Docs-Token": "g" * 43,
           "X-Bp-Client-Ip": "127.0.0.1"}
 
@@ -403,8 +408,9 @@ def test_docs_portal_token_wiring():
             assert "7015" not in [str(g) for g in spec.get("group_add") or ()], name
             assert not [m for m in secret_mounts(spec)
                         if (m.get("volume") or {}).get("subpath") == "docs-portal"], name
-        # 7400 is no secret group: bp's, for the governance hook's requests (Task 4.5).
-        assert svc["bphome"]["group_add"] == ["7005", "7400"]
+        # 7400 is no secret group: bp's, for the governance hook's requests (Task 4.5); 7018
+        # and 7019 are the share volumes' (W12c and W12).
+        assert svc["bphome"]["group_add"] == ["7005", "7400", "7018", "7019"]
         assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))
                 for m in secret_mounts(svc["bphome"])] == [("/secrets/bphome", True, "bphome")]
         assert [(m["target"], m.get("read_only"), (m.get("volume") or {}).get("subpath"))

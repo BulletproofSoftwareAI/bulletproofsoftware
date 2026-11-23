@@ -233,7 +233,8 @@ def test_memory_dashboard_credentials_are_in_no_argv_environment_or_log(stack):
 
 def test_memory_dashboard_listens_on_loopback_and_only_bphome_reaches_it(stack):
     """Calls 3 and 4: 8092 is bound to the container's loopback only; the relay answers
-    bphome and a store on the same network gets no answer."""
+    bphome (and, since W12, front, for /memory/*) and a store on the same network gets no
+    answer."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["sh", "-c",
                                 "awk 'NR > 1 && $4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6"])
@@ -279,8 +280,8 @@ def test_memory_dashboard_gateway_refuses_a_container_not_in_its_allow_list(stac
     assert out["reply"] == "", out
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
-    assert refused == [f"stack-gateway: refused a connection from {out['ip']} (allowed: bphome "
-                       f"and loopback)"], refused
+    assert refused == [f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                       f"bphome and loopback)"], refused
 
 
 def light(stack) -> tuple[str, str]:
@@ -425,25 +426,7 @@ def test_the_ollama_relay_is_off_by_default(stack):
 # two; the header's name is chosen then, not here. Skipped, not xfail: neither can run before
 # then.
 
-TRUST_PENDING_MEMORY = ("Task 3.4: not routed in release one (owner's ruling 2026-11-20); "
-                        "see docs/trust.md")
 
 
-@pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
-def test_memory_dashboard_reachable_after_home_login_without_second_login(stack):
-    """After the home login, the dashboard's pages answer 200 with no dashboard login: the
-    front door's relay sets the trusted header for DASHBOARD_USER, which the dashboard
-    honours from its own loopback peer only."""
-    stack.wait_healthy()
-    pytest.fail(TRUST_PENDING_MEMORY)
-
-
-@pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
-def test_memory_dashboard_rejects_forged_header_from_outside(stack):
-    """TRUST HEADER GATE: a request from outside the stack that carries the trusted header,
-    for DASHBOARD_USER or another name, is stripped by Caddy and refused, without and with a
-    home session (with one, the forged value never replaces the front door's); a direct call
-    from another stack container with the header is refused (not a loopback peer); password
-    login and cookies are refused in header mode."""
-    stack.wait_healthy()
-    pytest.fail(TRUST_PENDING_MEMORY)
+# W12 (2026-11-23) routes the dashboard: the two tests this section held as skipped
+# scaffolding are tests/container/test_frames.py's, under the same names.

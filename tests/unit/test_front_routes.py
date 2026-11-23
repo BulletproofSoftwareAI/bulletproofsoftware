@@ -22,6 +22,8 @@ import re
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "home"))
 
@@ -89,8 +91,7 @@ DOCS_ASK = ["forward_auth bphome:8180 {", "uri /auth/docs-portal",
 # and health is 404 (its /docs, /redoc and /openapi.json load a CDN script on this origin), and
 # any method but GET and HEAD is 405 (the portal has no other; the session cookie alone must
 # not send it work from another page).
-DOCS_GUARD = ["@docs_elsewhere not path /api/docs-portal/ /api/docs-portal/healthz "
-              "/api/docs-portal/p/*",
+DOCS_GUARD = ["@docs_elsewhere not path /docs/ /docs/healthz /docs/p/*",
               'respond @docs_elsewhere "not found" 404',
               "@docs_write not method GET HEAD", 'header @docs_write Allow "GET, HEAD"',
               'respond @docs_write "method not allowed" 405']
@@ -120,10 +121,6 @@ MILESTONE_2_ROUTES = [
     ("route @metrics_engine {", [*ask("/auth/check"), "uri strip_prefix /api/metrics-engine",
                                  "@metrics_ui path /", 'respond @metrics_ui "Not found" 404',
                                  *to_service("metrics-engine:8180")]),
-    ("@docs_portal path /api/docs-portal/*", []),
-    ("route @docs_portal {", [*DOCS_STRIP, *DOCS_GUARD, *DOCS_ASK,
-                              "uri strip_prefix /api/docs-portal",
-                              *to_service("docs-portal:8180")]),
     ("@compliance path /api/compliance/readyz /api/compliance/v1/summary", []),
     ("route @compliance {", [*ask("/auth/check"), "@compliance_write not method GET HEAD",
                              'header @compliance_write Allow "GET, HEAD"',
@@ -131,12 +128,71 @@ MILESTONE_2_ROUTES = [
                              "uri strip_prefix /api/compliance",
                              *to_service("compliance:8180")]),
 ]
-# Every route block that relays to a service's own gateway, in the file's order.
+# The full views inside the home app's frame (the owner's ruling W12, 2026-11-23): each
+# component's own pages under its prefix, after the service APIs and before the terminal.
+# Each asks the home app first; memory's dashboard gets X-Bp-User from /auth/identity (its
+# trusted-header sign-in), bpcd X-Bp-Identity from /auth/compliance (its identity mode), the
+# docs portal its token from /auth/docs-portal (Task 3.4's route, moved from /api/docs-portal/).
+# A POST passes on memory's search and bpcd's own write paths only, each with Origin exactly
+# http://<Host>; bpcd gets no Origin (the front door's check stands for its own) and of the
+# cookies only its bpc_session.
+COMPLIANCE_POSTS = ("^/compliance/(gates/[^/]+/decide|projects/[^/]+/(documents|documents/[^/]+/"
+                    "(sign|assign)|attestations|risks|risks/[^/]+/decide|audit/samples|"
+                    "audit/bundle)|policies|signoffs)$")
+SAME_ORIGIN = "not header Origin http://{http.request.hostport}"
+MEMORY_ASK = ["forward_auth bphome:8180 {", "uri /auth/identity",
+              "header_up X-Bp-Client-Ip {remote_host}", "copy_headers X-Bp-User", "}"]
+COMPLIANCE_ASK = ["forward_auth bphome:8180 {", "uri /auth/compliance",
+                  "header_up X-Bp-Client-Ip {remote_host}", "copy_headers X-Bp-Identity", "}"]
+MEMORY_FRAME = [*MEMORY_ASK,
+                "@memory_write {", "not method GET HEAD", "not {", "method POST",
+                "path /memory/api/search", "}", "}",
+                'header @memory_write Allow "GET, HEAD, POST"',
+                'respond @memory_write "method not allowed" 405',
+                "@memory_foreign {", "method POST", SAME_ORIGIN, "}",
+                'respond @memory_foreign "forbidden origin" 403',
+                "request_body {", "max_size 64KB", "}",
+                "header -Set-Cookie",
+                "uri strip_prefix /memory",
+                "reverse_proxy memory-dashboard:8180 {", "header_up -Cookie",
+                "header_up -Authorization", "}"]
+COMPLIANCE_FRAME = [*COMPLIANCE_ASK,
+                    "@compliance_closed path /compliance/v1 /compliance/v1/* /compliance/readyz "
+                    "/compliance/healthz",
+                    'respond @compliance_closed "Not found" 404',
+                    "@compliance_other {", "not method GET HEAD", "not {", "method POST",
+                    f"path_regexp {COMPLIANCE_POSTS}", "}", "}",
+                    'header @compliance_other Allow "GET, HEAD, POST"',
+                    'respond @compliance_other "method not allowed" 405',
+                    "@compliance_foreign {", "method POST", SAME_ORIGIN, "}",
+                    'respond @compliance_foreign "forbidden origin" 403',
+                    "request_header -Origin",
+                    "@compliance_no_session not header_regexp Cookie "
+                    "(?:^|;\\s*)bpc_session=[A-Za-z0-9_-]{1,128}(?:;|$)",
+                    "request_header @compliance_no_session -Cookie",
+                    "@compliance_session header_regexp bpc Cookie "
+                    "(?:^|;\\s*)(bpc_session=[A-Za-z0-9_-]{1,128})(?:;|$)",
+                    "request_header @compliance_session Cookie {re.bpc.1}",
+                    "uri strip_prefix /compliance",
+                    "reverse_proxy compliance:8180 {", "header_up -Authorization", "}"]
+DOCS_FRAME = [*DOCS_STRIP, *DOCS_GUARD, *DOCS_ASK, "uri strip_prefix /docs",
+              *to_service("docs-portal:8180")]
+FRAME_ROUTES = [
+    ("@memory_frame path /memory/*", []),
+    ("route @memory_frame {", MEMORY_FRAME),
+    ("@compliance_frame path /compliance/*", []),
+    ("route @compliance_frame {", COMPLIANCE_FRAME),
+    ("@docs_portal path /docs/*", []),
+    ("route @docs_portal {", DOCS_FRAME),
+]
+FRAME_RELAYS = [("route @memory_frame {", "memory-dashboard:8180"),
+                ("route @compliance_frame {", "compliance:8180"),
+                ("route @docs_portal {", "docs-portal:8180")]
+# Every route block that relays to a service's own API, in the file's order.
 SERVICE_ROUTES = [("route @event_router {", "event-router:8180"),
                   ("route @a2a_keyed {", "a2a-gateway:8180"),
                   ("route @runtime_security {", "runtime-security:8180"),
                   ("route @metrics_engine {", "metrics-engine:8180"),
-                  ("route @docs_portal {", "docs-portal:8180"),
                   ("route @compliance {", "compliance:8180")]
 # The two token-only service APIs (docs/trust.md): machine clients with event-router's token
 # or a2a-gateway's X-API-Key, so Caddy asks only whether setup is complete. Every other
@@ -205,6 +261,7 @@ def test_every_request_goes_through_the_gate_in_order():
                                 "uri strip_prefix /api/a2a-gateway",
                                 *to_service("a2a-gateway:8180")]),
         *MILESTONE_2_ROUTES,
+        *FRAME_ROUTES,
         ("@terminal_ws path /terminal/ws", []),
         ("route @terminal_ws {", TERMINAL),
         ("forward_auth bphome:8180 {", ask("/auth/check")[1:-1]),
@@ -236,7 +293,7 @@ def test_the_open_paths_are_the_gate_s_own():
     # and HEAD.
     assert rows["handle @forms {"][:3] == FORMS
     posts = [first for first, inner in statements() if any("POST" in line for line in inner)]
-    assert posts == ["handle @forms {"]
+    assert posts == ["handle @forms {", "route @memory_frame {", "route @compliance_frame {"]
     home = next(first for first in rows if first.startswith("@home path ")).split()[2:]
     assert set(home) == set(home_app.FRONT_ROUTES) - {"/healthz"}
     assert not set(home) & set(opened)
@@ -254,18 +311,23 @@ def test_the_body_limit_covers_the_form_paths_only():
     rows = statements()
     limited = [first for first, inner in rows
                if first.startswith("request_body") or "request_body {" in inner]
-    assert limited == ["handle @forms {"], limited
+    # W12: and memory's search, at most 64 KB, inside its own frame route.
+    assert limited == ["handle @forms {", "route @memory_frame {"], limited
     forms = dict(rows)["handle @forms {"]
     assert forms == [*FORMS, *BODY_LIMIT, *TO_HOME]
     assert forms.index("request_body {") < forms.index("reverse_proxy bphome:8180 {")
     code = code_of(CADDYFILE.read_text())
-    assert code.count("request_body") == 1 and code.count("max_size") == 1, code
-    # Every statement that relays to a service's own gateway is free of the limit.
+    assert code.count("request_body") == 2 and code.count("max_size") == 2, code
+    # Every statement that relays to a service's own gateway is free of the limit, but
+    # memory's frame route.
     api = [(first, inner) for first, inner in rows
            if any(line.startswith("reverse_proxy ") and "bphome" not in line for line in inner)]
     assert [first for first, _ in api] == [*(first for first, _ in SERVICE_ROUTES),
+                                           *(first for first, _ in FRAME_RELAYS),
                                            "route @terminal_ws {"]
     for first, inner in api:
+        if first == "route @memory_frame {":
+            continue
         assert not any("request_body" in line or "max_size" in line for line in inner), first
     # The reader can fail: the limit back at the top of the block is a statement of its own.
     text = CADDYFILE.read_text()
@@ -288,19 +350,25 @@ def test_caddy_sends_exactly_the_home_routes_to_bphome():
     assert "127.0.0.1:" not in code and ":8001" not in code, code
     assert not re.search(r"reverse_proxy \S+:8099", text), "/healthz still goes to a gateway"
     assert set(re.findall(r"reverse_proxy (\S+)", code)) == {
-        "bphome:8180", *(upstream for _, upstream in SERVICE_ROUTES), "workspace:8180"}
+        "bphome:8180", *(upstream for _, upstream in SERVICE_ROUTES),
+        *(upstream for _, upstream in FRAME_RELAYS), "workspace:8180"}
     assert set(re.findall(r"forward_auth (\S+)", code)) == {"bphome:8180"}
     to_home = re.findall(r"(?:reverse_proxy|forward_auth) bphome:8180 \{\n(.*?)\n\t+\}(?=\n)",
                          code, re.S)
-    # Slice S9: one more question to the home app, the terminal route's /auth/check.
-    assert len(to_home) == code.count("bphome:8180") == 3 + len(SERVICE_ROUTES) + 1 + 1, to_home
+    # Slice S9: one more question to the home app, the terminal route's /auth/check; W12:
+    # one per frame route.
+    n = 3 + len(SERVICE_ROUTES) + len(FRAME_RELAYS) + 1 + 1
+    assert len(to_home) == code.count("bphome:8180") == n, to_home
     for block in to_home:
         assert "header_up X-Bp-Client-Ip {remote_host}" in block, block
     assert code.index("request_header -X-Bp-*") < code.index("bphome:8180")
-    assert code.count("X-Bp-") == 1 + 3 + len(SERVICE_ROUTES) + 1 + 1
+    # The strip, one X-Bp-Client-Ip per question and relay to the home app, and W12's two
+    # copied identity headers.
+    assert code.count("X-Bp-") == 1 + n + 2
     assert not re.search(r"^\s*log\b", text, re.M), "an access log would hold request headers"
-    # Task 3.4: one copy_headers, docs-portal's token on its own route's question.
-    assert code.count("copy_headers") == 1 and "copy_headers X-Docs-Token" in code
+    # Task 3.4: docs-portal's token on its own route's question; W12: X-Bp-User and
+    # X-Bp-Identity on the memory and compliance frame routes' questions, nowhere else.
+    assert re.findall(r"copy_headers (.+)", code) == ["X-Bp-User", "X-Bp-Identity", "X-Docs-Token"]
     assert "trusted_proxies" not in code
 
 
@@ -352,8 +420,7 @@ def test_each_service_api_goes_to_its_own_gateway():
     rows = dict(statements())
     for name, upstream in SERVICE_ROUTES:
         inner = rows[name]
-        want = (ask("/auth/ready") if name in TOKEN_ONLY_ROUTES else
-                DOCS_ASK if name == "route @docs_portal {" else ask("/auth/check"))
+        want = ask("/auth/ready") if name in TOKEN_ONLY_ROUTES else ask("/auth/check")
         assert question(name, inner) == want, name
         assert inner[-3:] == to_service(upstream), name
         assert sum(1 for line in inner if line.startswith("reverse_proxy ")) == 1, name
@@ -377,11 +444,16 @@ def test_no_service_is_sent_the_browser_s_cookie():
               if line.startswith("reverse_proxy ")]
     assert [(first, block[0].split()[1]) for first, block in relays] == [
         ("handle @open {", "bphome:8180"), ("handle @forms {", "bphome:8180"),
-        *SERVICE_ROUTES, ("route @terminal_ws {", "workspace:8180"),
+        *SERVICE_ROUTES, *FRAME_RELAYS, ("route @terminal_ws {", "workspace:8180"),
         ("handle @home {", "bphome:8180")]
     for first, block in relays:
         if "bphome" in block[0]:
             assert block == TO_HOME, first
+        elif first == "route @memory_frame {":
+            assert block == MEMORY_FRAME[-4:], first
+        elif first == "route @compliance_frame {":
+            # bpcd's own cookie is all it gets: the rewrite above its relay (W12).
+            assert block == COMPLIANCE_FRAME[-3:], first
         elif "workspace" in block[0]:
             # Slice S9: the terminal's relay drops Authorization too (no credential of any
             # kind reaches the container bp controls).
@@ -393,9 +465,12 @@ def test_no_service_is_sent_the_browser_s_cookie():
     # and nowhere else: not site-wide (request_header), not in a forward_auth question, not in
     # a relay to the home app. The one more line naming the header is the terminal's: its
     # answer's Set-Cookie is dropped.
-    n = len(SERVICE_ROUTES)
+    # The service relays, memory's and the docs portal's frame relays and the terminal's;
+    # the two Set-Cookie drops (the terminal's and memory's) and compliance's four lines that
+    # cut its Cookie to bpc_session.
+    n = len(SERVICE_ROUTES) + 2
     assert code.count("header_up -Cookie") == n + 1, code
-    assert code.count("Cookie") == n + 2 and code.count("header -Set-Cookie") == 1, code
+    assert code.count("Cookie") == n + 1 + 2 + 4 and code.count("header -Set-Cookie") == 2, code
 
     def cookie_lines_to_home(rows: list[tuple[str, list[str]]]) -> list[str]:
         """The lines that name Cookie in a statement that asks or relays to the home app.
@@ -413,6 +488,9 @@ def test_no_service_is_sent_the_browser_s_cookie():
     for first, inner in rows:
         for i, line in enumerate(inner):
             if line.startswith("reverse_proxy ") and "bphome" not in line:
+                if first == "route @compliance_frame {":
+                    assert inner[i - 5:i - 1] == COMPLIANCE_FRAME[-8:-4], first
+                    continue
                 assert "header_up -Cookie" in inner[i:inner.index("}", i)], first
     # The reader can fail: a relay that passes the cookie on is another statement list.
     text = CADDYFILE.read_text()
@@ -468,7 +546,9 @@ def test_the_terminal_route_s_checks_can_fail():
                        (opener + "\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/check\n"
                         "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n\t\t\t}\n", opener),
                        ("\t\t\trespond @terminal_not_exact \"Not found\" 404\n", ""),
-                       ("\t\t\t\theader_up -Authorization\n", "")):
+                       ("reverse_proxy workspace:8180 {\n\t\t\t\theader_up -Cookie\n"
+                        "\t\t\t\theader_up -Authorization\n",
+                        "reverse_proxy workspace:8180 {\n\t\t\t\theader_up -Cookie\n")):
         assert text.count(gone) == 1, gone
         assert dict(statements(text.replace(gone, kept, 1)))["route @terminal_ws {"] != TERMINAL
 
@@ -498,8 +578,8 @@ def test_caddy_sends_only_bpcd_s_two_read_paths_to_its_own_gateway():
     /api/compliance/readyz, its health check that reads the ledger, and
     /api/compliance/v1/summary, the read-only summary (bpcd checks its token) that the
     Compliance panel will show. GET and HEAD only (405 with Allow here otherwise). The
-    ingest route, the portal and every other bpcd path answer 404 here: /compliance stays
-    the home app's page until the portal can be framed (finding 8). Since the merge of
+    ingest route and every other bpcd API path answer 404 here; since W12 (2026-11-23) its
+    portal is the frame route /compliance/* (test_the_frame_routes_are_exactly_these). Since the merge of
     Milestone 3 the route asks the home app first and drops the browser's Cookie, like every
     service route; since the owner's ruling of 2026-11-19 it asks /auth/check, so the summary
     needs a session as well as bpcd's token."""
@@ -514,7 +594,7 @@ def test_caddy_sends_only_bpcd_s_two_read_paths_to_its_own_gateway():
     assert inner[8:] == to_service("compliance:8180")
     text = CADDYFILE.read_text()
     code = code_of(text)
-    assert code.count("compliance:8180") == 1
+    assert code.count("compliance:8180") == 2  # this route and the frame route
     assert "handle_path /api/compliance/" not in code
     # The route comes before the session question and the catch-all, and the header
     # comment names it.
@@ -534,21 +614,20 @@ def test_four_service_apis_need_the_sign_in():
     bp_session cookie, as the site's last question does."""
     rows = statements()
     by_name = dict(rows)
+    # W12: docs-portal's route is a frame route now (/docs/*), with its own question.
     assert set(SIGNED_IN_ROUTES) == {"route @runtime_security {", "route @metrics_engine {",
-                                     "route @docs_portal {", "route @compliance {"}
-    # Task 3.4: docs-portal's question is /auth/docs-portal, /auth/check's decision with the
-    # portal's token on the 204 (the home app's own route; test_front_door_trust.py).
+                                     "route @compliance {"}
     for name in SIGNED_IN_ROUTES:
-        want = DOCS_ASK if name == "route @docs_portal {" else ask("/auth/check")
-        assert question(name, by_name[name]) == want, name
+        assert question(name, by_name[name]) == ask("/auth/check"), name
     ready = [first for first, inner in rows if inner[:4] == ask("/auth/ready")]
     assert ready == list(TOKEN_ONLY_ROUTES), ready
     code = code_of(CADDYFILE.read_text())
     assert code.count("uri /auth/ready") == 2, "a third route asks only whether setup is done"
-    # The three that ask /auth/check (docs-portal asks /auth/docs-portal, Task 3.4), the
-    # site's last question, and the terminal's socket route (M4 slice S9).
-    assert code.count("uri /auth/check") == len(SIGNED_IN_ROUTES) - 1 + 2
+    # The three that ask /auth/check, the site's last question, and the terminal's socket
+    # route (M4 slice S9); each frame route asks its own (W12).
+    assert code.count("uri /auth/check") == len(SIGNED_IN_ROUTES) + 2
     assert code.count("uri /auth/docs-portal") == 1
+    assert code.count("uri /auth/identity") == 1 and code.count("uri /auth/compliance") == 1
     for name, upstream in SERVICE_ROUTES:
         inner = by_name[name]
         assert inner[-3:] == to_service(upstream), name
@@ -590,3 +669,47 @@ def test_event_router_metrics_and_static_are_closed_before_the_relay():
              "\t\t\t}\n")
     late = text.replace(lines, "", 1).replace(relay, relay + lines, 1)
     assert dict(statements(late))["route @event_router {"][-2:] == ROUTER_CLOSED_LINES
+
+
+def test_the_frame_routes_are_exactly_these():
+    """W12 (2026-11-23): the three frame routes, after the service APIs and before the
+    terminal's and the site's last question. Each asks the home app first, so nothing of a
+    component is reached without a session; the identity headers come only from that answer
+    (X-Bp-* is removed from every client request first)."""
+    rows = statements()
+    firsts = [first for first, _ in rows]
+    start = firsts.index("@memory_frame path /memory/*")
+    assert rows[start:start + len(FRAME_ROUTES)] == FRAME_ROUTES
+    assert firsts.index("route @compliance {") < start
+    assert start + len(FRAME_ROUTES) == firsts.index("@terminal_ws path /terminal/ws")
+    for name, inner in FRAME_ROUTES[1::2]:
+        ask_at = 0 if name != "route @docs_portal {" else len(DOCS_STRIP) + len(DOCS_GUARD)
+        assert inner[ask_at] == "forward_auth bphome:8180 {", name
+    # The exact /memory, /compliance and /docs stay the home app's frame pages.
+    home = next(first for first in firsts if first.startswith("@home path ")).split()[2:]
+    assert {"/memory", "/compliance", "/docs"} <= set(home)
+    assert not [p for p in home if p.startswith(("/memory/", "/compliance/", "/docs/"))]
+    # /api/docs-portal/* is retired: nothing routes it, so it is the site's last 404.
+    assert "/api/docs-portal" not in code_of(CADDYFILE.read_text())
+
+
+@pytest.mark.parametrize("path, post", [
+    ("/compliance/gates/g1/decide", True), ("/compliance/projects/p1/documents", True),
+    ("/compliance/projects/p1/documents/d1/sign", True),
+    ("/compliance/projects/p1/documents/d1/assign", True),
+    ("/compliance/projects/p1/attestations", True), ("/compliance/projects/p1/risks", True),
+    ("/compliance/projects/p1/risks/r1/decide", True),
+    ("/compliance/projects/p1/audit/samples", True), ("/compliance/projects/p1/audit/bundle", True),
+    ("/compliance/policies", True), ("/compliance/signoffs", True),
+    ("/compliance/login", False), ("/compliance/logout", False), ("/compliance/connect", False),
+    ("/compliance/gates/g1/decide/x", False), ("/compliance/gates//decide", False),
+    ("/compliance/projects/p1/documents/d1/delete", False), ("/compliance/policies/", False),
+    ("/compliance/v1/ingest", False), ("/compliance/projects/p1/risks/r1", False),
+    ("/compliance/gates/a/b/decide", False), ("/compliance/POLICIES", False),
+])
+def test_bpcd_takes_a_post_on_its_own_write_paths_only(path, post):
+    """The one pattern a POST to bpcd must match (Caddy's path_regexp: RE2, as Python's re
+    reads this one), each write path of bpcd's portal and nothing else: not its sign-in,
+    sign-out or "Connect a project" (refused in the identity mode anyway), not its ingest API,
+    not a longer or shorter path, not another case."""
+    assert bool(re.fullmatch(COMPLIANCE_POSTS.strip("^$"), path)) is post, path

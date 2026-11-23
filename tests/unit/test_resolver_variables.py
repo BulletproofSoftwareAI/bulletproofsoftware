@@ -143,6 +143,12 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/setupform.py": NO_CREDENTIAL,
     "home/bphome/store.py": LOCAL,
     "home/bphome/totp.py": LOCAL,
+    # W12 and W12c (2026-11-23): the identity assertions the frame routes carry (signed with
+    # compliance's identity key, handed to Caddy in a response) and the files the home app
+    # hands compliance and the relay (the step-up TOTP copy, the Ollama address): neither
+    # opens a connection.
+    "home/bphome/identity.py": LOCAL,
+    "home/bphome/shares.py": LOCAL,
     # bphome-admin is run by hand (docker compose exec); it sends no credential anywhere.
     f"{PY}/libexec/bphome-admin": NO_CREDENTIAL,
     f"{PY}/services/bphome/data/check": NO_CREDENTIAL,

@@ -80,11 +80,14 @@ def test_memory_s_three_containers_are_wired_and_nothing_else_of_memory():
         ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
         ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"],
         ["memory", "pg-password", "memory-dashboard"], ["memory-dashboard", "read-token", "bphome"]]
-    # No route; memory and memory-dashboard have their lights and no route (the panel reads
-    # the dashboard from bphome, M11). Front's Ollama relay (M10) is pinned by
-    # tests/unit/test_front_ollama_relay.py.
+    # memory has no route (its governance HTTP is bphome's to read); the dashboard has one
+    # since W12 (2026-11-23), its read-only pages inside the frame, /memory/* to its gateway
+    # alone (tests/unit/test_front_routes.py pins the route). No /api/memory route.
     caddyfile = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
-    assert "/api/memory" not in caddyfile and "memory-dashboard" not in caddyfile
+    code = "\n".join(ln for ln in caddyfile.splitlines() if not ln.lstrip().startswith("#"))
+    assert "/api/memory" not in caddyfile
+    assert re.findall(r"reverse_proxy (memory\S*)", code) == ["memory-dashboard:8180"]
+    assert "memory:8180" not in code
     lights = (REPO_ROOT / "home" / "bphome" / "lights.py").read_text()
     assert re.findall(r"LightSpec\(\s*\"(memory[a-z-]*)\"", lights) == ["memory",
                                                                           "memory-dashboard"]

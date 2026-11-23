@@ -151,7 +151,9 @@ def test_compliance_healthz(stack):
     assert line.split()[0] in (UID, "compliance", "compliance"[:8]), line
     assert line.split(None, 1)[1].strip() == (
         f"{PY} -I -m bpc.server.cli --data-dir /data/compliance/bpcd serve --host 127.0.0.1 "
-        "--port 8740"), line
+        "--port 8740 --base-path /compliance --frame-ancestors self "
+        "--identity-key-file /secrets/compliance/identity-key --identity-user admin@localhost "
+        "--step-up-totp-secret-file /secrets/step-up/totp-secret"), line
     assert "bpci_" not in procs and "bpcr_" not in procs
 
 
@@ -385,24 +387,5 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
 # header's name is chosen when the portal is routed, not here. Skipped, not xfail: neither
 # can run in release one.
 
-TRUST_PENDING_COMPLIANCE = ("Task 3.4: not routed in release one (owner's ruling 2026-11-20); "
-                            "see docs/trust.md")
-
-
-@pytest.mark.skip(reason=TRUST_PENDING_COMPLIANCE)
-def test_compliance_reachable_after_home_login_without_second_login(stack):
-    """After the home login, bpcd's routed paths answer 200 with no bpcd credential: the
-    front door's relay asserts the signed-in admin in bpcd's identity header, and bpcd takes
-    it only from that relay."""
-    stack.wait_healthy()
-    pytest.fail(TRUST_PENDING_COMPLIANCE)
-
-
-@pytest.mark.skip(reason=TRUST_PENDING_COMPLIANCE)
-def test_compliance_rejects_forged_header_from_outside(stack):
-    """TRUST HEADER GATE: a request from outside the stack that carries bpcd's identity
-    header is stripped by Caddy and refused, without and with a home session (with one, the
-    forged value never replaces the front door's), and a direct call to bpcd from another
-    stack container with the header is refused."""
-    stack.wait_healthy()
-    pytest.fail(TRUST_PENDING_COMPLIANCE)
+# W12 (2026-11-23) routes the portal: the two tests this section held as skipped scaffolding
+# are tests/container/test_frames.py's, under the same names.

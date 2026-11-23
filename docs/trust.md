@@ -14,6 +14,25 @@ docs-portal.
 
 Line numbers are those of this branch.
 
+## W12 (2026-11-23): the three full views inside the frame
+
+The owner's ruling W12, "Hold, make 4 pages real", routes the portal and the dashboard after
+all. It supersedes Q2 below for both, and moves docs-portal's route from `/api/docs-portal/*`
+to `/docs/*`. W12c, "One shared secret": compliance's step-up uses the dashboard's TOTP. Each
+UI sends `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` (memory v1.1.25, compliance
+v0.1.0.dev14, docs-portal v0.2.9), so only this origin may frame it. The Caddyfile's step 7 has
+every statement. `tests/unit/test_front_routes.py` pins them, and `tests/container/test_frames.py`
+runs them; that file also holds the TRUST HEADER GATE's forged-header test (part 1).
+
+| Route | The identity, and where it comes from | Writes, and the control on them |
+|---|---|---|
+| `/memory/*` → memory-dashboard | `X-Bp-User: admin`, from the home app's `/auth/identity` answer (`home/bphome/identity.py`), copied by Caddy after it removed every client's `X-Bp-*`. The dashboard's trusted-header mode honours it only from a loopback peer. Every relayed request arrives from 127.0.0.1, so its gateway's allow list is the trust boundary: front and bphome only. The header's name is in a root-owned file of the image; `DASHBOARD_USER=admin`; uvicorn runs with `--no-proxy-headers` and no forwarders (`tests/unit/test_memory_dashboard_runtime.py`, 11 mutants). | `DASHBOARD_READ_ONLY=true`: PUT, PATCH and DELETE are refused by the dashboard. Caddy passes GET and HEAD, and POST on `/memory/api/search` alone, with `Origin` exactly `http://<Host>` and a body of at most 64 KB. No Cookie goes up, and any Set-Cookie is dropped. |
+| `/compliance/*` → bpcd | `X-Bp-Identity: v1.<exp>.<subject>.<HMAC-SHA256>`, from `/auth/compliance`: 60 s, subject `admin@localhost`, keyed with compliance's identity key (init's, copied to bphome alone). bpcd's identity mode (`--identity-key-file`, `--identity-user`) verifies it on every request and refuses its own password sign-in. `/compliance/v1*`, `/readyz` and `/healthz` are 404 on this route. | **The compliance row's control (the coordinator's conditions, 2026-11-23).** A POST passes only on bpcd's own write paths (one `path_regexp`), and only with `Origin` exactly `http://<the request's Host>`. Caddy answers 403 when Origin is missing, `null`, another port, another scheme or a lookalike host: an exact comparison, with no prefix or suffix match. Caddy then removes Origin, so bpcd's own comparison (which passes a request without one) never meets a port it was not told. bpcd's CSRF token is still required on every form. Every `human_mfa` record still needs a fresh TOTP code, checked against the home app's TOTP secret (`--step-up-totp-secret-file`, the step-up volume, 0440, group 7018). The Cookie is cut to `bpc_session` alone. |
+| `/docs/*` → docs-portal | No identity: docs-portal's own token, `X-Docs-Token`, from `/auth/docs-portal` (option 1, Task 3.4, unchanged; only the prefix moved). | None: GET and HEAD only. |
+
+The exact `/memory`, `/compliance` and `/docs` stay the home app's pages, which frame these
+routes.
+
 The owner's rulings of 2026-11-20 (relayed by the coordinating session):
 
 - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of

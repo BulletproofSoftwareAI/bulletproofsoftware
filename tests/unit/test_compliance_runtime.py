@@ -70,7 +70,11 @@ INIT_CONSTANTS = {"PY": f"PY={PY}\n", "SECRET": "SECRET=/opt/bp/lib/secret\n",
 CHECK_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8740)\n'
 CHECK_SECRET = 'SECRET = "/opt/bp/lib/secret"\n'
 RUN_INIT = "/opt/bp/libexec/compliance-init || exit\n"
-RUN_SERVE = f"exec {BPCD} --data-dir {DATA_DIR} serve --host 127.0.0.1 --port 8740\n"
+# W12 (2026-11-23): the frame settings of bpcd v0.1.0.dev14, on its command line only.
+FRAME_FLAGS = ("--base-path /compliance --frame-ancestors self "
+               "--identity-key-file /secrets/compliance/identity-key --identity-user admin@localhost "
+               "--step-up-totp-secret-file /secrets/step-up/totp-secret")
+RUN_SERVE = f"exec {BPCD} --data-dir {DATA_DIR} serve --host 127.0.0.1 --port 8740 {FRAME_FLAGS}\n"
 
 
 def free_port() -> int:
@@ -139,15 +143,18 @@ def test_compliance_scripts_are_posix_sh_and_clean_under_shellcheck():
 def test_run_sets_up_then_serves_bpcd_on_its_constant_loopback_address():
     """run's last two commands: the setup, then bpcd serve on 127.0.0.1:8740 with its data
     directory given on the command line (never BPCD_DATA_DIR), and no trusted proxy (the
-    forwarded headers stay ignored). Nothing in it names a secret or sets a variable that
-    could move bpcd's address."""
+    forwarded headers stay ignored). Nothing in it sets a variable that could move bpcd's
+    address, and the only secret paths it names are W12's two files, as bpcd's own options
+    (bpcd reads each itself; no value is in its argv or environment)."""
     text = RUN.read_text()
     lines = [ln + "\n" for ln in code_of(RUN).splitlines() if ln.strip()]
     assert lines[-2:] == [RUN_INIT, RUN_SERVE]
     assert "unset BPC_GITHUB_TOKEN BPCD_DATA_DIR\n" in lines
     assert lines.index("unset BPC_GITHUB_TOKEN BPCD_DATA_DIR\n") < lines.index(RUN_INIT)
     code = code_of(RUN)
-    assert "--trusted-proxy" not in code and "/secrets/" not in code
+    assert "--trusted-proxy" not in code and "--public-url" not in code
+    assert re.findall(r"/secrets/\S*", code) == ["/secrets/compliance/identity-key",
+                                                 "/secrets/step-up/totp-secret"], code
     assert not re.search(r"(?m)^\s*[A-Za-z0-9_]*(URL|HOST|PORT|TSA)[A-Za-z0-9_]*=", code), code
     assert text.count(RUN_INIT) == 1 and text.count(RUN_SERVE) == 1
 
@@ -177,8 +184,8 @@ def test_run_execs_bpcd_only_after_its_setup_finished(tmp_path):
     assert proc.returncode == 0, proc.stdout + proc.stderr
     assert calls.read_text().splitlines() == [
         "init|unset",
-        f"bpcd {BPCD.split(' ', 1)[1]} --data-dir {DATA_DIR} serve --host 127.0.0.1 --port 8740"
-        "|unset|unset"]
+        f"bpcd {BPCD.split(' ', 1)[1]} --data-dir {DATA_DIR} serve --host 127.0.0.1 --port 8740 "
+        f"{FRAME_FLAGS}|unset|unset"]
 
 
 @pytest.mark.parametrize("rc", [1, 2, 7])

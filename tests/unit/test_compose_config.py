@@ -1414,7 +1414,7 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # runtime-security (Task 2.8): front and bphome, until Task 2.4 adds event-router.
 # Task 2.4 is blocked on the component (2026-11-17, BRIDGE_VARIABLES above): event-router
 # v1.1.3 cannot send either target a token from a file, so neither lets it through yet.
-# docs-portal: front and bphome (Task 2.10; Caddy's /api/docs-portal/*).
+# docs-portal: front and bphome (Task 2.10; Caddy's /docs/*, /api/docs-portal/* until W12).
 # compliance: front and bphome (Task 2.3; Caddy's /api/compliance/readyz and /v1/summary).
 # memory (M4): bphome only. Its one caller on Milestone 2 was the home app inside front's
 # container (the light), and Caddy routes none of its paths, so front left its list with the

@@ -1114,7 +1114,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return Response(status_code=204)
         return Response(status_code=302, headers={"location": location})
 
-    # Task 3.4: the question in front of /api/docs-portal/*. The same decision as
+    # Task 3.4 and W12: the question in front of /docs/*. The same decision as
     # /auth/check, from the same state; only with a session does the 204 carry docs-portal's
     # token, which Caddy copies onto the relayed request (copy_headers) and never to a
     # client. A token that cannot be read, or is not one header value, keeps the route

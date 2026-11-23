@@ -16,9 +16,9 @@ every URL a document names, which the stack does not allow (no outbound traffic
 but Ollama), so the variable is removed before the app is imported, whatever the
 environment holds.
 
-Base path (owner's ruling (8), 2026-11-20): the front door serves the portal under
-/api/docs-portal/ and strips that prefix before the relay (the Caddyfile's docs-portal
-route, `uri strip_prefix /api/docs-portal`). docs-portal v0.2.7 puts DOCS_BASE_PATH in
+Base path (owner's ruling (8), 2026-11-20; since W12, 2026-11-23, /docs: the portal's pages
+inside the home app's frame): the front door serves the portal under /docs/ and strips that
+prefix before the relay (the Caddyfile's docs-portal route, `uri strip_prefix /docs`). docs-portal v0.2.7 puts DOCS_BASE_PATH in
 front of every link and redirect it writes, so the launcher sets it to BASE_PATH, a
 constant equal to that prefix, before the app is imported. It is set over whatever the
 start environment holds and never read from it, so no start environment can move the
@@ -47,7 +47,7 @@ import sys
 
 APP_ROOT = "/opt/bp/docs-portal/app"
 ENDPOINT = ("127.0.0.1", 8094)
-BASE_PATH = "/api/docs-portal"
+BASE_PATH = "/docs"
 
 
 def log(msg: str) -> None:

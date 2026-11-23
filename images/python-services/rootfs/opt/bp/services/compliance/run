@@ -14,9 +14,29 @@
 # its argv or environment. Its address is a constant here, the one its data/check asks.
 # Timestamping is off (bpcd.json tsa_url ""), and with no GitHub token in its environment it
 # starts no GitHub sync: it makes no outbound request (owner ruling, 2026-11-17).
+# Inside the home app's frame (the owner's rulings W12 and W12c, 2026-11-23; bpc/server/frame.py
+# at v0.1.0.dev14), every setting on this command line, none in bpcd.json:
+#   --base-path /compliance   the front door serves the portal under /compliance/ and strips
+#                             it (the Caddyfile); bpcd writes it into its links, redirects and
+#                             cookie Path;
+#   --frame-ancestors self    'self' and SAMEORIGIN, so only this origin may frame it;
+#   --identity-key-file, --identity-user
+#                             the identity mode: a request is signed in only with the home app's
+#                             X-Bp-Identity assertion (HMAC-SHA256 under compliance's
+#                             identity-key, which init made and copied to bphome alone), for
+#                             admin@localhost, the one admin compliance-init made; its own
+#                             password sign-in, sign-out and "Connect a project" are refused;
+#   --step-up-totp-secret-file
+#                             every human_mfa record still needs a fresh code, checked against
+#                             the home app's TOTP secret (W12c, "One shared secret"), the copy
+#                             the home app writes on the step-up volume, read at each step-up.
+# No --public-url: the front door requires Origin to be exactly http://<the request's Host> on
+# every POST it relays here and removes it before the relay, so bpcd's own Origin comparison
+# (which passes a request without one) never sees a port it was not told; its CSRF token is
+# still required on every form (docs/trust.md).
 exec 2>&1
 PYTHONDONTWRITEBYTECODE=1
 export PYTHONDONTWRITEBYTECODE
 unset BPC_GITHUB_TOKEN BPCD_DATA_DIR
 /opt/bp/libexec/compliance-init || exit
-exec /opt/bp/compliance/venv/bin/python3 -I -m bpc.server.cli --data-dir /data/compliance/bpcd serve --host 127.0.0.1 --port 8740
+exec /opt/bp/compliance/venv/bin/python3 -I -m bpc.server.cli --data-dir /data/compliance/bpcd serve --host 127.0.0.1 --port 8740 --base-path /compliance --frame-ancestors self --identity-key-file /secrets/compliance/identity-key --identity-user admin@localhost --step-up-totp-secret-file /secrets/step-up/totp-secret
