@@ -431,7 +431,7 @@ RUN set -eu; s=/opt/bp/claude-seed/marketplace/plugins/governance/state; \
     d=/opt/bp/etc/governance/policy; \
     mkdir -p "$d/manifests"; \
     manifests=$(cd "$s/manifests" && ls -A | tr '\n' ' '); \
-    case "$manifests" in *unknown.yaml*) ;; *) echo "$s/manifests has no unknown.yaml" >&2; exit 1 ;; esac; \
+    case " $manifests " in *" unknown.yaml "*) ;; *) echo "$s/manifests has no unknown.yaml" >&2; exit 1 ;; esac; \
     files="classification-patterns.yaml host-allowlist.yaml security-config.yaml tool-tiers.yaml"; \
     for m in $manifests; do \
       case "$m" in *.yaml) ;; *) echo "$s/manifests/$m is not a .yaml manifest" >&2; exit 1 ;; esac; \

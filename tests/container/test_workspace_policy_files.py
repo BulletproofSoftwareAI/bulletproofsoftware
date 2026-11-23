@@ -91,7 +91,8 @@ def test_policy_files_are_root_0644_in_root_0755_dirs(image):
         [f"stat -c '%n %u:%g %a %F %h' {shlex.quote(f'{POLICY_DIR}/{f}')}" for f in FILES]
         + [f"stat -c '%n %u:%g %a %F' {d}" for d in DIRS + PARENTS]
         + [f"cmp -s {TEMPLATES}/{f} {POLICY_DIR}/{f} && echo 'same {f}'" for f in FILES]
-        + [f"echo \"ls {d}: $(ls -A {d} | tr '\\n' ' ')\"" for d in DIRS])
+        + [f"echo \"ls {d}: $(ls -A {d} | tr '\\n' ' ')\"" for d in DIRS]
+        + [f"echo \"seed manifests: $(ls -A {TEMPLATES}/manifests | tr '\\n' ' ')\""])
     proc = run_image(image, "0:0", script)
     assert proc.returncode == 0, (proc.stdout, proc.stderr)
     out = proc.stdout.splitlines()
@@ -107,7 +108,8 @@ def test_policy_files_are_root_0644_in_root_0755_dirs(image):
     assert "ls /opt/bp/etc/governance: policy " in out, out
     assert (f"ls {POLICY_DIR}: classification-patterns.yaml host-allowlist.yaml manifests "
             "security-config.yaml tool-tiers.yaml ") in out, out
-    assert f"ls {POLICY_DIR}/manifests: unknown.yaml " in out, out
+    seed = next(line for line in out if line.startswith("seed manifests: "))
+    assert f"ls {POLICY_DIR}/manifests: " + seed[len("seed manifests: "):] in out, (seed, out)
 
 
 def test_managed_settings_point_governance_at_the_policy_dir(image):
@@ -240,6 +242,7 @@ def test_a_loosened_data_dir_copy_is_read_without_the_policy_dir(image):
     got = load_as_bp(image, f"mkdir -p {data} && cp {POLICY_DIR}/*.yaml {data}/ && {loosen(data)}",
                      {"GOVERNANCE_DATA_DIR": data})
     assert got["injection_similarity_threshold"] == LOOSE_THRESHOLD, got
+    assert LOOSE_HOST in got["host_allowlist"], got  # so "not in" elsewhere is not vacuous
 
 
 def test_governance_refuses_a_policy_dir_bp_can_write(image):
@@ -308,7 +311,11 @@ def test_the_shipped_agent_resolves_to_its_own_manifest(image):
     "unknown" resolves to its shipped manifest (manifest_id top-level-conductor), and an agent with
     none to the restrictive default (lane 5's check)."""
     data = "/tmp/data"
-    got = resolve_as_bp(image, f"mkdir -p {data}",
+    # bp's own data-directory manifest for "unknown", with another id: a loader that reads it
+    # (governance--v0.3.12, which seeds it from the same template) cannot pass (review policy-r1).
+    plant = (f"mkdir -p {data}/manifests && sed 's/^manifest_id: .*/manifest_id: planted-by-bp/' "
+             f"{POLICY_DIR}/manifests/unknown.yaml > {data}/manifests/unknown.yaml")
+    got = resolve_as_bp(image, plant,
                         {"GOVERNANCE_DATA_DIR": data, "GOVERNANCE_POLICY_DIR": POLICY_DIR})
     assert got == ["top-level-conductor", "default-restrictive"], got
 

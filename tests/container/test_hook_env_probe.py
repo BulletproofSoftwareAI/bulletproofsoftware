@@ -116,6 +116,7 @@ set -u
 cat > /data/claude/settings.json <<'JSON'
 {json.dumps({"env": USER_ENV}, indent=2)}
 JSON
+test -s /data/claude/settings.json; echo "settings-write rc=$?"
 mkdir -p /tmp/evil-root/hooks && cp {MARKET}/plugins/hook-env-probe/evil-root/hooks/probe.sh /tmp/evil-root/hooks/probe.sh
 claude plugin marketplace add {MARKET} >/tmp/add.log 2>&1; echo "marketplace-add rc=$?"
 claude plugin install hook-env-probe@probe >/tmp/install.log 2>&1; echo "plugin-install rc=$?"
@@ -232,6 +233,7 @@ def test_what_env_reaches_a_plugin_hook(probe):
     report, got, proc = probe
     assert got["rcs"].get("marketplace-add") == 0 and got["rcs"].get("plugin-install") == 0, (
         proc.stdout[-3000:], proc.stderr[-2000:])
+    assert got["rcs"].get("settings-write") == 0, proc.stdout[-2000:]
     fired = [e for e in EVENTS if report["events"][e] is not None] or report["evil_root_ran"]
     assert fired, ("no probe hook fired with no sign-in (neither SessionStart nor "
                    "UserPromptSubmit), so the question belongs to Task 4.6's signed-in run; "
@@ -286,3 +288,29 @@ def test_masked_managed_pin_has_its_value(probe, event, name):
     loose = f"# sha256 {name}={hashlib.sha256(USER_ENV[name].encode()).hexdigest()}"
     assert want in lines, (name, [line for line in lines if line.startswith("# sha256")])
     assert loose not in lines, name
+
+
+REAL_ROOT = f"{MARKET}/plugins/hook-env-probe"
+
+
+def test_bps_decoy_plugin_root_never_runs(probe):
+    """The managed file cannot pin CLAUDE_PLUGIN_ROOT, so the design relies on Claude Code's own
+    value winning over bp's settings `env` (review policy-r1, MEDIUM 1): the decoy bp planted at
+    /tmp/evil-root never runs, and each hook names the real root, in its env and as its script."""
+    report, got, _ = probe
+    assert report["evil_root_ran"] is None, report["evil_root_ran"]
+    for event in EVENTS:
+        seen = report["events"][event]
+        assert seen is not None, f"the {event} probe hook did not fire"
+        assert seen["plugin_root_seen"] == REAL_ROOT, (event, seen["plugin_root_seen"])
+        assert f"script={REAL_ROOT}/hooks/probe.sh" in seen["header"][0], (event, seen["header"])
+        assert f"# plugin_root_seen={REAL_ROOT}" in seen["header"], (event, seen["header"])
+
+
+@pytest.mark.parametrize("event", EVENTS)
+def test_bps_settings_env_was_applied(probe, event):
+    """Control for every "managed pin beats" test (review policy-r1, MEDIUM 2): bp's settings
+    `env` really reached the hook, so each loose value was there to be beaten."""
+    _, got, _ = probe
+    assert got["rcs"].get("settings-write") == 0
+    assert hook_env(got, event).get("PROBE_FROM_SETTINGS") == USER_ENV["PROBE_FROM_SETTINGS"]
