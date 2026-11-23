@@ -167,11 +167,14 @@ def test_the_scrubbed_real_state_file_is_summarized(ps, tmp_path):
     # workflow_initiator holds free text (who started the run), not a status: not a gate.
     assert "workflow_initiator" in doc["verification_status"] and "workflow_initiator" not in gates
     assert len(gates) == cur["gates_total"] == len(doc["verification_status"]) - 1
-    # The real file's decisions are objects, not the schema's strings: still accepted.
+    # The real file's decisions are objects, not the schema's strings: still accepted, and
+    # carried (W12): every one of them has text to show.
     assert all(isinstance(d, dict) for d in doc["open_decisions"])
-    # Nothing outside call 15's fields reaches the summary.
+    assert cur["decisions_total"] == len(doc["open_decisions"]) == len(cur["decisions"])
+    # Nothing outside call 15's fields (and W12's decisions) reaches the summary.
     assert set(cur) == {"folder", "updated_at", "name", "milestones", "milestones_total", "step",
-                        "tasks", "gates", "gates_total", "problems"}
+                        "tasks", "gates", "gates_total", "decisions", "decisions_total",
+                        "problems"}
 
 
 @pytest.mark.parametrize("decisions", [["a decision"], [{"id": "d1", "detail": "x"}], []])
@@ -243,7 +246,8 @@ def test_absent_fields_are_absent_not_invented(ps):
     out = ps.summarize({})
     assert out == {"name": None, "milestones": None, "milestones_total": 0, "step": None,
                    "tasks": {"completed": None, "blocked": None, "failed": None},
-                   "gates": None, "gates_total": 0, "problems": []}
+                   "gates": None, "gates_total": 0, "decisions": None, "decisions_total": 0,
+                   "problems": []}
 
 
 def test_task_counts_stop_at_200(ps):
@@ -951,3 +955,44 @@ def test_the_gateway_carries_the_exporter(start_gateway, tmp_path):
     assert status == 503 and json.loads(report)["services"][0]["state"] == "red", report
     assert get(gw.relay)[0] == 503
     assert TOKEN not in gw.stderr() + line + report
+
+
+def test_open_decisions_reach_the_summary_as_text(ps):
+    """The owner's ruling W12 (2026-11-23): the Project view lists the open decisions. Both
+    shapes are read: a string is its text; an object gives the first non-empty question,
+    decision or detail (else its id), with id, status and owner as text and blocking only as
+    a boolean. Nothing else of the object is carried."""
+    doc = {"project_name": "p", "open_decisions": [
+        "Pick a\x00 database",
+        {"id": "D1", "question": "Which region?", "status": "open", "owner": "Marc",
+         "blocking": True, "options": ["a", "b"], "raised_at": "2026-11-23"},
+        {"id": "D2", "detail": "Name the product", "blocking": "yes"},
+        {"id": "D3"},
+        {"status": "open"},
+        "",
+    ]}
+    out = ps.summarize(doc)
+    assert out["problems"] == []
+    assert out["decisions_total"] == 4
+    assert out["decisions"] == [
+        {"text": "Pick a database", "id": None, "status": None, "owner": None, "blocking": None},
+        {"text": "Which region?", "id": "D1", "status": "open", "owner": "Marc", "blocking": True},
+        {"text": "Name the product", "id": "D2", "status": None, "owner": None, "blocking": None},
+        {"text": "D3", "id": "D3", "status": None, "owner": None, "blocking": None},
+    ]
+
+
+def test_open_decisions_out_of_form_are_a_problem_not_a_crash(ps):
+    for value, why in (({"a": 1}, "a list"), ([1], "every item is a string or an object")):
+        out = ps.summarize({"open_decisions": value})
+        assert out["decisions"] is None and out["decisions_total"] == 0
+        assert out["problems"] == [f"open_decisions: not in the kernel schema's form ({why})"]
+    assert ps.summarize({})["decisions"] is None
+
+
+def test_open_decisions_are_capped_and_counted(ps):
+    out = ps.summarize({"open_decisions": [f"decision {i}" for i in range(30)]})
+    assert len(out["decisions"]) == ps.MAX_DECISIONS == 24
+    assert out["decisions_total"] == 30
+    long = ps.summarize({"open_decisions": ["x" * 1000]})["decisions"][0]["text"]
+    assert len(long) == ps.MAX_TEXT and long.endswith("…")

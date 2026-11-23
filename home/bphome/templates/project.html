@@ -1,0 +1,26 @@
+{# The Project view (the owner's ruling W12, 2026-11-23): the current run in full. The band is the
+   overview's own (milestones, step, tasks, every gate, problems, other runs, skipped); below it,
+   the run's open decisions. Every value from the run is untrusted text: autoescaped, never a
+   link, class or request. #}
+{% extends "base.html" %}
+{% block main %}
+{% include "band.html" %}
+<section class="panel view" data-view="/project" data-panel="decisions" aria-labelledby="decisions-title">
+<header><span class="dot" data-state="{{ 'green' if band.state == 'run' else 'none' }}" aria-hidden="true"></span><h2 id="decisions-title">Open decisions</h2></header>
+{% if band.state == "run" and band.decisions %}
+<ul class="decisions">
+{% for d in band.decisions %}
+<li{% if d.blocking %} data-blocking="true"{% endif %}><strong>{{ d.text }}</strong>{% if d.id and d.id != d.text %} <span class="cap">({{ d.id }})</span>{% endif %}
+{% if d.status or d.owner or d.blocking %}<p class="cap">{% if d.status %}Status: {{ d.status }}.{% endif %}{% if d.owner %} Owner: {{ d.owner }}.{% endif %}{% if d.blocking %} Blocks the run.{% endif %}</p>{% endif %}</li>
+{% endfor %}
+</ul>
+{% if band.decisions_more %}<p class="cap">The state file records {{ band.decisions_more }} more open decisions than shown.</p>{% endif %}
+{% elif band.state == "run" and band.decisions is none %}
+<div class="empty"><span class="word" data-state="none">None recorded</span><p>The run's state file has no open decisions.</p></div>
+{% elif band.state == "run" %}
+<div class="empty"><span class="word" data-state="empty">Nothing open</span><p>The run lists no open decisions.</p></div>
+{% else %}
+<div class="empty"><span class="word" data-state="none">No run</span><p>The open decisions of the current run appear here with the run.</p></div>
+{% endif %}
+</section>
+{% endblock %}

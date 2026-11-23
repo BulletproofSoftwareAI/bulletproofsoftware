@@ -339,7 +339,7 @@
 			header_up X-Bp-Client-Ip {remote_host}
 		}
 
-		@home path / /system /project /memory /codehardener /compliance /docs /economics /approvals /terminal /approvals/events
+		@home path / /system /project /memory /codehardener /compliance /docs /prd /design /economics /approvals /terminal /approvals/events
 		handle @home {
 			@write not method GET HEAD
 			header @write Allow "GET, HEAD"

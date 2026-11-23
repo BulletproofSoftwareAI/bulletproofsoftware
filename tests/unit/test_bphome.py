@@ -704,10 +704,14 @@ def test_every_other_panel_tells_the_truth(home):
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
-    # test_bphome_compliance.py); Needs you is live since Task 5.2.
-    for name in ("memory", "codehardener", "economics"):
-        assert '<span class="word" data-state="none">Not installed in this build</span>' \
-            in panels[name], name
+    # test_bphome_compliance.py); Needs you is live since Task 5.2. Memory is part of this
+    # build: this app has no reader for it, and its panel says that, never "not installed"
+    # (test_bphome_memory.py). Code hardener and Economics are release two (W12).
+    assert '<span class="word" data-state="none">Not read by this page</span>' \
+        in panels["memory"]
+    for name in ("codehardener", "economics"):
+        assert '<span class="word" data-state="none">Release two</span>' in panels[name], name
+    assert "Not installed in this build" not in page
     # Task 5.2: governance approvals are part of this build. With none waiting the panel
     # says so; tests/unit/test_bphome_approvals.py has the list itself.
     assert '<span class="word" data-state="empty">Nothing waits on you</span>' \
@@ -716,13 +720,17 @@ def test_every_other_panel_tells_the_truth(home):
         # The Terminal page is built (M4 slice S9): tests/unit/test_workspace_terminal.py;
         # so is Approvals (Task 5.2): tests/unit/test_bphome_approvals.py.
         if path in ("/", "/system", "/docs", "/compliance", home_app.TERMINAL_PATH,
-                    "/approvals"):
+                    "/approvals", "/project"):
             continue
         view = client.get(path)
         assert view.status_code == 200, path
-        # Call 18: every navigation entry's view says "Not installed in this build".
-        assert '<span class="word" data-state="none">Not installed in this build</span>' \
-            in view.text, path
+        # Call 18, as the owner's rulings W12 and W12b (2026-11-23) word it: each view that
+        # has nothing to show says what it is, in a grey word; none says "not installed".
+        word, next_line = home_app.VIEW_WORDS[path]
+        assert f'<span class="word" data-state="none">{word}</span>' in view.text, path
+        assert next_line in htmllib.unescape(view.text), path
+        assert home_app.ABSENT[path] in htmllib.unescape(view.text), path
+        assert "Not installed in this build" not in view.text, path
         assert re.findall(r"<script\b", view.text) == ["<script"], path  # theme.js only
         assert f"<h1>{label}</h1>" in view.text
     # No number on the page but the health count and the lights' own times.
@@ -1471,3 +1479,20 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
     assert leaked not in page
     assert ("runtime-security: GET answered 401 for"
             in lights_of(page)["runtime-security"]["reason"])
+
+
+def test_prd_and_design_are_staged_in_the_navigation():
+    """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
+    navigation entries now, after Documentation, with honest pages; the tools come after the
+    four real pages. Code hardener and Economics say release two (W12)."""
+    paths = [path for path, _ in home_app.NAV]
+    assert paths.index("/prd") == paths.index("/docs") + 1
+    assert paths.index("/design") == paths.index("/prd") + 1
+    assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
+    for path in ("/prd", "/design"):
+        assert home_app.VIEW_WORDS[path] == (home_app.NOT_BUILT, home_app.PLANNED_NEXT)
+    for path in ("/codehardener", "/economics"):
+        assert home_app.VIEW_WORDS[path] == (home_app.RELEASE_TWO, home_app.RELEASE_TWO_NEXT)
+    caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()
+    home_line = next(line for line in caddy.splitlines() if "@home path" in line).split()
+    assert "/prd" in home_line and "/design" in home_line

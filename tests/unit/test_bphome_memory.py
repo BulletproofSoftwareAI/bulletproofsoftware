@@ -326,7 +326,7 @@ def test_the_probe_never_raises(panel, dashboard, monkeypatch):
     assert state_of(html) == "down" and "BACKEND-TEXT" not in html
 
 
-def test_without_a_cache_the_panel_says_not_installed(secrets_dir, tmp_path):
+def test_without_a_cache_the_panel_says_not_read(secrets_dir, tmp_path):
     store = SecretStore(secrets_dir)
     clock = Clock()
     app = home_app.create_app(Collector([], store, clock=clock), clock=clock,
@@ -335,7 +335,10 @@ def test_without_a_cache_the_panel_says_not_installed(secrets_dir, tmp_path):
     page = signed_in(app, clock).get("/").text
     assert 'data-panel="memory"' in page, "not the overview"
     m = re.search(r'data-panel="memory".*?</section>', page, re.S)
-    assert "Not installed in this build" in m.group(0)
+    # Memory is part of this build (W12, 2026-11-23): an app without its reader says that
+    # it does not read it, never that it is not installed.
+    assert "Not read by this page" in m.group(0)
+    assert "Not installed in this build" not in m.group(0)
 
 
 def test_the_panel_source_has_no_light_and_serve_wires_it(secrets_dir):
