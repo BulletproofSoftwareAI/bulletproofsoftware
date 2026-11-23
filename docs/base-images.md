@@ -549,15 +549,16 @@ SIGPIPE (status 141); with SIGPIPE ignored, yes gets EPIPE, prints "Broken pipe"
 also for `head -c 5000000`; it does not hang. The container test
 (tests/container/test_terminal.py, `test_terminal_programs_start_with_sigpipe_at_its_default`)
 asserts status 141 in the terminal, with a control that shows 141 and 1 (the control was run
-by hand in the image; the test itself has **not run at c308878 yet**, next trial slot). **Open**: the W2
+by hand in the image; the test passed at 05327e3 on 2026-11-22: "1 passed, 10 deselected in 579.23s (0:09:39)"). **Open**: the W2
 trial's first run (2026-11-21, every engine) saw `yes | head -c 5000000` print every byte and
 the shell never reach the next command. yes ends either way (killed by SIGPIPE, or exits 1 on
 EPIPE), measured outside the terminal (no pty, ttyd or WebSocket behind it), so the SIGPIPE
 setting is **inferred** not to be the cause; the cause is unknown, and it did not recur in
-trial runs 2 and 3 (2026-11-22, both at 958a972, with bp-login-shell). SIGXFSZ is reset because Python's start-up ignores it; no
-test checks it. What that changes, inferred from the measurements below and **not
-measured with the shell yet** (tests/container/test_terminal.py and test_terminal_tools.py
-assert it): each
+trial runs 2 and 3 (2026-11-22, both at 958a972, with bp-login-shell) or in run 6 (2026-11-22, at 05327e3). SIGXFSZ is reset because Python's start-up ignores it; no
+test checks it. What that changes, inferred from the measurements below and asserted by
+tests/container/test_terminal.py and test_terminal_tools.py (both passed at 05327e3 in the W2
+trial's run 5, 2026-11-22, which ran them in one pytest with the trial, the checkout holding the
+two untracked trial files, `dirty=2`): each
 client gets its own shell instead of sharing one session, the shell ends when its socket closes
 (a reload starts a new one), the shell's `TERM` is ttyd's `xterm-256color`, the window title is
 ttyd's name for the new command, and `stty size` reports every row (no tmux status line).
@@ -677,7 +678,7 @@ the core of it against the built image):
   terminal output (raw bytes). They arrive in that order after the first message.
 - Client to server, the first byte is the type, as a binary or a text frame: `0` input (raw
   bytes), `1` resize, followed by JSON `{"columns": 91, "rows": 27}` (`stty size` then printed
-  `26 91`: tmux keeps one row for its status line; without tmux, `27 91`, not measured yet), `2`
+  `26 91`: tmux keeps one row for its status line; without tmux, `27 91`, asserted by tests/container/test_terminal_tools.py, which passed at 05327e3 in the W2 trial's run 5), `2`
   pause, `3` resume. An unknown type is
   ignored. Input sent before the first JSON message closes the connection.
 - Pause did nothing observable in 1.7.7: after `2`, a 4 000 000-byte flood arrived whole within
@@ -850,9 +851,12 @@ string through `onData`, and it encodes no mouse report, so `onBinary` needs no 
 text raw through `onData`, with no bracketed-paste markers; only the public `Terminal.paste()`
 wraps the text in `ESC [200~` and `ESC [201~` when the program set DEC mode 2004 (line 2408;
 `dist/index.d.ts` line 1560). Which of the two a paste reached depended on focus. The hidden
-textarea is inside that element (line 2332), and a click on the canvas focuses it (line 2333); its
-own listener (line 2368) calls `preventDefault()` and `stopPropagation()` and then `paste()`, so a
-paste after a click was bracketed. But `term.focus()`, which terminal.js calls when the screen
+textarea is inside that element (line 2332). A click on the canvas focuses it, but the
+selection manager's mousedown then focuses the screen element again, so a paste after a click
+lands on the element too (measured in the W2 trial, 2026-11-21; the note above `PASTES` in
+tests/container/browser_probe.py has the lines). Only a paste that reaches the textarea, which a
+touch focuses, goes through the textarea's own listener (line 2368): it calls `preventDefault()` and
+`stopPropagation()` and then `paste()`, so that paste was bracketed, with no markers removed. But `term.focus()`, which terminal.js calls when the screen
 opens, focuses the element itself (line 2446), and a paste there went to `handlePaste` raw: into
 bash or Claude Code a multi-line paste ran line by line. Neither path removed markers from the
 text. Both listeners are added without options, so in the bubble phase (lines 819 and 2368).
@@ -868,12 +872,15 @@ typed keys), and turning CR LF and LF into CR, as xterm.js does. tests/unit/test
 `term.paste()` call, the removal and the newline mapping in the file.
 tests/container/test_browser.py (`check_paste`) is the measurement: in Chromium, at the shell's
 prompt with mode 2004 on, it runs a raw read with a 4 s deadline (python3 select and os.read,
-which leave the terminal's settings alone; bash's `read -N` turns CR into LF) and pastes `one`,
-`two`, `three` on three lines, first with the screen element focused (the raw path before the
-shim) and then after a click on the canvas (the textarea); each file must hold exactly `ESC [200~one CR two CR three ESC
-[201~`; a second paste whose text holds `ESC [201~` (split around another) must arrive with it
-stripped. **Not yet measured in a browser:** the container test is written and has not run, and
-Firefox and Safari are left to the trial.
+which leave the terminal's settings alone; bash's `read -N` turns CR into LF) and pastes three
+times: `one`, `two`, `three` on three lines with the screen element focused before any click (the
+raw path before the shim), the same text after a click on the canvas (the focus is still on the
+screen element), and, with the hidden textarea focused, a text that holds `ESC [201~` split around
+another. The first two files must each hold exactly `ESC [200~one CR two CR three ESC [201~`, and
+the third `ESC [200~xy ESC [201~`, its markers stripped. Measured: the test passed in Playwright
+Chromium at 05327e3 (the W2 trial's run 5, 2026-11-22), and the trial's paste checks passed in
+Playwright Chromium and the Playwright Firefox and WebKit builds (run 6). Real Firefox and Safari
+are still to be checked by hand.
 
 **Reconnect resets the screen.** Without tmux each connection is a new shell, so the screen may
 still hold what the last program set (the alternate screen, a hidden cursor, mouse tracking,
@@ -892,13 +899,17 @@ full-screen interface runs, then Reconnect.
 `aria-label`, `aria-multiline`, `autocapitalize`, `autocorrect`, `contenteditable`, `role`,
 `spellcheck` and `tabindex`, never sets `cssText`, and writes styles only as `element.style`
 properties, which `style-src` does not govern. So the page's policy drops xterm.js's
-`'unsafe-inline'` (next section). **Not verified in a browser:** this was read from the file;
+`'unsafe-inline'` (next section). This was read from the file;
 tests/container/test_browser.py is the measurement: on `/terminal` it fails on any policy
 violation or console error, and it also fails if the browser did not fetch
 `/static/ghostty/ghostty-web.js` and `/static/ghostty/ghostty-vt.wasm`, if no canvas with a box
 appears inside `#terminal-screen`, or if the closed line is showing (the engine failed, or the
 socket closed with no shell). A canvas with a box proves the engine started, not what it drew:
-the trial looks at the screen itself. The trial in docs/dashboard.md (Chrome, Safari, Firefox) is still to be run.
+the trial looks at the screen itself. Measured on 2026-11-22: test_browser.py passed in Playwright Chromium at
+05327e3 (the W2 trial's run 5). The trial's load checks (TERMINAL_CSP, no policy violation, no
+console error, a canvas with a box) were true in Playwright Chromium and the Playwright Firefox and
+WebKit builds (run 6; docs/dashboard.md, "Terminal"). Real Safari and real Firefox are still to be
+checked by hand.
 
 # bpcd's venv (Task 2.3, 2026-11-17)
 
@@ -1060,7 +1071,9 @@ WebAssembly (`WebAssembly.compile`); it allows no `eval` of JavaScript, and scri
 origin's files only. The WebAssembly file and the two modules come from this origin, which
 `default-src 'self'` already admits for the fetch and `script-src 'self'` for the imports.
 `style-src 'unsafe-inline'` is gone: ghostty-web sets no inline style the policy governs
-("ghostty-web for the Terminal page"). **Not measured in a browser yet**; the table below is
+("ghostty-web for the Terminal page"). Measured on 2026-11-22: no policy violation in test_browser.py
+(Playwright Chromium, the W2 trial's run 5) or in the trial's load checks (all three Playwright
+engines, run 6); real Safari and real Firefox are still to be checked by hand. The table below is
 slice S9's measurement with xterm.js, kept as measured, and is what the fallback needs.
 
 Measured in Playwright 1.64.1's headless Chromium 156 against the home app itself (FastAPI's
