@@ -81,7 +81,7 @@ RUN --mount=type=bind,from=bpcomponents,source=metrics-engine,target=/tmp/bp-src
 # docs-portal at the components.lock commit (tests/build/test_docs_portal_build.py ties
 # this pin to the lock; docs-portal.sh refuses any other staged commit, and renders a
 # PDF with the libraries installed above before the stage ends).
-ARG DOCS_PORTAL_COMMIT=29ca72805c345b126e712e0b219d6a110768bbb4
+ARG DOCS_PORTAL_COMMIT=17df9e80e50f0ccf3e353efc79c4da6c9346c829
 RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/docs-portal \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal \
@@ -90,7 +90,7 @@ RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/do
 # (tests/build/test_memory_dashboard_build.py ties this pin to the lock; memory-dashboard.sh
 # refuses any other staged commit). Its venv is hash-pinned in
 # build/components/memory-dashboard.requirements.txt.
-ARG MEMORY_COMMIT=a87dbf0e83ab1042581c2db1eb8d04d29ff1630f
+ARG MEMORY_COMMIT=7b0653bec73bcbd893169f94b7e64ab93913ea9a
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory-dashboard.sh /tmp/bp-src/memory /opt/bp/memory-dashboard \

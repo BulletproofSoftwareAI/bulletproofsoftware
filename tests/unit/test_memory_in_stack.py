@@ -28,10 +28,12 @@ MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
 
 # M1 (2026-11-17) locked v1.1.20 (ab84968), the release of feat/stack-integration. Task 3.4
 # (2026-11-20) moved the lock to v1.1.22, which keeps it and adds the dashboard's
-# trusted-header sign-in (off in the stack). Its tag's peeled commit, read with
-# `git ls-remote --tags .../bulletproof-memory.git 'v1.1.22*'` (refs/tags/v1.1.22^{}).
-RELEASED_TAG = "v1.1.22"
-RELEASED_COMMIT = "a87dbf0e83ab1042581c2db1eb8d04d29ff1630f"
+# trusted-header sign-in (off in the stack); 2026-11-23 to v1.1.23, its Code Hardener fixes
+# (the dashboard's requirements.txt and every launcher setting unchanged). Its tag's peeled
+# commit, read with `git ls-remote --tags .../bulletproof-memory.git 'v1.1.23*'`
+# (refs/tags/v1.1.23^{}).
+RELEASED_TAG = "v1.1.23"
+RELEASED_COMMIT = "7b0653bec73bcbd893169f94b7e64ab93913ea9a"
 MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard"}
 
 BUMP_MESSAGE = (
@@ -46,7 +48,7 @@ def memory_lock() -> dict:
 
 
 def test_memory_is_locked_to_the_stack_integration_release():
-    """M1, Task 3.4: components.lock pins v1.1.22, which carries memory's feat/stack-integration."""
+    """M1, Task 3.4: components.lock pins v1.1.23, which carries memory's feat/stack-integration."""
     lock = memory_lock()
     assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
         BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)

@@ -19,9 +19,9 @@
 # (post-release CI, docs and dependency commits), main's SHA at lock time is recorded in a comment.
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
-# Refs read from the remote with git ls-remote on 2026-11-14; process-knowledge-mcp's
-# again on 2026-11-17 (v1.0.5), compliance's on 2026-11-17 (v0.1.0.dev11), and memory's and
-# docs-portal's on 2026-11-20 (v1.1.22, v0.2.7).
+# Refs read from the remote with git ls-remote on 2026-11-14; compliance's again on
+# 2026-11-17 (v0.1.0.dev11), and memory's, process-knowledge-mcp's and docs-portal's on
+# 2026-11-23 (v1.1.23, v1.0.6, v0.2.8: the Code Hardener fix releases).
 
 [components.a2a-gateway]
 # main 75ad8b1f6a19 is ahead of the tag
@@ -71,14 +71,15 @@ commit = "fa35b396431844e7c664478f5ed9632f93fb36d5"
 containers = ["workspace"]
 
 [components.docs-portal]
-# main is at the tag commit (2026-11-20). v0.2.7 (Task 3.4, owner's ruling (8) of 2026-11-20):
-# the links and the trailing-slash redirect honour an installer-set base path, DOCS_BASE_PATH,
-# which docs-portal-serve sets to /api/docs-portal; its requirements.txt is v0.2.6's. It
-# replaces v0.2.6 (07d36d1, Task 2.10). Read with git ls-remote on 2026-11-20:
-# refs/tags/v0.2.7^{} is this commit.
+# main is at the tag commit (2026-11-23). v0.2.8: the Code Hardener findings of v0.2.7 (tests
+# that the API pages need the token, a Dependabot cooldown, a docs link); app.py changes only
+# its version, and its requirements.txt is still v0.2.6's. It replaces v0.2.7 (29ca728,
+# Task 3.4, owner's ruling (8) of 2026-11-20: links that honour DOCS_BASE_PATH, which
+# docs-portal-serve sets to /api/docs-portal). Read with git ls-remote on 2026-11-23:
+# refs/tags/v0.2.8^{} is this commit.
 repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
-tag = "v0.2.7"
-commit = "29ca72805c345b126e712e0b219d6a110768bbb4"
+tag = "v0.2.8"
+commit = "17df9e80e50f0ccf3e353efc79c4da6c9346c829"
 containers = ["python-services"]
 build = "build/components/docs-portal.sh"
 
@@ -114,15 +115,16 @@ commit = "140d6b892ee835f195c78198a789d2969604bb2f"
 containers = ["workspace"]
 
 [components.memory]
-# main is at the tag commit (2026-11-20). v1.1.22 (Task 3.4): the dashboard's trusted-header
-# sign-in (PR 32, off unless DASHBOARD_TRUSTED_HEADER_FILE names its file; off in the stack),
-# python-multipart 0.0.33 and @modelcontextprotocol/sdk 1.32.2. It replaces v1.1.20
-# (ab84968, Task 2.2, M1: the release of feat/stack-integration). Read with git ls-remote on
-# 2026-11-20: refs/tags/v1.1.22^{} is this commit.
+# main is at the tag commit (2026-11-23). v1.1.23: the Code Hardener findings of v1.1.22
+# (hono 4.13.16 and @hono/node-server 2.1.6, a literal procedure-template substitution, time
+# limits on Qdrant and Ollama calls and on the dashboard's Postgres statements); the
+# dashboard's requirements.txt is v1.1.22's. It replaces v1.1.22 (a87dbf0, Task 3.4: the
+# dashboard's trusted-header sign-in, off in the stack). Read with git ls-remote on
+# 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.22"
-commit = "a87dbf0e83ab1042581c2db1eb8d04d29ff1630f"
+tag = "v1.1.23"
+commit = "7b0653bec73bcbd893169f94b7e64ab93913ea9a"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
@@ -142,10 +144,11 @@ commit = "f78d64e33841a6ced7803d39d30ea42073c9e98e"
 containers = ["workspace"]
 
 [components.process-knowledge-mcp]
-# main is at the tag commit
+# main is at the tag commit (2026-11-23). v1.0.6: a lost audit event and a skipped duplicate
+# check are logged, not silent (Code Hardener findings of v1.0.5); ingest.py is unchanged.
 repo = "BulletproofSoftwareAI/bulletproof-process-knowledge-mcp"
-tag = "v1.0.5"
-commit = "46a08b86fa183d554af13cc99858b20af815b402"
+tag = "v1.0.6"
+commit = "c8407443353f1d9ac470b9f4fc332f385fcbfc80"
 containers = ["workspace"]
 
 [components.runtime-security]
