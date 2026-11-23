@@ -34,7 +34,8 @@
     "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "",
     "CLAUDE_CODE_SHELL": "/bin/bash",
-    "PYTHONPATH": ""
+    "PYTHONPATH": "",
+    "GOVERNANCE_POLICY_DIR": "/opt/bp/etc/governance/policy"
   },
   "hooks": {
     "PreToolUse": [

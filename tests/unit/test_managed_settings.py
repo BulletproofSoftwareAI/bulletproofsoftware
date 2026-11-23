@@ -117,6 +117,11 @@ GUARD_TIMEOUT = 30
 # bash or zsh only and /bin/sh here is busybox (container suite m38-s44, 2026-11-20); a lower
 # file cannot change it, and if it reaches hooks too, it names the image's own bash. SHELL: the docs do not say an empty value is safe, so it is
 # pinned to /bin/sh, which the image has (busybox, build/wolfi-workspace.lock).
+# Governance's policy files (Marc, 2026-11-23, "Fix both for release one"; the interface:
+# _handoff/2026-11-17/governance/policy-files-interface.md, section 1): the root-owned directory
+# the workspace image ships them in. Set here, in the managed file, and nowhere bp can write.
+POLICY_DIR = "/opt/bp/etc/governance/policy"
+
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin",
     "SHELL": "/bin/sh",
@@ -155,6 +160,7 @@ EXPECTED = {
         "NO_PROXY": DIRECT,
         "no_proxy": DIRECT,
         **HOOK_ENV,
+        "GOVERNANCE_POLICY_DIR": POLICY_DIR,
     },
     "hooks": {
         "PreToolUse": [
@@ -407,6 +413,17 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
     assert env["CLAUDE_CODE_SHELL_PREFIX"] == "" and env["CLAUDE_CODE_SHELL"] == "/bin/bash"
     assert env["SHELL"] == "/bin/sh"
     assert set(env) == set(EXPECTED["env"])
+
+
+def test_env_points_governance_at_the_root_owned_policy(settings):
+    """GOVERNANCE_POLICY_DIR names the image's root-owned policy directory, so governance reads its
+    policy files from there and not from /data/claude/governance, which bp owns (the interface,
+    section 1). A managed `env` value overrides the same variable from the shell and from every
+    lower settings file (S0 facts claim 2), so bp can neither unset nor redirect it; the seed
+    settings, which bp owns, must not set it at all."""
+    assert settings["env"]["GOVERNANCE_POLICY_DIR"] == POLICY_DIR
+    seed = json.loads((ROOTFS / "opt/bp/claude-seed/settings.json").read_text(encoding="utf-8"))
+    assert "GOVERNANCE_POLICY_DIR" not in seed.get("env", {}), seed
 
 
 def test_the_pinned_shell_is_one_the_image_has():
