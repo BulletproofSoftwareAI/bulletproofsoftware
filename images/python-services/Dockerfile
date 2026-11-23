@@ -99,7 +99,7 @@ RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory 
 # compliance's bpcd at the components.lock commit (tests/build/test_compliance_build.py
 # ties this pin to the lock; compliance.sh refuses any other staged commit). The component
 # declares version ranges, so compliance.sh checks the venv lock against them first.
-ARG COMPLIANCE_COMMIT=5dee791cf035cdcaa9f4c07e0ee4928bad8487e1
+ARG COMPLIANCE_COMMIT=2e5ef708cfa3f9ef00bfa07e200ad37111b9fe80
 RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/compliance \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/compliance.sh /tmp/bp-src/compliance /opt/bp/compliance \

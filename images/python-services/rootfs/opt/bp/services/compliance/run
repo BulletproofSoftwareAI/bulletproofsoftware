@@ -1,5 +1,5 @@
 #!/bin/sh
-# compliance: bulletproof-compliance's server, bpcd (v0.1.0.dev12), on 127.0.0.1:8740,
+# compliance: bulletproof-compliance's server, bpcd (v0.1.0.dev13), on 127.0.0.1:8740,
 # started (and restarted) by stack-gateway, the entrypoint of compliance's own container
 # (plan Revision 8, call 1), as uid 7104.
 # First /opt/bp/libexec/compliance-init sets bpcd up from compliance's own secret files, on

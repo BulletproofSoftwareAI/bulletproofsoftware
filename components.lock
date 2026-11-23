@@ -20,7 +20,7 @@
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
 # Refs read from the remote with git ls-remote on 2026-11-14; compliance's, memory's,
-# process-knowledge-mcp's and docs-portal's again on 2026-11-23 (v0.1.0.dev12, v1.1.23,
+# process-knowledge-mcp's and docs-portal's again on 2026-11-23 (v0.1.0.dev13, v1.1.23,
 # v1.0.6, v0.2.8: the Code Hardener fix releases).
 
 [components.a2a-gateway]
@@ -39,20 +39,21 @@ commit = "cc5bf48d30d2f02c0a071bc29fffb60d010dae96"
 containers = ["node-services"]
 
 [components.compliance]
-# main is at the tag commit (2026-11-23). Its only tags are .dev pre-releases; v0.1.0.dev12 is
-# the latest: the Code Hardener findings of v0.1.0.dev11 (the portal logs each sign-in
-# outcome, `bpcd serve` configures its own loggers, a signed-out test for every route), with
-# pyproject.toml's requirements unchanged. Marc's ruling of 2026-11-23, "Pin dev12": the
-# identity-header dev12 that Q1 (2026-11-20) skipped was never cut; bpcd has no identity
-# header. A refused or throttled sign-in's email (trimmed, lower-cased, at most 320
-# characters) reaches the container log (SECURITY.md). It replaces
-# v0.1.0.dev11 (ff7c5f3, Task 2.3: unattended resumable init from files, /readyz, the
-# read-only summary credential). Read with git ls-remote on 2026-11-23:
-# refs/tags/v0.1.0.dev12^{} is this commit.
+# main is at the tag commit (2026-11-23). Its only tags are .dev pre-releases; v0.1.0.dev13 is
+# the latest. v0.1.0.dev12 (5dee791) fixed the Code Hardener findings of v0.1.0.dev11 (the
+# portal logs each sign-in outcome, `bpcd serve` configures its own loggers, a signed-out test
+# for every route). v0.1.0.dev13 makes the sign-in log hold no typed identifier: a refused or
+# throttled attempt logs a per-process keyed reference, a sign-in or sign-out the account id
+# (SECURITY.md). pyproject.toml's requirements are unchanged since v0.1.0.dev11. Marc's ruling
+# of 2026-11-23, "Pin dev12": the identity-header dev12 that Q1 (2026-11-20) skipped was never
+# cut; bpcd has no identity header. The coordinator moved the pin to dev13 the same day, for
+# the sign-in log. It replaces v0.1.0.dev11 (ff7c5f3, Task 2.3: unattended resumable init from
+# files, /readyz, the read-only summary credential). Read with git ls-remote on 2026-11-23:
+# refs/tags/v0.1.0.dev13^{} is this commit.
 # bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.1.0.dev12"
-commit = "5dee791cf035cdcaa9f4c07e0ee4928bad8487e1"
+tag = "v0.1.0.dev13"
+commit = "2e5ef708cfa3f9ef00bfa07e200ad37111b9fe80"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 

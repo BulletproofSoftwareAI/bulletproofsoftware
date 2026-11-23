@@ -27,7 +27,7 @@ git ls-remote, when each default branch was at its new pin.
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.2.15` | `d61014a` | python-services | 1 commit ahead |
 | agent-economics | bulletproof-agent-economics | `v1.1.6` | `cc5bf48` | node-services | 2 commits ahead |
-| compliance | bulletproof-compliance | `v0.1.0.dev12` | `5dee791` | python-services, workspace | at the pin |
+| compliance | bulletproof-compliance | `v0.1.0.dev13` | `2e5ef70` | python-services, workspace | at the pin |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.10` | `df1b2fa` | workspace | at the pin |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.10` | `17dcc0b` | workspace | at the pin |
 | context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | at the pin |
