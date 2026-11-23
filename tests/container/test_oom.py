@@ -239,6 +239,22 @@ def note_attempt(stack_factory, tmp_path: Path) -> tuple[object, str, dict]:
         assert time.monotonic() < deadline, report
         time.sleep(1)
     outcome = check_note_outcome(SERVICE, status, entry)
+    if outcome == "single":
+        # A kill counted after that read (a late second victim) must not pass as one: read
+        # again once the gateway has polled memory.events (OOM_POLL_S 1 s) and settled
+        # (OOM_SETTLE_S 0.25 s), and require the same report (review oomnote round 1, LOW 2).
+        time.sleep(3)
+        again_status, report = services_report(stack)
+        again = report["services"][0]
+        if check_note_outcome(SERVICE, again_status, again) != "single":
+            outcome, entry = "multi", again
+        else:
+            keys = ("state", "restarts", "last_exit")
+            assert ({k: again[k] for k in keys}, again["oom"]["kills"],
+                    again["oom"]["service_kills"]) == ({k: entry[k] for k in keys},
+                                                      entry["oom"]["kills"],
+                                                      entry["oom"]["service_kills"]), (
+                entry, again)
     # Whatever the kernel took, the gateway was not among it: the container never restarted.
     assert inspect(stack, "{{.State.StartedAt}}") == started, "the container restarted"
     assert inspect(stack, "{{.RestartCount}}") == "0"
@@ -256,7 +272,8 @@ def test_oom_kill_of_another_process_is_a_note(stack_factory, tmp_path):
             break
         warnings.warn(f"OOM note: more than one victim, so run again on a fresh stack: "
                       f"{seen[-1]}")
-        stack.down()
+        down = stack.down()
+        assert down.returncode == 0, f"down before the next attempt: {down.stderr.strip()}"
     else:
         pytest.fail(f"no attempt of {NOTE_ATTEMPTS} had the allocator as the only victim:\n"
                     + "\n".join(seen))

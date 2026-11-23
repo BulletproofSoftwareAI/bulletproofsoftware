@@ -45,6 +45,16 @@ RED_TWO = entry("red", DOWN + note(2, 1), 2, 1, 0, OOM_EXIT)
 @pytest.mark.parametrize("status, report, outcome", [
     (200, GREEN_ONE, "single"),
     (200, entry("green", f"{SVC}: ok" + note(2, 0), 2, 0), "multi"),
+    # A data/check killed for memory beside the allocator: red, and not the service's kill
+    # (review oomnote round 1, MEDIUM 1), retried, never failed.
+    (503, entry("red", f"{SVC}: the check's kill, not the service's" + note(2, 0), 2, 0),
+     "multi"),
+    # The service between its SIGKILL and its last exit, or killed under a check's claim.
+    (503, entry("red", f"{SVC}: not running: not started yet; restarted 0 times; next start "
+                "in 1 s" + note(2, 0), 2, 0), "multi"),
+    (503, entry("red", f"{SVC}: not running: killed by signal 9 (SIGKILL); restarted 0 times;"
+                " next start in 1 s" + note(2, 0), 2, 0, 0, "killed by signal 9 (SIGKILL)"),
+     "multi"),
     (503, RED_TWO, "multi"),
     (503, entry("amber", f"{SVC}: settling" + note(2, 1), 2, 1, 1, OOM_EXIT), "multi"),
     (200, entry("green", f"{SVC}: ok" + note(2, 1), 2, 1, 1, OOM_EXIT), "multi"),
@@ -68,6 +78,8 @@ WRONG = {
     "note count differs from kills": (
         503, entry("red", DOWN + note(1, 1), 2, 1, 0, OOM_EXIT)),
     "no note at all": (503, entry("red", DOWN, 2, 1, 0, OOM_EXIT)),
+    "two kills, none the service's, note missing": (503, entry("red", DOWN, 2, 0)),
+    "two kills, note says one": (503, entry("red", DOWN + note(1, 0), 2, 0)),
     # Down, but the status or the reason hides it.
     "red with status 200": (200, RED_TWO),
     "red without 'not running: out of memory ('": (
@@ -79,6 +91,7 @@ WRONG = {
         200, entry("amber", f"{SVC}: settling" + note(2, 1), 2, 1, 1, OOM_EXIT)),
     # Counts that cannot be: every kill the service's (the allocator exited 137 too), none.
     "all kills the service's": (503, entry("red", DOWN + note(1, 1), 1, 1, 0, OOM_EXIT)),
+    "both of two kills the service's": (503, entry("red", DOWN + note(2, 2), 2, 2, 0, OOM_EXIT)),
     "no kill counted": (200, entry("green", f"{SVC}: ok", 0, 0)),
     "kills unknown": (200, entry("green", f"{SVC}: ok" + note(1, 0), None, 0)),
     # The single-kill claim with a wrong state or status.

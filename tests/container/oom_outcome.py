@@ -12,9 +12,14 @@ correct report, not a single victim, so:
 
 - one kill ("single"): the service survived: 200, green, no restart, no last exit, and the
   note "1 time ..., 0 of them the service". This is the claim the test exists for.
-- more than one ("multi"): the report must still be right for what happened. If none of them
-  was the service: as above, with the count. If the service was killed: its last exit is
-  "out of memory (", the note names how many were the service, and the state follows the
+- more than one ("multi"): the counts must still be right, and the note must carry them. If
+  none of them was counted as the service's, the state is NOT checked: a correct gateway can
+  be red then (a data/check killed for memory is red, "the check's kill, not the service's";
+  the service caught between its SIGKILL and its last exit; or the service killed while a
+  check's claim covered the rise, so its exit is a plain SIGKILL; review oomnote round 1,
+  MEDIUM 1), and the attempt is retried whatever its state. If the service was counted:
+  its last exit is "out of memory (" (stack-gateway sets the count and the exit in one step,
+  exit_reason), the note names how many were the service, and the state follows the
   gateway's restart cycle: red and 503 while down (reason "<svc>: not running: out of
   memory (" ...), amber and 503 while the new run settles, green and 200 only after a
   restart (restarts >= 1).
@@ -53,10 +58,14 @@ def check_note_outcome(service: str, status: int, entry: dict) -> str:
     reason = entry.get("reason", "")
     assert re.search(note_pattern(kills, service_kills), reason), entry
     state, restarts, last_exit = entry.get("state"), entry.get("restarts"), entry.get("last_exit")
-    if service_kills == 0:
-        # The service survived every kill: green, never restarted, nothing exited.
+    if kills == 1:
+        # The claim: the allocator was the only victim, so the service is green, never
+        # restarted, nothing exited.
         assert (status, state, restarts, last_exit) == (200, "green", 0, None), entry
-        return "single" if kills == 1 else "multi"
+        return "single"
+    if service_kills == 0:
+        # More than one kill, none counted as the service's: retried whatever the state.
+        return "multi"
     # The service was one of the victims: it must be reported, never hidden.
     assert isinstance(last_exit, str) and last_exit.startswith("out of memory ("), entry
     if state == "red":
