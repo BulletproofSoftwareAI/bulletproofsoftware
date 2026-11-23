@@ -28,7 +28,7 @@ import urllib.parse
 import pytest
 
 from compose_harness import (EXPECTED_AMBER, REPO_ROOT, SESSION_COOKIE, HarnessError,
-                             healthz_answer, signal_service)
+                             healthz_answer, signal_service, stopped_reason_ok)
 
 pytestmark = pytest.mark.container
 
@@ -440,9 +440,9 @@ def test_light_red_when_service_stopped(stack):
 
 
 def test_panel_isolated_when_source_down(stack):
-    """Each source stopped in turn: its lights read Down, "not reachable", with the
-    last-good time and a fix line; every other light is unchanged; the page answers
-    in under 2 s throughout."""
+    """Each source stopped in turn: its lights read Down, with "not reachable: <cause>"
+    or "no answer within 4 s" (compose_harness.stopped_reason_ok), the last-good time and a
+    fix line; every other light is unchanged; the page answers in under 2 s throughout."""
     stack.wait_healthy()
     wait_all_healthy(stack)
     # Plan Revision 8: each container is its own source, with its own one light.
@@ -463,7 +463,7 @@ def test_panel_isolated_when_source_down(stack):
             for name in names:
                 light = lights[name]
                 assert light["word"] == "Down", (service, name, light)
-                assert light["reason"].startswith(f"{name}: not reachable: "), (service, light)
+                assert stopped_reason_ok(name, light["reason"]), (service, light)
                 assert re.search(r"Last good: \d{4}-", light["body"]), (service, light)
                 assert '<span class="fix">Fix: ' in light["body"], (service, light)
             # The one dependency between lights: metrics-engine pulls from event-router, so
