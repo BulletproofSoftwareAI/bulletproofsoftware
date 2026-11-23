@@ -15,6 +15,8 @@
 {% endfor %}
 </ul>
 {% if band.decisions_more %}<p class="cap">The state file records {{ band.decisions_more }} more open decisions than shown.</p>{% endif %}
+{% elif band.state == "run" and band.decisions_unreadable %}
+<div class="empty"><span class="word" data-state="none">Not readable</span><p>The run's state file has open decisions in a form this page cannot read; the problem is listed above.</p></div>
 {% elif band.state == "run" and band.decisions is none %}
 <div class="empty"><span class="word" data-state="none">None recorded</span><p>The run's state file has no open decisions.</p></div>
 {% elif band.state == "run" %}

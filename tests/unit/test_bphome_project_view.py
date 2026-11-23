@@ -114,3 +114,31 @@ def test_an_exporter_without_decisions_is_still_read():
            "skipped_total": 0, "current": {"folder": "p", "updated_at": 1.0, "tasks": {}}}
     cur = normalize(doc, [])["current"]
     assert cur["decisions"] is None and cur["decisions_total"] == 0
+
+
+@pytest.mark.parametrize("decisions", [{"not": "a list"}, [1, 2]])
+def test_decisions_out_of_form_are_not_said_to_be_none(home, tmp_path, decisions):
+    """Review w12a r1, LOW 3: a state file whose open_decisions the exporter cannot read says
+    so, with the exporter's problem line in the band, never "no open decisions"."""
+    client, collector, clock, _ = home
+    run_with(tmp_path, clock, open_decisions=decisions)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    page = client.get("/project").text
+    panel = decisions_of(page)
+    assert ">Not readable</span>" in panel and "None recorded" not in panel
+    assert "open_decisions: not in the kernel schema" in html.unescape(page)
+
+
+def test_the_overview_band_opens_the_project_view(home, tmp_path):
+    """Review w12a r1, LOW 6: the band opens /project as each panel opens its own view; the
+    Project view itself does not link to itself."""
+    client, collector, clock, _ = home
+    run_round(collector)
+    link = '<a class="open" href="/project" aria-label="Open Project">Open</a>'
+    assert link in client.get("/").text
+    run_with(tmp_path, clock)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    assert link in client.get("/").text
+    assert link not in client.get("/project").text

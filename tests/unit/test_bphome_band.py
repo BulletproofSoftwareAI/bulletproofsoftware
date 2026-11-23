@@ -299,6 +299,8 @@ def test_project_state_is_untrusted(home, tmp_path, secrets_dir):
     state, band = band_of(page)
     assert state == "run"
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in band
+    # The band's one link is its own constant Open link to /project (W12): no link from the run.
+    band = band.replace('<a class="open" href="/project" aria-label="Open Project">Open</a>', '', 1)
     assert "<script" not in band and "<img" not in band and "<a " not in band
     # theme.js, and (Task 5.2) approvals.js for the live approvals list: none from the band.
     assert re.findall(r"<script\b[^>]*>", page) == ['<script src="/static/theme.js">',

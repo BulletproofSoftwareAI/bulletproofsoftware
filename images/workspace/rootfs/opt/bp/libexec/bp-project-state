@@ -27,7 +27,8 @@ track by current_phase), the current step (current_step), task counts
 (completed_tasks, blocked_tasks, failed_tasks), the gates (verification_status) and,
 since the owner's ruling W12 (2026-11-23), the open decisions (open_decisions: each one's
 text, with its id, status and owner as text and blocking as a boolean when the state file
-has them; at most 24, decisions_total counts them all).
+has them; at most 24 are listed, and decisions_total counts those with text among the
+first 200 items, as the task counts look at the first 200).
 A gate is an entry of verification_status whose value is a status, or an object whose
 "status" is one: a single word of the status shape, known (GATE_STATUSES) or not, or a
 known status word followed by text. Every other entry, such as free text naming who

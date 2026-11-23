@@ -391,5 +391,9 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
             "gates_more": max(0, cur["gates_total"] - len(gates)),
             "milestones_more": max(0, cur["milestones_total"] - len(cur["milestones"] or [])),
             "decisions": cur["decisions"],
+            # open_decisions present but out of form: the exporter sends none and says why
+            # in problems, so the view must not say the run has none.
+            "decisions_unreadable": cur["decisions"] is None and any(
+                p.startswith("open_decisions:") for p in cur["problems"]),
             "decisions_more": max(0, cur["decisions_total"] - len(cur["decisions"] or [])),
             "tasks": tasks_line(cur["tasks"])}
