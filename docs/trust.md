@@ -53,7 +53,8 @@ reasons are "Task 3.4: not routed in release one (owner's ruling 2026-11-20); se
 docs/trust.md". Neither names a header: each name is the component release's own, chosen when
 that service is routed.
 
-The memory dashboard's trusted-header mode, as the locked v1.1.22 has it (checked at `a87dbf0`:
+The memory dashboard's trusted-header mode, as v1.1.22 has it and the locked v1.1.23 keeps it
+(`trusted_header.py` unchanged; checked at `a87dbf0`:
 `packages/dashboard/app/trusted_header.py`, `main.py:80-92`, `:262-283`, `:618-619`):
 - it is on only when `DASHBOARD_TRUSTED_HEADER_FILE` names a root-owned file that holds the
   header's name;
@@ -118,8 +119,8 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
    as the session cookie already does; it is never at rest in front.
 7. **Links under the prefix (docs-portal v0.2.7).** Caddy strips `/api/docs-portal` before the
    relay (`Caddyfile:289`), so the portal must write that prefix into its own links. Owner's
-   ruling (8) of 2026-11-20: `components.lock` pins v0.2.7 (`29ca728`, replacing v0.2.6
-   `07d36d1`), which puts `DOCS_BASE_PATH` in front of every link and of the trailing-slash
+   ruling (8) of 2026-11-20: `components.lock` pinned v0.2.7 (`29ca728`, replacing v0.2.6
+   `07d36d1`; v0.2.8, `17df9e8`, since 2026-11-23, keeps it), which puts `DOCS_BASE_PATH` in front of every link and of the trailing-slash
    redirect's `Location` (its `app.py:73-133`, `:179-200`, `:595-680`). The value comes from
    configuration only, read once at start, never from a request header. The launcher sets it
    to `BASE_PATH = "/api/docs-portal"`, a constant (`docs-portal-serve:50`), before the app is

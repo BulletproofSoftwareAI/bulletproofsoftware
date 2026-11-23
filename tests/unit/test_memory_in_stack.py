@@ -4,7 +4,7 @@ These are the standing checks of tests/unit/test_memory_waits_for_release.py, wh
 the task while it waited for memory's release and is retired now that M1 to M14 are built
 (docs/plan.md, Task 2.2). Its to-do list (the plan's pending pieces) went with it; what stays
 true after the wiring stays checked here:
-1. components.lock pins memory v1.1.22, a release carrying feat/stack-integration, so a bump
+1. components.lock pins memory v1.1.23, a release carrying feat/stack-integration, so a bump
    fails here and sends the builder back to what the containers read from that release;
 2. the three containers are in compose and nothing else of memory is: the rows in the
    secret tables, no Caddy route, one light each for the two long-running containers;

@@ -574,7 +574,7 @@ services:
       - {type: volume, source: work, target: /work, read_only: true}
       - {type: volume, source: secrets, target: /secrets/docs-portal, read_only: true, volume: {subpath: docs-portal}}
     depends_on: {<<: *after-init}
-  # memory (Task 2.2, M4) in its own container: memory v1.1.22's governance HTTP server on
+  # memory (Task 2.2, M4) in its own container: memory v1.1.23's governance HTTP server on
   # 127.0.0.1:5681 inside it, reached only through its gateway's relay on :8180, by bphome
   # (the home app, for its light; Caddy routes none of memory's paths).
   # Its launcher (/opt/bp/libexec/memory-serve) holds every setting memory reads as a
@@ -641,11 +641,11 @@ services:
       firststart:
         condition: service_completed_successfully
 
-  # memory-dashboard (Task 2.2, M8) in its own container: memory v1.1.22's dashboard on
+  # memory-dashboard (Task 2.2, M8) in its own container: memory v1.1.23's dashboard on
   # 127.0.0.1:8092 inside it, reached only through its gateway's relay on :8180, by bphome,
   # the home app, which reads the Memory panel's numbers with the dashboard's read-only token
   # (M11); the front door routes none of its pages, and the dashboard's trusted-header sign-in
-  # (v1.1.22) stays off (Task 3.4): neither this environment nor the launcher names its
+  # (v1.1.22, kept by v1.1.23) stays off (Task 3.4): neither this environment nor the launcher names its
   # setting (tests/unit/test_memory_dashboard_runtime.py). Its launcher
   # (/opt/bp/libexec/memory-dashboard-serve) holds every setting the dashboard reads as a
   # constant: its credentials only as *_FILE from its own directory (its session secret and

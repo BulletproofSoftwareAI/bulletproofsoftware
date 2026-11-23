@@ -44,7 +44,8 @@ containers = ["node-services"]
 # outcome, `bpcd serve` configures its own loggers, a signed-out test for every route), with
 # pyproject.toml's requirements unchanged. Marc's ruling of 2026-11-23, "Pin dev12": the
 # identity-header dev12 that Q1 (2026-11-20) skipped was never cut; bpcd has no identity
-# header. A refused sign-in's email, as typed, reaches the container log. It replaces
+# header. A refused or throttled sign-in's email (trimmed, lower-cased, at most 320
+# characters) reaches the container log (SECURITY.md). It replaces
 # v0.1.0.dev11 (ff7c5f3, Task 2.3: unattended resumable init from files, /readyz, the
 # read-only summary credential). Read with git ls-remote on 2026-11-23:
 # refs/tags/v0.1.0.dev12^{} is this commit.
