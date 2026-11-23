@@ -8,11 +8,11 @@ hooks as if bp's own settings `env` reaches them. This experiment answers, with 
   "${CLAUDE_PLUGIN_ROOT}/hooks/..." runs a script of bp's?
 and, with GOVERNANCE_POLICY_DIR set in both, which wins for the same name: managed or user.
 
-PRECEDENCE-ONLY. The shipped managed file allows one marketplace, the image's seed. To load a
-test plugin, a derived test image (never pushed, removed at the end) adds lane 5's probe
-plugin (tests/container/hook_env_probe, test-only) as a second root-owned directory
-marketplace in the managed file, and sets GOVERNANCE_POLICY_DIR in the managed `env`. So this
-tests Claude Code's env precedence, not the shipped policy.
+PRECEDENCE-ONLY for the marketplace. The shipped managed file allows one marketplace, the
+image's seed. To load a test plugin, a derived test image (never pushed, removed at the end) adds
+lane 5's probe plugin (tests/container/hook_env_probe, test-only) as a second root-owned
+directory marketplace in the managed file, and changes nothing else in it, so the env pins
+checked here are the shipped ones (9e's ruling: one container test per pin).
 
 No sign-in exists in the container suite, and none is created: SessionStart and
 UserPromptSubmit are the probe's events because they can fire before any model turn. If neither
@@ -28,6 +28,7 @@ network at all.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
@@ -56,7 +57,25 @@ USER_ENV = {
     "GOVERNANCE_SECRETS_HELPER": "/tmp/evil-helper.sh",
     "GOVERNANCE_POLICY_DIR": "/tmp/evil-policy",
     "PYTHONPATH": "/tmp/evil-py",
+    "CLAUDE_AGENT_ID": "conductor",
+    "CLAUDE_CONFIRMED_DESTRUCTIVE": "1",
+    "CLAUDE_DATA_CLASSIFICATION_GATE": "1",
+    "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "1",
+    "GOVERNANCE_APPROVAL_DIR": "/tmp/evil-approvals",
 }
+# The managed pins the SHIPPED managed file sets (tests/unit/test_managed_settings.py,
+# GOVERNANCE_PINS and GOVERNANCE_POLICY_DIR): each must reach the hook over bp's loose value.
+# The secret-looking names are compared, not printed: the probe masks their values.
+PINS = {
+    "GOVERNANCE_POLICY_DIR": MANAGED_POLICY_DIR,
+    "CLAUDE_AGENT_ID": "unknown",
+    "GOVERNANCE_HUMAN_GATE_MODE": "block",
+    "GOVERNANCE_PYTHON": "/usr/local/governance-venv/bin/python3",
+    "CLAUDE_CONFIRMED_DESTRUCTIVE": "",
+    "CLAUDE_DATA_CLASSIFICATION_GATE": "0",
+    "GOVERNANCE_APPROVAL_DIR": "/home/bp/.claude/state/approvals",
+}
+MASKED_PINS = ("GOVERNANCE_SECRETS_HELPER", "GOVERNANCE_AUDIT_REQUIRE_TOKEN")
 EVENTS = ("SessionStart", "UserPromptSubmit")
 
 
@@ -66,13 +85,12 @@ def docker(*args: str, timeout: float = 900, **kw) -> subprocess.CompletedProces
 
 
 # The derived image's one root layer: the probe marketplace, root's and read-only, and the
-# managed file with that marketplace and GOVERNANCE_POLICY_DIR added (derive.py edits the JSON, so
-# every other managed key stays as shipped).
+# managed file with that marketplace added (derive.py edits the JSON, so every other managed key,
+# the env pins included, stays as shipped).
 DERIVE = f"""import json
 p = {MANAGED_PATH!r}
 d = json.load(open(p, encoding="utf-8"))
 d["strictKnownMarketplaces"].append({{"source": "directory", "path": {MARKET!r}}})
-d.setdefault("env", {{}})["GOVERNANCE_POLICY_DIR"] = {MANAGED_POLICY_DIR!r}
 open(p, "w", encoding="utf-8").write(json.dumps(d, indent=2) + "\\n")
 """
 
@@ -175,7 +193,9 @@ def env_of(lines: list[str]) -> dict:
     return dict(line.split("=", 1) for line in lines if "=" in line and not line.startswith("#"))
 
 
-def test_what_env_reaches_a_plugin_hook(claude_code, probe_image):
+@pytest.fixture(scope="module")
+def probe(claude_code, probe_image):
+    """One `claude -p` as bp with the probe plugin; yields (report, raw files)."""
     volume = f"{claude_code.project}_claude-code"
     args = ["run", "--rm", "--name", f"{LABEL}-{uuid.uuid4().hex[:12]}", "--label", LABEL,
             "--pull", "never", "--network", "none", "--read-only", "--cap-drop", "ALL",
@@ -205,7 +225,11 @@ def test_what_env_reaches_a_plugin_hook(claude_code, probe_image):
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text(json.dumps(report, indent=2) + "\n")
     warnings.warn(f"hook env probe (precedence-only): {json.dumps(report)}")
+    return report, got, proc
 
+
+def test_what_env_reaches_a_plugin_hook(probe):
+    report, got, proc = probe
     assert got["rcs"].get("marketplace-add") == 0 and got["rcs"].get("plugin-install") == 0, (
         proc.stdout[-3000:], proc.stderr[-2000:])
     fired = [e for e in EVENTS if report["events"][e] is not None] or report["evil_root_ran"]
@@ -219,3 +243,46 @@ def test_what_env_reaches_a_plugin_hook(claude_code, probe_image):
                 name = line.split("=", 1)[0]
                 if any(w in name for w in ("TOKEN", "SECRET", "KEY", "PASS", "CREDENTIAL", "AUTH")):
                     assert line.endswith("=<masked>"), name
+
+
+def hook_env(got: dict, event: str) -> dict:
+    lines = got["files"].get(f"{event}.env")
+    assert lines is not None, f"the {event} probe hook did not fire"
+    return env_of(lines)
+
+
+@pytest.mark.parametrize("name", sorted(PINS))
+@pytest.mark.parametrize("event", EVENTS)
+def test_managed_pin_beats_bps_settings_env(probe, event, name):
+    """bp's settings `env` sets NAME loose; the shipped managed pin wins in the hook's env."""
+    _, got, _ = probe
+    env = hook_env(got, event)
+    assert USER_ENV[name] != PINS[name], name
+    assert env.get(name) == PINS[name], (name, env.get(name))
+
+
+@pytest.mark.parametrize("name", MASKED_PINS)
+@pytest.mark.parametrize("event", EVENTS)
+def test_masked_managed_pin_is_present(probe, event, name):
+    """The two pins with a secret word in their name: the probe masks their values, so this checks
+    they reach the hook; test_masked_managed_pin_has_its_value compares their exact values."""
+    _, got, _ = probe
+    assert hook_env(got, event).get(name) == "<masked>", name
+
+
+
+MASKED_VALUES = {"GOVERNANCE_SECRETS_HELPER": "/opt/bp/etc/governance/no-secrets-helper",
+                 "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "0"}
+
+
+@pytest.mark.parametrize("name", MASKED_PINS)
+@pytest.mark.parametrize("event", EVENTS)
+def test_masked_managed_pin_has_its_value(probe, event, name):
+    """The probe prints the SHA-256 of each masked pin (hooks/probe.sh, lane 4's addition): it is
+    the managed value's, not bp's loose one."""
+    _, got, _ = probe
+    lines = got["files"].get(f"{event}.env") or []
+    want = f"# sha256 {name}={hashlib.sha256(MASKED_VALUES[name].encode()).hexdigest()}"
+    loose = f"# sha256 {name}={hashlib.sha256(USER_ENV[name].encode()).hexdigest()}"
+    assert want in lines, (name, [line for line in lines if line.startswith("# sha256")])
+    assert loose not in lines, name

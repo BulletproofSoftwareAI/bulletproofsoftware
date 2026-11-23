@@ -35,7 +35,15 @@
     "CLAUDE_CODE_SHELL_PREFIX": "",
     "CLAUDE_CODE_SHELL": "/bin/bash",
     "PYTHONPATH": "",
-    "GOVERNANCE_POLICY_DIR": "/opt/bp/etc/governance/policy"
+    "GOVERNANCE_POLICY_DIR": "/opt/bp/etc/governance/policy",
+    "CLAUDE_AGENT_ID": "unknown",
+    "GOVERNANCE_HUMAN_GATE_MODE": "block",
+    "GOVERNANCE_PYTHON": "/usr/local/governance-venv/bin/python3",
+    "GOVERNANCE_SECRETS_HELPER": "/opt/bp/etc/governance/no-secrets-helper",
+    "CLAUDE_CONFIRMED_DESTRUCTIVE": "",
+    "CLAUDE_DATA_CLASSIFICATION_GATE": "0",
+    "GOVERNANCE_AUDIT_REQUIRE_TOKEN": "0",
+    "GOVERNANCE_APPROVAL_DIR": "/home/bp/.claude/state/approvals"
   },
   "hooks": {
     "PreToolUse": [
