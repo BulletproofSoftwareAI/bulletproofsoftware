@@ -10,6 +10,7 @@ run the real hook against the running stack.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import io
 import json
@@ -345,6 +346,53 @@ def test_publish_that_fails_after_the_audit_line_says_so(site, dirs, monkeypatch
     assert f"approval-not-saved id={RID} by={ADMIN}" in log
     assert log.index("approval-approve") < log.index("approval-not-saved")
     assert os.listdir(decisions) == []
+
+
+def fail_directory_sync(monkeypatch, directory: Path) -> list[int]:
+    """Make fsync of ``directory`` fail with EIO, and nothing else (the audit log's own
+    syncs go on). Returns the list the failed calls are counted in."""
+    real, target, failed = os.fsync, os.stat(directory), []
+
+    def fsync(fd):
+        st = os.fstat(fd)
+        if (st.st_dev, st.st_ino) == (target.st_dev, target.st_ino):
+            failed.append(fd)
+            raise OSError(errno.EIO, "Input/output error")
+        return real(fd)
+    monkeypatch.setattr(approvals.os, "fsync", fsync)
+    return failed
+
+
+def test_decision_published_but_not_synced_says_so(box, dirs, monkeypatch):
+    """The rename worked and the directory's fsync failed: the decision stands, and decide()
+    says it is not yet durable instead of passing it off as synced."""
+    a, _ = box
+    requests, decisions = dirs
+    put_request(requests)
+    put_request(requests, OTHER)
+    assert a.decide(OTHER, False, ADMIN) is True
+    failed = fail_directory_sync(monkeypatch, decisions)
+    assert a.decide(RID, True, ADMIN) is False
+    assert failed, "the directory was never synced"
+    assert json.loads((decisions / f"{RID}.json").read_text())["decision"] == "approve"
+
+
+def test_page_says_a_decision_not_synced_was_made(site, dirs, monkeypatch):
+    """The approver is told the decision took effect but may not survive a power loss (not
+    that it was not saved), and the log has the decision followed by approval-not-synced."""
+    client, _clock, _stream, data_dir = site
+    requests, decisions = dirs
+    put_request(requests)
+    page = client.get("/approvals").text
+    fail_directory_sync(monkeypatch, decisions)
+    r = post_decision(client, RID, "approve", page=page)
+    assert r.status_code == 200, r.status_code
+    assert "saved and takes effect" in r.text and "Nothing was decided" not in r.text
+    assert (decisions / f"{RID}.json").exists()
+    log = (data_dir / "audit.log").read_text()
+    assert f"approval-not-synced id={RID} by={ADMIN}" in log
+    assert log.index("approval-approve") < log.index("approval-not-synced")
+    assert "approval-not-saved" not in log
 
 
 def test_each_refusal_is_logged_with_its_reason(site, dirs):

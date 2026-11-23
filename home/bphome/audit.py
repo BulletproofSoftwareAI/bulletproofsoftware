@@ -66,8 +66,12 @@ APPROVAL_REFUSED_NOT_SAVED = "approval-refused reason=not-saved"
 # it, naming the same request and admin, so the log never shows a decision that was not
 # made without saying so.
 APPROVAL_NOT_SAVED = "approval-not-saved"
+# A decision that was published but whose directory could not be synced: it takes effect,
+# and a power loss before the disk catches up can still lose it.
+APPROVAL_NOT_SYNCED = "approval-not-synced"
 # The events whose line names the request and the approver (write(..., rid=, by=)).
-DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED})
+DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED,
+                       APPROVAL_NOT_SYNCED})
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _ADMIN_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
@@ -77,7 +81,7 @@ EVENTS = frozenset({
     SETUP_REFUSED_FIRST_START, SETUP_REFUSED_CSRF, SETUP_REFUSED_CODE, OLLAMA_URL_SET,
     LOGIN_FAILURES_RESET, ADMIN_RESET, APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_REFUSED_CSRF,
     APPROVAL_REFUSED_MALFORMED, APPROVAL_REFUSED_STALE, APPROVAL_REFUSED_CHANGED,
-    APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED})
+    APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED, APPROVAL_NOT_SYNCED})
 
 
 def client_ip(text: object) -> str:
