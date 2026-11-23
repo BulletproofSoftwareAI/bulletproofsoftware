@@ -506,9 +506,15 @@ STATUS_LINE = re.compile(r"([a-z0-9-]+): ([a-z]+) \((.*)\)")
 # home app and `bp status` both run these checks"), and its bphome probe measures the app
 # collector's latest round at that moment. The page shows the entry the app's last round
 # stored, measured then. So the two may describe different rounds: train 3c saw "1 s ago"
-# from bp status against the page's "9 s ago". Each side holds only the product's
-# promise: an ok bphome line is given only while the collector started a round within
-# STALE_AFTER_S (app.py).
+# from bp status against the page's "9 s ago". The likely reason the page's number is a
+# round old for a round that has just started (not confirmed against train 3c's logs): the
+# stack-gateway shares one verdict run among the requests that arrive while it runs
+# (shared_verdict), so the app's probe can join a run that Docker's health check began
+# before the new round's start was set. Each side holds
+# only the product's promise: an ok bphome line is given only while the collector started
+# a round within STALE_AFTER_S (app.py). The bound is applied to every light, which
+# assumes only bphome's reason carries an age; today it is the only one that does (the
+# project band's "N s ago", up to 59, is not a light).
 AGO = re.compile(r"\b([0-9]+) s ago\b")
 
 
@@ -548,10 +554,10 @@ def status_and_page(stack, attempts: int = 10) -> tuple[int, list[tuple[str, str
 
 def test_status_matches_home_lights(stack):
     """bp status prints the home page's lights: the same names in the same order, each
-    with the page's state and the page's reason, read when the page reads the same before
-    and after. It follows the page through a change: a store that is stopped turns its
-    light red on the page and in bp status alike, with the same reason, and the exit code
-    says whether every light is green."""
+    with the page's state and the page's reason (its "N s ago" ages aside, AGO), read when
+    the page reads the same before and after. It follows the page through a change: a store
+    that is stopped turns its light red on the page and in bp status alike, with the same
+    reason (ages aside), and the exit code says whether every light is green."""
     stack.wait_healthy()
     wait_all_healthy(stack)
 

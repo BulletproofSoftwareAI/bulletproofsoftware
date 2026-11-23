@@ -80,12 +80,16 @@ class NoConnect:
 
 class FakeServer:
     """One loopback listener. ``respond(conn, request)`` runs for each connection after the
-    request head has arrived; ``connect`` is the function to inject into check()."""
+    request head has arrived; ``connect`` is the function to inject into check().
+    ``record_delay_s`` holds the head that long before recording it: a server thread a
+    loaded runner schedules late. ``recorded`` is set once a request head is recorded."""
 
-    def __init__(self, respond, read_request: bool = True):
+    def __init__(self, respond, read_request: bool = True, record_delay_s: float = 0):
         self.respond = respond
         self.read_request = read_request
+        self.record_delay_s = record_delay_s
         self.requests: list[bytes] = []
+        self.recorded = threading.Event()
         self.dialled: list[tuple[str, int, float]] = []
         self.listener = socket.create_server(("127.0.0.1", 0))
         self.port = self.listener.getsockname()[1]
@@ -110,7 +114,9 @@ class FakeServer:
                     if not chunk:
                         break
                     head += chunk
+                time.sleep(self.record_delay_s)
                 self.requests.append(head)
+                self.recorded.set()
                 self.respond(conn, head)
             except OSError:
                 pass
@@ -370,6 +376,47 @@ def test_https_verifies_with_the_default_context_and_never_speaks_plain_http():
 # --- failures: each its fixed sentence, never the body -------------------------------------
 
 
+def assert_a_stalled_server_is_no_answer(record_delay_s: float = 0) -> None:
+    """A server that takes the whole request and never answers: "no answer" in time, and
+    exactly one request was made, the GET."""
+    hold = threading.Event()
+    with serving(lambda conn, _request: hold.wait(10),
+                 record_delay_s=record_delay_s) as server:
+        # The clock runs at real speed until the server has recorded the whole request
+        # (its Event), then jumps past the 5 s limit: the stall is after the request, never
+        # a deadline that beat the send on a loaded runner (fast_clock here gave up after
+        # 50 ms of real time, sometimes before the GET was written: CI run 44629432627).
+        jumped: list[float] = []
+
+        def stalls_after_the_request() -> float:
+            now = time.monotonic()
+            if server.recorded.is_set():
+                jumped.append(now)
+                return now + 1000 * ollama.TOTAL_S
+            return now
+
+        started = time.monotonic()
+        answer = check(URL, resolver=FakeResolver(), connect=server.connect,
+                       clock=stalls_after_the_request)
+        took = time.monotonic() - started
+    hold.set()
+    assert_failure(answer, NO_ANSWER, "no-answer", "timeout")
+    # The check read the jumped clock, so it ran until the server held the request, and it
+    # ended before the real 5 s limit, which is when its socket timeout would have fired: the
+    # limit it hit is the jumped one. Before, `took < 2` timed the server thread instead
+    # (Linux CI flaked there), not what the check did.
+    assert jumped and took < ollama.TOTAL_S, (took, len(jumped))
+    assert len(server.requests) == 1, server.requests
+    assert server.requests[0].startswith(b"GET /api/tags HTTP/1.1\r\n"), server.requests[0][:40]
+
+
+def test_setup_ollama_a_server_slow_to_take_the_request_is_still_one_request():
+    """The stalled server on a loaded runner, whose server thread records the request 2.2 s
+    after it arrived (the stalled case flaked on the Linux CI runner at `took < 2`): still
+    "no answer", one GET, and the limit hit is the one after the request."""
+    assert_a_stalled_server_is_no_answer(record_delay_s=2.2)
+
+
 def test_setup_ollama_unreachable_message():
     # A refused port: a real loopback port nothing listens on.
     def closed_port(address, port, timeout):
@@ -386,23 +433,7 @@ def test_setup_ollama_unreachable_message():
 
     assert_failure(check(URL, resolver=FakeResolver(), connect=timing_out),
                    NO_ANSWER, "no-answer", "timeout")
-    hold = threading.Event()
-    with serving(lambda conn, _request: hold.wait(10)) as server:
-        # The clock runs at real speed until the server holds the whole request, then the
-        # 5 s limit passes at once: the stall is after the request, never a deadline that
-        # beat the send on a loaded runner (fast_clock here gave up after 50 ms of real time,
-        # sometimes before the GET was written: CI run 44629432627).
-        def stalls_after_the_request() -> float:
-            return time.monotonic() * (100 if server.requests else 1)
-
-        started = time.monotonic()
-        answer = check(URL, resolver=FakeResolver(), connect=server.connect,
-                       clock=stalls_after_the_request)
-        took = time.monotonic() - started
-    hold.set()
-    assert_failure(answer, NO_ANSWER, "no-answer", "timeout")
-    assert took < 2 and len(server.requests) == 1
-    assert server.requests[0].startswith(b"GET /api/tags HTTP/1.1\r\n"), server.requests[0][:40]
+    assert_a_stalled_server_is_no_answer()
 
     # Not JSON, with a body that must not be shown.
     page = f"<html><script>{BODY_MARK}</script></html>".encode()

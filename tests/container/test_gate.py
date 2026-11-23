@@ -242,7 +242,7 @@ def test_api_paths_closed_until_setup(stack):
 
 
 def test_api_bodies_have_no_front_door_limit(stack):
-    """Caddy's 8 KB body limit is the three form paths' own (the Caddyfile, "handle @forms").
+    """Caddy's 8 KB body limit is the four form paths' own (the Caddyfile, "handle @forms").
     A request to a service API route with a body over 8 KiB gets that service's own answer,
     as before Milestone 3, never Caddy's 413: event-router refuses it without its token
     (401, as it refuses a small one) and routes it with the token; a2a-gateway answers a
