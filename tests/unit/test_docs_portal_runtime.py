@@ -38,7 +38,7 @@ TOKEN = "d" * 20 + "-docs-portal-EXAMPLE-0"
 
 
 class FakePortal(http.server.BaseHTTPRequestHandler):
-    """Answers like docs-portal v0.2.8; ``behaviour`` switches individual answers."""
+    """Answers like docs-portal v0.2.9; ``behaviour`` switches individual answers."""
 
     behaviour: dict = {}
 
@@ -56,7 +56,7 @@ class FakePortal(http.server.BaseHTTPRequestHandler):
         b = self.behaviour
         if self.path == "/healthz":
             # Compact, as Starlette's JSONResponse renders it (the relay probe's marker).
-            body = json.dumps({"status": b.get("status", "ok"), "version": "0.2.8"},
+            body = json.dumps({"status": b.get("status", "ok"), "version": "0.2.9"},
                               separators=(",", ":")).encode()
             self.reply(b.get("health_status", 200), body, "application/json")
             return
@@ -534,12 +534,12 @@ def test_verdict_green_only_when_the_relay_reaches_docs_portal(docs_verdict, por
     relay, status, text, child, entry = docs_verdict(port)
     assert (status, child, entry["state"]) == (200, 200, "green"), (text, entry)
     assert text == (f'stack-gateway: ok: docs-portal: docs-portal: ok: fine; relay :{relay} '
-                    f'reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.8")\n'), text
+                    f'reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.9")\n'), text
     relay, status, text, child, entry = docs_verdict(other)
     assert (status, child, entry["state"]) == (503, 503, "red"), (text, entry)
     assert entry["reason"] == (
         f'stack-gateway: the relay :{relay} does not reach docs-portal: GET /healthz answered '
-        f'HTTP 200, but the answer does not hold "version":"0.2.8" (is BP_GATEWAY_FORWARD\'s '
+        f'HTTP 200, but the answer does not hold "version":"0.2.9" (is BP_GATEWAY_FORWARD\'s '
         f"target docs-portal's port?)"), entry
     relay, status, text, child, entry = docs_verdict(free_port())
     assert (status, child, entry["state"]) == (503, 503, "red"), (text, entry)

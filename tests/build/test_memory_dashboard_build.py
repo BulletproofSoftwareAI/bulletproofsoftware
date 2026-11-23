@@ -9,7 +9,8 @@ memory, at the components.lock commit; it refuses any other) under /opt/bp/memor
   cutoff, 14 days before the lock date);
 - a venv on the stack's Python from that file only (--require-hashes --only-binary=:all:
   --no-deps), pip check, pip removed;
-- only app/*.py, app/templates, config.yaml, LICENSE and NOTICE are copied, byte-compiled,
+- only app/*.py, app/templates, app/static (v1.1.24's vendored scripts), config.yaml, LICENSE
+  and NOTICE are copied, byte-compiled,
   and the app must import with the venv's Python (no setting, no secret).
 The runtime stage copies the finished tree only.
 """
@@ -154,9 +155,10 @@ def test_the_install_script_follows_m8():
         "compileall",
     ):
         assert needle in code, needle
-    # Only the app's modules and templates, the config and the licence reach the image.
+    # Only the app's modules, templates and static scripts, the config and the licence reach
+    # the image.
     assert re.findall(r'cp (?:-R )?"\$(?:APP|PKG)/([^"]+)" "\$DEST/', code) == [
-        "templates", "config.yaml", "LICENSE", "NOTICE"]
+        "templates", "static", "config.yaml", "LICENSE", "NOTICE"]
     assert 'cp "$APP"/*.py "$DEST/app/"' in code
     # The pin checks run before pip installs anything.
     lines = code.splitlines()

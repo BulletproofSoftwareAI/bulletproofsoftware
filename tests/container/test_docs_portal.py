@@ -97,7 +97,7 @@ HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('docs-p
                      "print(r.status); sys.stdout.write(r.read().decode())")
 # The verdict's relay part (step A review 4): GET /healthz through :8180 answered with
 # docs-portal's own marker (data/probe).
-RELAY_OK = '; relay :8180 reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.8")\n'
+RELAY_OK = '; relay :8180 reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.9")\n'
 
 
 def gateway_health(stack, path: str) -> tuple[int, str]:
