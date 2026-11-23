@@ -549,7 +549,7 @@ def test_the_status_route_is_answered_here_and_never_forwarded(stack, on):
     out = raw(port, b"GET /relay/status HTTP/1.1\r\nHost: ollama-relay:8180\r\n\r\n")
     head, _, body = out.partition(b"\r\n\r\n")
     assert head.startswith(b"HTTP/1.1 200 ") and body == (
-        b"ollama-relay: on\n" if on else b"ollama-relay: off\n"), out
+        b"ollama-relay: on (BP_OLLAMA_URL)\n" if on else b"ollama-relay: off\n"), out
     assert Upstream.seen == [] and Upstream.connections == 0
     # Any other method or spelling of the path is a route like any other: refused.
     for line in (b"POST /relay/status", b"GET /relay/status/", b"GET /RELAY/status"):
@@ -664,12 +664,13 @@ def test_on_it_listens_and_says_where_it_relays(tmp_path):
     proc = run_copy(tmp_path, "https://ollama.example:11434\n", port)
     try:
         line = wait_line(proc)
-        assert line == (f"ollama-relay: on: relaying https://ollama.example:11434 on :{port} for "
+        assert line == (f"ollama-relay: on (BP_OLLAMA_URL): relaying https://ollama.example:11434 on :{port} for "
                         "memory, memory-dashboard and workspace\n"), line
         wait_listening(port)
         check = check_copy(tmp_path, port)
         assert (check.returncode, check.stdout) == (
-            0, "ollama-relay: ok: on, relaying for memory, memory-dashboard and workspace\n"), check
+            0, "ollama-relay: ok: on (BP_OLLAMA_URL), relaying for memory, memory-dashboard and "
+            "workspace\n"), check
     finally:
         proc.terminate()
         proc.wait(10)
@@ -800,3 +801,56 @@ def test_the_readme_says_where_the_ollama_address_is_set():
     section = text[text.index("## Known limitations"):text.index("## Development")]
     assert "BP_OLLAMA_URL" in section and "--env-file" in section and "settings page" in section
     assert "up -d ollama-relay" in section and "up -d front" not in section
+
+
+# --- W12 (2026-11-23): the setup page's address, /settings/ollama-url ---------------------
+
+
+def test_the_setup_file_is_read_only_as_a_plain_ascii_file(tmp_path):
+    f = tmp_path / "ollama-url"
+    assert relay_mod.read_setup(str(f)) == "" and relay_mod.setup_stamp(str(f)) is None
+    f.write_bytes(b"http://10.0.0.5:11434\n")
+    assert relay_mod.read_setup(str(f)) == "http://10.0.0.5:11434"
+    assert relay_mod.setup_stamp(str(f)) is not None
+    f.write_bytes("http://hôst:11434".encode("utf-8"))
+    assert relay_mod.read_setup(str(f)) == ""  # not ASCII: off
+    f.write_bytes(b"x" * (relay_mod.MAX_URL * 4 + 1))
+    assert relay_mod.read_setup(str(f)) == ""  # too large: off
+    target = tmp_path / "elsewhere"
+    target.write_bytes(b"http://10.0.0.5:11434")
+    link = tmp_path / "link"
+    link.symlink_to(target)
+    assert relay_mod.read_setup(str(link)) == ""  # a link is never followed
+
+
+def test_the_operator_value_wins_and_the_status_names_the_source():
+    up = relay_mod.parse_url("http://10.0.0.5:11434")
+    assert relay_mod.Relay(up).status_on == b"ollama-relay: on (BP_OLLAMA_URL)\n"
+    assert relay_mod.Relay(up, source=relay_mod.SOURCE_SETUP).status_on == \
+        b"ollama-relay: on (setup)\n"
+    assert relay_mod.SETUP_FILE == "/settings/ollama-url"
+
+
+def test_a_change_to_the_setup_file_ends_the_process(tmp_path, monkeypatch):
+    f = tmp_path / "ollama-url"
+    f.write_bytes(b"http://10.0.0.5:11434")
+    monkeypatch.setattr(relay_mod, "SETUP_FILE", str(f))
+    monkeypatch.setattr(relay_mod, "RELOAD_S", 0.05)
+
+    async def scenario():
+        stop = asyncio.Event()
+        task = asyncio.create_task(relay_mod.watch_setup(relay_mod.setup_stamp(), stop))
+        await asyncio.sleep(0.2)
+        assert not stop.is_set()  # unchanged: keeps running
+        f.write_bytes(b"http://10.0.0.66:11434")
+        await asyncio.wait_for(stop.wait(), 2)
+        await task
+
+    asyncio.run(scenario())
+
+
+def test_the_check_knows_both_on_answers_and_off():
+    text = (OPT / "services/ollama-relay/data/check").read_text()
+    for line in ("ollama-relay: on (setup)", "ollama-relay: on (BP_OLLAMA_URL)", "ollama-relay: off"):
+        assert f'b"{line}\\n"' in text, line
+    assert 'b"ollama-relay: on\\n"' not in text

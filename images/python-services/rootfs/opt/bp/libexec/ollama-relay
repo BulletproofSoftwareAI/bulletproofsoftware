@@ -62,6 +62,7 @@ import os
 import re
 import signal
 import socket
+import stat
 import ssl
 import sys
 import urllib.parse
@@ -74,7 +75,10 @@ LISTEN = ("127.0.0.1", 11434)
 ALLOW = ("memory", "memory-dashboard", "workspace")
 PEER_RULE = "loopback only: the container's gateway and its own check"
 STATUS_PATH = "/relay/status"
-STATUS_ON = b"ollama-relay: on\n"
+# W12 (2026-11-23): the "on" answer names its address's source.
+SOURCE_ENV = "BP_OLLAMA_URL"
+SOURCE_SETUP = "setup"
+STATUS_ON = b"ollama-relay: on\n"  # the answer before W12; no longer sent
 STATUS_OFF = b"ollama-relay: off\n"
 # Every compose service of the stack (tests/unit/test_ollama_relay.py keeps it equal to
 # compose.yaml's), so the relay can never become a way from memory to another part of it.
@@ -115,6 +119,12 @@ MEDIA_GRAMMAR = {"content-type": re.compile(_MEDIA),
                  "accept": re.compile(rf"{_MEDIA}(?:[ \t]*,[ \t]*{_MEDIA})*")}
 FIX = "the relay forwards only Ollama's API"
 OFF = "the relay is off: no usable Ollama address is set (BP_OLLAMA_URL)"
+# The setup page's address, as the home app hands it over (the owner's ruling W12,
+# 2026-11-23; home/bphome/shares.py): 0440, group settings (7019, bphome and this container
+# only). Read when BP_OLLAMA_URL is empty; a change to the file (inode, mtime or size) ends
+# this process, and stack-gateway starts it again with the new address.
+SETUP_FILE = "/settings/ollama-url"
+RELOAD_S = 2.0
 
 
 def callers() -> str:
@@ -231,8 +241,10 @@ def address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 class Relay:
     """``upstream`` None is the relay off: it answers its status route and 503 otherwise."""
 
-    def __init__(self, upstream: Upstream | None, stack: frozenset[str] = STACK_NAMES):
+    def __init__(self, upstream: Upstream | None, stack: frozenset[str] = STACK_NAMES,
+                 source: str = SOURCE_ENV):
         self.upstream = upstream
+        self.status_on = f"ollama-relay: on ({source})\n".encode("ascii")
         self.upstream_port = upstream.port if upstream is not None else 0
         self.stack = stack
         self.slots = asyncio.Semaphore(CONNECTIONS)
@@ -336,7 +348,7 @@ class Relay:
                 return
             headers.setdefault(name.lower(), []).append(value.strip(" \t"))
         if (method, path) == ("GET", STATUS_PATH):
-            status = STATUS_ON if self.upstream is not None else STATUS_OFF
+            status = self.status_on if self.upstream is not None else STATUS_OFF
             writer.write((f"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n"
                           f"Content-Length: {len(status)}\r\nConnection: close\r\n\r\n").encode()
                          + status)
@@ -408,18 +420,68 @@ def read_setting() -> str:
     return value[:MAX_URL * 4 + 1]
 
 
+def setup_stamp(path: str | None = None) -> tuple[int, int, int] | None:
+    """What says the setup file changed: its inode, mtime and size; None when absent."""
+    try:
+        st = os.stat(path or SETUP_FILE, follow_symlinks=False)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+
+def read_setup(path: str | None = None) -> str:
+    """The setup page's address, or "" when there is none. Only a regular file (no link) of
+    at most a few hundred bytes of ASCII is read; anything else is "" and the relay is off."""
+    try:
+        fd = os.open(path or SETUP_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_URL * 4:
+            return ""
+        data = os.read(fd, MAX_URL * 4 + 1)
+    finally:
+        os.close(fd)
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        return ""
+    return text[:-1] if text.endswith("\n") else text
+
+
+async def watch_setup(stamp, stop: asyncio.Event) -> None:
+    """End the process when the setup file changes, so the gateway starts it with the new
+    address. Only while BP_OLLAMA_URL is empty: the operator's value is never replaced."""
+    while not stop.is_set():
+        await asyncio.sleep(RELOAD_S)
+        if setup_stamp() != stamp:
+            log("the setup page's Ollama address changed; starting again to read it")
+            stop.set()
+
+
 async def amain() -> int:
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(sig, stop.set)
     upstream: Upstream | None
+    value, source = read_setting(), SOURCE_ENV
+    stamp = None
+    if not value:
+        stamp = setup_stamp()
+        value, source = read_setup(), SOURCE_SETUP
     try:
-        upstream = parse_url(read_setting())
+        upstream = parse_url(value)
     except ValueError as exc:
         upstream = None
-        reason = str(exc)
-    relay = Relay(upstream)
+        reason = str(exc) if value or source == SOURCE_ENV else (
+            "no Ollama address is set (BP_OLLAMA_URL is empty, and setup has stored none)")
+        if source == SOURCE_SETUP and value:
+            reason = f"the setup page's address is refused here: {exc}"
+    relay = Relay(upstream, source=source)
+    watcher = (asyncio.create_task(watch_setup(stamp, stop)) if source == SOURCE_SETUP
+               else None)
     server = await asyncio.start_server(relay.handle, LISTEN[0], LISTEN[1], limit=MAX_HEAD,
                                         reuse_address=True)
     if upstream is None:
@@ -427,10 +489,12 @@ async def amain() -> int:
             "and nothing is dialled. Set BP_OLLAMA_URL to your Ollama (http://HOST:PORT) in the "
             "--env-file, then docker compose up -d ollama-relay")
     else:
-        log(f"on: relaying {upstream.url} on :{LISTEN[1]} for {callers()}")
+        log(f"on ({source}): relaying {upstream.url} on :{LISTEN[1]} for {callers()}")
     try:
         await stop.wait()
     finally:
+        if watcher is not None:
+            watcher.cancel()
         server.close()
         await server.wait_closed()
     return 0
