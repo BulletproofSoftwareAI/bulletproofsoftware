@@ -3,7 +3,9 @@
 # build/check_component_pins.py fails the build when the component's pin moves or an override
 # goes stale.
 #
-# None: every pin of governance--v0.3.13 (v0.3.6's set, with portalocker 4.4.2 since v0.3.13) has CPython 3.14 wheels for
-# aarch64 and x86_64 and was uploaded on or before 2026-11-04 (checked with build/lock_pypi.py on
-# 2026-11-18, and for portalocker 4.4.2 on 2026-11-23), so the stack
-# installs the component's own set unchanged.
+# One: governance--v0.3.13 moves portalocker 3.2.0 -> 4.4.2, a major bump with no CVE, and a major
+# needs Marc (the patch-or-minor rule), so the stack keeps 3.2.0 until he rules (coordinator,
+# 2026-11-23). Every other pin of governance--v0.3.13 is v0.3.6's, has CPython 3.14 wheels for
+# aarch64 and x86_64 and was uploaded on or before 2026-11-04 (build/lock_pypi.py, 2026-11-18 and
+# 2026-11-23), so the stack installs it unchanged.
+portalocker 4.4.2 3.2.0 major bump outside the patch-or-minor rule (SECURITY.md); 3.2.0 is what governance v0.3.12 ran with in the stack; qdrant-client 1.20.0 accepts >=2.7.0,<5.0, and governance's own code never imports portalocker; keep until Marc rules (coordinator, 2026-11-23)

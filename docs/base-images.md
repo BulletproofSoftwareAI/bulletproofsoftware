@@ -236,10 +236,11 @@ component pin moves or an override goes stale.
 builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
 its `components.lock` commit (`5cc1831bc81a992144d0b24cd6aab017b4741a65`, tag governance--v0.3.13; its
 requirements.in is governance--v0.3.6's, from which the lock was made, and its requirements.txt
-differs from v0.3.6's only in portalocker, 4.4.2 since v0.3.13).
+differs from v0.3.6's only in portalocker, 4.4.2 since v0.3.13, which the stack does not take).
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
 httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
-x86_64, unchanged (`governance.overrides` is empty). Every wheel was uploaded on or before the
+x86_64, unchanged apart from portalocker, kept at 3.2.0 (`governance.overrides`: v0.3.13's 4.4.2 is a
+major bump, which needs Marc). Every wheel was uploaded on or before the
 cutoff 2026-11-04, the newest on 2026-10-22; `governance.wheels.json` is the record
 `build/lock_pypi.py --verify` checks. The final stage copies it to `/opt/bp/governance/venv`, links
 `/usr/local/governance-venv` to it (the interpreter governance's hooks look for when no variable

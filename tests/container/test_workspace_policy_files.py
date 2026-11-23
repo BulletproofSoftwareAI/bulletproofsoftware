@@ -401,6 +401,15 @@ def test_a_real_pre_tool_event_carries_no_venv_note(image):
         assert not any(n in text for n in VENV_NOTES), text
 
 
+def test_the_governance_venv_keeps_portalocker_3_2_0(image):
+    """governance.overrides keeps portalocker 3.2.0 (v0.3.13 pins 4.4.2, a major bump that needs
+    Marc): the shipped venv has 3.2.0, and qdrant-client, its one user, imports with it."""
+    script = (f"{GOVERNANCE_PYTHON} -I -c 'from importlib.metadata import version; "
+              "import qdrant_client, portalocker; print(version(\"portalocker\"))'")
+    proc = run_image(image, BP, script, groups=BP_GROUPS)
+    assert proc.stdout.splitlines() == ["3.2.0"], proc.stdout + proc.stderr
+
+
 # The governance release the policy directory and the #35 wrappers need (components.lock tag
 # governance--v0.3.13, and the marketplace commit whose catalogue pins it; 9e 2026-11-23).
 GOVERNANCE_VERSION = "0.3.13"

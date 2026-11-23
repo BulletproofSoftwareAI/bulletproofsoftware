@@ -176,9 +176,18 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
     assert "setuptools" not in pins and "pip" not in pins
 
 
-def test_the_lock_is_exactly_the_component_pins_and_overrides_change_nothing():
-    assert ccp.locked_pins(REQS) == COMPONENT_PINS
-    assert ccp.overrides(OVERRIDES) == {}
+# The one override (coordinator, 2026-11-23): v0.3.13's portalocker 4.4.2 is a major bump, which needs
+# Marc, so the stack keeps 3.2.0 until he rules.
+OVERRIDES_WANTED = {"portalocker": ("4.4.2", "3.2.0")}
+
+
+def test_the_lock_is_the_component_pins_but_the_one_reviewed_override():
+    assert ccp.overrides(OVERRIDES) == OVERRIDES_WANTED
+    want = dict(COMPONENT_PINS)
+    for name, (component, stack) in OVERRIDES_WANTED.items():
+        assert want[name] == component, name
+        want[name] = stack
+    assert ccp.locked_pins(REQS) == want
 
 
 def test_the_committed_wheel_record_proves_the_cooldown():
