@@ -4,6 +4,8 @@
 # build/components/memory-dashboard.sh installs it with pip --require-hashes
 # --only-binary=:all: --no-deps in the builder stage only.
 #
+# v1.1.23 (locked 2026-11-23) has the same requirements.txt: check_component_pins.py on it
+# reports "8 component pins match the lock (0 reviewed overrides, 22 locked packages)".
 # Generated 2026-11-20 from memory v1.1.22's packages/dashboard/app/requirements.txt (eight
 # version-only pins, none overridden; memory-dashboard.overrides is empty; v1.1.22 moved
 # python-multipart 0.0.32 to 0.0.33, the only pin that differs from v1.1.20's) and their

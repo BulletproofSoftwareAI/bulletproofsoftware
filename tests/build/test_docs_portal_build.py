@@ -39,7 +39,7 @@ SCRIPT = BUILD / "components" / "docs-portal.sh"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 WEASY_LOCK = BUILD / "wolfi-weasyprint.lock"
 PY_LOCK = BUILD / "wolfi-python.lock"
-# docs-portal's own pins at the components.lock commit (requirements.txt of v0.2.7, which is
+# docs-portal's own pins at the components.lock commit (requirements.txt of v0.2.8, which is
 # v0.2.6's unchanged).
 COMPONENT_PINS = {"fastapi": "0.140.7", "starlette": "1.3.1", "uvicorn": "0.32.0",
                   "markdown": "3.8.1", "pygments": "2.20.0", "weasyprint": "70.0"}
@@ -49,7 +49,7 @@ def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)["docs-portal"]
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG DOCS_PORTAL_COMMIT=([0-9a-f]{40})$", text, re.M)
-    assert pins == [comp.commit] == ["29ca72805c345b126e712e0b219d6a110768bbb4"]
+    assert pins == [comp.commit] == ["17df9e80e50f0ccf3e353efc79c4da6c9346c829"]
     assert comp.build == "build/components/docs-portal.sh"
     assert comp.containers == ("python-services",)
     assert "sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal" \

@@ -989,6 +989,9 @@ For each of the bpcd portal, the memory dashboard, the economics dashboard, docs
 > owner's rulings of 2026-11-20:
 > - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
 >   Task 3.4.
+>   - Marc's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
+>     cut; v0.1.0.dev12 as released (5dee791) carries only the Code Hardener fixes, and
+>     components.lock pins it.
 > - Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
 >   bpcd's portal UI. Home's panels cover both. Routing, and sub-path support for the memory
 >   dashboard, go to release two.
