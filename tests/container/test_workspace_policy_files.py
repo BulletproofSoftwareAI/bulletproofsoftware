@@ -245,9 +245,12 @@ def test_a_loosened_data_dir_copy_is_read_without_the_policy_dir(image):
 def test_governance_refuses_a_policy_dir_bp_can_write(image):
     """The interface, section 3: GOVERNANCE_POLICY_DIR naming a copy bp owns and can write (as bp
     could make if anything let it redirect the variable) gives strict defaults, never the copy's
-    loosened values."""
+    loosened values, and never the data directory's either: bp's data-directory copy is loosened
+    too, so a loader that ignored the policy directory (governance--v0.3.12) fails here rather
+    than passing because it never read the copy."""
     copy, data = "/tmp/policy-copy", "/tmp/data"
-    got = load_as_bp(image, f"mkdir -p {data} && cp -R {POLICY_DIR} {copy} && {loosen(copy)}",
+    got = load_as_bp(image, f"mkdir -p {data} && cp {POLICY_DIR}/*.yaml {data}/ && {loosen(data)} && "
+                            f"cp -R {POLICY_DIR} {copy} && {loosen(copy)}",
                      {"GOVERNANCE_DATA_DIR": data, "GOVERNANCE_POLICY_DIR": copy})
     assert got["injection_similarity_threshold"] != LOOSE_THRESHOLD, got
     assert LOOSE_HOST not in got["host_allowlist"], got
