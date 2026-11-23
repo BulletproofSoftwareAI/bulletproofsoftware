@@ -844,3 +844,42 @@ def test_setup_step_fields_values():
     assert ch.step_1_fields("t", "p", "http://o:1")["ollama"] == "http://o:1"
     assert ch.step_2_fields("t", "123456", "m") == {"csrf": "t", "step": "code",
                                                      "code": "123456", "judge": "m"}
+
+
+# --- a stopped container's light (train 7: it read "no answer within 4 s") ----------------
+
+
+def test_stopped_reason_ok_takes_exactly_the_collectors_two_reasons():
+    """The reasons the real collector gives a source that times out, is refused, or whose
+    name does not resolve are each accepted, so a change of wording in the collector fails
+    here, offline; near misses are refused."""
+    import asyncio
+    import socket
+
+    from bphome.collector import Collector, Source  # the harness put home/ on the path
+
+    async def timed_out():  # http_get's own 3.5 s limit, as a probe raises it
+        await asyncio.wait_for(asyncio.sleep(10), 0.01)
+
+    async def refused():
+        raise ConnectionRefusedError(111, "Connection refused")
+
+    async def unresolved():
+        raise socket.gaierror(-2, "Name or service not known")
+
+    collector = Collector([], store=None)
+    got = {fn.__name__: asyncio.run(collector.run_source(Source("x", ("compliance",), fn)))
+           ["compliance"] for fn in (timed_out, refused, unresolved)}
+    assert {k: (r.state, r.reason) for k, r in got.items()} == {
+        "timed_out": ("red", "compliance: no answer within 4 s"),
+        "refused": ("red", "compliance: not reachable: connection refused"),
+        "unresolved": ("red", "compliance: not reachable: the name does not resolve")}
+    assert all(ch.stopped_reason_ok("compliance", r.reason) for r in got.values())
+    for near_miss in ("compliance: no answer within 5 s", "compliance: no answer within 4 s.",
+                      "compliance: no answer within 4 s after 2 tries",
+                      "qdrant: no answer within 4 s", "xcompliance: no answer within 4 s",
+                      "compliance: not reachable", "compliance: not reachable: ",
+                      "qdrant: not reachable: connection refused",
+                      "compliance: GET /healthz/services did not answer HTTP",
+                      "compliance: the gateway reported no entry for it", ""):
+        assert not ch.stopped_reason_ok("compliance", near_miss), near_miss

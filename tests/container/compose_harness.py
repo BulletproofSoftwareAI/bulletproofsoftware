@@ -289,6 +289,24 @@ def step_2_fields(token: str, code: str, judge: str = "") -> dict[str, str]:
     return {"csrf": token, "step": "code", "code": code, "judge": judge}
 
 
+# A light whose container is stopped reads one of the collector's two red reasons
+# (home/bphome/collector.py, Collector.run_source): "<name>: not reachable: <cause>" when the
+# probe's connection fails, or "<name>: no answer within 4 s" when the probe runs out of time
+# (its 3.5 s limit on opening the connection, name lookup included, or the 4 s cap). Runs of
+# the same commit have given either one for a stopped container; why is not known.
+# tests/unit/test_compose_harness.py holds both strings to what the collector gives.
+STOPPED_NO_ANSWER = "no answer within 4 s"
+STOPPED_NOT_REACHABLE = "not reachable: "
+
+
+def stopped_reason_ok(name: str, reason: str) -> bool:
+    """True when ``reason`` is exactly "<name>: no answer within 4 s", or is
+    "<name>: not reachable: " followed by a cause; nothing looser."""
+    prefix = f"{name}: {STOPPED_NOT_REACHABLE}"
+    return (reason == f"{name}: {STOPPED_NO_ANSWER}"
+            or (reason.startswith(prefix) and len(reason) > len(prefix)))
+
+
 def cookie_from(headers: list[tuple[str, str]], name: str) -> str | None:
     """The value a response's Set-Cookie gives the cookie ``name``, or None."""
     for key, value in headers:

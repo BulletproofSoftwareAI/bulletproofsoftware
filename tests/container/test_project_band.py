@@ -19,6 +19,7 @@ Assertion messages never carry a token: only names, statuses and reasons.
 from __future__ import annotations
 
 import base64
+import html as htmllib
 import json
 import re
 import shlex
@@ -28,7 +29,7 @@ import uuid
 
 import pytest
 
-from compose_harness import REPO_ROOT, HarnessError
+from compose_harness import REPO_ROOT, HarnessError, stopped_reason_ok
 
 pytestmark = pytest.mark.container
 
@@ -137,6 +138,21 @@ def wait_band(stack, state: str, contains: str = "", timeout_s: float = 60) -> s
         if time.monotonic() >= deadline:
             raise HarnessError(f"the band did not read {state!r} with {contains[:60]!r} within "
                                f"{timeout_s}s; last: {got}: {re.sub(r'<[^>]+>', ' ', body)[:600]}")
+        time.sleep(2)
+
+
+def wait_band_stopped(stack, timeout_s: float = 60) -> str:
+    """The band reads down with one of the two reasons of a stopped container's source
+    (compose_harness.stopped_reason_ok), on its one "now" line."""
+    deadline = time.monotonic() + timeout_s
+    while True:
+        got, body = band(stack)
+        now = [htmllib.unescape(r) for r in re.findall(r'<p class="now">([^<]*)</p>', body)]
+        if got == "down" and len(now) == 1 and stopped_reason_ok("project-band", now[0]):
+            return body
+        if time.monotonic() >= deadline:
+            raise HarnessError(f"the band did not read 'down' with a stopped container's reason "
+                               f"within {timeout_s}s; last: {got}: {now}")
         time.sleep(2)
 
 
@@ -296,7 +312,7 @@ def test_band_says_when_the_exporter_is_down(stack):
     wait_band(stack, "run", "visible run")
     stack.compose("stop", "project-state", check=True, timeout_s=120)
     try:
-        body = wait_band(stack, "down", "not reachable")
+        body = wait_band_stopped(stack)
         assert "visible run" not in body
         assert ("Fix: Run docker compose logs project-state to see why, then docker compose "
                 "up -d project-state") in body
