@@ -7,7 +7,7 @@
 # Generated 2026-11-18 from the component's requirements.in and requirements.txt at the
 # components.lock commit then (governance--v0.3.6, bb6a65dc1628; governance--v0.3.11, 59a9212e92f4,
 # has the same requirements.in and requirements.txt), with no pin changed
-# (governance.overrides is empty):
+# (governance.overrides was empty then):
 #   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \
 #     --exclude-newer 2026-11-05T00:00:00Z --only-binary :all: requirements.in -c pins.txt
 #   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-04 \
@@ -20,6 +20,13 @@
 # records each allowed wheel's file name, SHA-256 and PyPI upload time; `lock_pypi.py --verify`
 # checks this file against it offline (tests/build/test_claude_seed_build.py and governance.sh).
 # build/check_component_pins.py checks this file against the component's own pins at build time.
+#
+# Updated 2026-11-23 for governance--v0.3.13 (5cc1831bc81a). Its requirements.txt moves portalocker
+# 3.2.0 -> 4.4.2, a major bump; governance.overrides keeps 3.2.0 until Marc rules, so this lock is
+# the same 21 pins as before, re-run with
+#   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-04 \
+#     --record build/components/governance.wheels.json --locked-on 2026-11-23
+# (the same wheels and hashes as the 2026-11-18 lock; only the record's lock date moved).
 
 # annotated-types: aarch64 annotated_types-0.8.0-py3-none-any.whl; x86_64 annotated_types-0.8.0-py3-none-any.whl
 annotated-types==0.8.0 \

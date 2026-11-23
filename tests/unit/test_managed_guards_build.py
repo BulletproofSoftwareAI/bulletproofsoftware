@@ -393,7 +393,7 @@ def test_a_managed_hook_list_that_is_not_exactly_the_guards_fails_the_build(stag
 # (tests/unit/test_managed_settings.py HOOK_ENV has the reasons).
 HOOK_ENV = {
     "PATH": "/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/sh", "LD_PRELOAD": "",
-    "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
+    "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "GCONV_PATH": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "/bin/bash", "PYTHONPATH": "",
 }
 
