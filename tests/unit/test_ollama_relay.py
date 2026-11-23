@@ -788,7 +788,10 @@ def test_compose_gives_the_setting_to_the_relay_only_empty_by_default_and_publis
             assert "BP_OLLAMA_URL" not in env, name
     relay = services(cfg)["ollama-relay"]
     assert set(relay["networks"]) == {"edge", "internal", "agent"}
-    assert not relay.get("volumes") and not relay.get("group_add")
+    # W12: the settings volume, read-only, through its group 7019 (the setup page's address).
+    assert relay["volumes"] == [{"type": "volume", "source": "settings", "target": "/settings",
+                                 "read_only": True}]
+    assert relay["group_add"] == ["7019"]
     assert not relay.get("ports") and not relay.get("expose")
     assert relay["extra_hosts"] == services(cfg)["bphome"]["extra_hosts"]
     assert [p["target"] for p in services(cfg)["front"]["ports"]] == [8080]
@@ -799,8 +802,9 @@ def test_compose_gives_the_setting_to_the_relay_only_empty_by_default_and_publis
 def test_the_readme_says_where_the_ollama_address_is_set():
     text = (REPO / "README.md").read_text()
     section = text[text.index("## Known limitations"):text.index("## Development")]
-    assert "BP_OLLAMA_URL" in section and "--env-file" in section and "settings page" in section
-    assert "up -d ollama-relay" in section and "up -d front" not in section
+    # W12: the setup page's address first, BP_OLLAMA_URL in the --env-file file as the override.
+    assert "BP_OLLAMA_URL" in section and "--env-file" in section and "address setup stores" in section
+    assert "overrides it" in section and "on (setup)" in section and "up -d front" not in section
 
 
 # --- W12 (2026-11-23): the setup page's address, /settings/ollama-url ---------------------
