@@ -378,7 +378,9 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
 # Not built. bpcd v0.1.0.dev11's only proxy option, --trusted-proxy, trusts the client
 # address, not an identity (src/bpc/server/cli.py:234-236). Owner's rulings, 2026-11-20:
 # Q1, "Skip for release one": no compliance v0.1.0.dev12, so bpcd's identity header is out
-# of Task 3.4; Q2, "Not in release one": the front door routes neither bpcd's portal UI nor
+# of Task 3.4 (Marc's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped
+# was never cut; v0.1.0.dev12 as released, 5dee791, carries only the Code Hardener fixes, and
+# components.lock pins it); Q2, "Not in release one": the front door routes neither bpcd's portal UI nor
 # the memory dashboard's UI in release one, and the home page's panels cover both. The
 # header's name is chosen when the portal is routed, not here. Skipped, not xfail: neither
 # can run in release one.

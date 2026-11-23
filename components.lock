@@ -19,9 +19,9 @@
 # (post-release CI, docs and dependency commits), main's SHA at lock time is recorded in a comment.
 # First-party components are exempt from the 14-day cooldown (owner, 2026-11-08); third-party
 # bases and tools are not. codehardener ships as its own stack (Q4) and .github is not a component.
-# Refs read from the remote with git ls-remote on 2026-11-14; compliance's again on
-# 2026-11-17 (v0.1.0.dev11), and memory's, process-knowledge-mcp's and docs-portal's on
-# 2026-11-23 (v1.1.23, v1.0.6, v0.2.8: the Code Hardener fix releases).
+# Refs read from the remote with git ls-remote on 2026-11-14; compliance's, memory's,
+# process-knowledge-mcp's and docs-portal's again on 2026-11-23 (v0.1.0.dev12, v1.1.23,
+# v1.0.6, v0.2.8: the Code Hardener fix releases).
 
 [components.a2a-gateway]
 # main 75ad8b1f6a19 is ahead of the tag
@@ -39,13 +39,19 @@ commit = "cc5bf48d30d2f02c0a071bc29fffb60d010dae96"
 containers = ["node-services"]
 
 [components.compliance]
-# main is at the tag commit (2026-11-17). Its only tags are .dev pre-releases; v0.1.0.dev11 is
-# the latest, released for Task 2.3 (unattended resumable init from files, /readyz, the
-# read-only summary credential).
+# main is at the tag commit (2026-11-23). Its only tags are .dev pre-releases; v0.1.0.dev12 is
+# the latest: the Code Hardener findings of v0.1.0.dev11 (the portal logs each sign-in
+# outcome, `bpcd serve` configures its own loggers, a signed-out test for every route), with
+# pyproject.toml's requirements unchanged. Marc's ruling of 2026-11-23, "Pin dev12": the
+# identity-header dev12 that Q1 (2026-11-20) skipped was never cut; bpcd has no identity
+# header. A refused sign-in's email, as typed, reaches the container log. It replaces
+# v0.1.0.dev11 (ff7c5f3, Task 2.3: unattended resumable init from files, /readyz, the
+# read-only summary credential). Read with git ls-remote on 2026-11-23:
+# refs/tags/v0.1.0.dev12^{} is this commit.
 # bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.1.0.dev11"
-commit = "ff7c5f316434c0a7c34143e712509486ec6217cd"
+tag = "v0.1.0.dev12"
+commit = "5dee791cf035cdcaa9f4c07e0ee4928bad8487e1"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 

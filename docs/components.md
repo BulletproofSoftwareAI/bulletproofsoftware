@@ -20,14 +20,14 @@ It reads every pinned commit from its remote with `git ls-remote` and prints
 component's default branch (`main` for all of them) was at the pinned commit when this page
 was written (2026-11-22), from the GitHub compare of the pinned commit with the default
 branch. A component whose default branch is ahead still goes into the images at its pin.
-The memory, process-knowledge-mcp and docs-portal rows were read again on 2026-11-23 with
+The compliance, memory, process-knowledge-mcp and docs-portal rows were read again on 2026-11-23 with
 git ls-remote, when each default branch was at its new pin.
 
 | Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-22 |
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.2.15` | `d61014a` | python-services | 1 commit ahead |
 | agent-economics | bulletproof-agent-economics | `v1.1.6` | `cc5bf48` | node-services | 2 commits ahead |
-| compliance | bulletproof-compliance | `v0.1.0.dev11` | `ff7c5f3` | python-services, workspace | 1 commit ahead |
+| compliance | bulletproof-compliance | `v0.1.0.dev12` | `5dee791` | python-services, workspace | at the pin |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.10` | `df1b2fa` | workspace | at the pin |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.10` | `17dcc0b` | workspace | at the pin |
 | context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | at the pin |

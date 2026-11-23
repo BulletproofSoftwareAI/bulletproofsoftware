@@ -18,6 +18,9 @@ The owner's rulings of 2026-11-20 (relayed by the coordinating session):
 
 - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
   Task 3.4.
+  - Marc's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
+    cut; v0.1.0.dev12 as released (5dee791) carries only the Code Hardener fixes, and
+    components.lock pins it.
 - Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
   bpcd's portal UI. Home's panels cover both. Routing, and sub-path support for the memory
   dashboard, go to release two.
@@ -214,6 +217,9 @@ repository's own proof.
   docs-portal's token says only "the front door sent this", not who is signed in. Memory
   v1.1.22's trusted header stays off, and compliance v0.1.0.dev12 is skipped (owner's ruling
   Q1, 2026-11-20); the first identity header comes when a portal is routed, in release two.
+  Marc's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
+  cut; v0.1.0.dev12 as released (5dee791) carries only the Code Hardener fixes, and
+  components.lock pins it.
 - **The terminal's container is a client of the front door.** `workspace` and `front` share the
   `agent` network, so the agent in the terminal can open `front:8080` without a session and try
   the sign-in form, under a failed sign-in limit of its own address (SECURITY.md). It holds no
