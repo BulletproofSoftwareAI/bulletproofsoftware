@@ -1,0 +1,13 @@
+{# A component's own pages inside this frame (the owner's ruling W12, 2026-11-23): memory's
+   dashboard, bpcd's portal and the docs portal, each from its front-door route under its
+   prefix (the Caddyfile's step 7), on this origin. Each sends frame-ancestors 'self'. The
+   sandbox keeps the frame from navigating this page or opening windows; it needs scripts and
+   this origin for the dashboard's charts and fetches, forms for bpcd's, and downloads for the
+   docs portal's PDF and ZIP. #}
+{% extends "base.html" %}
+{% block main %}
+<section class="panel view framed" data-view="{{ current }}">
+<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ title }}</h2><a class="open" href="{{ src }}" target="_blank" rel="noopener">Open in its own tab</a></header>
+<iframe class="component" src="{{ src }}" title="{{ title }}" sandbox="allow-same-origin allow-scripts allow-forms allow-downloads" referrerpolicy="same-origin"></iframe>
+</section>
+{% endblock %}

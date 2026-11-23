@@ -141,17 +141,20 @@ def test_compliance_panel_never_shows_stale_as_live(home):
     assert "Healthy" not in panel and OK not in panel
 
 
-def test_compliance_view_says_bpcd_runs_but_not_in_this_frame(home):
+def test_compliance_view_frames_bpcd_s_portal(home):
+    """W12 (2026-11-23): /compliance frames bpcd's portal from the front door's
+    /compliance/ (signed in by the home app's X-Bp-Identity), sandboxed, with a link to open it
+    in its own tab; no "not in this frame" word is left."""
     client, collector, _, _ = home
     run_round(collector)
     response = client.get("/compliance")
     assert response.status_code == 200
     view = response.text
     assert "<h1>Compliance</h1>" in view
-    assert '<span class="word" data-state="none">Not in this frame yet</span>' in view
-    assert home_app.ABSENT["/compliance"] in htmllib.unescape(view)
-    assert home_app.COMPLIANCE_VIEW_NEXT in htmllib.unescape(view)
-    assert "Not installed in this build" not in view
+    assert ('<iframe class="component" src="/compliance/" title="Compliance" '
+            'sandbox="allow-same-origin allow-scripts allow-forms allow-downloads" referrerpolicy="same-origin"></iframe>') in view
+    assert '<a class="open" href="/compliance/" target="_blank" rel="noopener">' in view
+    assert "Not in this frame yet" not in view and "Not installed in this build" not in view
 
 
 def test_no_compliance_value_reaches_the_home_app_or_a_page(home, secrets_dir):

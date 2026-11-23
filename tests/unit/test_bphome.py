@@ -628,7 +628,8 @@ def test_home_is_read_only(home):
     # No API documentation, no schema.
     for path in ("/docs/", "/redoc", "/openapi.json", "/docs/oauth2-redirect"):
         assert client.get(path).status_code == 404, path
-    assert client.get("/docs").text.count(home_app.DOCS_VIEW_WORD) >= 1
+    # /docs is this app's frame page (W12): the portal itself is the front door's /docs/*.
+    assert '<iframe class="component" src="/docs/"' in client.get("/docs").text
 
 
 THEME_SCRIPT = '<script src="/static/theme.js"></script>'
@@ -679,8 +680,16 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         assert len(inputs) == 1 and re.fullmatch(CSRF_FIELD, inputs[0]), (path, inputs)
         assert f"{SIGN_OUT_FORM}{inputs[0]}{SIGN_OUT_BUTTON}Sign out</button></form>" in html
         assert '<link rel="stylesheet" href="/static/bphome.css">' in html, path
-        for tag in ("<textarea", "<select", "<iframe", "<object", "<embed", "<base"):
+        # W12: the three frame pages hold exactly one iframe, their component (FRAMES).
+        tags = ("<textarea", "<select", "<object", "<embed", "<base") + (
+            () if path in home_app.FRAMES else ("<iframe",))
+        for tag in tags:
             assert tag not in lower, (path, tag)
+        if path in home_app.FRAMES:
+            assert re.findall(r"<iframe\b[^>]*>", html) == [
+                f"<iframe class=\"component\" src=\"{home_app.FRAMES[path]}\" title=\"{dict(home_app.NAV)[path]}\" "
+                "sandbox=\"allow-same-origin allow-scripts allow-forms allow-downloads\" "
+                "referrerpolicy=\"same-origin\">"], path
         assert "version" not in lower, path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower
         # Every navigation entry is a link to its own path on this origin.
@@ -719,8 +728,8 @@ def test_every_other_panel_tells_the_truth(home):
     for path, label in home_app.NAV:
         # The Terminal page is built (M4 slice S9): tests/unit/test_workspace_terminal.py;
         # so is Approvals (Task 5.2): tests/unit/test_bphome_approvals.py.
-        if path in ("/", "/system", "/docs", "/compliance", home_app.TERMINAL_PATH,
-                    "/approvals", "/project"):
+        if path in ("/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project",
+                    *home_app.FRAMES):
             continue
         view = client.get(path)
         assert view.status_code == 200, path

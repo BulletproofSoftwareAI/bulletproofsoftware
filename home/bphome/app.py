@@ -186,26 +186,12 @@ NOT_BUILT = "Not built yet"
 PLANNED_NEXT = ("This tool is planned next, after the Memory, Compliance, Documentation and "
                 "Project pages. When it is built, it opens on this page, with the same "
                 "navigation.")
-# The documentation portal runs in this build (Task 2.10), but its pages refuse to be
-# framed and link from the site root, so /docs stays this app's page and says so.
-DOCS_VIEW_WORD = "Not in this frame yet"
-DOCS_VIEW_NEXT = ("The documentation portal runs in this build, and its light on the System "
-                  "page shows its health. Its pages cannot open inside this frame yet; when "
-                  "they can, they open on this page, with the same navigation.")
-# compliance's bpcd runs in this build too (Task 2.3), and its portal refuses to be framed
-# (frame-ancestors 'none', X-Frame-Options: DENY), so /compliance says the same.
-COMPLIANCE_VIEW_NEXT = ("The compliance server runs in this build, and its light on the System "
-                        "page shows its health. Its portal cannot open inside this frame yet; "
-                        "when it can, it opens on this page, with the same navigation.")
-# memory and its dashboard run in this build too (Task 2.2), and the overview's Memory panel
-# reads the dashboard; its pages refuse to be framed (docs/trust.md), so /memory says the same.
-MEMORY_VIEW_NEXT = ("Memory runs in this build, and the Memory panel on the overview shows its "
-                    "numbers. Its own pages cannot open inside this frame yet; when they can, "
-                    "they open on this page, with the same navigation.")
-VIEW_WORDS = {"/docs": (DOCS_VIEW_WORD, DOCS_VIEW_NEXT),
-              "/compliance": (DOCS_VIEW_WORD, COMPLIANCE_VIEW_NEXT),
-              "/memory": (DOCS_VIEW_WORD, MEMORY_VIEW_NEXT),
-              "/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
+# The full views inside this frame (the owner's ruling W12, 2026-11-23): each component's
+# own pages from its front-door route (the Caddyfile's step 7), on this origin. The exact
+# paths stay this app's; the frame loads the prefix with its trailing slash (memory's
+# dashboard answers 404 without it).
+FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/"}
+VIEW_WORDS = {"/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
               "/economics": (RELEASE_TWO, RELEASE_TWO_NEXT),
               "/prd": (NOT_BUILT, PLANNED_NEXT),
               "/design": (NOT_BUILT, PLANNED_NEXT)}
@@ -792,8 +778,16 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
         return absent
 
+    def frame_view(path: str, label: str):
+        async def framed(request: Request) -> HTMLResponse:
+            return page("frame.html", path, label, request=request, src=FRAMES[path])
+        framed.__name__ = f"frame_{label.lower().replace(' ', '_')}"
+        return framed
+
     for path, label in NAV:
-        if path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH, PROJECT_PATH):
+        if path in FRAMES:
+            route(path)(frame_view(path, label))
+        elif path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH, PROJECT_PATH):
             route(path)(absent_view(path, label))
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from

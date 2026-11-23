@@ -212,6 +212,9 @@ h1,h2,h3,p{margin:0}
 
 /* a navigation view that is not in this build */
 .view{min-height:320px}
+/* W12: a component's own pages inside the frame. */
+.framed{display:flex;flex-direction:column}
+.framed iframe.component{flex:1;width:100%;min-height:72vh;border:1px solid var(--line);border-radius:10px;background:#fff}
 .view .empty{min-height:240px;font-size:15px}
 .view .empty strong{display:block;color:var(--ink);font-size:18px;margin-bottom:6px}
 

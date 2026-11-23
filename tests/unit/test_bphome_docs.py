@@ -163,18 +163,19 @@ def test_docs_panel_escapes_the_reason(home):
     assert "docs-portal: &lt;img src=x onerror=&#34;y&#34;&gt; &amp; co" in panel
 
 
-def test_docs_view_says_the_portal_runs_but_not_in_this_frame(home):
+def test_docs_view_frames_the_portal(home):
+    """W12 (2026-11-23): /docs frames the portal from the front door's /docs/; the sandbox
+    allows its PDF and ZIP downloads, and nothing navigates this page."""
     client, collector, _, _ = home
     run_round(collector)
     response = client.get("/docs")
     assert response.status_code == 200
     view = response.text
     assert "<h1>Documentation</h1>" in view
-    assert home_app.DOCS_VIEW_WORD == "Not in this frame yet"
-    assert '<span class="word" data-state="none">Not in this frame yet</span>' in view
-    assert home_app.ABSENT["/docs"] in htmllib.unescape(view)
-    assert home_app.DOCS_VIEW_NEXT in htmllib.unescape(view)
-    assert "Not installed in this build" not in view
+    assert ('<iframe class="component" src="/docs/" title="Documentation" '
+            'sandbox="allow-same-origin allow-scripts allow-forms allow-downloads" referrerpolicy="same-origin"></iframe>') in view
+    assert "allow-top-navigation" not in view and "allow-popups" not in view
+    assert "Not in this frame yet" not in view and "Not installed in this build" not in view
 
 
 def test_no_docs_portal_token_reaches_a_page(home, secrets_dir):
