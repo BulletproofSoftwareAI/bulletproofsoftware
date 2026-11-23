@@ -62,7 +62,7 @@ github.com/jackc/pgpassfile v1.0.0 2019-03-30T16:09:02Z
 github.com/jackc/pgservicefile v0.0.0-20240606120523-5a60cdf6a761 2024-06-06T12:05:23Z
 github.com/jackc/pgx/v5 v5.11.0 2026-09-07T23:39:32Z
 github.com/jackc/puddle/v2 v2.2.2 2024-09-10T11:12:31Z
-github.com/klauspost/compress v1.20.1 2026-09-25T08:00:35Z
+github.com/klauspost/compress v1.20.2 2026-10-12T09:34:06Z
 github.com/klauspost/cpuid/v2 v2.4.0 2026-06-17T09:04:27Z
 github.com/libdns/libdns v1.1.1 2025-08-13T15:29:26Z
 github.com/manifoldco/promptui v0.9.0 2021-10-30T11:01:18Z

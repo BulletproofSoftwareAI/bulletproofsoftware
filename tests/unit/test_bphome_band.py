@@ -43,7 +43,7 @@ from bphome.secrets import SecretStore  # noqa: E402
 EXPORTER = load()
 STATE = "conductor-state.json"
 HOSTILE = "<script>alert(1)</script><img src=x onerror=alert(2)><a href=\"javascript:alert(3)\">x</a>"
-CONTROL = "\x00\x1b[31m‮ \x85"
+CONTROL = "\x00\x1b[31m\u202e\u2028\x85"
 
 
 def band_of(page: str) -> str:

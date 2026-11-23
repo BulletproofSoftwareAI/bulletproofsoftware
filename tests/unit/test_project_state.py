@@ -36,7 +36,7 @@ EXPORTER = ROOTFS / "opt" / "bp" / "libexec" / "bp-project-state"
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "project-state"
 STATE = "conductor-state.json"
 MARKUP = "<script>alert(1)</script><img src=x onerror=alert(2)> javascript:alert(3) &amp;"
-CONTROLS = "\x00\x07\x1b[31m\x7f\x85​‮⁦  ﻿\r\n\t"
+CONTROLS = "\x00\x07\x1b[31m\x7f\x85\u200b\u202e\u2066\u2028\u2029\ufeff\r\n\t"
 # A fresh value per run, so no test token is ever written down.
 TOKEN = secrets.token_urlsafe(32)
 
