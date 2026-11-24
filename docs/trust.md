@@ -139,10 +139,11 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
 
 1. **Stripping.** The one route that relays to docs-portal removes the client's
    `Authorization` and `X-Docs-Token` before anything else, before the `forward_auth` question
-   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:277-278`). No other route
-   relays to docs-portal. Next, still before the question, the route answers 404 for any path
-   but the portal's pages and health (`/`, `/p/*`, `/healthz`) and 405 for any method but GET
-   and HEAD (`Caddyfile:279-283`). The portal's `/docs`, `/redoc` and `/openapi.json` load a
+   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile`, route `@docs_portal`). No
+   other route relays to docs-portal. Then the route asks the question (W12: the gate first, so
+   a signed-out client learns nothing, Task 3.2), and only after it answers 404 for any path but
+   the portal's pages and health (`/docs/`, `/docs/p/*`, `/docs/healthz`) and 405 for any
+   method but GET and HEAD. The portal's `/docs`, `/redoc` and `/openapi.json` load a
    CDN script, which must not run on this origin. The portal has no other method, and the
    session cookie, now the route's only credential, must not send it work from a page on
    another local port (`SameSite=Strict` still sends it there; PR 62 review 1, Low 1).

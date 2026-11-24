@@ -157,11 +157,12 @@
 #                         docs-portal enforces its own token, which no browser
 #                         holds: the front door supplies it (docs/trust.md, option
 #                         1). The route first removes any Authorization and
-#                         X-Docs-Token the client sent, answers 404 for any path but
-#                         the portal's pages and health (/docs/, /docs/p/* and
-#                         /docs/healthz: its own /docs, /redoc and /openapi.json load
-#                         a CDN script and stay closed) and 405 for any method but
-#                         GET and HEAD, then asks /auth/docs-portal, whose 204 with a
+#                         X-Docs-Token the client sent, then asks /auth/docs-portal
+#                         (so a signed-out client learns nothing, Task 3.2), then
+#                         answers 404 for any path but the portal's pages and health
+#                         (/docs/, /docs/p/* and /docs/healthz: its own /docs, /redoc
+#                         and /openapi.json load a CDN script and stay closed) and 405
+#                         for any method but GET and HEAD. The question's 204 with a
 #                         session carries the token in X-Docs-Token; copy_headers
 #                         puts that on the relayed request only, and no Cookie goes
 #                         up.

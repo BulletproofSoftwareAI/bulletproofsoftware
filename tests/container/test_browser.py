@@ -232,13 +232,13 @@ def test_the_page_in_a_browser(stack):
     assert theme["back_to_light"] == ["light", LIGHT_PAPER], theme
     assert theme["dark_system"] == [DARK_PAPER, "Light theme"], theme
     # The theme is never a cookie: the only ones are the session the test brought (Task 3.2)
-    # and, since W12, bpcd's own session, set when the framed portal loads (path /compliance,
+    # and, since W12, bpcd's own session, set when the framed portal loads (path /compliance/,
     # SameSite Strict); no script of the page can read either.
     cookies = {c["name"]: c for c in out["cookies"]}
     assert sorted((n, c["httpOnly"]) for n, c in cookies.items()) == [
         ("bp_session", True), ("bpc_session", True)], sorted(cookies)
-    assert (cookies["bpc_session"]["path"], cookies["bpc_session"]["sameSite"]) == \
-        ("/compliance", "Strict"), cookies["bpc_session"]
+    got = (cookies["bpc_session"]["path"], cookies["bpc_session"]["sameSite"])
+    assert got == ("/compliance/", "Strict"), got  # never the value
 
 
 # What each of browser_probe.py's PASTES must reach the shell as: bracketed by term.paste
