@@ -670,21 +670,22 @@ def test_caddy_routes_the_docs_portal_api_to_its_own_gateway():
     (docs/trust.md) the front door supplies the token: the route removes the client's
     Authorization and X-Docs-Token, asks /auth/docs-portal (the /auth/check decision, its 204
     carrying the token) and copies X-Docs-Token onto the relayed request
-    (tests/unit/test_front_door_trust.py pins the rule with mutants). Before it asks, any path
-    but the portal's pages and health is 404 and any method but GET and HEAD is 405."""
+    (tests/unit/test_front_door_trust.py pins the rule with mutants). Once it has asked (W12:
+    the gate first, Task 3.2), any path but the portal's pages and health is 404 and any method
+    but GET and HEAD is 405."""
     text = CADDYFILE.read_text()
     m = re.search(r"^\t\t@docs_portal path /docs/\*\n"
                   r"\t\troute @docs_portal \{\n"
                   r"\t\t\trequest_header -Authorization\n\t\t\trequest_header -X-Docs-Token\n"
+                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/docs-portal\n"
+                  r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n"
+                  r"\t\t\t\tcopy_headers X-Docs-Token\n\t\t\t\}\n"
                   r"\t\t\t@docs_elsewhere not path /docs/ /docs/healthz "
                   r"/docs/p/\*\n"
                   r"\t\t\trespond @docs_elsewhere \"not found\" 404\n"
                   r"\t\t\t@docs_write not method GET HEAD\n"
                   r"\t\t\theader @docs_write Allow \"GET, HEAD\"\n"
                   r"\t\t\trespond @docs_write \"method not allowed\" 405\n"
-                  r"\t\t\tforward_auth bphome:8180 \{\n\t\t\t\turi /auth/docs-portal\n"
-                  r"\t\t\t\theader_up X-Bp-Client-Ip \{remote_host\}\n"
-                  r"\t\t\t\tcopy_headers X-Docs-Token\n\t\t\t\}\n"
                   r"\t\t\turi strip_prefix /docs\n"
                   r"\t\t\treverse_proxy (\S+) \{\n\t\t\t\theader_up -Cookie\n"
                   r"\t\t\t\}\n\t\t\}$", text, re.M)

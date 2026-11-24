@@ -268,7 +268,8 @@ def test_front_runs_caddy_alone_as_7200(stack):
 def test_bphome_runs_under_its_gateway_as_7108(stack):
     """Plan Revision 8, calls 1, 2 and 5 for the home app: PID 1 is Docker's init, the gateway
     its child and the home app the gateway's; every process is the table's uid 7108;
-    /secrets/bphome is the only secret mount; the app listens on loopback only, and the
+    /secrets/bphome is its secret mount, beside W12's two shares it writes (/secrets/step-up
+    for compliance, /settings for the Ollama relay); the app listens on loopback only, and the
     gateway restarts it when it dies."""
     stack.wait_healthy()
     proc = stack.exec("bphome", ["id", "-u"])
@@ -283,14 +284,16 @@ def test_bphome_runs_under_its_gateway_as_7108(stack):
     assert not [r for r in rows.values() if "s6" in r[2] or r[2] == "(caddy)"], rows
     assert inspect(stack, "bphome", "{{json .HostConfig.Init}}") == "true"
     proc = stack.exec("bphome", ["ls", "-A", "/secrets"])
-    assert (proc.returncode, proc.stdout.split()) == (0, ["bphome"]), proc
+    assert (proc.returncode, proc.stdout.split()) == (0, ["bphome", "step-up"]), proc
     mounts = sorted((m["Destination"], m["RW"]) for m in
                     json.loads(inspect(stack, "bphome", "{{json .Mounts}}")))
     # Its data (the admin record, Task 3.1) and the approval decisions it writes (Task 5.2,
     # compose.yaml's approval-decisions volume, 7108 7108 0750) are the mounts it can write;
-    # bp's requests (Task 4.5, approval-requests) it reads only.
+    # bp's requests (Task 4.5, approval-requests) it reads only. W12: it writes the step-up
+    # and settings shares (home/bphome/shares.py).
     assert mounts == [("/data/approvals/decisions", True), ("/data/approvals/requests", False),
                       ("/data/bphome", True), ("/secrets/bphome", False),
+                      ("/secrets/step-up", True), ("/settings", True),
                       ("/state/firststart", False)], mounts
     proc = stack.exec("bphome", ["stat", "-c", "%u %g %a", "/data/bphome", "/data/bphome/admin.json"])
     assert proc.stdout.split("\n")[:2] == ["7108 7108 700", "7108 7108 400"], proc
@@ -552,6 +555,7 @@ def test_home_is_read_only(stack):
     # No API documentation. A path that does not exist is 404 to a session, and without
     # one it is the gate's 302 /login like every closed path (Task 3.2: a client is told
     # what exists only after the gate), through Caddy and directly at the home app.
+    # /docs/oauth2-redirect is the docs route's since W12, which asks the gate first too.
     for path in ("/openapi.json", "/redoc", "/docs/oauth2-redirect"):
         assert stack.http(path)[0] == 404, path
         status, headers, _ = stack.fetch("GET", path, session=False)
@@ -604,8 +608,10 @@ def test_no_service_token_in_browser(stack_factory):
     # token, Task 2.5's metrics-engine API token for the outcomes panel, Task 2.2's
     # memory-dashboard read token for the Memory panel, Task 3.4's docs-portal token for the
     # front door's /auth/docs-portal answer), the derived Qdrant token and its own session
-    # key (Task 3.2). Compliance (Task 2.3) copies nothing to bphome.
-    assert listing.stdout.split() == ["docs-portal-token", "memory-dashboard-read-token",
+    # key (Task 3.2), and (W12) compliance's identity key, which signs /auth/compliance's
+    # assertion.
+    assert listing.stdout.split() == ["compliance-identity-key", "docs-portal-token",
+                                      "memory-dashboard-read-token",
                                       "metrics-engine-api-token", "postgres-bp-health", "project-state-token",
                                       "qdrant-token", "session-key", "valkey-health"], \
         listing.stdout
@@ -625,6 +631,11 @@ def test_no_service_token_in_browser(stack_factory):
     proc = stack.run("init", ["memory-dashboard", "read-token"], entrypoint=SECRET)
     assert proc.returncode == 0, f"secret memory-dashboard read-token: exit {proc.returncode}"
     values["memory-dashboard/read-token"] = proc.stdout.strip()
+    proc = stack.run("init", ["compliance", "identity-key"], entrypoint=SECRET)
+    assert proc.returncode == 0, f"secret compliance identity-key: exit {proc.returncode}"
+    values["compliance/identity-key"] = proc.stdout.strip()
+    assert values["bphome/compliance-identity-key"] == values["compliance/identity-key"], \
+        "copy differs"
     assert values["bphome/postgres-bp-health"] == seeded["postgres/bp-health"], "copy differs"
     assert values["bphome/valkey-health"] == seeded["valkey/health"], "copy differs"
     assert values["bphome/project-state-token"] == seeded["project-state/token"], "copy differs"

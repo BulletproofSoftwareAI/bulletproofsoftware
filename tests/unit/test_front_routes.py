@@ -87,10 +87,11 @@ def ask(uri: str) -> list[str]:
 DOCS_STRIP = ["request_header -Authorization", "request_header -X-Docs-Token"]
 DOCS_ASK = ["forward_auth bphome:8180 {", "uri /auth/docs-portal",
             "header_up X-Bp-Client-Ip {remote_host}", "copy_headers X-Docs-Token", "}"]
-# Between the strips and the question (PR 62 review 1, Low 1): any path but the portal's pages
-# and health is 404 (its /docs, /redoc and /openapi.json load a CDN script on this origin), and
-# any method but GET and HEAD is 405 (the portal has no other; the session cookie alone must
-# not send it work from another page).
+# After the strips and the question (PR 62 review 1, Low 1; since W12 after the question, so a
+# client learns what exists only after the gate, Task 3.2, as on /memory/* and /compliance/*):
+# any path but the portal's pages and health is 404 (its /docs, /redoc and /openapi.json load
+# a CDN script on this origin), and any method but GET and HEAD is 405 (the portal has no
+# other; the session cookie alone must not send it work from another page).
 DOCS_GUARD = ["@docs_elsewhere not path /docs/ /docs/healthz /docs/p/*",
               'respond @docs_elsewhere "not found" 404',
               "@docs_write not method GET HEAD", 'header @docs_write Allow "GET, HEAD"',
@@ -98,9 +99,8 @@ DOCS_GUARD = ["@docs_elsewhere not path /docs/ /docs/healthz /docs/p/*",
 
 
 def question(name: str, inner: list[str]) -> list[str]:
-    """The forward_auth question of a service route, after the docs route's two strips and
-    its guards."""
-    start = len(DOCS_STRIP) + len(DOCS_GUARD) if name == "route @docs_portal {" else 0
+    """The forward_auth question of a service route, after the docs route's two strips."""
+    start = len(DOCS_STRIP) if name == "route @docs_portal {" else 0
     end = inner.index("}", start) + 1
     return inner[start:end]
 
@@ -175,7 +175,7 @@ COMPLIANCE_FRAME = [*COMPLIANCE_ASK,
                     "request_header @compliance_session Cookie {re.bpc.1}",
                     "uri strip_prefix /compliance",
                     "reverse_proxy compliance:8180 {", "header_up -Authorization", "}"]
-DOCS_FRAME = [*DOCS_STRIP, *DOCS_GUARD, *DOCS_ASK, "uri strip_prefix /docs",
+DOCS_FRAME = [*DOCS_STRIP, *DOCS_ASK, *DOCS_GUARD, "uri strip_prefix /docs",
               *to_service("docs-portal:8180")]
 FRAME_ROUTES = [
     ("@memory_frame path /memory/*", []),
@@ -686,7 +686,7 @@ def test_the_frame_routes_are_exactly_these():
     assert firsts.index("route @compliance {") < start
     assert start + len(FRAME_ROUTES) == firsts.index("@terminal_ws path /terminal/ws")
     for name, inner in FRAME_ROUTES[1::2]:
-        ask_at = 0 if name != "route @docs_portal {" else len(DOCS_STRIP) + len(DOCS_GUARD)
+        ask_at = 0 if name != "route @docs_portal {" else len(DOCS_STRIP)
         assert inner[ask_at] == "forward_auth bphome:8180 {", name
     # The exact /memory, /compliance and /docs stay the home app's frame pages.
     home = next(first for first in firsts if first.startswith("@home path ")).split()[2:]

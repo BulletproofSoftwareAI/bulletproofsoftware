@@ -311,3 +311,22 @@ def test_only_front_and_bphome_reach_the_dashboard_with_the_header(stack):
         assert proc.returncode == 0, (service, proc.stderr[-300:])
         assert not proc.stdout.startswith("HTTP/"), (service, proc.stdout)
 
+
+def test_the_docs_route_asks_the_gate_before_its_own_404_and_405(stack):
+    """Task 3.2's rule on /docs/* as on /memory/* and /compliance/* (coordinator ruling (i),
+    2026-11-23): without a session a client learns nothing about the route, so a path outside
+    the portal's pages, a POST and an unknown page are all the gate's 302 /login; with one,
+    the route's own 404 (a path that is not the portal's) and 405 (any method but GET and
+    HEAD) still hold."""
+    stack.wait_healthy()
+    for path in ("/docs/oauth2-redirect", "/docs/redoc", "/docs/openapi.json", "/docs/p/x"):
+        status, headers, _ = stack.fetch("GET", path, session=False)
+        assert (status, dict(headers).get("Location")) == (302, "/login"), (path, status)
+    status, headers, _ = stack.raw("POST", "/docs/p/x", session=False, body=b"")
+    assert (status, headers.get("location")) == (302, "/login"), status
+    for path in ("/docs/oauth2-redirect", "/docs/redoc", "/docs/openapi.json"):
+        status, _, _ = stack.fetch("GET", path)
+        assert status == 404, (path, status)
+    status, headers, _ = stack.raw("POST", "/docs/p/x", session=True, body=b"")
+    assert status == 405 and headers.get("allow") == "GET, HEAD", (status, headers)
+
