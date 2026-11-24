@@ -221,7 +221,7 @@ BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project
 # Where each overview panel's full view opens (a link, not an action).
 OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codehardener",
          "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
-         "system": "/system"}
+         "system": "/system", "activity": "/system#event-router"}
 
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
@@ -751,7 +751,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def system(request: Request) -> HTMLResponse:
         panel = panel_view(collector.entries.get(OUTCOMES_KEY),
                            collector.entries.get("metrics-engine"), outcomes, clock(), when)
-        return page("system.html", "/system", "System", request=request, outcomes=panel)
+        return page("system.html", "/system", "System", request=request, outcomes=panel,
+                    sample=PREVIEW)
 
     def preview_view(path: str, label: str):
         async def preview(request: Request) -> HTMLResponse:

@@ -313,6 +313,7 @@ h1,h2,h3,p{margin:0}
 .chip{font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--pass-wash);color:var(--pass);white-space:nowrap}
 .chip[data-kind="hold"]{background:var(--hold-wash);color:var(--hold)}
 .chip[data-kind="blue"]{background:var(--blue-wash);color:var(--blue-deep)}
+.chip[data-kind="fail"]{background:var(--fail-wash);color:var(--fail)}
 .pill-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:12px}
 .pv-h{font-size:13px;font-weight:600;color:var(--ink-3);margin:16px 0 4px}
 /* the tools' controls, drawn as the Demo draws them and disabled: a preview acts on nothing */
@@ -359,5 +360,10 @@ h1,h2,h3,p{margin:0}
 .meter i[data-kind="part"]{background:var(--hold)}
 .meter i[data-w="8"]{width:8%}.meter i[data-w="12"]{width:12%}.meter i[data-w="32"]{width:32%}
 .meter i[data-w="34"]{width:34%}.meter i[data-w="61"]{width:61%}.meter i[data-w="68"]{width:68%}
+.meter i[data-w="35"]{width:35%}.meter i[data-w="58"]{width:58%}.meter i[data-w="65"]{width:65%}
+.meter i[data-w="100"]{width:100%}
+.preview .foot{margin-top:12px}
+/* a card opened by its anchor (/system#event-router) clears the sticky bar */
+.preview[id]{scroll-margin-top:72px}
 .preview .rows.after{margin-top:14px}
 .preview .rows .meta + .when{margin-left:0;min-width:5ch;text-align:right}

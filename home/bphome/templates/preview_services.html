@@ -1,0 +1,52 @@
+{# The System view's service cards (the owner's ruling W24: "Future developed tools should also be
+   mocked up. That is what a Demo is"): what runtime-security, metrics-engine, event-router and
+   a2a-gateway will show here, with fictional sample data, each under the preview label and with
+   its own anchor (the overview's Activity panel opens /system#event-router). The lights above
+   are the services' real checks; nothing here is read from a service, and nothing acts. #}
+<div class="grid">
+<section class="panel preview c6" id="runtime-security" data-panel="svc-runtime-security" aria-labelledby="svc-runtime-security-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="svc-runtime-security-title">Runtime security</h2><span class="sub push">5 events · 3 blocked or denied</span></header>
+<p class="sample-row"><span class="sample">{{ sample }}</span></p>
+<ul class="rows">
+<li><span class="chip" data-kind="hold">Paused</span><span class="txt">Firewall change, waiting for your approval</span><span class="meta">governance</span><span class="when">5 min</span></li>
+<li><span class="chip" data-kind="fail">Blocked</span><span class="txt">Outbound connection to an unknown host on port 4444</span><span class="meta">builder</span><span class="when">12 min</span></li>
+<li><span class="chip" data-kind="fail">Denied</span><span class="txt">Shell command that deletes the project's history</span><span class="meta">builder</span><span class="when">40 min</span></li>
+<li><span class="chip" data-kind="blue">Flagged</span><span class="txt">Package install from a source with no pinned hash</span><span class="meta">builder</span><span class="when">2 h</span></li>
+<li><span class="chip" data-kind="fail">Blocked</span><span class="txt">Read of a credential file outside the workspace</span><span class="meta">docs agent</span><span class="when">5 h</span></li>
+</ul>
+</section>
+<section class="panel preview c6" id="metrics-engine" data-panel="svc-metrics-engine" aria-labelledby="svc-metrics-engine-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="svc-metrics-engine-title">Metrics engine</h2><span class="sub push">Last 7 days · 80 tasks · $64 avoided</span></header>
+<p class="sample-row"><span class="sample">{{ sample }}</span></p>
+<p class="pv-h">Tasks per agent</p>
+<div class="ctl">
+<span>Builder</span><div class="meter"><i data-kind="blue" data-w="100"></i></div><span class="num">31 · $27</span>
+<span>Critic</span><div class="meter"><i data-kind="blue" data-w="65"></i></div><span class="num">20 · $12</span>
+<span>Code review</span><div class="meter"><i data-kind="blue" data-w="58"></i></div><span class="num">18 · $16</span>
+<span>Documentation</span><div class="meter"><i data-kind="blue" data-w="35"></i></div><span class="num">11 · $9</span>
+</div>
+<p class="sub foot">Each bar is that agent's tasks against the busiest agent's; the dollar figure is the notional API cost avoided.</p>
+</section>
+<section class="panel preview c6" id="event-router" data-panel="svc-event-router" aria-labelledby="svc-event-router-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="svc-event-router-title">Event router</h2><span class="sub push">Everything BPS.ai did, newest first.</span></header>
+<p class="sample-row"><span class="sample">{{ sample }}</span></p>
+{% include "preview_feed.html" %}
+</section>
+<section class="panel preview c6" id="a2a-gateway" data-panel="svc-a2a-gateway" aria-labelledby="svc-a2a-gateway-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="svc-a2a-gateway-title">Agent gateway</h2><span class="sub push">4 agents · 4 recent jobs</span></header>
+<p class="sample-row"><span class="sample">{{ sample }}</span></p>
+<ul class="rows">
+<li><span class="src">builder</span><span class="txt">Writes and changes code</span><span class="meta"><span class="chip" data-kind="hold">Busy</span></span></li>
+<li><span class="src">critic</span><span class="txt">Reviews each step before it closes</span><span class="meta"><span class="chip">Ready</span></span></li>
+<li><span class="src">code-review</span><span class="txt">Reviews a change against its findings</span><span class="meta"><span class="chip">Ready</span></span></li>
+<li><span class="src">docs</span><span class="txt">Writes and updates the documentation</span><span class="meta"><span class="chip">Ready</span></span></li>
+</ul>
+<p class="pv-h">Recent jobs</p>
+<ul class="rows">
+<li><span class="src">builder</span><span class="txt">Retry a bounced receipt e-mail once</span><span class="meta"><span class="chip" data-kind="blue">Running</span></span><span class="when">2 min</span></li>
+<li><span class="src">critic</span><span class="txt">Review step 4</span><span class="meta"><span class="chip">Done</span></span><span class="when">3 min</span></li>
+<li><span class="src">code-review</span><span class="txt">Check the webhook signature fix</span><span class="meta"><span class="chip" data-kind="fail">Timed out</span></span><span class="when">25 min</span></li>
+<li><span class="src">docs</span><span class="txt">Update the card processor runbook</span><span class="meta"><span class="chip">Done</span></span><span class="when">1 h</span></li>
+</ul>
+</section>
+</div>

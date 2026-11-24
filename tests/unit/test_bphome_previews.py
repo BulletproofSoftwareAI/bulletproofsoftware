@@ -15,7 +15,8 @@ from pathlib import Path
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_bphome import home, home_app, run_round, secrets_dir  # noqa: E402,F401
+from test_bphome import (NAMES, home, home_app, lights_of, run_round,  # noqa: E402,F401
+                         secrets_dir)
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 CSS = (REPO_ROOT / "home" / "bphome" / "static" / "bphome.css").read_text()
@@ -24,9 +25,12 @@ LABEL = "Preview · sample data"
 # Every template that draws a preview, named here so none is missed.
 PREVIEW_TEMPLATES = ("prd.html", "design.html", "codehardener.html", "economics.html",
                      "preview_activity.html", "preview_codehardener.html",
-                     "preview_economics.html")
+                     "preview_economics.html", "preview_services.html")
+# The System view's service cards (one template, included by system.html), each under its
+# service's own anchor, the name of its light.
+SERVICE_CARDS = ("runtime-security", "metrics-engine", "event-router", "a2a-gateway")
 # The parts the previews share (the score, on the view and the overview's panel).
-PREVIEW_PARTS = ("preview_score.html", "preview_value.html")
+PREVIEW_PARTS = ("preview_score.html", "preview_value.html", "preview_feed.html")
 BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
                     r'title="Preview">[^<]+</button>')
 # What the views said before W24; none of it may remain on a mocked view.
@@ -54,12 +58,13 @@ SAMPLES = {
 COUNTS = {("/prd", "prd-documents"): 3, ("/prd", "prd-receipts"): 8,
           ("/design", "design-review"): 3, ("/design", "design-components"): 4,
           ("/codehardener", "ch-findings"): 6, ("/codehardener", "ch-projects"): 4,
-          ("/codehardener", "ch-scans"): 4, ("/economics", "econ-agents"): 4}
+          ("/codehardener", "ch-scans"): 4, ("/economics", "econ-agents"): 4,
+          ("/system", "svc-runtime-security"): 5, ("/system", "svc-a2a-gateway"): 4}
 
 
 def panel_of(page: str, key: str) -> str:
-    m = re.search(rf'<section class="panel preview [a-z0-9 ]+" data-panel="{key}"[^>]*>(.*?)'
-                  r"</section>", page, re.S)
+    m = re.search(rf'<section class="panel preview [a-z0-9 ]+"(?: id="[a-z0-9-]+")? '
+                  rf'data-panel="{key}"[^>]*>(.*?)</section>', page, re.S)
     assert m, key
     return m.group(1)
 
@@ -67,8 +72,8 @@ def panel_of(page: str, key: str) -> str:
 def test_the_label_is_the_exact_text_with_a_middle_dot():
     assert home_app.PREVIEW == LABEL and "·" in home_app.PREVIEW
     assert set(SAMPLES) == set(home_app.PREVIEWS)
-    assert set(home_app.PREVIEWS.values()) | set(home_app.PANEL_PREVIEWS.values()) == set(
-        PREVIEW_TEMPLATES)
+    assert set(home_app.PREVIEWS.values()) | set(home_app.PANEL_PREVIEWS.values()) | {
+        "preview_services.html"} == set(PREVIEW_TEMPLATES)
     for path in home_app.PREVIEWS:
         assert path in dict(home_app.NAV), path
         assert path not in home_app.FRAMES, path
@@ -227,3 +232,69 @@ def test_an_overview_panel_shows_sample_data_under_the_label(home, key):
             assert line in htmllib.unescape(view), (key, line)
     # Nothing else on the overview is labelled a preview.
     assert page.count(f'<span class="sample">{LABEL}</span>') == len(home_app.PANEL_PREVIEWS)
+
+
+def test_each_service_card_on_system_has_its_anchor_and_the_label(home):
+    """The owner's ruling W24, on the System view: runtime-security, metrics-engine,
+    event-router and a2a-gateway each have a mocked-up card under its light's own name as an
+    anchor, labelled; the overview's Activity panel opens onto the event-router card."""
+    client, collector, _, _ = home
+    run_round(collector)
+    page = client.get("/system").text
+    for name in SERVICE_CARDS:
+        assert page.count(f'id="{name}"') == 1, name
+        body = panel_of(page, f"svc-{name}")
+        assert re.search(rf'<section class="panel preview c6" id="{name}" data-panel="svc-{name}"',
+                         page), name
+        assert body.count(f'<span class="sample">{LABEL}</span>') == 1, name
+        # The card is for a real service: its light is on this page.
+        assert f'<li class="light" data-light="{name}" ' in page, name
+    assert page.count(f'<span class="sample">{LABEL}</span>') == len(SERVICE_CARDS)
+    feed = panel_of(page, "svc-event-router")
+    overview = client.get("/").text
+    activity = panel_of(overview, "activity")
+    assert '<a class="open" href="/system#event-router" aria-label="Open Activity">Open</a>' \
+        in activity
+    rows = re.search(r'<ul class="rows">.*?</ul>', activity, re.S).group(0)
+    assert rows in feed and rows.count("<li>") == 7
+
+
+def test_the_real_lights_on_system_are_unchanged_by_the_cards(home):
+    """The System panel is the lights alone, every one from the collector, as the overview
+    shows them; the cards come after it and after the outcomes row, and draw no light."""
+    client, collector, _, _ = home
+    run_round(collector)
+    page = client.get("/system").text
+    lights = lights_of(page)
+    assert set(lights) == set(NAMES) and page.count('<li class="light" ') == len(NAMES)
+    compact = lights_of(client.get("/").text)
+    for name in NAMES:
+        for field in ("state", "word", "reason"):
+            assert lights[name][field] == compact[name][field], (name, field)
+    system = re.search(r'<section class="panel" data-panel="system">(.*?)</section>', page,
+                       re.S).group(1)
+    assert "preview" not in system and LABEL not in system and "sample" not in system
+    assert page.index('data-panel="system"') < page.index('data-panel="outcomes"') \
+        < page.index('id="runtime-security"')
+    cards = page[page.index('id="runtime-security"'):]
+    for word in ("<form", " action=", "formaction", "onclick", "<button", "<input", "<script",
+                 'class="light"', 'class="reason"'):
+        assert word not in cards.lower(), word
+
+
+def test_the_metrics_engine_card_figures_agree(home):
+    """Each agent's bar is its tasks against the busiest agent's; the tasks and the values add
+    up to the card's own totals."""
+    client, collector, _, _ = home
+    run_round(collector)
+    body = panel_of(client.get("/system").text, "svc-metrics-engine")
+    bars = re.findall(r'<span>([A-Za-z ]+)</span><div class="meter"><i data-kind="blue" '
+                      r'data-w="(\d+)"></i></div><span class="num">(\d+) · \$(\d+)</span>', body)
+    assert len(bars) == 4
+    busiest = max(int(tasks) for _, _, tasks, _ in bars)
+    for agent, drawn, tasks, _ in bars:
+        assert int(drawn) == round(100 * int(tasks) / busiest), agent
+        assert f'.meter i[data-w="{drawn}"]{{width:{drawn}%}}' in CSS, drawn
+    total = sum(int(t) for _, _, t, _ in bars)
+    value = sum(int(v) for _, _, _, v in bars)
+    assert f"Last 7 days · {total} tasks · ${value} avoided" in body
