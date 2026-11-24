@@ -22,7 +22,9 @@ CSS = (REPO_ROOT / "home" / "bphome" / "static" / "bphome.css").read_text()
 TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
 LABEL = "Preview · sample data"
 # Every template that draws a preview, named here so none is missed.
-PREVIEW_TEMPLATES = ("prd.html", "design.html")
+PREVIEW_TEMPLATES = ("prd.html", "design.html", "codehardener.html")
+# The parts the previews share (the score, on the view and the overview's panel).
+PREVIEW_PARTS = ("preview_score.html",)
 BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
                     r'title="Preview">[^<]+</button>')
 # What the views said before W24; none of it may remain on a mocked view.
@@ -38,10 +40,16 @@ SAMPLES = {
     "/design": ("Card details", "3-D Secure", "Card declined", "Order paid",
                 "Review of “Card declined”", "Critic",
                 "The retry message should say the card was not charged", "Components"),
+    "/codehardener": ("Security score", "Quality score", "All 4 projects · up 5 since the last scan",
+                      "Critical", "Open findings", "High and medium · 6 of 11 shown",
+                      "Webhook handler accepts requests without checking the signature header",
+                      "harbor-checkout", "Recent scans", "Scan now"),
 }
 # (view, panel): the count its header states, which is the number of rows its first list has.
 COUNTS = {("/prd", "prd-documents"): 3, ("/prd", "prd-receipts"): 8,
-          ("/design", "design-review"): 3, ("/design", "design-components"): 4}
+          ("/design", "design-review"): 3, ("/design", "design-components"): 4,
+          ("/codehardener", "ch-findings"): 6, ("/codehardener", "ch-projects"): 4,
+          ("/codehardener", "ch-scans"): 4}
 
 
 def panel_of(page: str, key: str) -> str:
@@ -87,7 +95,7 @@ def test_a_mocked_view_shows_sample_data_under_the_label(home, path):
     assert r.headers["content-security-policy"] == home_app.CSP
 
 
-@pytest.mark.parametrize("name", PREVIEW_TEMPLATES)
+@pytest.mark.parametrize("name", PREVIEW_TEMPLATES + PREVIEW_PARTS)
 def test_no_preview_template_can_act(name):
     """A preview's controls are disabled buttons: no form, no action, no link, no handler."""
     text = (TEMPLATES / name).read_text()
@@ -98,7 +106,7 @@ def test_no_preview_template_can_act(name):
         assert "href=" not in tag and " name=" not in tag and 'type="submit"' not in tag, tag
     assert not re.search(r"<a\b[^>]*>(?:(?!</a>).)*<button", text, re.S), name
     assert all(BUTTON.fullmatch(b) for b in re.findall(r"<button\b.*?</button>", text, re.S))
-    assert "{{ sample }}" in text, name
+    assert "{{ sample }}" in text or name in PREVIEW_PARTS, name
 
 
 @pytest.mark.parametrize("view, key", sorted(COUNTS))
@@ -127,3 +135,30 @@ def test_the_preview_styles_use_only_the_theme_tokens():
         assert selector in rules, selector
     assert "background:var(--hold-wash);color:var(--hold)" in rules
     assert "background:var(--blue-deep);border-color:var(--blue-deep);color:var(--paper)" in rules
+
+
+def test_the_code_hardener_figures_agree(home):
+    """The severities add up to the projects' open findings; high and medium are the findings
+    the list draws from; the score is the projects' mean."""
+    client, collector, _, _ = home
+    run_round(collector)
+    page = client.get("/codehardener").text
+    sev = dict((k, int(n)) for n, k in re.findall(r"<b>(\d+)</b><span>([A-Za-z]+)</span>", page))
+    assert sev == {"Critical": 0, "High": 2, "Medium": 9, "Low": 23}
+    projects = panel_of(page, "ch-projects")
+    opened = [int(n) for n in re.findall(r'<span class="meta">(\d+) open</span>', projects)]
+    scores = [int(n) for n in re.findall(r">Score (\d+)</span>", projects)]
+    assert sum(opened) == sum(sev.values()) and f"{sum(opened)} open findings" in projects
+    assert f"of {sev['High'] + sev['Medium']} shown" in panel_of(page, "ch-findings")
+    assert sum(scores) / len(scores) == 88 and '<div class="ring" data-score="88"' in page
+
+
+def test_every_grid_span_a_preview_uses_is_defined():
+    """A panel's span (c4 ... c12) is a rule of the grid, wide and narrow; an undefined one
+    would squeeze the panel into one column."""
+    narrow = re.search(r"@media \(max-width:1100px\)\{(.*?)\n\}", CSS, re.S).group(1)
+    for name in PREVIEW_TEMPLATES + PREVIEW_PARTS:
+        for span in set(re.findall(r'class="panel preview (c\d+)"', (TEMPLATES / name).read_text())):
+            assert f".{span}{{grid-column:span {span[1:]}}}" in CSS, (name, span)
+            assert span == "c12" or re.search(rf"\.{span}\b[^{{]*\{{grid-column:span 12\}}",
+                                              narrow), (name, span)

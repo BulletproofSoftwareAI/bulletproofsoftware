@@ -1,0 +1,45 @@
+{# The Code hardener view (the owner's ruling W24: "Future developed tools should also be mocked
+   up. That is what a Demo is"): the tool as it will look, with fictional sample data, the same as
+   the landing page's Code Hardener view (governance's landing/welcome.html), and labelled as a
+   preview. Static: nothing on it is read from a service, and nothing on it acts (its buttons are
+   disabled). #}
+{% extends "base.html" %}
+{% block main %}
+<div class="preview-lead" data-view="{{ current }}"><p class="lead">Findings across every project, with fixes suggested.</p><span class="sample">{{ sample }}</span></div>
+<div class="grid">
+<section class="panel preview c4" data-panel="ch-score" aria-labelledby="ch-score-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="ch-score-title">Security score</h2></header>
+{% include "preview_score.html" %}
+<p class="pill-row"><button type="button" class="btn" data-kind="go" disabled title="Preview">Scan now</button><button type="button" class="btn" disabled title="Preview">Export the report</button></p>
+</section>
+<section class="panel preview c8" data-panel="ch-findings" aria-labelledby="ch-findings-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="ch-findings-title">Open findings</h2><span class="sub push">High and medium · 6 of 11 shown</span></header>
+<ul class="rows">
+<li><span class="chip" data-kind="hold">High</span><span class="txt">Webhook handler accepts requests without checking the signature header</span><span class="meta">harbor-checkout · fix suggested</span></li>
+<li><span class="chip" data-kind="hold">High</span><span class="txt">Session cookie set without the Secure flag on the test server</span><span class="meta">harbor-checkout · fix suggested</span></li>
+<li><span class="chip" data-kind="blue">Medium</span><span class="txt">A dependency two minor releases behind a security fix</span><span class="meta">harbor-checkout · update</span></li>
+<li><span class="chip" data-kind="blue">Medium</span><span class="txt">Error page shows a stack trace in debug mode</span><span class="meta">harbor-checkout · fix suggested</span></li>
+<li><span class="chip" data-kind="blue">Medium</span><span class="txt">A password reset link stays valid for a whole day</span><span class="meta">field-notes · fix suggested</span></li>
+<li><span class="chip" data-kind="blue">Medium</span><span class="txt">The import endpoint does not limit the size of an upload</span><span class="meta">tide-tables · fix suggested</span></li>
+</ul>
+</section>
+<section class="panel preview c6" data-panel="ch-projects" aria-labelledby="ch-projects-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="ch-projects-title">Projects</h2><span class="sub push">4 projects · 34 open findings</span></header>
+<ul class="rows">
+<li><span class="txt">harbor-checkout</span><span class="meta">14 open</span><span class="chip">Score 88</span></li>
+<li><span class="txt">field-notes</span><span class="meta">6 open</span><span class="chip">Score 93</span></li>
+<li><span class="txt">tide-tables</span><span class="meta">9 open</span><span class="chip" data-kind="hold">Score 81</span></li>
+<li><span class="txt">ledger-sync</span><span class="meta">5 open</span><span class="chip">Score 90</span></li>
+</ul>
+</section>
+<section class="panel preview c6" data-panel="ch-scans" aria-labelledby="ch-scans-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="ch-scans-title">Recent scans</h2><span class="sub push">The last 4, newest first</span></header>
+<ul class="rows">
+<li><span class="src">harbor-checkout</span><span class="txt">No new critical findings</span><span class="when">18 min</span></li>
+<li><span class="src">field-notes</span><span class="txt">One medium finding fixed and closed</span><span class="when">2 h</span></li>
+<li><span class="src">tide-tables</span><span class="txt">Two new low findings</span><span class="when">yesterday</span></li>
+<li><span class="src">ledger-sync</span><span class="txt">No change since the scan before</span><span class="when">2 days</span></li>
+</ul>
+</section>
+</div>
+{% endblock %}

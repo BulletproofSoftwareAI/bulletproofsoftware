@@ -167,7 +167,6 @@ NAV: tuple[tuple[str, str], ...] = (
 # The navigation views that have nothing to show yet: what each will hold.
 ABSENT = {
     "/memory": "Memory's own pages: totals, recent decisions, conflicts and search.",
-    "/codehardener": "Code hardener's findings, its quality score and every scan.",
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
     "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
@@ -182,13 +181,13 @@ RELEASE_TWO_NEXT = ("This is part of release two, not release one. When it ships
 # paths stay this app's; the frame loads the prefix with its trailing slash (memory's
 # dashboard answers 404 without it).
 FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/"}
-VIEW_WORDS = {"/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
-              "/economics": (RELEASE_TWO, RELEASE_TWO_NEXT)}
+VIEW_WORDS = {"/economics": (RELEASE_TWO, RELEASE_TWO_NEXT)}
 # The tools still to come, mocked up (the owner's ruling W24: "Future developed tools should
 # also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
 # data and the PREVIEW label; static, it reads from no service and acts on nothing.
 PREVIEW = "Preview · sample data"
-PREVIEWS = {"/prd": "prd.html", "/design": "design.html"}
+PREVIEWS = {"/prd": "prd.html", "/design": "design.html",
+            "/codehardener": "codehardener.html"}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.

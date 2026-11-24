@@ -1508,7 +1508,8 @@ def test_prd_and_design_are_staged_in_the_navigation():
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
     for path in ("/prd", "/design"):
         assert path in home_app.PREVIEWS and path not in home_app.VIEW_WORDS, path
-    for path in ("/codehardener", "/economics"):
+    assert "/codehardener" in home_app.PREVIEWS and "/codehardener" not in home_app.VIEW_WORDS
+    for path in ("/economics",):
         assert home_app.VIEW_WORDS[path] == (home_app.RELEASE_TWO, home_app.RELEASE_TWO_NEXT)
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()
     home_line = next(line for line in caddy.splitlines() if "@home path" in line).split()
