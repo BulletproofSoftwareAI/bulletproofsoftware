@@ -360,8 +360,8 @@ def test_bphome_holds_only_its_credentials(stack):
     folders, files = listing.stdout.split("--\n")
     assert folders.split() == ["bphome", "step-up"]
     assert files.splitlines() == [f"{name} 440 7005" for name in (
-        "compliance-identity-key", "docs-portal-token", "memory-dashboard-read-token", "metrics-engine-api-token",
-        "postgres-bp-health",
+        "compliance-identity-key", "docs-portal-token", "memory-dashboard-read-token",
+        "metrics-engine-api-token", "postgres-bp-health",
         "project-state-token", "qdrant-token", "session-key", "valkey-health")]
     for service in ("front", "event-router", "a2a-gateway", "project-state"):
         proc = stack.exec(service, ["sh", "-c", "ls /secrets/bphome 2>/dev/null; true"])

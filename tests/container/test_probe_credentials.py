@@ -262,7 +262,8 @@ def test_probe_credentials_are_least_privilege(stack):
 
 def test_shared_secret_copies_match(stack):
     """Plan Revision 6, call 8: each copy equals its source, the init healthcheck says
-    so, bphome's container sees only its own directory (front sees none), and a rotated
+    so, bphome's container sees only its own directory and the step-up share it writes
+    (W12c; front sees none), and a rotated
     source is followed."""
     stack.wait_healthy()
     script = ('S=/opt/bp/lib/secret; while read -r from name to; do '
@@ -331,8 +332,9 @@ def test_shared_secret_copies_match(stack):
                      "metrics-engine-api-token", "postgres-bp-health", "project-state-token",
                      "qdrant-token", "session-key", "valkey-health"], listing.stdout
     # Task 4.5: and bp's 7400, to read the governance hook's 0640 requests (no secret group).
-    # W12c and W12: 7018 and 7019, the groups of the step-up and settings shares it writes.
-    assert groups == ["7108", "7005", "7400", "7018", "7019"], listing.stdout
+    # W12c and W12: 7018 and 7019, the groups of the step-up and settings shares it writes
+    # (id -G lists the added groups in numeric order).
+    assert groups == ["7108", "7005", "7018", "7019", "7400"], listing.stdout
     # front, Caddy alone, has no secrets directory at all and only its own group.
     listing = stack.exec("front", ["sh", "-c", "ls -d /secrets 2>/dev/null; echo --; id -G"])
     assert listing.stdout.split("--\n") == ["", "7200\n"], listing.stdout
