@@ -164,7 +164,9 @@ def test_memory_dashboard_health_check_passes(stack):
 
 def test_memory_dashboard_takes_the_read_token_on_its_three_routes_only(stack):
     """M8 and M11: no credential is 401; the read token opens GET /api/stats, /api/recent and
-    /api/decisions and is 403 on any other route or method; nobody can log in."""
+    /api/decisions and is 403 on any other route or method; nobody can log in. W12: the
+    trusted-header mode is on, so the password form is refused outright (memory v1.1.25,
+    packages/dashboard/app/main.py:681-682: 403, "Password sign-in is off")."""
     stack.wait_healthy()
     token = read_secret(stack, SERVICE, "read-token")
     assert dashboard(stack, "GET", "/api/stats")[0] == 401
@@ -175,15 +177,18 @@ def test_memory_dashboard_takes_the_read_token_on_its_three_routes_only(stack):
     for method, path in (("GET", "/api/memories"), ("GET", "/api/audit"), ("POST", "/api/search"),
                          ("GET", "/"), ("GET", "/health")):
         assert dashboard(stack, method, path, token)[0] == 403, (method, path)
-    # No password hash is set: every login is refused, whatever is sent.
+    # The trusted-header mode refuses every password sign-in, whatever is sent.
     proc = stack.exec("bphome", ["python3", "-I", "-c",
                                 "import http.client as h, urllib.parse as u; "
                                 "c = h.HTTPConnection('memory-dashboard', 8180, timeout=10); "
                                 "c.request('POST', '/login', body=u.urlencode({'username': 'admin', "
                                 "'password': 'x'}), headers={'Content-Type': "
                                 "'application/x-www-form-urlencoded'}); r = c.getresponse(); "
-                                "print(r.status, r.getheader('location'))"])
-    assert proc.stdout.split() == ["303", "/login?error=invalid"], proc.stdout
+                                "print(r.status, r.getheader('location')); "
+                                "print(r.read().decode())"])
+    status_line, body = proc.stdout.split("\n", 1)
+    assert status_line.split() == ["403", "None"], proc.stdout
+    assert "Password sign-in is off" in body, proc.stdout
     assert token not in stack.logs(), "the read token appears in the stack's logs"
 
 

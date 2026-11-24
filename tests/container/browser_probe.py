@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import json
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, "/tmp/pw")
@@ -113,6 +114,19 @@ PASTE = ("text => { const dt = new DataTransfer(); dt.setData('text/plain', text
          " return e.tagName; }")
 
 
+def launch(p, base: str):
+    """Chromium, judging the front door's origin (the probe's BASE, http://front:8080 inside
+    the stack) as a browser judges http://localhost:<port>, the one address the stack
+    supports (README.md:27, "Open the stack at http://localhost:<port> only"): a trustworthy
+    origin, so a secure context. Scoped to exactly that origin. Without it, Chrome logs that
+    bpcd's Cross-Origin-Opener-Policy "has been ignored, because the URL's origin was
+    untrustworthy", which a user on localhost never sees (coordinator ruling (c), 2026-11-23;
+    check() records window.isSecureContext so the test shows the flag took effect)."""
+    parts = urllib.parse.urlsplit(base)
+    origin = f"{parts.scheme}://{parts.netloc}"
+    return p.chromium.launch(args=[f"--unsafely-treat-insecure-origin-as-secure={origin}"])
+
+
 def context(browser, base: str, **how):
     """A browser context that carries the stack's session cookie (session.json beside this
     file), as a browser that signed in would: HttpOnly, SameSite=Strict, for the front
@@ -186,9 +200,9 @@ def watch(page, out: dict) -> None:
 def check(base: str, paths: list[str]) -> dict:
     out = {"requests": [], "console": [], "violations": [], "csp": {}, "status": {},
            "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None,
-           "band": None, "nav": {}, "terminal": None, "paste": None}
+           "band": None, "nav": {}, "terminal": None, "paste": None, "secure": None}
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = launch(p, base)
         ctx = context(browser, base, viewport={"width": 1440, "height": 900},
                       color_scheme="light")
         ctx.add_init_script(VIOLATIONS)
@@ -219,6 +233,8 @@ def check(base: str, paths: list[str]) -> dict:
             ".map(f => f.family.replace(/\"/g, '') + ' ' + f.weight).sort()")
         # At 1440 px the navigation is a column with nothing hidden: no cue.
         out["nav"]["desktop"] = page.evaluate(NAV)
+        # The flag of launch() took: the front door's origin is a secure context.
+        out["secure"] = page.evaluate("window.isSecureContext")
 
         # Keyboard focus is visible: the first Tab lands on the skip link, the next ones on
         # the navigation, each with an outline.
@@ -284,7 +300,7 @@ def shots(base: str, plan: list[list]) -> dict:
     """plan: [name, path, width, scheme]; full-page PNGs, base64."""
     out = {"shots": {}, "requests": []}
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = launch(p, base)
         for name, path, width, scheme in plan:
             ctx = context(browser, base, viewport={"width": width, "height": 900},
                           color_scheme=scheme, device_scale_factor=1)
@@ -320,7 +336,7 @@ def setup(base: str, plan: dict) -> dict:
            "scroll": None}
     secret = json.loads(Path(__file__).with_name("session.json").read_text())["setup_password"]
     with sync_playwright() as p:
-        browser = p.chromium.launch()
+        browser = launch(p, base)
         ctx = browser.new_context(viewport={"width": 1440, "height": 900})
         ctx.add_init_script(VIOLATIONS)
         page = ctx.new_page()

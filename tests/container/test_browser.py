@@ -162,6 +162,9 @@ def test_the_page_in_a_browser(stack):
     paths = page_paths()
     assert {"/", "/system", "/memory", "/terminal"} <= set(paths)
     out = run_browser(stack, "check", paths)
+    # The probe's browser judges the front door's origin as http://localhost:<port> is judged
+    # (browser_probe.launch; README.md:27): a secure context, or the flag did not take.
+    assert out["secure"] is True, out["secure"]
 
     # test_no_outside_requests: all of them to the front door, and there were some.
     assert out["requests"], "the browser recorded no request"

@@ -573,7 +573,7 @@ def test_home_shows_docs_portal(stack):
     accepts and never answers, so its check times out) the light turns red with that check's
     reason and a fix line naming its container, the panel reads Down with the last good time,
     and event-router stays green; both recover once docs-portal runs again. /docs stays the
-    home app's page and says the portal's pages cannot open in this frame yet."""
+    home app's page and, since W12, frames the portal from the front door's /docs/."""
     stack.wait_healthy()
     body = wait_for(lambda: light_reading(stack, "green"), "the docs-portal light was not green")
     assert '<span class="name">Documentation portal</span>' in body, body
@@ -583,7 +583,8 @@ def test_home_shows_docs_portal(stack):
     assert '<span class="word" data-state="green">Healthy</span>' in panel, panel
     assert "docs-portal: ok: token enforced;" in panel, panel
     status, view = stack.http("/docs")
-    assert status == 200 and "Not in this frame yet" in view, status
+    assert status == 200 and '<iframe class="component" src="/docs/"' in view, status
+    assert "Not in this frame yet" not in view
     assert signal_service(stack, SERVICE, "STOP")
     try:
         body = wait_for(lambda: light_reading(stack, "red"), "the docs-portal light did not turn red")

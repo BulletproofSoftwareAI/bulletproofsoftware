@@ -291,8 +291,9 @@ def test_a_rotated_ingest_seed_is_refused_and_bpcd_does_not_serve(stack):
 
 def test_compliance_runs_as_its_own_user_with_only_its_own_secrets(stack):
     """Calls 2 and 5: every process is the table's uid 7104 under Docker's init, and the
-    container sees exactly one secrets directory, compliance's; bpcd's data directory is
-    its own, owner only (bpcd v0.1.0.dev11 refuses anything wider)."""
+    container sees exactly two secrets directories: compliance's own, and (W12c) the step-up
+    share holding bphome's 0440 copy of the admin's TOTP key, read-only; bpcd's data
+    directory is its own, owner only (bpcd refuses anything wider)."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["id", "-u"])
     assert (proc.returncode, proc.stdout.strip()) == (0, UID), proc
@@ -301,7 +302,11 @@ def test_compliance_runs_as_its_own_user_with_only_its_own_secrets(stack):
     assert proc.returncode == 0 and {tuple(r.split()) for r in proc.stdout.splitlines()} == \
         {(UID,) * 4}, proc.stdout
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
-    assert (proc.returncode, proc.stdout.split()) == (0, [SERVICE]), proc
+    assert (proc.returncode, proc.stdout.split()) == (0, [SERVICE, "step-up"]), proc
+    # A seeded admin record is not synced until bphome next starts, so the share may be empty
+    # here; what it may hold is the one copy (tests/container/test_frames.py checks it).
+    proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/step-up"])
+    assert proc.returncode == 0 and set(proc.stdout.split()) <= {"totp-secret"}, proc.stdout
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/compliance"])
     assert proc.returncode == 0 and sorted(proc.stdout.split()) == [
         "admin-password", "ingest-seed", "ingest-token", "summary-seed", "summary-token",
