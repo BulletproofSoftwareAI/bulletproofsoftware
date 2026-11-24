@@ -200,7 +200,7 @@ def test_the_economics_figures_agree(home):
 
 # The overview's mocked-up panels: a few lines of each, and what they said before W24.
 PANEL_SAMPLES = {
-    "activity": ("Everything BPS.ai did, newest first.",
+    "activity": ("What every part of BPS.ai did, latest first.",
                  "Scan of harbor-checkout: no new critical findings", "Payments, rev. 3 approved",
                  "Routed 22 tasks to the local model"),
     "codehardener": ("Quality score", "All 4 projects · up 5 since the last scan", "Critical"),

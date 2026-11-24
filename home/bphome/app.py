@@ -203,7 +203,7 @@ PANELS = (
      "A governance approval appears here as soon as the workspace asks for one, and stays "
      "until it is answered or expires.", "c5"),
     ("activity", "Activity", PREVIEW,
-     "Everything BPS.ai did, newest first.", "c7"),
+     "What every part of BPS.ai did, latest first.", "c7"),
     ("memory", "Memory", MEMORY_UNREAD,
      "Totals, today's additions and recent decisions appear here once this page can read "
      "memory's dashboard.", "c4"),
