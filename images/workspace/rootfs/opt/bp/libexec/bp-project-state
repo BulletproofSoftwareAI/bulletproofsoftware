@@ -13,7 +13,7 @@ fixed, small summary to the home app only:
     {"schema": "bp-project-state/1",
      "current": null | {"folder", "updated_at", "name", "milestones",
                         "milestones_total", "step", "tasks", "gates", "gates_total",
-                        "problems"},
+                        "decisions", "decisions_total", "problems"},
      "other_runs": n, "more_runs": bool, "skipped": [{"folder", "reason"}],
      "skipped_total": n}
   200 with the summary; 401 without the right token ("bp-project-state: token refused",
@@ -24,7 +24,11 @@ fixed, small summary to the home app only:
 What the summary holds (call 15): only fields that exist in the state file. The
 project name (project_name), the milestone track (phases_planned, placed on the
 track by current_phase), the current step (current_step), task counts
-(completed_tasks, blocked_tasks, failed_tasks) and the gates (verification_status).
+(completed_tasks, blocked_tasks, failed_tasks), the gates (verification_status) and,
+since the owner's ruling W12 (2026-11-23), the open decisions (open_decisions: each one's
+text, with its id, status and owner as text and blocking as a boolean when the state file
+has them; at most 24 are listed, and decisions_total counts those with text among the
+first 200 items, as the task counts look at the first 200).
 A gate is an entry of verification_status whose value is a status, or an object whose
 "status" is one: a single word of the status shape, known (GATE_STATUSES) or not, or a
 known status word followed by text. Every other entry, such as free text naming who
@@ -115,6 +119,7 @@ MAX_SKIPPED = 10
 MAX_TASKS = 200
 MAX_MILESTONES = 24
 MAX_GATES = 24
+MAX_DECISIONS = 24
 MAX_PROBLEMS = 10
 MAX_BODY = 512 * 1024
 MAX_TOKEN_BYTES = 8192
@@ -429,6 +434,46 @@ def gates(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
     return out, len(found)
 
 
+# The open decisions (the owner's ruling W12, 2026-11-23: the Project view lists them). The
+# kernel schema says strings; real state files write objects, with any of these keys. The
+# text shown is the first non-empty one of DECISION_TEXT; id, status and owner are carried
+# as text; blocking only as a boolean. Nothing else of an object is read.
+DECISION_TEXT = ("question", "decision", "detail")
+DECISION_NOTES = ("id", "status", "owner")
+
+
+def decision(item) -> dict | None:
+    """One open decision as the summary carries it, or None when it has no text to show."""
+    if isinstance(item, str):
+        text = clean(item)
+        return {"text": text, "id": None, "status": None, "owner": None,
+                "blocking": None} if text else None
+    notes = {key: (clean(item[key]) or None) if isinstance(item.get(key), str) else None
+             for key in DECISION_NOTES}
+    text = next((t for key in DECISION_TEXT
+                 if isinstance(item.get(key), str) and (t := clean(item[key]))), None)
+    text = text or notes["id"]
+    if not text:
+        return None
+    blocking = item.get("blocking")
+    return {"text": text, **notes, "blocking": blocking if isinstance(blocking, bool) else None}
+
+
+def decisions(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
+    if "open_decisions" not in doc:
+        return None, 0
+    value = doc["open_decisions"]
+    if not isinstance(value, list):
+        problems.append(out_of_form("open_decisions", "a list"))
+        return None, 0
+    examined = value[:MAX_TASKS]
+    if any(json_type(item) not in ("string", "object") for item in examined):
+        problems.append(out_of_form("open_decisions", "every item is a string or an object"))
+        return None, 0
+    found = [d for item in examined if (d := decision(item)) is not None]
+    return found[:MAX_DECISIONS], len(found)
+
+
 def summarize(doc: dict) -> dict:
     """The summary fields of one state file (the run's folder and time are added by
     the caller)."""
@@ -439,8 +484,10 @@ def summarize(doc: dict) -> dict:
     tasks = {key: task_count(doc, f"{key}_tasks", problems)
              for key in ("completed", "blocked", "failed")}
     gate_list, gate_total = gates(doc, problems)
+    decision_list, decision_total = decisions(doc, problems)
     return {"name": name, "milestones": track, "milestones_total": track_total,
             "step": current_step, "tasks": tasks, "gates": gate_list, "gates_total": gate_total,
+            "decisions": decision_list, "decisions_total": decision_total,
             "problems": problems[:MAX_PROBLEMS]}
 
 

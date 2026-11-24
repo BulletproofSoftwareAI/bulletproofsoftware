@@ -159,22 +159,33 @@ PAGE_CSP = {TERMINAL_PATH: TERMINAL_CSP}
 NAV: tuple[tuple[str, str], ...] = (
     ("/", "Overview"), ("/project", "Project"), ("/memory", "Memory"),
     ("/codehardener", "Code hardener"), ("/compliance", "Compliance"), ("/docs", "Documentation"),
-    ("/economics", "Economics"), ("/approvals", "Approvals"), ("/terminal", "Terminal"),
+    ("/prd", "PRD"), ("/design", "Design"), ("/economics", "Economics"),
+    ("/approvals", "Approvals"), ("/terminal", "Terminal"),
     ("/system", "System"),
 )
 
 # The navigation views that have nothing to show yet: what each will hold.
 ABSENT = {
-    "/project": "The current project, the step it is on, its gates and the decisions that "
-                "wait on you.",
     "/memory": "Memory's own pages: totals, recent decisions, conflicts and search.",
     "/codehardener": "Code hardener's findings, its quality score and every scan.",
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
     "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
+    "/prd": "The PRD tool: each project's product requirements, written and kept with the "
+            "project.",
+    "/design": "The Design tool: each project's design, its screens and the decisions behind "
+               "them, kept with the project.",
 }
-ABSENT_NEXT = ("This build does not include it yet. When it does, it opens on this page, "
-               "inside this frame, with the same navigation.")
+# Code hardener and Economics are release two (the owner's ruling W12, 2026-11-23): their
+# views and panels say so, and never that they are missing from this build.
+RELEASE_TWO = "Release two"
+RELEASE_TWO_NEXT = ("This is part of release two, not release one. When it ships, it opens on "
+                    "this page, inside this frame, with the same navigation.")
+# The PRD and Design tools are planned next (the owner's ruling W12b, 2026-11-23).
+NOT_BUILT = "Not built yet"
+PLANNED_NEXT = ("This tool is planned next, after the Memory, Compliance, Documentation and "
+                "Project pages. When it is built, it opens on this page, with the same "
+                "navigation.")
 # The documentation portal runs in this build (Task 2.10), but its pages refuse to be
 # framed and link from the site root, so /docs stays this app's page and says so.
 DOCS_VIEW_WORD = "Not in this frame yet"
@@ -186,13 +197,24 @@ DOCS_VIEW_NEXT = ("The documentation portal runs in this build, and its light on
 COMPLIANCE_VIEW_NEXT = ("The compliance server runs in this build, and its light on the System "
                         "page shows its health. Its portal cannot open inside this frame yet; "
                         "when it can, it opens on this page, with the same navigation.")
+# memory and its dashboard run in this build too (Task 2.2), and the overview's Memory panel
+# reads the dashboard; its pages refuse to be framed (docs/trust.md), so /memory says the same.
+MEMORY_VIEW_NEXT = ("Memory runs in this build, and the Memory panel on the overview shows its "
+                    "numbers. Its own pages cannot open inside this frame yet; when they can, "
+                    "they open on this page, with the same navigation.")
 VIEW_WORDS = {"/docs": (DOCS_VIEW_WORD, DOCS_VIEW_NEXT),
-              "/compliance": (DOCS_VIEW_WORD, COMPLIANCE_VIEW_NEXT)}
+              "/compliance": (DOCS_VIEW_WORD, COMPLIANCE_VIEW_NEXT),
+              "/memory": (DOCS_VIEW_WORD, MEMORY_VIEW_NEXT),
+              "/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
+              "/economics": (RELEASE_TWO, RELEASE_TWO_NEXT),
+              "/prd": (NOT_BUILT, PLANNED_NEXT),
+              "/design": (NOT_BUILT, PLANNED_NEXT)}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.
-NOT_INSTALLED = "Not installed in this build"
 NOT_CONNECTED = "Not connected in this build"
+# The Memory panel of an app made without memory's reader (tests; serve() always passes one).
+MEMORY_UNREAD = "Not read by this page"
 # A live panel (Task 2.10) shows its service's light from the same cache, in full, with
 # no word of its own: the Documentation panel shows docs-portal's own check (its token
 # gate and its listing of /work). The portal offers no list of documents or search
@@ -213,20 +235,18 @@ PANELS = (
     ("activity", "Activity", NOT_CONNECTED,
      "One feed of what every part of BPS.ai did appears here once the front door can read "
      "the event router.", "c7"),
-    ("memory", "Memory", NOT_INSTALLED,
-     "Totals, today's additions and recent decisions appear here once memory is part of this "
-     "build.", "c4"),
-    ("codehardener", "Code hardener", NOT_INSTALLED,
-     "The quality score and open findings appear here once code hardener is part of this "
-     "build.", "c4"),
+    ("memory", "Memory", MEMORY_UNREAD,
+     "Totals, today's additions and recent decisions appear here once this page can read "
+     "memory's dashboard.", "c4"),
+    ("codehardener", "Code hardener", RELEASE_TWO,
+     "The quality score and open findings appear here in release two.", "c4"),
     ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
     ("docs", "Documentation", None, DOCS_GAP, "c6"),
-    ("economics", "Economics", NOT_INSTALLED,
-     "The value figure for this month appears here once agent economics is part of this "
-     "build.", "c6"),
+    ("economics", "Economics", RELEASE_TWO,
+     "The value figure for this month appears here in release two.", "c6"),
 )
-# The band without a run (Task 1.8): what makes one appear. The terminal that would start
-# one is not in this build yet, so the line names the file, not the terminal.
+# The band without a run (Task 1.8): what makes one appear. The line names the file the
+# conductor writes, which a run started in the Terminal creates.
 BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project folder in "
               "the workspace holds its conductor-state.json.")
 # Where each overview panel's full view opens (a link, not an action).
@@ -237,6 +257,7 @@ OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codeh
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
 HEALTH_ROUTE = "/healthz/home"
+PROJECT_PATH = "/project"
 # Task 5.2: the approvals view, and the list it and the overview keep live: server-sent
 # events. A browser's EventSource asks with "Accept: text/event-stream" and gets the list,
 # then each change, for at most STREAM_SECONDS (the gateway's relay drops a connection
@@ -438,7 +459,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                approvals: Approvals | None = None,
                docs_portal_token: Callable[[], str] | None = None) -> FastAPI:
     """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
-    None keeps the panel "Not installed in this build". ``session_key`` signs sessions and
+    None keeps the panel "Not read by this page". ``session_key`` signs sessions and
     form tokens: serve() passes the stack's
     own; without one a random key is made for this process, which is as good while it runs
     (sessions do not outlive the process anyway). ``placeholders`` are the lines of the
@@ -747,7 +768,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return page("system.html", "/system", "System", request=request, outcomes=panel)
 
     def absent_view(path: str, label: str):
-        word, next_line = VIEW_WORDS.get(path, (NOT_INSTALLED, ABSENT_NEXT))
+        word, next_line = VIEW_WORDS[path]
 
         async def absent(request: Request) -> HTMLResponse:
             return page("absent.html", path, label, request=request, word=word,
@@ -756,8 +777,18 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return absent
 
     for path, label in NAV:
-        if path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH):
+        if path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH, PROJECT_PATH):
             route(path)(absent_view(path, label))
+
+    # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
+    # the same cache as the overview's band (the exporter's summary, never /work): the band
+    # itself, then the open decisions and the other runs. Untrusted text throughout.
+    @route(PROJECT_PATH)
+    async def project_view(request: Request) -> HTMLResponse:
+        band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
+                         BY_NAME["project-state"].fix)
+        return page("project.html", PROJECT_PATH, "Project", request=request, band=band,
+                    band_empty=BAND_EMPTY)
 
     @route(TERMINAL_PATH)
     async def terminal(request: Request) -> HTMLResponse:

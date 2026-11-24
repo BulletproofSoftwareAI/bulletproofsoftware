@@ -460,7 +460,9 @@ def test_event_router_runs_without_the_economics_bridge(stack):
         "ollama": "amber", "memory": "amber", **{n: "amber" for n in EXPECTED_AMBER}}, lights
     status, html = stack.http("/economics")
     assert status == 200, status
-    assert "Not installed in this build" in html
+    # Economics is release two (the owner's ruling W12, 2026-11-23): its view says so.
+    assert '<span class="word" data-state="none">Release two</span>' in html
+    assert "Not installed in this build" not in html
     # The one amber mark is the bar's dot of all the lights (base.html), amber for the two
     # above; nothing on the page is red.
     assert 'data-state="red"' not in html, html[-2000:]

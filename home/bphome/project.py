@@ -251,6 +251,17 @@ def normalize(doc, secrets: list[str]) -> dict:
     tasks = cur.get("tasks")
     if not isinstance(tasks, dict):
         raise ValueError("tasks is not an object")
+    # The open decisions (W12, 2026-11-23); an exporter without them sends neither field.
+    decisions = None
+    if cur.get("decisions") is not None:
+        decisions = []
+        for d in items(cur["decisions"])[:MAX_ITEMS]:
+            if not isinstance(d, dict) or d.get("blocking") not in (None, True, False):
+                raise ValueError("a decision is malformed")
+            decisions.append({"text": text(d.get("text"), secrets),
+                              **{k: optional_text(d.get(k), secrets)
+                                 for k in ("id", "status", "owner")},
+                              "blocking": d.get("blocking")})
     out["current"] = {
         "folder": text(cur.get("folder"), secrets),
         "updated_at": float(updated),
@@ -262,6 +273,8 @@ def normalize(doc, secrets: list[str]) -> dict:
         "gates": gates,
         # What the page left out is not counted as more gates than shown.
         "gates_total": max(len(gates or []), gates_total - dropped),
+        "decisions": decisions,
+        "decisions_total": max(len(decisions or []), count(cur.get("decisions_total", 0))),
         "problems": [text(p, secrets) for p in items(cur.get("problems", []))[:MAX_PROBLEMS]],
     }
     return out
@@ -377,4 +390,10 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
             "age": age(now - cur["updated_at"]), "gates": gates,
             "gates_more": max(0, cur["gates_total"] - len(gates)),
             "milestones_more": max(0, cur["milestones_total"] - len(cur["milestones"] or [])),
+            "decisions": cur["decisions"],
+            # open_decisions present but out of form: the exporter sends none and says why
+            # in problems, so the view must not say the run has none.
+            "decisions_unreadable": cur["decisions"] is None and any(
+                p.startswith("open_decisions:") for p in cur["problems"]),
+            "decisions_more": max(0, cur["decisions_total"] - len(cur["decisions"] or [])),
             "tasks": tasks_line(cur["tasks"])}

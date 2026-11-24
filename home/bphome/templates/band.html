@@ -8,6 +8,7 @@
 <div class="proj-top">
 <h2 id="band-title">{{ band.title }}</h2>
 <span class="tag"><span class="word" data-state="{{ band.state }}">{{ band.word }}</span></span>
+{% if current == "/" %}<a class="open" href="/project" aria-label="Open Project">Open</a>{% endif %}
 </div>
 {% set run = band.run %}
 <p class="now">{% if run.step %}Now: {% if run.step.number is not none %}step {{ run.step.number }}{% if run.step.name %}, {% endif %}{% endif %}{{ run.step.name or "" }}{% if run.step.status %} ({{ run.step.status }}){% endif %}.{% else %}The state file names no current step.{% endif %} Last update {{ band.age }}.</p>
@@ -33,6 +34,7 @@
 <div class="proj-top">
 <h2 id="band-title">Current project</h2>
 <span class="tag"><span class="word" data-state="{{ band.state }}">{{ band.word }}</span></span>
+{% if current == "/" %}<a class="open" href="/project" aria-label="Open Project">Open</a>{% endif %}
 </div>
 {% if band.state == "empty" %}
 <p class="now">{{ band_empty }}</p>
