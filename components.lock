@@ -143,7 +143,7 @@ containers = ["workspace"]
 # before the final train, with the home app reading its nulls): /api/stats answers null, never
 # 0, for a number it could not read, and "unread" names what (home/bphome/memory.py shows
 # "could not be read"). No npm or Python requirement changed. Read with git ls-remote on
-# 2026-11-23: refs/tags/v1.1.25^{} is this commit (66a7fa8, the merge of #45). v1.1.24 (W12): the dashboard's DASHBOARD_BASE_PATH
+# 2026-11-23: refs/tags/v1.1.25^{} was 66a7fa8 (the merge of #45). v1.1.24 (W12): the dashboard's DASHBOARD_BASE_PATH
 # (links, redirects and its cookie's Path under /memory), DASHBOARD_READ_ONLY (PUT, PATCH and
 # DELETE refused), frame-ancestors 'self' and X-Frame-Options SAMEORIGIN on every answer, and
 # Chart.js and d3 served from its own app/static/vendor instead of a CDN. No npm or Python
