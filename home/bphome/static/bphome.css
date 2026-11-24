@@ -250,6 +250,8 @@ h1,h2,h3,p{margin:0}
   .band .rule{display:none}
   .band .gates{border-left:0;padding-left:0;border-top:1px solid var(--band-line);margin-top:22px;padding-top:18px}
   .c4,.c5,.c6,.c7{grid-column:span 12}
+  /* W24: the Design view's screens, two to a row */
+  .frames{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:820px){
   /* two rows, the bar and the page: the bar's row is as tall as the bar and the page's
@@ -307,7 +309,22 @@ h1,h2,h3,p{margin:0}
 .chip{font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--pass-wash);color:var(--pass);white-space:nowrap}
 .chip[data-kind="hold"]{background:var(--hold-wash);color:var(--hold)}
 .chip[data-kind="blue"]{background:var(--blue-wash);color:var(--blue-deep)}
-.pill-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
-/* the tools' controls, drawn and inert: a preview acts on nothing */
-.btn{border-radius:8px;padding:5px 13px;font-weight:600;font-size:13px;border:1px solid var(--line);color:var(--ink);background:var(--surface)}
+.pill-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:12px}
+.pv-h{font-size:13px;font-weight:600;color:var(--ink-3);margin:16px 0 4px}
+/* the tools' controls, drawn as the Demo draws them and disabled: a preview acts on nothing */
+.btn{border-radius:8px;padding:5px 13px;font-weight:600;font-size:13px;line-height:1.5;border:1px solid var(--line);color:var(--ink);background:var(--surface);cursor:default}
 .btn[data-kind="go"]{background:var(--blue-deep);border-color:var(--blue-deep);color:var(--paper)}
+/* the Design view: each screen drawn in blocks of the theme's own colours */
+.frames{list-style:none;margin:18px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
+.frame{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-start;min-width:0}
+.frame b{font-size:14px}
+.mock{width:100%;aspect-ratio:3/4;border-radius:10px;background:linear-gradient(180deg,var(--paper),var(--line-2));border:1px solid var(--line-2);padding:12px;display:flex;flex-direction:column;gap:9px}
+.mock i{display:block;border-radius:5px;background:var(--line)}
+.mock .m-bar{height:12px;width:40%;background:var(--blue)}
+.mock .m-line{height:8px;width:85%}
+.mock .m-line.short{width:55%}
+.mock .m-field{height:26px;width:100%;background:var(--surface);border:1px solid var(--line)}
+.mock .m-btn{height:28px;width:60%;margin-top:auto;background:var(--blue)}
+.mock .m-box{height:40%;width:100%;background:var(--blue-wash)}
+.mock .m-note{height:34px;width:100%;background:var(--hold-wash)}
+.mock .m-check{height:54px;width:54px;border-radius:50%;background:var(--pass-wash);margin:16px auto 4px}

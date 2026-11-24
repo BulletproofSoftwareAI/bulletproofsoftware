@@ -171,32 +171,24 @@ ABSENT = {
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
     "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
-    "/design": "The Design tool: each project's design, its screens and the decisions behind "
-               "them, kept with the project.",
 }
 # Code hardener and Economics are release two (the owner's ruling W12, 2026-11-23): their
 # views and panels say so, and never that they are missing from this build.
 RELEASE_TWO = "Release two"
 RELEASE_TWO_NEXT = ("This is part of release two, not release one. When it ships, it opens on "
                     "this page, inside this frame, with the same navigation.")
-# The Design tool is planned next (the owner's ruling W12b, 2026-11-23).
-NOT_BUILT = "Not built yet"
-PLANNED_NEXT = ("This tool is planned next, after the Memory, Compliance, Documentation and "
-                "Project pages. When it is built, it opens on this page, with the same "
-                "navigation.")
 # The full views inside this frame (the owner's ruling W12, 2026-11-23): each component's
 # own pages from its front-door route (the Caddyfile's step 7), on this origin. The exact
 # paths stay this app's; the frame loads the prefix with its trailing slash (memory's
 # dashboard answers 404 without it).
 FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/"}
 VIEW_WORDS = {"/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
-              "/economics": (RELEASE_TWO, RELEASE_TWO_NEXT),
-              "/design": (NOT_BUILT, PLANNED_NEXT)}
+              "/economics": (RELEASE_TWO, RELEASE_TWO_NEXT)}
 # The tools still to come, mocked up (the owner's ruling W24: "Future developed tools should
 # also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
 # data and the PREVIEW label; static, it reads from no service and acts on nothing.
 PREVIEW = "Preview · sample data"
-PREVIEWS = {"/prd": "prd.html"}
+PREVIEWS = {"/prd": "prd.html", "/design": "design.html"}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.

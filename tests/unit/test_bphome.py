@@ -646,6 +646,8 @@ CSRF_FIELD = r'<input type="hidden" name="csrf" value="[A-Za-z0-9_-]{43}">'
 # its one script is terminal.js, an ES module that imports ghostty-web from /static/ghostty/.
 TERMINAL_SCRIPTS = ['<script type="module" src="/static/terminal.js"></script>']
 TERMINAL_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
+PREVIEW_BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
+                            r'title="Preview">')
 
 
 def test_pages_have_no_inline_script_style_form_or_action(home):
@@ -674,7 +676,12 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         buttons = [SIGN_OUT_BUTTON, THEME_BUTTON]
         if path == home_app.TERMINAL_PATH:
             buttons.append(TERMINAL_BUTTON)
-        assert re.findall(r"<button\b[^>]*>", html) == buttons, path
+        # W24: a mocked view's controls are disabled buttons, in no form, on its own page
+        # only (tests/unit/test_bphome_previews.py).
+        found = re.findall(r"<button\b[^>]*>", html)
+        drawn = [b for b in found if PREVIEW_BUTTON.fullmatch(b)]
+        assert not drawn or path in home_app.PREVIEWS, path
+        assert [b for b in found if b not in drawn] == buttons, path
         assert re.findall(r"<form\b[^>]*>", html) == [SIGN_OUT_FORM], path
         inputs = re.findall(r"<input\b[^>]*>", html)
         assert len(inputs) == 1 and re.fullmatch(CSRF_FIELD, inputs[0]), (path, inputs)
@@ -1493,15 +1500,14 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
 def test_prd_and_design_are_staged_in_the_navigation():
     """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
     navigation entries now, after Documentation, with honest pages; the tools come after the
-    four real pages. Code hardener and Economics say release two (W12). The PRD view is mocked
-    up (the owner's ruling W24): tests/unit/test_bphome_previews.py."""
+    four real pages. Code hardener and Economics say release two (W12). The PRD and Design
+    views are mocked up (the owner's ruling W24): tests/unit/test_bphome_previews.py."""
     paths = [path for path, _ in home_app.NAV]
     assert paths.index("/prd") == paths.index("/docs") + 1
     assert paths.index("/design") == paths.index("/prd") + 1
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
-    assert "/prd" in home_app.PREVIEWS and "/prd" not in home_app.VIEW_WORDS
-    for path in ("/design",):
-        assert home_app.VIEW_WORDS[path] == (home_app.NOT_BUILT, home_app.PLANNED_NEXT)
+    for path in ("/prd", "/design"):
+        assert path in home_app.PREVIEWS and path not in home_app.VIEW_WORDS, path
     for path in ("/codehardener", "/economics"):
         assert home_app.VIEW_WORDS[path] == (home_app.RELEASE_TWO, home_app.RELEASE_TWO_NEXT)
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()

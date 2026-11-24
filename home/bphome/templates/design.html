@@ -1,0 +1,35 @@
+{# The Design view (the owner's ruling W24: "Future developed tools should also be mocked up. That
+   is what a Demo is"): the tool as it will look, with fictional sample data, the same as the
+   landing page's Design view (governance's landing/welcome.html), and labelled as a preview. The
+   screens are drawn by the stylesheet, not loaded. Static: nothing on it is read from a service,
+   and nothing on it acts. #}
+{% extends "base.html" %}
+{% block main %}
+<div class="preview-lead" data-view="{{ current }}"><p class="lead">Screens and components, with their reviews.</p><span class="sample">{{ sample }}</span></div>
+<ul class="frames preview" aria-label="Screens">
+<li class="frame"><div class="mock" aria-hidden="true"><i class="m-bar"></i><i class="m-line"></i><i class="m-line short"></i><i class="m-field"></i><i class="m-field"></i><i class="m-btn"></i></div><b>Card details</b><span class="chip">Approved</span></li>
+<li class="frame"><div class="mock" aria-hidden="true"><i class="m-bar"></i><i class="m-box"></i><i class="m-line"></i><i class="m-btn"></i></div><b>3-D Secure</b><span class="chip">Approved</span></li>
+<li class="frame"><div class="mock" aria-hidden="true"><i class="m-bar"></i><i class="m-line"></i><i class="m-line short"></i><i class="m-note"></i><i class="m-btn"></i></div><b>Card declined</b><span class="chip" data-kind="hold">In review</span></li>
+<li class="frame"><div class="mock" aria-hidden="true"><i class="m-bar"></i><i class="m-check"></i><i class="m-line"></i><i class="m-line short"></i></div><b>Order paid</b><span class="chip" data-kind="blue">Draft</span></li>
+</ul>
+<div class="grid">
+<section class="panel preview c7" data-panel="design-review" aria-labelledby="design-review-title">
+<header><span class="dot" data-state="amber" aria-hidden="true"></span><h2 id="design-review-title">Review of “Card declined”</h2><span class="sub push">3 notes · 1 open</span></header>
+<ul class="rows">
+<li><span class="src">Critic</span><span class="txt">The retry message should say the card was not charged</span><span class="meta"><span class="chip" data-kind="hold">Open</span></span></li>
+<li><span class="src">Accessibility</span><span class="txt">Contrast passes; the error is announced to screen readers</span><span class="meta"><span class="chip">Passed</span></span></li>
+<li><span class="src">Product owner</span><span class="txt">Keep “Try another card” as the first action</span><span class="meta"><span class="chip">Done</span></span></li>
+</ul>
+<p class="pill-row"><button type="button" class="btn" data-kind="go" disabled title="Preview">Approve the screen</button><button type="button" class="btn" disabled title="Preview">Ask the agent for a variant</button></p>
+</section>
+<section class="panel preview c5" data-panel="design-components" aria-labelledby="design-components-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="design-components-title">Components</h2><span class="sub push">4 in use</span></header>
+<ul class="rows">
+<li><span class="txt">Primary button</span><span class="meta">3 screens</span></li>
+<li><span class="txt">Text field</span><span class="meta">1 screen</span></li>
+<li><span class="txt">Warning notice</span><span class="meta">1 screen</span></li>
+<li><span class="txt">Success mark</span><span class="meta">1 screen</span></li>
+</ul>
+</section>
+</div>
+{% endblock %}
