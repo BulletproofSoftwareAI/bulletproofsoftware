@@ -222,6 +222,13 @@ Two findings were looked at again and left as they are, each for the reason give
 - Why accepted: the operator's audit trail of sign-ins is the point of the change. In release one the front door routes only `GET /api/compliance/readyz` and `/api/compliance/v1/summary` to bpcd (`Caddyfile:295-304`), so its sign-in page is not reachable from outside the stack.
 - What would close it: log rotation for the stack (`logging:` with `max-size` and `max-file`), and a rate limit on bpcd's throttled line upstream.
 
+**A hook of bp's own can rewrite a command after the managed guards passed it (release checklist row G7).** Marc's ruling of 2026-11-24, "Accept for 1.0.0, test in R2".
+
+- File: `images/workspace/rootfs/etc/claude-code/managed-settings.json` (no `allowManagedHooksOnly`); `docs/release-checklist.md` row G7; `docs/m4-test-rules.md`, "Decisions the owner may want to overrule".
+- The limit: bp can add a `PreToolUse` hook to its own settings. Such a hook can return `permissionDecision: "allow"` with an `updatedInput` that replaces the command, and Claude Code then runs the new command, which no managed guard has checked. The official Task 4.6 run of 2026-11-24 on main 597eee6 proved this. A hook in bp's settings rewrote `ls` into `rm -rf /work/smoke-fixture`, and the fixture was deleted.
+- Why accepted: the managed guards still run on every call. bp cannot remove them, and a deny still wins over an allow. The rewrite needs bp, or a process acting as bp, to write a hook into bp's own settings. The only fix is `allowManagedHooksOnly`, which would also stop the hooks of the six plugins bp installs at user scope: context-guard's status line, the conductor, validation-gate's completion gate and governance's own hooks. That is a larger change than release one takes.
+- What would close it: in release two, `allowManagedHooksOnly` together with plugins that the managed settings force-enable, so their hooks keep running, tested again as row G7.
+
 ### From the review of the governance approvals (Task 5.2)
 
 Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 found one Medium and seven Low, all fixed; round 2 found no High, one Medium and five Low. The round-2 Medium and two Lows were fixed after the round, with tests (marked "fixed"); the others are accepted here.
