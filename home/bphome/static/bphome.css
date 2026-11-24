@@ -367,8 +367,8 @@ h1,h2,h3,p{margin:0}
 .meter i{display:block;height:100%;width:0;border-radius:4px;background:var(--pass)}
 .meter i[data-kind="blue"]{background:var(--blue)}
 .meter i[data-kind="part"]{background:var(--hold)}
-.meter i[data-w="8"]{width:8%}.meter i[data-w="12"]{width:12%}.meter i[data-w="32"]{width:32%}
-.meter i[data-w="34"]{width:34%}.meter i[data-w="61"]{width:61%}.meter i[data-w="68"]{width:68%}
+.meter i[data-w="10"]{width:10%}.meter i[data-w="18"]{width:18%}.meter i[data-w="26"]{width:26%}
+.meter i[data-w="32"]{width:32%}.meter i[data-w="46"]{width:46%}.meter i[data-w="68"]{width:68%}
 .meter i[data-w="35"]{width:35%}.meter i[data-w="58"]{width:58%}.meter i[data-w="65"]{width:65%}
 .meter i[data-w="100"]{width:100%}
 .preview .foot{margin-top:12px}

@@ -50,9 +50,10 @@ SAMPLES = {
                       "Critical", "Open findings", "High and medium · 6 of 11 shown",
                       "Webhook handler accepts requests without checking the signature header",
                       "harbor-checkout", "Recent scans", "Scan now"),
-    "/economics": ("This month", "$212", "notional API cost avoided this month", "Local model",
-                   "By project", "Share of each monthly cap used", "By agent",
-                   "4 agents · $212 in all", "Tasks this month", "Cost anomalies"),
+    "/economics": ("Value delivered this month", "$212", "notional API cost avoided this month",
+                   "Local model", "By project", "Share of this month's value delivered",
+                   "Notional API cost avoided, by agent", "4 agents · $212 avoided in all",
+                   "Tasks this month", "Anomalies"),
 }
 # (view, panel): the count its header states, which is the number of rows its first list has.
 COUNTS = {("/prd", "prd-documents"): 3, ("/prd", "prd-receipts"): 8,
@@ -228,7 +229,7 @@ PANEL_SAMPLES = {
                  "Routed 22 tasks to the local model"),
     "codehardener": ("Quality score", "All 4 projects · up 5 since the last scan", "Critical"),
     "economics": ("$212", "notional API cost avoided this month",
-                  "68% of tasks ran on the local model · no cost anomalies"),
+                  "68% of tasks ran on the local model · no anomalies"),
 }
 
 
@@ -349,3 +350,22 @@ def test_the_service_previews_are_a_section_of_their_own_after_the_real_lights(h
         text = htmllib.unescape(re.sub(r"<[^>]+>", " ", client.get(path).text))
         for line in ("asked you", "your approval"):
             assert line not in text, (path, line)
+
+
+@pytest.mark.parametrize("name", PREVIEW_TEMPLATES + PREVIEW_PARTS)
+def test_a_dollar_figure_is_a_value_never_a_spend(name):
+    """The owner's rule: a dollar figure is a value, the notional API cost avoided; never a
+    spend, a bill or a budget."""
+    text = (TEMPLATES / name).read_text().lower()
+    for word in ("budget", "cap used", "spend", "bill"):
+        assert word not in text, (name, word)
+    if "$" in text:
+        assert "avoided" in text, name
+
+
+def test_the_projects_shares_of_value_add_up(home):
+    client, collector, _, _ = home
+    run_round(collector)
+    body = panel_of(client.get("/economics").text, "econ-projects")
+    shares = [int(n) for n in re.findall(r'<span class="num">(\d+)%</span>', body)]
+    assert sum(shares) == 100 and len(shares) == 4
