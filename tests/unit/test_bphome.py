@@ -705,8 +705,9 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
 
 
 def test_every_other_panel_tells_the_truth(home):
-    """Revision 6, call 18: not-installed views say so with a grey word; Activity is not
-    connected in this build; the band (Task 1.8) says no run is in /work; no sample data."""
+    """Revision 6, call 18: no view says "not installed"; the band (Task 1.8) says no run is
+    in /work; no sample data, but in the panels the owner's ruling W24 mocks up (Activity,
+    Code hardener, Economics), each under the preview label."""
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/").text
@@ -714,18 +715,20 @@ def test_every_other_panel_tells_the_truth(home):
                              r'[^>]*>(.*?)</section>', page, re.S))
     assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
                            "compliance", "docs", "economics", "system"}
-    assert '<span class="word" data-state="none">Not connected in this build</span>' \
-        in panels["activity"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
     # test_bphome_compliance.py); Needs you is live since Task 5.2. Memory is part of this
     # build: this app has no reader for it, and its panel says that, never "not installed"
-    # (test_bphome_memory.py). Code hardener and Economics are release two (W12).
+    # (test_bphome_memory.py). Activity, Code hardener and Economics are mocked up (W24).
     assert '<span class="word" data-state="none">Not read by this page</span>' \
         in panels["memory"]
-    for name in ("codehardener", "economics"):
-        assert '<span class="word" data-state="none">Release two</span>' in panels[name], name
+    previewed = ("activity", "codehardener", "economics")
+    assert set(home_app.PANEL_PREVIEWS) == set(previewed)
+    for name in previewed:
+        assert f'<span class="sample">{home_app.PREVIEW}</span>' in panels[name], name
+        for word in ("Release two", "Not connected in this build"):
+            assert word not in panels[name], (name, word)
     assert "Not installed in this build" not in page
     # Task 5.2: governance approvals are part of this build. With none waiting the panel
     # says so; tests/unit/test_bphome_approvals.py has the list itself.
@@ -744,8 +747,16 @@ def test_every_other_panel_tells_the_truth(home):
         assert view.status_code == 200, path
         assert "Not installed in this build" not in view.text, path
         assert f"<h1>{label}</h1>" in view.text, path
-    # No number on the page but the health count and the lights' own times.
-    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
+    # No number on the page but the health count and the lights' own times, outside the
+    # mocked-up panels, named here one by one, each carrying the preview label (above).
+    rest = page
+    for name in previewed:
+        rest, cut = re.subn(rf'<section class="panel preview [a-z0-9 ]+" data-panel="{name}"'
+                            r"[^>]*>.*?</section>", "", rest, flags=re.S)
+        assert cut == 1, name
+    assert set(re.findall(r'data-panel="([a-z-]+)"', rest)) == set(panels) - set(previewed)
+    assert home_app.PREVIEW not in rest
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", rest))
     numbers = set(re.findall(r"\b\d+\b", text))
     allowed = {str(len(NAMES))} | set(re.findall(r"\d+", " ".join(
         home_app.when(collector.entries[n].checked_at) for n in NAMES)))

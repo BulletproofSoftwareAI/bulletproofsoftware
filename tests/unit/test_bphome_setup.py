@@ -581,7 +581,9 @@ def test_totp_secret_shown_once(fresh):
             assert key not in text and grouped not in text, where
             assert key not in text.replace(" ", ""), where
             assert secret_hash not in text and "otpauth" not in text, where
-        assert 'class="qr-code"' not in answer.body and answer.body.count("<svg") <= 1, where
+        # The brand mark, and on the overview the Economics panel's drawn trend (W24); no other.
+        drawn = answer.body.count("<svg") - answer.body.count('<svg class="spark"')
+        assert 'class="qr-code"' not in answer.body and drawn <= 1, where
 
     # Another browser's GET does not touch this setup.
     assert_absent(fresh.get("/setup"), "another browser")

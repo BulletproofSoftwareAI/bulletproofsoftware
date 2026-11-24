@@ -279,8 +279,10 @@ h1,h2,h3,p{margin:0}
   .panel.band{padding:22px 18px}
   .panel.band h2{font-size:24px}
   .track{grid-auto-columns:64px;overflow-x:auto;padding-bottom:6px}
-  /* W24: a mocked view's row labels give the text more room */
+  /* W24: a mocked view's row labels give the text more room, and a row wraps its figure under the text */
   .preview .rows .src{width:84px}
+  .preview .rows li{flex-wrap:wrap}
+  .preview .rows .txt{flex:1 1 12em}
 }
 /* at 360 px and less an entry can be wider than the bar between its fades: while the
    keyboard is in the bar nothing fades, so the focused entry is never dimmed */
@@ -300,6 +302,8 @@ h1,h2,h3,p{margin:0}
 .preview-lead .lead{margin:0}
 .sample{font-size:12px;font-weight:600;border:1px dashed currentColor;border-radius:999px;padding:1px 9px;background:var(--hold-wash);color:var(--hold);white-space:nowrap}
 .panel > header .push{margin-left:auto}
+/* on an overview panel, the label is the line under the header */
+.sample-row{margin:-4px 0 12px}
 .preview .rows{list-style:none;margin:0;padding:0}
 .preview .rows li{display:flex;gap:12px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line-2);font-size:13.5px;min-width:0}
 .preview .rows li:first-child{border-top:0}

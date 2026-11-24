@@ -22,7 +22,9 @@ CSS = (REPO_ROOT / "home" / "bphome" / "static" / "bphome.css").read_text()
 TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
 LABEL = "Preview · sample data"
 # Every template that draws a preview, named here so none is missed.
-PREVIEW_TEMPLATES = ("prd.html", "design.html", "codehardener.html", "economics.html")
+PREVIEW_TEMPLATES = ("prd.html", "design.html", "codehardener.html", "economics.html",
+                     "preview_activity.html", "preview_codehardener.html",
+                     "preview_economics.html")
 # The parts the previews share (the score, on the view and the overview's panel).
 PREVIEW_PARTS = ("preview_score.html", "preview_value.html")
 BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
@@ -65,7 +67,8 @@ def panel_of(page: str, key: str) -> str:
 def test_the_label_is_the_exact_text_with_a_middle_dot():
     assert home_app.PREVIEW == LABEL and "·" in home_app.PREVIEW
     assert set(SAMPLES) == set(home_app.PREVIEWS)
-    assert set(home_app.PREVIEWS.values()) <= set(PREVIEW_TEMPLATES)
+    assert set(home_app.PREVIEWS.values()) | set(home_app.PANEL_PREVIEWS.values()) == set(
+        PREVIEW_TEMPLATES)
     for path in home_app.PREVIEWS:
         assert path in dict(home_app.NAV), path
         assert path not in home_app.FRAMES, path
@@ -188,3 +191,39 @@ def test_the_economics_figures_agree(home):
     for drawn, said in meters:
         assert drawn == said and f'.meter i[data-w="{drawn}"]{{width:{drawn}%}}' in CSS, drawn
     assert ("68", "68") in meters and ("32", "32") in meters
+
+
+# The overview's mocked-up panels: a few lines of each, and what they said before W24.
+PANEL_SAMPLES = {
+    "activity": ("Everything BPS.ai did, newest first.",
+                 "Scan of harbor-checkout: no new critical findings", "Payments, rev. 3 approved",
+                 "Routed 22 tasks to the local model"),
+    "codehardener": ("Quality score", "All 4 projects · up 5 since the last scan", "Critical"),
+    "economics": ("$212", "notional API cost avoided this month",
+                  "68% of tasks ran on the local model · no cost anomalies"),
+}
+
+
+@pytest.mark.parametrize("key", sorted(PANEL_SAMPLES))
+def test_an_overview_panel_shows_sample_data_under_the_label(home, key):
+    client, collector, _, _ = home
+    run_round(collector)
+    page = client.get("/").text
+    assert set(PANEL_SAMPLES) == set(home_app.PANEL_PREVIEWS)
+    body = panel_of(page, key)
+    assert body.count(f'<span class="sample">{LABEL}</span>') == 1, key
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", body))
+    for line in PANEL_SAMPLES[key]:
+        assert line in text, (key, line)
+    for word in OLD_WORDS:
+        assert word not in text, (key, word)
+    for tag in ("<form", "<button", "<input", "<iframe", "<img", "<script", "<style"):
+        assert tag not in body.lower(), (key, tag)
+    # Its full view is the mocked view, with the same figures.
+    if key in home_app.OPENS:
+        assert f'<a class="open" href="{home_app.OPENS[key]}"' in body
+        view = client.get(home_app.OPENS[key]).text
+        for line in PANEL_SAMPLES[key][:2]:
+            assert line in htmllib.unescape(view), (key, line)
+    # Nothing else on the overview is labelled a preview.
+    assert page.count(f'<span class="sample">{LABEL}</span>') == len(home_app.PANEL_PREVIEWS)

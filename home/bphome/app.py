@@ -164,9 +164,6 @@ NAV: tuple[tuple[str, str], ...] = (
     ("/system", "System"),
 )
 
-# Code hardener and Economics are release two (the owner's ruling W12, 2026-11-23): their
-# overview panels say so, and never that they are missing from this build.
-RELEASE_TWO = "Release two"
 # The full views inside this frame (the owner's ruling W12, 2026-11-23): each component's
 # own pages from its front-door route (the Caddyfile's step 7), on this origin. The exact
 # paths stay this app's; the frame loads the prefix with its trailing slash (memory's
@@ -178,10 +175,14 @@ FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/
 PREVIEW = "Preview · sample data"
 PREVIEWS = {"/prd": "prd.html", "/design": "design.html",
             "/codehardener": "codehardener.html", "/economics": "economics.html"}
+# The overview's panels that are mocked up the same way, each its own template.
+PANEL_PREVIEWS = {"activity": "preview_activity.html",
+                  "codehardener": "preview_codehardener.html",
+                  "economics": "preview_economics.html"}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
-# span). The spans are the mockup's 12-column layout.
-NOT_CONNECTED = "Not connected in this build"
+# span). The spans are the mockup's 12-column layout. A panel in PANEL_PREVIEWS shows its
+# sample data under the PREVIEW label, and its line says what it will hold.
 # The Memory panel of an app made without memory's reader (tests; serve() always passes one).
 MEMORY_UNREAD = "Not read by this page"
 # A live panel (Task 2.10) shows its service's light from the same cache, in full, with
@@ -201,18 +202,17 @@ PANELS = (
     ("needs-you", "Needs you", "Nothing waits on you",
      "A governance approval appears here as soon as the workspace asks for one, and stays "
      "until it is answered or expires.", "c5"),
-    ("activity", "Activity", NOT_CONNECTED,
-     "One feed of what every part of BPS.ai did appears here once the front door can read "
-     "the event router.", "c7"),
+    ("activity", "Activity", PREVIEW,
+     "Everything BPS.ai did, newest first.", "c7"),
     ("memory", "Memory", MEMORY_UNREAD,
      "Totals, today's additions and recent decisions appear here once this page can read "
      "memory's dashboard.", "c4"),
-    ("codehardener", "Code hardener", RELEASE_TWO,
-     "The quality score and open findings appear here in release two.", "c4"),
+    ("codehardener", "Code hardener", PREVIEW,
+     "The quality score and the open findings by severity.", "c4"),
     ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
     ("docs", "Documentation", None, DOCS_GAP, "c6"),
-    ("economics", "Economics", RELEASE_TWO,
-     "The value figure for this month appears here in release two.", "c6"),
+    ("economics", "Economics", PREVIEW,
+     "The value figure for this month and its trend.", "c6"),
 )
 # The band without a run (Task 1.8): what makes one appear. The line names the file the
 # conductor writes, which a run started in the Terminal creates.
@@ -651,7 +651,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         waiting = await asyncio.to_thread(approvals.pending)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
                     opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem,
-                    waiting=waiting, decide_token=None)
+                    waiting=waiting, decide_token=None, previews=PANEL_PREVIEWS,
+                    sample=PREVIEW)
 
     async def approvals_page(request: Request, message: str | None = None,
                              status: int = 200) -> HTMLResponse:
