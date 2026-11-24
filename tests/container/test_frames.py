@@ -180,18 +180,19 @@ def test_a_forged_identity_beside_a_session_is_replaced(stack):
         assert status == 200, (forged, status, dict(headers).get("Location"), body[:300])
 
 
-# Runs in bphome's container (uid 7108, which holds compliance's identity key in its data
-# directory) and calls compliance's gateway directly, past the front door: only an exact,
+# Runs in bphome's container (uid 7108, which holds init's copy of compliance's identity key,
+# /secrets/bphome/compliance-identity-key: shared-secrets "compliance identity-key bphome")
+# and calls compliance's gateway directly, past the front door: only an exact,
 # unexpired assertion for admin@localhost under that key opens bpcd's portal. Prints names
 # and statuses only, never the key or an assertion.
 DIRECT_IDENTITY = r"""
 import base64, hashlib, hmac, http.client, time
-raw = open("/data/bphome/compliance-identity-key").read().strip()
+raw = open("/secrets/bphome/compliance-identity-key").read().strip()
 mac_key = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
 def b64(b):
     return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
-def mint(subject, exp, k=mac_key):
-    msg = f"bp-identity/v1\ncompliance\n{exp}\n{subject}".encode()
+def mint(subject, exp, k=mac_key, audience="compliance"):
+    msg = f"bp-identity/v1\n{audience}\n{exp}\n{subject}".encode()
     return f"v1.{exp}.{b64(subject.encode())}.{b64(hmac.new(k, msg, hashlib.sha256).digest())}"
 now = int(time.time())
 cases = [("none", None),
@@ -199,6 +200,7 @@ cases = [("none", None),
          ("another key", mint("admin@localhost", now + 60, bytes(32))),
          ("another subject", mint("mallory@localhost", now + 60)),
          ("expired", mint("admin@localhost", now - 5)),
+         ("another audience", mint("admin@localhost", now + 60, audience="memory")),
          ("good", mint("admin@localhost", now + 60))]
 for name, value in cases:
     c = http.client.HTTPConnection("compliance", 8180, timeout=15)
@@ -212,15 +214,15 @@ for name, value in cases:
 def test_bpcd_itself_refuses_an_unsigned_or_wrong_identity(stack):
     """docs/trust.md, W12: the assertion is checked by bpcd, not only kept out by the front
     door. Straight to compliance's gateway from bphome: no header, an unsigned one, one
-    under another key, for another subject, or expired is the sign-in redirect; the exact
-    one opens the portal (the positive control)."""
+    under another key, for another subject or another audience, or expired is the sign-in
+    redirect; the exact one opens the portal (the positive control)."""
     stack.wait_healthy()
     proc = stack.exec("bphome", ["python3", "-I", "-c", DIRECT_IDENTITY])
     assert proc.returncode == 0, proc.stderr[-500:]
     got = {name: (int(status), location) for name, status, location in
            (line.split("|") for line in proc.stdout.strip().splitlines())}
     assert got.pop("good")[0] == 200, proc.stdout
-    assert len(got) == 5, proc.stdout
+    assert len(got) == 6, proc.stdout
     for name, (status, location) in got.items():
         assert status == 303 and location.endswith("/login"), (name, status, location)
 
@@ -272,4 +274,40 @@ def test_bpcd_checks_step_up_codes_against_the_home_app_s_totp_key(formed_stack)
     proc = stack.exec("compliance", [PY, "-I", "-c", STEP_UP_CHECK, mine, theirs])
     assert proc.returncode == 0, proc.stderr[-500:]
     assert proc.stdout.split() == ["accepted", "refused"], proc.stdout
+
+
+# --- TRUST HEADER GATE security review, finding 3: the dashboard's allow list --------------
+
+# One request to memory-dashboard's gateway with X-Bp-User: admin, as a container would send
+# it; prints the status line, or what refused it.
+DASHBOARD_AS_ADMIN = r"""
+import socket
+try:
+    s = socket.create_connection(("memory-dashboard", 8180), timeout=5)
+    s.sendall(b"GET /api/stats HTTP/1.1\r\nHost: memory-dashboard\r\nX-Bp-User: admin\r\n"
+              b"Connection: close\r\n\r\n")
+    s.settimeout(10)
+    out = b""
+    while chunk := s.recv(65536):
+        out += chunk
+    print(out.split(b"\r\n", 1)[0].decode("latin-1") or "closed")
+except OSError as exc:
+    print(type(exc).__name__)
+"""
+
+
+def test_only_front_and_bphome_reach_the_dashboard_with_the_header(stack):
+    """docs/trust.md, W12: the dashboard honours X-Bp-User from any loopback peer, and every
+    relayed request arrives from 127.0.0.1, so its gateway's allow list (front,bphome) is
+    the boundary. bphome gets the dashboard's 200 (the positive control); the terminal
+    (workspace, the agent's container), a service (metrics-engine) and the relay get no
+    answer."""
+    stack.wait_healthy()
+    inside = stack.exec("bphome", ["python3", "-I", "-c", DASHBOARD_AS_ADMIN])
+    assert inside.returncode == 0 and inside.stdout.startswith("HTTP/1.1 200"), inside.stdout
+    for service, python in (("workspace", "python3"), ("metrics-engine", "python3"),
+                            ("ollama-relay", "/usr/bin/python3")):
+        proc = stack.exec(service, [python, "-I", "-c", DASHBOARD_AS_ADMIN])
+        assert proc.returncode == 0, (service, proc.stderr[-300:])
+        assert not proc.stdout.startswith("HTTP/"), (service, proc.stdout)
 

@@ -58,6 +58,16 @@ instead of `'self'`, a second published port, and the home app framing an absolu
 **The owner's ruling of 2026-11-23, "Accept for now": the one-origin risk is accepted for this
 release; the second origin is release two's.**
 
+Two more consequences, recorded by the TRUST HEADER GATE's security review (2026-11-23):
+
+- `X-Bp-Identity` is a bearer value for its 60 s: it is bound to compliance's audience, the
+  subject and the expiry, not to the request's method or path. Whoever could watch one relayed
+  request inside the stack (front, or compliance's gateway) could replay it until it expires.
+  The front door never returns it to a client, and no service logs it.
+- W12c ("One shared secret") puts the admin's TOTP key in compliance's reach (the step-up copy,
+  readable by uid 7104 through group 7018). Whoever takes over bpcd also holds the home app's
+  second factor. The owner accepted both containers holding it with the ruling.
+
 The owner's rulings of 2026-11-20 (relayed by the coordinating session):
 
 - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
