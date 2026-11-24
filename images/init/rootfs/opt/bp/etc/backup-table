@@ -38,6 +38,9 @@ event-router  sqlite           event-router-data
 bphome        files            bphome-data
 # Task 5.2: the governance decisions, bphome's second volume.
 bphome-approvals  none         approval-decisions  a decision answers a request the workspace's governance hook waits on, and no hook waits on one after a restore; each decision's line is in bphome's audit log, which the bphome row saves
+# W12c and W12 (2026-11-23): the two files bphome hands on (home/bphome/shares.py).
+bphome-step-up    none         step-up             a copy of the admin record's TOTP key for compliance's step-up; bphome writes it again from the record, which the bphome row saves, every time it starts
+bphome-settings   none         settings            a copy of the Ollama address for the relay; bphome writes it again from ollama.json, which the bphome row saves, every time it starts
 # The user's projects, /work, which the terminal (workspace, bp) writes.
 workspace     files            work
 # Milestone 4, slices S9 and S10 and Task 4.5: the terminal's three other volumes.

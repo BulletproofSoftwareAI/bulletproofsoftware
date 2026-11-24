@@ -4,7 +4,7 @@ These are the standing checks of tests/unit/test_memory_waits_for_release.py, wh
 the task while it waited for memory's release and is retired now that M1 to M14 are built
 (docs/plan.md, Task 2.2). Its to-do list (the plan's pending pieces) went with it; what stays
 true after the wiring stays checked here:
-1. components.lock pins memory v1.1.23, a release carrying feat/stack-integration, so a bump
+1. components.lock pins memory v1.1.25, a release carrying feat/stack-integration, so a bump
    fails here and sends the builder back to what the containers read from that release;
 2. the three containers are in compose and nothing else of memory is: the rows in the
    secret tables, no Caddy route, one light each for the two long-running containers;
@@ -30,10 +30,11 @@ MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
 # (2026-11-20) moved the lock to v1.1.22, which keeps it and adds the dashboard's
 # trusted-header sign-in (off in the stack); 2026-11-23 to v1.1.23, its Code Hardener fixes
 # (the dashboard's requirements.txt and every launcher setting unchanged). Its tag's peeled
-# commit, read with `git ls-remote --tags .../bulletproof-memory.git 'v1.1.23*'`
-# (refs/tags/v1.1.23^{}).
-RELEASED_TAG = "v1.1.23"
-RELEASED_COMMIT = "7b0653bec73bcbd893169f94b7e64ab93913ea9a"
+# commit; 2026-11-23 again to v1.1.24 (W12: the dashboard inside the frame) and v1.1.25 (its
+# nulls for numbers it could not read), read with
+# `git ls-remote --tags .../bulletproof-memory.git 'v1.1.25*'` (refs/tags/v1.1.25^{}).
+RELEASED_TAG = "v1.1.25"
+RELEASED_COMMIT = "66a7fa85bffa9ca9cd352fe8d1cc4b52a91088a0"
 MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard"}
 
 BUMP_MESSAGE = (
@@ -48,7 +49,7 @@ def memory_lock() -> dict:
 
 
 def test_memory_is_locked_to_the_stack_integration_release():
-    """M1, Task 3.4: components.lock pins v1.1.23, which carries memory's feat/stack-integration."""
+    """M1, Task 3.4, W12: components.lock pins v1.1.25, which carries memory's feat/stack-integration."""
     lock = memory_lock()
     assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
         BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)
@@ -79,11 +80,14 @@ def test_memory_s_three_containers_are_wired_and_nothing_else_of_memory():
         ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
         ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"],
         ["memory", "pg-password", "memory-dashboard"], ["memory-dashboard", "read-token", "bphome"]]
-    # No route; memory and memory-dashboard have their lights and no route (the panel reads
-    # the dashboard from bphome, M11). Front's Ollama relay (M10) is pinned by
-    # tests/unit/test_front_ollama_relay.py.
+    # memory has no route (its governance HTTP is bphome's to read); the dashboard has one
+    # since W12 (2026-11-23), its read-only pages inside the frame, /memory/* to its gateway
+    # alone (tests/unit/test_front_routes.py pins the route). No /api/memory route.
     caddyfile = (REPO_ROOT / "images" / "front" / "rootfs" / "etc" / "caddy" / "Caddyfile").read_text()
-    assert "/api/memory" not in caddyfile and "memory-dashboard" not in caddyfile
+    code = "\n".join(ln for ln in caddyfile.splitlines() if not ln.lstrip().startswith("#"))
+    assert "/api/memory" not in caddyfile
+    assert re.findall(r"reverse_proxy (memory\S*)", code) == ["memory-dashboard:8180"]
+    assert "memory:8180" not in code
     lights = (REPO_ROOT / "home" / "bphome" / "lights.py").read_text()
     assert re.findall(r"LightSpec\(\s*\"(memory[a-z-]*)\"", lights) == ["memory",
                                                                           "memory-dashboard"]

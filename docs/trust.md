@@ -14,6 +14,61 @@ docs-portal.
 
 Line numbers are those of this branch.
 
+## W12 (2026-11-23): the three full views inside the frame
+
+The owner's ruling W12, "Hold, make 4 pages real", routes the portal and the dashboard after
+all. It supersedes Q2 below for both, and moves docs-portal's route from `/api/docs-portal/*`
+to `/docs/*`. W12c, "One shared secret": compliance's step-up uses the dashboard's TOTP. Each
+UI sends `frame-ancestors 'self'` and `X-Frame-Options: SAMEORIGIN` (memory v1.1.25, compliance
+v0.1.0.dev14, docs-portal v0.2.9), so only this origin may frame it. The Caddyfile's step 7 has
+every statement. `tests/unit/test_front_routes.py` pins them, and `tests/container/test_frames.py`
+runs them; that file also holds the TRUST HEADER GATE's forged-header test (part 1).
+
+| Route | The identity, and where it comes from | Writes, and the control on them |
+|---|---|---|
+| `/memory/*` → memory-dashboard | `X-Bp-User: admin`, from the home app's `/auth/identity` answer (`home/bphome/identity.py`), copied by Caddy after it removed every client's `X-Bp-*`. The dashboard's trusted-header mode honours it only from a loopback peer. Every relayed request arrives from 127.0.0.1, so its gateway's allow list is the trust boundary: front and bphome only. The header's name is in a root-owned file of the image; `DASHBOARD_USER=admin`; uvicorn runs with `--no-proxy-headers` and no forwarders (`tests/unit/test_memory_dashboard_runtime.py`, 11 mutants). | `DASHBOARD_READ_ONLY=true`: PUT, PATCH and DELETE are refused by the dashboard. Caddy passes GET and HEAD, and POST on `/memory/api/search` alone, with `Origin` exactly `http://<Host>` and a body of at most 64 KB. No Cookie goes up, and any Set-Cookie is dropped. |
+| `/compliance/*` → bpcd | `X-Bp-Identity: v1.<exp>.<subject>.<HMAC-SHA256>`, from `/auth/compliance`: 60 s, subject `admin@localhost`, keyed with compliance's identity key (init's, copied to bphome alone). bpcd's identity mode (`--identity-key-file`, `--identity-user`) verifies it on every request and refuses its own password sign-in. `/compliance/v1*`, `/readyz` and `/healthz` are 404 on this route. | **The compliance row's control (the coordinator's conditions, 2026-11-23).** A POST passes only on bpcd's own write paths (one `path_regexp`), and only with `Origin` exactly `http://<the request's Host>`. Caddy answers 403 when Origin is missing, `null`, another port, another scheme or a lookalike host: an exact comparison, with no prefix or suffix match. Caddy then removes Origin, so bpcd's own comparison (which passes a request without one) never meets a port it was not told. bpcd's CSRF token is still required on every form. Every `human_mfa` record still needs a fresh TOTP code, checked against the home app's TOTP secret (`--step-up-totp-secret-file`, the step-up volume, 0440, group 7018). The Cookie is cut to `bpc_session` alone. |
+| `/docs/*` → docs-portal | No identity: docs-portal's own token, `X-Docs-Token`, from `/auth/docs-portal` (option 1, Task 3.4, unchanged; only the prefix moved). | None: GET and HEAD only. |
+
+The exact `/memory`, `/compliance` and `/docs` stay the home app's pages, which frame these
+routes.
+
+### W12: one origin
+
+The three routes are on the home app's own origin (`http://localhost:<port>`), framed or
+opened in their own tab. The frame (`home/bphome/templates/frame.html`) has no sandbox
+attribute, because none could contain them: a same-origin page with scripts can reach its
+parent and lift its own sandbox (Chrome warns that such a frame "can escape its sandboxing").
+So a script that runs in
+one of these pages runs with the home app's authority: its same-origin requests carry
+`bp_session`, it can read the CSRF token of `/approvals` and post a decision, and it can open
+`/terminal/ws`, whose Origin check (`http://<Host>`) a same-origin script passes. Before W12
+the home app rendered every dashboard value itself, escaped, and no component's script ran
+on this origin (docs-portal's pages, under `/api/docs-portal/`, were already here).
+
+What this rests on: each component escapes what it renders. The memory dashboard shows
+memories that agents wrote, which is untrusted text; bpcd's portal shows documents and
+records entered through it. No cross-site scripting flaw is known in either (review W12 r1,
+finding 1, did not find one), and none is tested here.
+
+The alternative is a second origin: the three routes on a port of their own, so a component's
+script is cross-origin to the home app (it cannot read `/approvals`' token, and
+`/terminal/ws` refuses its Origin) while the one sign-in still works (cookies are not
+port-scoped). It needs each component's `frame-ancestors` to name the home app's origin
+instead of `'self'`, a second published port, and the home app framing an absolute address.
+**The owner's ruling of 2026-11-23, "Accept for now": the one-origin risk is accepted for this
+release; the second origin is release two's.**
+
+Two more consequences, recorded by the TRUST HEADER GATE's security review (2026-11-23):
+
+- `X-Bp-Identity` is a bearer value for its 60 s: it is bound to compliance's audience, the
+  subject and the expiry, not to the request's method or path. Whoever could watch one relayed
+  request inside the stack (front, or compliance's gateway) could replay it until it expires.
+  The front door never returns it to a client, and no service logs it.
+- W12c ("One shared secret") puts the admin's TOTP key in compliance's reach (the step-up copy,
+  readable by uid 7104 through group 7018). Whoever takes over bpcd also holds the home app's
+  second factor. The owner accepted both containers holding it with the ruling.
+
 The owner's rulings of 2026-11-20 (relayed by the coordinating session):
 
 - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
@@ -84,10 +139,11 @@ environment (`images/python-services/rootfs/opt/bp/libexec/docs-portal-serve`).
 
 1. **Stripping.** The one route that relays to docs-portal removes the client's
    `Authorization` and `X-Docs-Token` before anything else, before the `forward_auth` question
-   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile:277-278`). No other route
-   relays to docs-portal. Next, still before the question, the route answers 404 for any path
-   but the portal's pages and health (`/`, `/p/*`, `/healthz`) and 405 for any method but GET
-   and HEAD (`Caddyfile:279-283`). The portal's `/docs`, `/redoc` and `/openapi.json` load a
+   and before the relay (`images/front/rootfs/etc/caddy/Caddyfile`, route `@docs_portal`). No
+   other route relays to docs-portal. Then the route asks the question (W12: the gate first, so
+   a signed-out client learns nothing, Task 3.2), and only after it answers 404 for any path but
+   the portal's pages and health (`/docs/`, `/docs/p/*`, `/docs/healthz`) and 405 for any
+   method but GET and HEAD. The portal's `/docs`, `/redoc` and `/openapi.json` load a
    CDN script, which must not run on this origin. The portal has no other method, and the
    session cookie, now the route's only credential, must not send it work from a page on
    another local port (`SameSite=Strict` still sends it there; PR 62 review 1, Low 1).

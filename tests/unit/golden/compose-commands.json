@@ -1008,7 +1008,9 @@
       ],
       "group_add": [
         "7005",
-        "7400"
+        "7400",
+        "7018",
+        "7019"
       ],
       "healthcheck": {
         "interval": "10s",
@@ -1091,6 +1093,16 @@
           "source": "approval-requests",
           "target": "/data/approvals/requests",
           "type": "volume"
+        },
+        {
+          "source": "step-up",
+          "target": "/secrets/step-up",
+          "type": "volume"
+        },
+        {
+          "source": "settings",
+          "target": "/settings",
+          "type": "volume"
         }
       ]
     },
@@ -1170,7 +1182,8 @@
         "BP_SERVICE": "compliance"
       },
       "group_add": [
-        "7011"
+        "7011",
+        "7018"
       ],
       "healthcheck": {
         "interval": "10s",
@@ -1229,6 +1242,12 @@
           "volume": {
             "subpath": "compliance"
           }
+        },
+        {
+          "read_only": true,
+          "source": "step-up",
+          "target": "/secrets/step-up",
+          "type": "volume"
         }
       ]
     },
@@ -1456,6 +1475,18 @@
           "read_only": true,
           "source": "approval-requests",
           "target": "/mnt/volumes/approval-requests",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "step-up",
+          "target": "/mnt/volumes/step-up",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "settings",
+          "target": "/mnt/volumes/settings",
           "type": "volume"
         },
         {
@@ -1947,6 +1978,18 @@
           "source": "approval-requests",
           "target": "/mnt/volumes/approval-requests",
           "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "step-up",
+          "target": "/mnt/volumes/step-up",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "settings",
+          "target": "/mnt/volumes/settings",
+          "type": "volume"
         }
       ]
     },
@@ -2136,7 +2179,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "bphome",
+        "BP_GATEWAY_ALLOW": "front,bphome",
         "BP_GATEWAY_FORWARD": "8180:8092",
         "BP_SERVICE": "memory-dashboard"
       },
@@ -2382,6 +2425,9 @@
       "extra_hosts": [
         "host.docker.internal=host-gateway"
       ],
+      "group_add": [
+        "7019"
+      ],
       "healthcheck": {
         "interval": "10s",
         "retries": 6,
@@ -2402,6 +2448,7 @@
         "entrypoint",
         "environment",
         "extra_hosts",
+        "group_add",
         "healthcheck",
         "image",
         "init",
@@ -2410,7 +2457,8 @@
         "restart",
         "security_opt",
         "tmpfs",
-        "user"
+        "user",
+        "volumes"
       ],
       "networks": {
         "agent": null,
@@ -2425,7 +2473,15 @@
       "tmpfs": [
         "/tmp"
       ],
-      "user": "7109:7109"
+      "user": "7109:7109",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "settings",
+          "target": "/settings",
+          "type": "volume"
+        }
+      ]
     },
     "postgres": {
       "cap_drop": [
@@ -2665,6 +2721,18 @@
           "read_only": true,
           "source": "approval-requests",
           "target": "/mnt/volumes/approval-requests",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "step-up",
+          "target": "/mnt/volumes/step-up",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "settings",
+          "target": "/mnt/volumes/settings",
           "type": "volume"
         }
       ]
@@ -5200,8 +5268,14 @@
     "secrets": {
       "name": "bulletproofsoftware_secrets"
     },
+    "settings": {
+      "name": "bulletproofsoftware_settings"
+    },
     "state": {
       "name": "bulletproofsoftware_state"
+    },
+    "step-up": {
+      "name": "bulletproofsoftware_step-up"
     },
     "valkey-data": {
       "name": "bulletproofsoftware_valkey-data"

@@ -81,7 +81,7 @@ RUN --mount=type=bind,from=bpcomponents,source=metrics-engine,target=/tmp/bp-src
 # docs-portal at the components.lock commit (tests/build/test_docs_portal_build.py ties
 # this pin to the lock; docs-portal.sh refuses any other staged commit, and renders a
 # PDF with the libraries installed above before the stage ends).
-ARG DOCS_PORTAL_COMMIT=17df9e80e50f0ccf3e353efc79c4da6c9346c829
+ARG DOCS_PORTAL_COMMIT=29f55cea7ba6dfc54e8aa51239d79bd1e7752ae5
 RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/docs-portal \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal \
@@ -90,7 +90,7 @@ RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/do
 # (tests/build/test_memory_dashboard_build.py ties this pin to the lock; memory-dashboard.sh
 # refuses any other staged commit). Its venv is hash-pinned in
 # build/components/memory-dashboard.requirements.txt.
-ARG MEMORY_COMMIT=7b0653bec73bcbd893169f94b7e64ab93913ea9a
+ARG MEMORY_COMMIT=66a7fa85bffa9ca9cd352fe8d1cc4b52a91088a0
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory-dashboard.sh /tmp/bp-src/memory /opt/bp/memory-dashboard \
@@ -99,7 +99,7 @@ RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory 
 # compliance's bpcd at the components.lock commit (tests/build/test_compliance_build.py
 # ties this pin to the lock; compliance.sh refuses any other staged commit). The component
 # declares version ranges, so compliance.sh checks the venv lock against them first.
-ARG COMPLIANCE_COMMIT=2e5ef708cfa3f9ef00bfa07e200ad37111b9fe80
+ARG COMPLIANCE_COMMIT=74d6417de2d900cbad55edcc4acf11c4d0b127ae
 RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/compliance \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/compliance.sh /tmp/bp-src/compliance /opt/bp/compliance \
@@ -407,6 +407,20 @@ RUN set -eu; \
 l = m.SourceFileLoader("egress_proxy", "/opt/bp/libexec/egress-proxy"); \
 p = u.module_from_spec(u.spec_from_loader("egress_proxy", l)); l.exec_module(p); \
 print("egress allow-list:", ", ".join(sorted(p.read_allow_list(p.ALLOW_LIST))))'
+# memory's dashboard signs a request in from the header this file names (W12, 2026-11-23;
+# memory-dashboard-serve's TRUSTED_HEADER_FILE). The dashboard refuses to start unless the file
+# and every directory of its path are root-owned and not writable by group or others, so the
+# build sets the modes and fails on anything else: whoever could change the file could choose
+# the header the dashboard believes.
+RUN set -eu; f=/opt/bp/etc/memory-dashboard/trusted-header; \
+    chmod 0755 /opt/bp/etc/memory-dashboard; chmod 0644 "$f"; \
+    [ -f "$f" ] && [ ! -L "$f" ] || { echo "$f is not a regular file" >&2; exit 1; }; \
+    [ "$(stat -c '%u:%g:%a:%h' "$f")" = "0:0:644:1" ] || { echo "$f is not root 0644 with one link" >&2; exit 1; }; \
+    for d in / /opt /opt/bp /opt/bp/etc /opt/bp/etc/memory-dashboard; do \
+      [ "$(stat -c '%u' "$d")" = 0 ] || { echo "$d is not root's" >&2; exit 1; }; \
+      [ $(( 0$(stat -c '%a' "$d") & 022 )) -eq 0 ] || { echo "$d is open to writes by group or others" >&2; exit 1; }; \
+    done; \
+    [ "$(cat "$f")" = "X-Bp-User" ] || { echo "$f does not name X-Bp-User" >&2; exit 1; }
 # The home app's data directory (Task 3.1; Milestone 3 spec 2.3), the mount point of the
 # bphome-data volume: its uid alone, 0700, the row in the init image's volume-owners. init
 # mounts the volume first and gives it this owner; the mount point carries it too, so the

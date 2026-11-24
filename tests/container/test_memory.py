@@ -562,7 +562,8 @@ def test_memory_store_recall_roundtrip(stack_factory):
                              capture_output=True, text=True, timeout=120)
         assert run.returncode == 0, run.stderr[-1000:]
         stack.wait_healthy()
-        wait_for(lambda: f"ollama-relay: on: relaying http://{stub}:11434 on :11434 for memory, "
+        wait_for(lambda: f"ollama-relay: on (BP_OLLAMA_URL): relaying http://{stub}:11434 on "
+                         ":11434 for memory, "
                          "memory-dashboard and workspace" in stack.logs("ollama-relay"), 60,
                  "the relay to turn on")
         marker = uuid.uuid4().hex

@@ -151,7 +151,9 @@ def test_compliance_healthz(stack):
     assert line.split()[0] in (UID, "compliance", "compliance"[:8]), line
     assert line.split(None, 1)[1].strip() == (
         f"{PY} -I -m bpc.server.cli --data-dir /data/compliance/bpcd serve --host 127.0.0.1 "
-        "--port 8740"), line
+        "--port 8740 --base-path /compliance --frame-ancestors self "
+        "--identity-key-file /secrets/compliance/identity-key --identity-user admin@localhost "
+        "--step-up-totp-secret-file /secrets/step-up/totp-secret"), line
     assert "bpci_" not in procs and "bpcr_" not in procs
 
 
@@ -289,8 +291,9 @@ def test_a_rotated_ingest_seed_is_refused_and_bpcd_does_not_serve(stack):
 
 def test_compliance_runs_as_its_own_user_with_only_its_own_secrets(stack):
     """Calls 2 and 5: every process is the table's uid 7104 under Docker's init, and the
-    container sees exactly one secrets directory, compliance's; bpcd's data directory is
-    its own, owner only (bpcd v0.1.0.dev11 refuses anything wider)."""
+    container sees exactly two secrets directories: compliance's own, and (W12c) the step-up
+    share holding bphome's 0440 copy of the admin's TOTP key, read-only; bpcd's data
+    directory is its own, owner only (bpcd refuses anything wider)."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["id", "-u"])
     assert (proc.returncode, proc.stdout.strip()) == (0, UID), proc
@@ -299,11 +302,18 @@ def test_compliance_runs_as_its_own_user_with_only_its_own_secrets(stack):
     assert proc.returncode == 0 and {tuple(r.split()) for r in proc.stdout.splitlines()} == \
         {(UID,) * 4}, proc.stdout
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
-    assert (proc.returncode, proc.stdout.split()) == (0, [SERVICE]), proc
+    assert (proc.returncode, proc.stdout.split()) == (0, [SERVICE, "step-up"]), proc
+    # A seeded admin record is not synced until bphome next starts, so the share may be empty
+    # here; what it may hold is the one copy (tests/container/test_frames.py checks it).
+    proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/step-up"])
+    assert proc.returncode == 0 and set(proc.stdout.split()) <= {"totp-secret"}, proc.stdout
+    # Read-only in compliance (compose.yaml mounts it read_only): bpcd can write nothing there.
+    proc = stack.exec(SERVICE, ["sh", "-c", "touch /secrets/step-up/probe 2>/dev/null; echo $?"])
+    assert proc.stdout.strip() not in ("", "0"), proc.stdout
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/compliance"])
     assert proc.returncode == 0 and sorted(proc.stdout.split()) == [
-        "admin-password", "ingest-seed", "ingest-token", "summary-seed", "summary-token",
-        "totp-secret"], "unexpected files in /secrets/compliance (names only were compared)"
+        "admin-password", "identity-key", "ingest-seed", "ingest-token", "summary-seed",
+        "summary-token", "totp-secret"], "unexpected files in /secrets/compliance (names only were compared)"
     proc = stack.exec(SERVICE, ["stat", "-c", "%a %u", "/data/compliance/bpcd"])
     assert proc.stdout.split() == ["700", UID], proc.stdout
 
@@ -382,27 +392,8 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
 # was never cut; v0.1.0.dev12 as released, 5dee791, carries only the Code Hardener fixes, and
 # components.lock pins it); Q2, "Not in release one": the front door routes neither bpcd's portal UI nor
 # the memory dashboard's UI in release one, and the home page's panels cover both. The
-# header's name is chosen when the portal is routed, not here. Skipped, not xfail: neither
-# can run in release one.
+# header's name is chosen when the portal is routed (the record of 2026-11-20; W12
+# supersedes it, below).
 
-TRUST_PENDING_COMPLIANCE = ("Task 3.4: not routed in release one (owner's ruling 2026-11-20); "
-                            "see docs/trust.md")
-
-
-@pytest.mark.skip(reason=TRUST_PENDING_COMPLIANCE)
-def test_compliance_reachable_after_home_login_without_second_login(stack):
-    """After the home login, bpcd's routed paths answer 200 with no bpcd credential: the
-    front door's relay asserts the signed-in admin in bpcd's identity header, and bpcd takes
-    it only from that relay."""
-    stack.wait_healthy()
-    pytest.fail(TRUST_PENDING_COMPLIANCE)
-
-
-@pytest.mark.skip(reason=TRUST_PENDING_COMPLIANCE)
-def test_compliance_rejects_forged_header_from_outside(stack):
-    """TRUST HEADER GATE: a request from outside the stack that carries bpcd's identity
-    header is stripped by Caddy and refused, without and with a home session (with one, the
-    forged value never replaces the front door's), and a direct call to bpcd from another
-    stack container with the header is refused."""
-    stack.wait_healthy()
-    pytest.fail(TRUST_PENDING_COMPLIANCE)
+# W12 (2026-11-23) routes the portal: the two tests this section held as skipped scaffolding
+# are tests/container/test_frames.py's, under the same names.

@@ -31,7 +31,7 @@ import uuid
 
 import pytest
 
-from compose_harness import OLLAMA_STUB_FILE, HarnessError, signal_service
+from compose_harness import OLLAMA_STUB_FILE, OLLAMA_STUB_URL, HarnessError, signal_service
 from test_home import OLLAMA_LIGHT, wait_light
 from test_lights import with_required_models
 
@@ -113,6 +113,32 @@ def dashboard(stack, method: str, path: str, token: str = "") -> tuple[int, str,
     return int(status), location, body
 
 
+RELAY_STATUS_FROM_BPHOME = (
+    "import http.client as h; c = h.HTTPConnection('ollama-relay', 8180, timeout=10); "
+    "c.request('GET', '/relay/status'); r = c.getresponse(); print(r.status); "
+    "print(r.read().decode().strip())")
+
+
+def test_the_ollama_relay_uses_the_address_setup_stored(ollama_stack):
+    """W12, option (a) (2026-11-23): set up through the real form with the stub's address
+    and no BP_OLLAMA_URL, the relay reads /settings/ollama-url (bphome's 0440 copy of
+    ollama.json's address) and is on (setup), relaying the stub. BP_OLLAMA_URL would
+    override it (tests/unit/test_ollama_relay.py)."""
+    stack = ollama_stack
+    want = f"ollama-relay: on (setup): relaying {OLLAMA_STUB_URL} on :11434"
+    deadline = time.monotonic() + 60
+    while want not in stack.logs("ollama-relay") and time.monotonic() < deadline:
+        time.sleep(2)
+    assert want in stack.logs("ollama-relay"), stack.logs("ollama-relay")[-2000:]
+    listing = stack.exec("bphome", ["ls", "-ln", "/settings"])
+    assert listing.returncode == 0, listing.stderr
+    assert re.search(r"^-r--r----- +1 +7108 +7019 .* ollama-url$", listing.stdout, re.M), \
+        listing.stdout
+    reply = stack.exec("bphome", ["python3", "-I", "-c", RELAY_STATUS_FROM_BPHOME])
+    assert reply.returncode == 0, reply.stderr[-500:]
+    assert reply.stdout.split("\n")[:2] == ["200", "ollama-relay: on (setup)"], reply.stdout
+
+
 def test_memory_dashboard_health_check_passes(stack):
     """Call 10 f: Docker's health check passes, the gateway's one verdict is green with the
     dashboard's own check line, and the relay reached the dashboard itself (its marker)."""
@@ -138,7 +164,9 @@ def test_memory_dashboard_health_check_passes(stack):
 
 def test_memory_dashboard_takes_the_read_token_on_its_three_routes_only(stack):
     """M8 and M11: no credential is 401; the read token opens GET /api/stats, /api/recent and
-    /api/decisions and is 403 on any other route or method; nobody can log in."""
+    /api/decisions and is 403 on any other route or method; nobody can log in. W12: the
+    trusted-header mode is on, so the password form is refused outright (memory v1.1.25,
+    packages/dashboard/app/main.py:681-682: 403, "Password sign-in is off")."""
     stack.wait_healthy()
     token = read_secret(stack, SERVICE, "read-token")
     assert dashboard(stack, "GET", "/api/stats")[0] == 401
@@ -149,15 +177,18 @@ def test_memory_dashboard_takes_the_read_token_on_its_three_routes_only(stack):
     for method, path in (("GET", "/api/memories"), ("GET", "/api/audit"), ("POST", "/api/search"),
                          ("GET", "/"), ("GET", "/health")):
         assert dashboard(stack, method, path, token)[0] == 403, (method, path)
-    # No password hash is set: every login is refused, whatever is sent.
+    # The trusted-header mode refuses every password sign-in, whatever is sent.
     proc = stack.exec("bphome", ["python3", "-I", "-c",
                                 "import http.client as h, urllib.parse as u; "
                                 "c = h.HTTPConnection('memory-dashboard', 8180, timeout=10); "
                                 "c.request('POST', '/login', body=u.urlencode({'username': 'admin', "
                                 "'password': 'x'}), headers={'Content-Type': "
                                 "'application/x-www-form-urlencoded'}); r = c.getresponse(); "
-                                "print(r.status, r.getheader('location'))"])
-    assert proc.stdout.split() == ["303", "/login?error=invalid"], proc.stdout
+                                "print(r.status, r.getheader('location')); "
+                                "print(r.read().decode())"])
+    status_line, body = proc.stdout.split("\n", 1)
+    assert status_line.split() == ["403", "None"], proc.stdout
+    assert "Password sign-in is off" in body, proc.stdout
     assert token not in stack.logs(), "the read token appears in the stack's logs"
 
 
@@ -233,7 +264,8 @@ def test_memory_dashboard_credentials_are_in_no_argv_environment_or_log(stack):
 
 def test_memory_dashboard_listens_on_loopback_and_only_bphome_reaches_it(stack):
     """Calls 3 and 4: 8092 is bound to the container's loopback only; the relay answers
-    bphome and a store on the same network gets no answer."""
+    bphome (and, since W12, front, for /memory/*) and a store on the same network gets no
+    answer."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["sh", "-c",
                                 "awk 'NR > 1 && $4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6"])
@@ -279,8 +311,8 @@ def test_memory_dashboard_gateway_refuses_a_container_not_in_its_allow_list(stac
     assert out["reply"] == "", out
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
-    assert refused == [f"stack-gateway: refused a connection from {out['ip']} (allowed: bphome "
-                       f"and loopback)"], refused
+    assert refused == [f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
+                       f"bphome and loopback)"], refused
 
 
 def light(stack) -> tuple[str, str]:
@@ -385,16 +417,18 @@ print(out.decode("latin-1")[:400])
 
 
 def test_the_ollama_relay_is_off_by_default(stack):
-    """M10: with no BP_OLLAMA_URL the relay, in its own container since the merge of
-    Milestone 3, says it is off and answers every Ollama route 503 with a fixed body, so
+    """M10: with no BP_OLLAMA_URL and no address stored by setup (this stack's admin is
+    seeded, so ollama.json and /settings/ollama-url are absent) the relay, in its own
+    container since the merge of Milestone 3, says it is off and answers every Ollama route 503 with a fixed body, so
     memory and the dashboard reach no Ollama (the dashboard's /health reports it
     unreachable). The relay's container stays healthy (off is a state it was set to) and so
     does the rest of the stack. A container its gateway does not let in (metrics-engine)
     gets no answer, and the relay's own port is not on the network."""
     stack.wait_healthy()
     logs = stack.logs("ollama-relay")
-    assert "ollama-relay: off: no Ollama address is set (BP_OLLAMA_URL is empty); on :11434 " \
-           "every request but /relay/status is answered 503" in logs, logs[-2000:]
+    assert ("ollama-relay: off: no Ollama address is set (BP_OLLAMA_URL is empty, and setup "
+            "has stored none); on :11434 every request but /relay/status is answered 503"
+            in logs), logs[-2000:]
     reply = stack.exec(SERVICE, ["python3", "-I", "-c", RELAY_FROM])
     assert reply.returncode == 0, reply.stderr[-1000:]
     assert reply.stdout.startswith("HTTP/1.1 503 "), reply.stdout
@@ -422,28 +456,9 @@ def test_the_ollama_relay_is_off_by_default(stack):
 # the dashboard's pages. Owner's ruling, 2026-11-20 (Q2, "Not in release one"): the front door
 # routes neither the memory dashboard's UI nor bpcd's portal UI in release one; the home
 # page's panels cover both. Routing, and sub-path support for the dashboard, go to release
-# two; the header's name is chosen then, not here. Skipped, not xfail: neither can run before
-# then.
-
-TRUST_PENDING_MEMORY = ("Task 3.4: not routed in release one (owner's ruling 2026-11-20); "
-                        "see docs/trust.md")
+# two (the record of 2026-11-20; W12 supersedes it, below).
 
 
-@pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
-def test_memory_dashboard_reachable_after_home_login_without_second_login(stack):
-    """After the home login, the dashboard's pages answer 200 with no dashboard login: the
-    front door's relay sets the trusted header for DASHBOARD_USER, which the dashboard
-    honours from its own loopback peer only."""
-    stack.wait_healthy()
-    pytest.fail(TRUST_PENDING_MEMORY)
 
-
-@pytest.mark.skip(reason=TRUST_PENDING_MEMORY)
-def test_memory_dashboard_rejects_forged_header_from_outside(stack):
-    """TRUST HEADER GATE: a request from outside the stack that carries the trusted header,
-    for DASHBOARD_USER or another name, is stripped by Caddy and refused, without and with a
-    home session (with one, the forged value never replaces the front door's); a direct call
-    from another stack container with the header is refused (not a loopback peer); password
-    login and cookies are refused in header mode."""
-    stack.wait_healthy()
-    pytest.fail(TRUST_PENDING_MEMORY)
+# W12 (2026-11-23) routes the dashboard: the two tests this section held as skipped
+# scaffolding are tests/container/test_frames.py's, under the same names.

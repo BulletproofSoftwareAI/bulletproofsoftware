@@ -1,0 +1,15 @@
+{# A component's own pages inside this frame (the owner's ruling W12, 2026-11-23): memory's
+   dashboard, bpcd's portal and the docs portal, each from its front-door route under its
+   prefix (the Caddyfile's step 7), on this origin. Each sends frame-ancestors 'self', so no
+   other site can frame it. There is no sandbox attribute: the components need scripts and
+   this origin (the dashboard's fetches, bpcd's forms and session), and a same-origin page
+   with both can lift any sandbox (the HTML standard says so; Chrome warns that such a frame
+   "can escape its sandboxing", tests/container/test_browser.py). Each component runs with
+   this app's authority and is trusted as this app is (docs/trust.md, "W12: one origin"). #}
+{% extends "base.html" %}
+{% block main %}
+<section class="panel view framed" data-view="{{ current }}">
+<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ title }}</h2><a class="open" href="{{ src }}" target="_blank" rel="noopener">Open in its own tab</a></header>
+<iframe class="component" src="{{ src }}" title="{{ title }}" referrerpolicy="same-origin"></iframe>
+</section>
+{% endblock %}

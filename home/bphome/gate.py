@@ -54,12 +54,19 @@ OPEN_PATHS = (SETUP_PATH, LOGIN_PATH, *HEALTH_PATHS)
 FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH, DECIDE_PATH)
 AUTH_CHECK = "/auth/check"
 AUTH_READY = "/auth/ready"
-# The question Caddy asks before it relays /api/docs-portal/* (Task 3.4, docs/trust.md): the
+# The question Caddy asks before it relays /docs/* (Task 3.4 and W12, docs/trust.md): the
 # same decision as AUTH_CHECK, and with a session the 204 carries docs-portal's token for
 # Caddy to put on the relayed request. Its own path, so the app knows which route asks
 # without reading a forwarded header.
 AUTH_DOCS_PORTAL = "/auth/docs-portal"
-AUTH_PATHS = (AUTH_CHECK, AUTH_READY, AUTH_DOCS_PORTAL)
+# The questions Caddy asks before it relays the full views (the owner's ruling W12,
+# 2026-11-23; identity.py): the same decision as AUTH_CHECK, and with a session the 204 says
+# who is signed in, for that one route. /memory/* asks AUTH_IDENTITY (X-Bp-User),
+# /compliance/* AUTH_COMPLIANCE (the signed X-Bp-Identity). AUTH_CHECK's own answer never
+# carries either.
+AUTH_IDENTITY = "/auth/identity"
+AUTH_COMPLIANCE = "/auth/compliance"
+AUTH_PATHS = (AUTH_CHECK, AUTH_READY, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_COMPLIANCE)
 STATIC_PREFIX = "/static/"
 
 # The states of setup, in the order /setup shows them.

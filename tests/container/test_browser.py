@@ -16,6 +16,10 @@ Checked on every page of the home app:
     page follows the system setting until a choice is made;
   - the self-hosted fonts load; keyboard focus is visible;
   - a paste on the Terminal page reaches the shell bracketed, its own markers stripped.
+
+Every probe (check, shots, setup) runs Chromium judging the front door's origin as a browser
+judges http://localhost:<port>, the one supported address (README.md:27;
+browser_probe.launch), and check proves it took (window.isSecureContext).
 """
 
 from __future__ import annotations
@@ -162,6 +166,9 @@ def test_the_page_in_a_browser(stack):
     paths = page_paths()
     assert {"/", "/system", "/memory", "/terminal"} <= set(paths)
     out = run_browser(stack, "check", paths)
+    # The probe's browser judges the front door's origin as http://localhost:<port> is judged
+    # (browser_probe.launch; README.md:27): a secure context, or the flag did not take.
+    assert out["secure"] is True, out["secure"]
 
     # test_no_outside_requests: all of them to the front door, and there were some.
     assert out["requests"], "the browser recorded no request"
@@ -224,10 +231,14 @@ def test_the_page_in_a_browser(stack):
     assert theme["after_reload"] == ["dark", DARK_PAPER, "Light theme"], theme
     assert theme["back_to_light"] == ["light", LIGHT_PAPER], theme
     assert theme["dark_system"] == [DARK_PAPER, "Light theme"], theme
-    # The theme is never a cookie: the only one is the session the test brought (Task 3.2),
-    # which no script of the page can read.
-    assert [(c["name"], c["httpOnly"]) for c in out["cookies"]] == [("bp_session", True)], \
-        [c["name"] for c in out["cookies"]]
+    # The theme is never a cookie: the only ones are the session the test brought (Task 3.2)
+    # and, since W12, bpcd's own session, set when the framed portal loads (path /compliance/,
+    # SameSite Strict); no script of the page can read either.
+    cookies = {c["name"]: c for c in out["cookies"]}
+    assert sorted((n, c["httpOnly"]) for n, c in cookies.items()) == [
+        ("bp_session", True), ("bpc_session", True)], sorted(cookies)
+    got = (cookies["bpc_session"]["path"], cookies["bpc_session"]["sameSite"])
+    assert got == ("/compliance/", "Strict"), got  # never the value
 
 
 # What each of browser_probe.py's PASTES must reach the shell as: bracketed by term.paste

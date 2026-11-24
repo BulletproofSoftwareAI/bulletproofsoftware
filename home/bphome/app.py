@@ -10,8 +10,8 @@ with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
 30 s rule (project.py), and so does the System view's task-outcomes panel from
 metrics-engine (outcomes.py, Task 2.5). The Documentation panel (Task 2.10) shows
-docs-portal's light from the same cache, and the /docs view says the portal's pages
-cannot open in this frame yet. Every other panel and navigation view says truthfully that
+docs-portal's light from the same cache. The /memory, /compliance and /docs views frame
+each component's own pages (W12, FRAMES and templates/frame.html). Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly /setup, /login and
 /logout also take a form post. Pages carry no script and no style of their own, the only
@@ -90,7 +90,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from . import approvals as approvals_module
-from . import audit, csrf, ollama, setupform, totp
+from . import audit, csrf, identity, ollama, setupform, shares, totp
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
@@ -99,7 +99,7 @@ from .audit import Audit
 from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
                    accept_sign_in, refuse_sign_in, sign_in)
 from .collector import Collector, ProbeError
-from .gate import (AUTH_CHECK, AUTH_DOCS_PORTAL, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
+from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
                    LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
 from .lights import BY_NAME, LIGHTS, WORDS
 from .memory import MemoryCache
@@ -186,26 +186,12 @@ NOT_BUILT = "Not built yet"
 PLANNED_NEXT = ("This tool is planned next, after the Memory, Compliance, Documentation and "
                 "Project pages. When it is built, it opens on this page, with the same "
                 "navigation.")
-# The documentation portal runs in this build (Task 2.10), but its pages refuse to be
-# framed and link from the site root, so /docs stays this app's page and says so.
-DOCS_VIEW_WORD = "Not in this frame yet"
-DOCS_VIEW_NEXT = ("The documentation portal runs in this build, and its light on the System "
-                  "page shows its health. Its pages cannot open inside this frame yet; when "
-                  "they can, they open on this page, with the same navigation.")
-# compliance's bpcd runs in this build too (Task 2.3), and its portal refuses to be framed
-# (frame-ancestors 'none', X-Frame-Options: DENY), so /compliance says the same.
-COMPLIANCE_VIEW_NEXT = ("The compliance server runs in this build, and its light on the System "
-                        "page shows its health. Its portal cannot open inside this frame yet; "
-                        "when it can, it opens on this page, with the same navigation.")
-# memory and its dashboard run in this build too (Task 2.2), and the overview's Memory panel
-# reads the dashboard; its pages refuse to be framed (docs/trust.md), so /memory says the same.
-MEMORY_VIEW_NEXT = ("Memory runs in this build, and the Memory panel on the overview shows its "
-                    "numbers. Its own pages cannot open inside this frame yet; when they can, "
-                    "they open on this page, with the same navigation.")
-VIEW_WORDS = {"/docs": (DOCS_VIEW_WORD, DOCS_VIEW_NEXT),
-              "/compliance": (DOCS_VIEW_WORD, COMPLIANCE_VIEW_NEXT),
-              "/memory": (DOCS_VIEW_WORD, MEMORY_VIEW_NEXT),
-              "/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
+# The full views inside this frame (the owner's ruling W12, 2026-11-23): each component's
+# own pages from its front-door route (the Caddyfile's step 7), on this origin. The exact
+# paths stay this app's; the frame loads the prefix with its trailing slash (memory's
+# dashboard answers 404 without it).
+FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/"}
+VIEW_WORDS = {"/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
               "/economics": (RELEASE_TWO, RELEASE_TWO_NEXT),
               "/prd": (NOT_BUILT, PLANNED_NEXT),
               "/design": (NOT_BUILT, PLANNED_NEXT)}
@@ -348,6 +334,10 @@ DOCS_PORTAL_TOKEN_FILE = "docs-portal-token"
 DOCS_TOKEN_HEADER = "x-docs-token"
 # Unreadable or unfit for a header: the answer names neither the file's content nor its path.
 DOCS_TOKEN_UNAVAILABLE = "the documentation portal's token cannot be read\n"
+# compliance's identity key (W12): init makes it in compliance's directory, shared-secrets
+# copies it here; /auth/compliance signs X-Bp-Identity with it (identity.py).
+COMPLIANCE_IDENTITY_KEY_FILE = "compliance-identity-key"
+IDENTITY_KEY_UNAVAILABLE = "compliance's identity key cannot be read\n"
 
 _TEMPLATES = jinja2.Environment(
     loader=jinja2.FileSystemLoader(Path(__file__).with_name("templates")),
@@ -457,7 +447,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                audit_stream: TextIO | None = None,
                ollama_check: Callable[[str], ollama.OllamaAnswer] = ollama.check,
                approvals: Approvals | None = None,
-               docs_portal_token: Callable[[], str] | None = None) -> FastAPI:
+               docs_portal_token: Callable[[], str] | None = None,
+               compliance_identity_key: Callable[[], str] | None = None,
+               share_files: bool = False) -> FastAPI:
     """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
     None keeps the panel "Not read by this page". ``session_key`` signs sessions and
     form tokens: serve() passes the stack's
@@ -477,6 +469,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
     store = gate.store
+
+    def publish_shares() -> None:
+        """W12c and W12 (shares.py): the step-up TOTP copy and the Ollama address follow the
+        data directory. serve() turns it on; a problem is one line in the log, and setup or
+        sign-in never fails on it (the step-up and the relay then say what is missing)."""
+        if share_files:
+            for line in shares.sync(store):
+                print(f"bphome: {line}", file=sys.stderr)
     # Once, before anything here writes: a temp file a killed write left is removed.
     try:
         store.sweep()
@@ -500,6 +500,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @contextlib.asynccontextmanager
     async def lifespan(app: FastAPI):
+        # A recreated volume or a changed record is repaired at the next start (shares.py).
+        await asyncio.to_thread(publish_shares)
         task = asyncio.create_task(collector.run_forever()) if start_collector else None
         app.state.collector_task = task
         try:
@@ -776,8 +778,16 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
         return absent
 
+    def frame_view(path: str, label: str):
+        async def framed(request: Request) -> HTMLResponse:
+            return page("frame.html", path, label, request=request, src=FRAMES[path])
+        framed.__name__ = f"frame_{label.lower().replace(' ', '_')}"
+        return framed
+
     for path, label in NAV:
-        if path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH, PROJECT_PATH):
+        if path in FRAMES:
+            route(path)(frame_view(path, label))
+        elif path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH, PROJECT_PATH):
             route(path)(absent_view(path, label))
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
@@ -997,6 +1007,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 # call, so no request can carry a session of theirs yet and it is /login.
                 pending.clear()
                 note(audit.SETUP_COMPLETE, ip, now)
+                publish_shares()
                 return setup_over(request)
             except StoreError:
                 return notice(503, SETUP_TITLE, SETUP_NOT_SAVED, SETUP_PATH, "Open setup")
@@ -1005,6 +1016,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                                  preselect=choice)
             pending.clear()
         note(audit.SETUP_COMPLETE, ip, now)
+        publish_shares()
         value = sessions.issue(record.admin_id, now)
         return Response(status_code=303, headers={
             "location": AFTER_SIGN_IN, "set-cookie": session_cookies.set_cookie(value)})
@@ -1096,7 +1108,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return Response(status_code=204)
         return Response(status_code=302, headers={"location": location})
 
-    # Task 3.4: the question in front of /api/docs-portal/*. The same decision as
+    # Task 3.4 and W12: the question in front of /docs/*. The same decision as
     # /auth/check, from the same state; only with a session does the 204 carry docs-portal's
     # token, which Caddy copies onto the relayed request (copy_headers) and never to a
     # client. A token that cannot be read, or is not one header value, keeps the route
@@ -1118,6 +1130,34 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                   file=sys.stderr)
             return PlainTextResponse(DOCS_TOKEN_UNAVAILABLE, status_code=503)
         return Response(status_code=204, headers={DOCS_TOKEN_HEADER: token})
+
+    # W12 (identity.py): the question in front of /memory/*. The same decision as /auth/check;
+    # only with a session does the 204 say who is signed in, for Caddy to copy onto that one
+    # route. There is one admin, so the value is a constant.
+    @route(AUTH_IDENTITY)
+    async def auth_identity(request: Request) -> Response:
+        location = access.redirect(request.scope)
+        if location is not None:
+            return Response(status_code=302, headers={"location": location})
+        return Response(status_code=204, headers={identity.USER_HEADER: identity.USER})
+
+    # W12 (identity.py): the question in front of /compliance/*. As /auth/identity, but the
+    # 204 carries the signed assertion bpcd verifies. A key that cannot be read, or is not
+    # 32 bytes of base64url, keeps the route closed (503): it is never relayed unsigned.
+    @route(AUTH_COMPLIANCE)
+    async def auth_compliance(request: Request) -> Response:
+        location = access.redirect(request.scope)
+        if location is not None:
+            return Response(status_code=302, headers={"location": location})
+        try:
+            if compliance_identity_key is None:
+                raise ProbeError("no reader for compliance's identity key")
+            key = identity.key_of(compliance_identity_key())
+        except (ProbeError, ValueError) as exc:
+            print(f"bphome: {exc}", file=sys.stderr)
+            return PlainTextResponse(IDENTITY_KEY_UNAVAILABLE, status_code=503)
+        return Response(status_code=204,
+                        headers={identity.COMPLIANCE_HEADER: identity.assertion(key, clock())})
 
     @route(AUTH_READY)
     async def auth_ready() -> Response:
@@ -1189,7 +1229,9 @@ def serve() -> int:
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
                      session_key=key, placeholders=placeholders,
-                     docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE))
+                     docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
+                     compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE),
+                     share_files=True)
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

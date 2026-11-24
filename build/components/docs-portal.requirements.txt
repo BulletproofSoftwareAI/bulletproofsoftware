@@ -14,7 +14,8 @@
 # v0.2.7 (locked 2026-11-20) has v0.2.6's requirements.txt byte for byte (git blob a97a888 at
 # both tags), so nothing here changed: check_component_pins.py on v0.2.7's file reports
 # "6 component pins match the lock (0 reviewed overrides, 34 locked packages)". v0.2.8
-# (locked 2026-11-23) has the same file, with the same report.
+# (locked 2026-11-23) has the same file, with the same report, and so does v0.2.9 (W12, locked
+# the same day).
 
 # annotated-doc: aarch64 annotated_doc-0.0.5-py3-none-any.whl; x86_64 annotated_doc-0.0.5-py3-none-any.whl
 annotated-doc==0.0.5 \

@@ -13,9 +13,11 @@
   known and kept to its three routes). The token goes only to the dashboard's own endpoint.
 - the relay probe: the dashboard's unauthenticated /health, whose "claude_memory_pg" no other
   service's answer carries.
-- Task 3.4: memory v1.1.22's trusted-header sign-in stays off: neither the launcher nor
-  compose's memory-dashboard environment names its setting or uvicorn's forwarders, and
-  uvicorn keeps --no-proxy-headers; mutants that turn it on are each named.
+- W12 (2026-11-23): the dashboard runs under /memory, read-only, with the trusted-header
+  sign-in on with exactly these settings: the image's root-owned file holding X-Bp-User
+  (home/bphome/identity.py's header), DASHBOARD_USER=admin, uvicorn's --no-proxy-headers, no
+  FORWARDED_ALLOW_IPS anywhere, compose's environment naming none of them, and the gateway's
+  allow list exactly front and bphome; mutants that widen any of it are each named.
 The tests reach their fakes through copies of the scripts whose constant lines (HELPER,
 PYTHON, SECRETS, ENDPOINT) name the fakes; the image never ships such a copy.
 tests/container/test_memory_dashboard.py runs the same pieces in the image.
@@ -76,6 +78,10 @@ DASHBOARD_ENV = {
     "DECISIONS_PG_USER": "memory",
     "DECISIONS_PG_DB": "memory",
     "MEMGRAPH_PROBE_ENABLED": "false",
+    "DASHBOARD_BASE_PATH": "/memory",
+    "DASHBOARD_READ_ONLY": "true",
+    "DASHBOARD_USER": "admin",
+    "DASHBOARD_TRUSTED_HEADER_FILE": "/opt/bp/etc/memory-dashboard/trusted-header",
     "BPM_REQUIRED_VARS": "SESSION_SECRET DASHBOARD_READ_TOKEN QDRANT_API_KEY MEMPG_PASSWORD "
                          "DECISIONS_PG_PASSWORD MEMPG_USER MEMPG_DB DECISIONS_PG_USER "
                          "DECISIONS_PG_DB",
@@ -236,30 +242,46 @@ def test_launcher_refuses_a_missing_secret(world):
     assert "the memory-dashboard read-token secret is not usable" in proc.stderr
 
 
-# --- Task 3.4: the trusted-header sign-in stays off ----------------------------------------
-# memory v1.1.22's dashboard (packages/dashboard/app/trusted_header.py at a87dbf0) signs a
-# loopback request in from a header once DASHBOARD_TRUSTED_HEADER_FILE names a root-owned file
-# holding the header's name; with the mode on, FORWARDED_ALLOW_IPS refuses the start, and a
-# bare DASHBOARD_TRUSTED_HEADER is always refused. Its image runs uvicorn with
-# --no-proxy-headers. Coordinator ruling, 2026-11-20: the lock is v1.1.22 (v1.1.23 since
-# 2026-11-23, the same trusted_header.py) and the mode is OFF
-# in the stack; routing the dashboard through the front door is the owner's open decision. So
-# neither the launcher nor compose's memory-dashboard environment names any of these, and
-# uvicorn never takes the peer from X-Forwarded-For (no --proxy-headers, no forwarder list).
-HEADER_MODE = re.compile(r"DASHBOARD_TRUSTED_HEADER\w*|FORWARDED_ALLOW_IPS|forwarded-allow-ips"
-                         r"|--proxy-headers\b")
+# --- W12: the trusted-header sign-in is on, with exactly these settings ---------------------
+# memory's dashboard (packages/dashboard/app/trusted_header.py, v1.1.22, kept by v1.1.24) signs
+# a loopback request in from a header once DASHBOARD_TRUSTED_HEADER_FILE names a root-owned file
+# holding the header's name; with the mode on, FORWARDED_ALLOW_IPS refuses the start, and a bare
+# DASHBOARD_TRUSTED_HEADER is always refused. The owner's ruling W12 (2026-11-23) turns it on for
+# the dashboard inside the home app's frame. So: the launcher names the setting once, with the
+# image's file; the file holds the home app's X-Bp-User; DASHBOARD_USER is admin; uvicorn keeps
+# --no-proxy-headers and nothing names its forwarders; compose's environment names none of these
+# (the launcher's constants alone decide); and the gateway lets in front and bphome only, since
+# every relayed request reaches the dashboard from 127.0.0.1.
+IDENTITY = REPO / "home" / "bphome" / "identity.py"
+HEADER_FILE = "/opt/bp/etc/memory-dashboard/trusted-header"
+HEADER_FILE_IN_ROOTFS = ROOTFS / HEADER_FILE.lstrip("/")
+FORWARDERS = re.compile(r"FORWARDED_ALLOW_IPS|forwarded-allow-ips|--proxy-headers\b")
+HEADER_MODE = re.compile(r"DASHBOARD_TRUSTED_HEADER\w*|DASHBOARD_USER|FORWARDED_ALLOW_IPS"
+                         r"|forwarded-allow-ips|--proxy-headers\b")
+SHIPPED_HEADER_LINE = 'TRUSTED_HEADER_FILE = "/opt/bp/etc/memory-dashboard/trusted-header"\n'
+SHIPPED_ENV_LINE = '    "DASHBOARD_TRUSTED_HEADER_FILE": TRUSTED_HEADER_FILE,\n'
 
 
-def header_mode_problems(launcher: str, compose_env: dict[str, str]) -> list[str]:
-    """Every place the launcher's text or compose's environment for memory-dashboard turns
-    the trusted-header mode, or uvicorn's forwarded-peer handling, on; [] when both keep it
-    off."""
-    problems = [f"the launcher names {m.group(0)}" for m in HEADER_MODE.finditer(launcher)]
+def header_mode_problems(launcher: str, compose_env: dict[str, str], header_file: str) -> list[str]:
+    """Every way the launcher, the image's header file or compose's environment for
+    memory-dashboard departs from the one shape of the mode W12 turns on; [] when none does."""
+    problems = [f"the launcher names {m.group(0)}" for m in FORWARDERS.finditer(launcher)]
     if "--no-proxy-headers" not in launcher:
         problems.append("the launcher does not run uvicorn with --no-proxy-headers")
+    if launcher.count(SHIPPED_HEADER_LINE) != 1 or launcher.count(SHIPPED_ENV_LINE) != 1:
+        problems.append("the launcher does not name the image's header file exactly once")
+    if len(re.findall(r"DASHBOARD_TRUSTED_HEADER\w*", launcher)) != 2:  # the docstring and the env
+        problems.append("the launcher names a trusted-header setting other than the file's")
+    if launcher.count('    "DASHBOARD_USER": "admin",\n') != 1:
+        problems.append("the launcher does not set DASHBOARD_USER to admin")
+    if header_file != "X-Bp-User\n":
+        problems.append(f"the launcher's header file holds {header_file!r}, not the home app's X-Bp-User")
     for key, value in compose_env.items():
         for m in HEADER_MODE.finditer(f"{key}={value}"):
             problems.append(f"compose's memory-dashboard environment names {m.group(0)}")
+    if compose_env.get("BP_GATEWAY_ALLOW") != "front,bphome":
+        problems.append("compose lets in more than front and bphome: "
+                        f"{compose_env.get('BP_GATEWAY_ALLOW')!r}")
     return problems
 
 
@@ -269,53 +291,78 @@ def compose_dashboard_env() -> dict[str, str]:
     return dict(services(base())["memory-dashboard"]["environment"])
 
 
-def test_the_trusted_header_mode_stays_off_in_the_launcher_and_compose(world):
+def test_the_header_file_is_the_home_app_s_header():
+    """The file the image ships names X-Bp-User, home/bphome/identity.py's USER_HEADER, the one
+    header /auth/identity hands Caddy (compared through the source: the module is the home
+    app's)."""
+    assert HEADER_FILE_IN_ROOTFS.read_text() == "X-Bp-User\n"
+    source = IDENTITY.read_text()
+    assert 'USER_HEADER = "x-bp-user"' in source and 'USER = "admin"' in source
+
+
+def test_the_trusted_header_mode_is_on_with_exactly_these_settings(world):
     launcher = SERVE.read_text()
     env = compose_dashboard_env()
-    assert header_mode_problems(launcher, env) == [], header_mode_problems(launcher, env)
+    header_file = HEADER_FILE_IN_ROOTFS.read_text()
+    assert header_mode_problems(launcher, env, header_file) == [], \
+        header_mode_problems(launcher, env, header_file)
     assert set(env) == {"BP_SERVICE", "BP_GATEWAY_FORWARD", "BP_GATEWAY_ALLOW"}, env
-    assert env["BP_GATEWAY_ALLOW"] == "bphome", env
-    # A start environment that tries to turn the mode on reaches the dashboard without it.
+    # A start environment that tries to move or widen the mode reaches the dashboard without it.
     assert {"DASHBOARD_TRUSTED_HEADER_FILE", "DASHBOARD_TRUSTED_HEADER",
             "FORWARDED_ALLOW_IPS"} <= set(HOSTILE)
     write_secrets(world.root, FILES)
     r, w = os.pipe()
     try:
-        proc = world.run(world.copy(SERVE), HOSTILE, stdin=r)
+        proc = world.run(world.copy(SERVE), {**HOSTILE, "DASHBOARD_USER": "root",
+                                             "DASHBOARD_BASE_PATH": "/evil",
+                                             "DASHBOARD_READ_ONLY": "false"}, stdin=r)
     finally:
         os.close(r)
         os.close(w)
     assert proc.returncode == 0, proc.stdout + proc.stderr
     (call,) = world.calls()
     # What the dashboard was really started with (PR 64 review, Low 1: not the test's own
-    # constants): no name or value of its environment and no argument turns the mode on, and
-    # uvicorn runs with --no-proxy-headers.
-    assert not [f"{k}={v}" for k, v in call["env"].items() if HEADER_MODE.search(f"{k}={v}")], \
-        call["env"]
+    # constants): exactly the image's file, the one user, the prefix and read-only mode; no
+    # forwarder anywhere; uvicorn with --no-proxy-headers.
+    started = call["env"]
+    assert started["DASHBOARD_TRUSTED_HEADER_FILE"] == HEADER_FILE
+    assert started["DASHBOARD_USER"] == "admin"
+    assert started["DASHBOARD_BASE_PATH"] == "/memory" and started["DASHBOARD_READ_ONLY"] == "true"
+    assert "DASHBOARD_TRUSTED_HEADER" not in started
+    assert not [f"{k}={v}" for k, v in started.items() if FORWARDERS.search(f"{k}={v}")], started
     assert not [a for a in call["argv"] if HEADER_MODE.search(a)], call["argv"]
     assert "--no-proxy-headers" in call["argv"], call["argv"]
 
 
 @pytest.mark.parametrize("where, mutate", [
-    ("launcher", lambda t, e: (t.replace('    "MEMGRAPH_PROBE_ENABLED": "false",\n',
-                                         '    "MEMGRAPH_PROBE_ENABLED": "false",\n'
-                                         '    "DASHBOARD_TRUSTED_HEADER_FILE": "/opt/bp/h",\n'), e)),
-    ("launcher", lambda t, e: (t.replace('    "MEMGRAPH_PROBE_ENABLED": "false",\n',
-                                         '    "MEMGRAPH_PROBE_ENABLED": "false",\n'
-                                         '    "FORWARDED_ALLOW_IPS": "127.0.0.1",\n'), e)),
-    ("launcher", lambda t, e: (t.replace('"--no-proxy-headers"', '"--proxy-headers"'), e)),
-    ("launcher", lambda t, e: (t.replace('"--no-proxy-headers"',
-                                         '"--forwarded-allow-ips", "*", "--no-proxy-headers"'), e)),
-    ("compose", lambda t, e: (t, {**e, "DASHBOARD_TRUSTED_HEADER_FILE": "/opt/bp/h"})),
-    ("compose", lambda t, e: (t, {**e, "FORWARDED_ALLOW_IPS": "*"})),
+    ("launcher", lambda t, e, f: (t.replace('    "MEMGRAPH_PROBE_ENABLED": "false",\n',
+                                            '    "MEMGRAPH_PROBE_ENABLED": "false",\n'
+                                            '    "FORWARDED_ALLOW_IPS": "127.0.0.1",\n'), e, f)),
+    ("launcher", lambda t, e, f: (t.replace('"--no-proxy-headers"', '"--proxy-headers"'), e, f)),
+    ("launcher", lambda t, e, f: (t.replace('"--no-proxy-headers"',
+                                            '"--forwarded-allow-ips", "*", "--no-proxy-headers"'), e, f)),
+    ("launcher", lambda t, e, f: (t.replace(SHIPPED_HEADER_LINE,
+                                            'TRUSTED_HEADER_FILE = "/tmp/header"\n'), e, f)),
+    ("launcher", lambda t, e, f: (t.replace('    "DASHBOARD_USER": "admin",\n',
+                                            '    "DASHBOARD_USER": "root",\n'), e, f)),
+    ("launcher", lambda t, e, f: (t.replace('    "MEMGRAPH_PROBE_ENABLED": "false",\n',
+                                            '    "MEMGRAPH_PROBE_ENABLED": "false",\n'
+                                            '    "DASHBOARD_TRUSTED_HEADER": "X-User",\n'), e, f)),
+    ("header file", lambda t, e, f: (t, e, "X-Forwarded-User\n")),
+    ("compose", lambda t, e, f: (t, {**e, "DASHBOARD_TRUSTED_HEADER_FILE": "/opt/bp/h"}, f)),
+    ("compose", lambda t, e, f: (t, {**e, "FORWARDED_ALLOW_IPS": "*"}, f)),
+    ("compose", lambda t, e, f: (t, {**e, "DASHBOARD_USER": "root"}, f)),
+    ("compose", lambda t, e, f: (t, {**e, "BP_GATEWAY_ALLOW": "front,bphome,workspace"}, f)),
 ])
-def test_the_off_rule_fails_when_the_mode_is_turned_on(where, mutate):
-    """Mutants: each turns the mode (or uvicorn's forwarded peer) on in one place, and the rule
-    names it."""
+def test_the_rule_fails_when_the_mode_is_widened(where, mutate):
+    """Mutants: each widens the mode (another file, header or user, a forwarded peer, another
+    caller through the gateway) in one place, and the rule names it."""
     launcher, env = SERVE.read_text(), compose_dashboard_env()
-    mutated, mutated_env = mutate(launcher, env)
-    assert (mutated, mutated_env) != (launcher, env), "the mutant changed nothing"
-    problems = header_mode_problems(mutated, mutated_env)
+    header_file = HEADER_FILE_IN_ROOTFS.read_text()
+    mutated, mutated_env, mutated_file = mutate(launcher, env, header_file)
+    assert (mutated, mutated_env, mutated_file) != (launcher, env, header_file), \
+        "the mutant changed nothing"
+    problems = header_mode_problems(mutated, mutated_env, mutated_file)
     assert problems and all(where in p for p in problems), problems
 
 

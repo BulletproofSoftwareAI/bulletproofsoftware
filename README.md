@@ -8,12 +8,12 @@
 
 - One front door, on `127.0.0.1:8080` (`BP_FRONT_PORT` moves it): a setup page, then sign-in with a password and TOTP, for one admin.
 - The home app's pages: Overview (its Memory panel reads memory's dashboard with a read-only token), Project (the current conductor run: its milestones, step, task counts, gates and open decisions), System (a light per service), Terminal (Claude Code in the browser) and Approvals.
+- Memory, Compliance and Documentation open each component's own pages inside the frame, behind the one sign-in: memory's dashboard (read-only) at `/memory/`, compliance's portal at `/compliance/` (step-up codes come from the same authenticator entry as the sign-in) and the docs portal at `/docs/` ([docs/trust.md](docs/trust.md), "W12").
 - Claude Code in the `workspace` container, with the Bulletproof plugins from the stack's own marketplace. governance runs in its root-owned policy mode (`GOVERNANCE_POLICY_DIR` in managed settings).
-- Each of these services runs in its own container: memory (server, setup and dashboard), compliance's bpcd (the front door passes only `/api/compliance/readyz` and `/api/compliance/v1/summary`), docs-portal (under `/api/docs-portal/`, with the token added by the front door), event-router, metrics-engine, a2a-gateway and runtime-security, with Postgres, Qdrant and Valkey. First start makes process-knowledge's Qdrant collection.
+- Each of these services runs in its own container: memory (server, setup and dashboard), compliance's bpcd (its portal under `/compliance/`, and of its API only `/api/compliance/readyz` and `/api/compliance/v1/summary`), docs-portal (under `/docs/`, with the token added by the front door), event-router, metrics-engine, a2a-gateway and runtime-security, with Postgres, Qdrant and Valkey. First start makes process-knowledge's Qdrant collection.
 
 ## Coming
 
-- In progress: Memory, Compliance and Documentation become full views inside the frame, behind the one sign-in ([docs/dashboard.md](docs/dashboard.md), "Full views inside the frame"). Until then each of these pages says so.
 - Next: a PRD tool and a Design tool. They are menu entries now, and each page says it is not built yet.
 - Release two: Code hardener and Economics (each page says so today), markdown-for-agents, and the scheduler, so memory's scheduled maintenance runs only from release two.
 
@@ -22,7 +22,9 @@ To install a release: [docs/install.md](docs/install.md). It covers signing in t
 ## Known limitations
 
 - Release one has no scheduler, so memory ships with no scheduled maintenance: none of memory's own scheduled workflows (consolidation, decay, backups and the rest, which its standalone stack runs in n8n) runs in this stack.
-- There is no settings page yet, so memory's Ollama address is set as `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file` (for a release, set it in the shell instead, so that `images.lock` stays as released: [docs/install.md](docs/install.md#your-own-settings)), then `docker compose up -d ollama-relay`; left empty, the default, the Ollama relay relays nothing and memory has no embeddings. This is not the address setup stores: that one is the home app's, for the Ollama light.
+- Memory, its dashboard and the terminal's judge reach Ollama at the address setup stores (or a later `bphome-admin ollama-url`); the Ollama relay picks a change up within a few seconds. `BP_OLLAMA_URL=http://HOST:PORT` in the environment file you pass with `--env-file` overrides it (for a release, set it in the shell instead, so that `images.lock` stays as released: [docs/install.md](docs/install.md#your-own-settings)). With neither, the relay relays nothing and memory has no embeddings. `/system`'s Ollama relay light says which address it uses: "on (setup)" or "on (BP_OLLAMA_URL)".
+- On a Linux host, `host.docker.internal` (the address setup suggests) is the Docker host's gateway address. An Ollama listening on `127.0.0.1` only is not reachable from the stack there: start it on an address the containers can reach (for example `OLLAMA_HOST=0.0.0.0`, behind your firewall) and give setup that address.
+- Open the stack at `http://localhost:<port>` only. The full views inside the frame check that a form comes from the address the browser used, and the stack documents no other name for itself.
 
 ## Development
 

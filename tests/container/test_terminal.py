@@ -584,7 +584,9 @@ def test_the_judge_reaches_ollama_through_the_relay_and_nothing_new(stack_factor
         stack.compose("restart", SERVICE, check=True, timeout_s=120)
         stack.wait_healthy()
         deadline = time.monotonic() + 60
-        while "ollama-relay: on: relaying" not in stack.logs("ollama-relay"):
+        # The line names its source (W12): BP_OLLAMA_URL, set above, wins over setup's.
+        while (f"ollama-relay: on (BP_OLLAMA_URL): relaying http://{stub}:11434 on :11434"
+               not in stack.logs("ollama-relay")):
             assert time.monotonic() < deadline, "the relay did not turn on"
             time.sleep(2)
 
@@ -690,7 +692,9 @@ def test_the_relay_refuses_model_management_from_the_terminal(stack_factory):
         assert run.returncode == 0, run.stderr[-1000:]
         stack.wait_healthy()
         deadline = time.monotonic() + 60
-        while "ollama-relay: on: relaying" not in stack.logs("ollama-relay"):
+        # The line names its source (W12): BP_OLLAMA_URL, set above, wins over setup's.
+        while (f"ollama-relay: on (BP_OLLAMA_URL): relaying http://{stub}:11434 on :11434"
+               not in stack.logs("ollama-relay")):
             assert time.monotonic() < deadline, "the relay did not turn on"
             time.sleep(2)
         proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", RELAY_REQUESTS,

@@ -350,16 +350,18 @@ def test_bphome_holds_only_its_credentials(stack):
     token, of memory-dashboard's read token and (Task 3.4) of docs-portal's token
     (shared-secrets), the derived Qdrant token
     (derived-secrets) and its own session key (secrets), each 0440 with group 7005
-    (secret-groups), and nothing else; no other container has the session key."""
+    (secret-groups), and (W12) of compliance's identity key, and nothing else; beside
+    /secrets/bphome only the step-up share it writes (W12c); no other container has the
+    session key."""
     stack.wait_healthy(setup=False)
     listing = stack.exec("bphome", ["sh", "-c", "ls /secrets; echo --; cd /secrets/bphome && "
                                                 "stat -c '%n %a %g' *"])
     assert listing.returncode == 0, listing.stderr
     folders, files = listing.stdout.split("--\n")
-    assert folders.split() == ["bphome"]
+    assert folders.split() == ["bphome", "step-up"]
     assert files.splitlines() == [f"{name} 440 7005" for name in (
-        "docs-portal-token", "memory-dashboard-read-token", "metrics-engine-api-token",
-        "postgres-bp-health",
+        "compliance-identity-key", "docs-portal-token", "memory-dashboard-read-token",
+        "metrics-engine-api-token", "postgres-bp-health",
         "project-state-token", "qdrant-token", "session-key", "valkey-health")]
     for service in ("front", "event-router", "a2a-gateway", "project-state"):
         proc = stack.exec(service, ["sh", "-c", "ls /secrets/bphome 2>/dev/null; true"])

@@ -74,6 +74,9 @@ left=$(find "$DEST/venv" \( -name 'pip' -o -name 'pip[0-9]*' -o -name 'pip-*' -o
 mkdir "$DEST/app"
 cp "$APP"/*.py "$DEST/app/"
 cp -R "$APP/templates" "$DEST/app/templates"
+# v1.1.24: the pages' two scripts (Chart.js, d3) and their licences, served by the app itself
+# from /static (main.py mounts it; StaticFiles refuses to start without the directory).
+cp -R "$APP/static" "$DEST/app/static"
 cp "$PKG/config.yaml" "$DEST/config.yaml"
 cp "$PKG/LICENSE" "$DEST/LICENSE"
 cp "$PKG/NOTICE" "$DEST/NOTICE"

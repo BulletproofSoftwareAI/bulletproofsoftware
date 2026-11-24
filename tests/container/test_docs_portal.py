@@ -8,7 +8,7 @@ BP_GATEWAY_ALLOW names (front). The portal reads its token from /secrets/docs-po
 the launcher (never from the environment Docker passes), refuses every request without it,
 renders the Markdown under /work (the work volume, read-only, read through the work group
 7300; owner ruling 2026-11-15) as sanitised HTML and PDF, and fetches nothing from outside
-the stack. -front routes /api/docs-portal/* to the relay after the home app's sign-in
+the stack. -front routes /docs/* to the relay after the home app's sign-in
 gate; since Task 3.4 the front door supplies the portal's token for a signed-in session
 (docs/trust.md, option 1), and the portal's own token check refuses everyone else. The
 home app's Documentation portal light and its Documentation panel read its gateway's one verdict (step A review 4): the child runs and has
@@ -97,7 +97,7 @@ HEALTH_FROM_FRONT = ("import http.client as h, sys; c = h.HTTPConnection('docs-p
                      "print(r.status); sys.stdout.write(r.read().decode())")
 # The verdict's relay part (step A review 4): GET /healthz through :8180 answered with
 # docs-portal's own marker (data/probe).
-RELAY_OK = '; relay :8180 reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.8")\n'
+RELAY_OK = '; relay :8180 reaches docs-portal (GET /healthz: HTTP 200, "version":"0.2.9")\n'
 
 
 def gateway_health(stack, path: str) -> tuple[int, str]:
@@ -124,7 +124,7 @@ def test_docs_portal_health(stack):
     relay reached THIS service: GET /healthz through :8180 answered with docs-portal's own
     marker, its release's version field (data/probe)."""
     stack.wait_healthy()
-    status, body = stack.http("/api/docs-portal/healthz")
+    status, body = stack.http("/docs/healthz")
     assert status == 200, body[:300]
     assert json.loads(body)["status"] == "ok", body[:300]
     status, body = stack.http("/healthz")
@@ -172,9 +172,9 @@ def hrefs(body: str) -> list[str]:
 
 
 def links_leaving_prefix(body: str) -> list[str]:
-    """The hrefs of a portal page that start with "/" but not with /api/docs-portal/: each
+    """The hrefs of a portal page that start with "/" but not with /docs/: each
     one would leave the portal's route at the front door (a scheme-relative "//..." too)."""
-    return [h for h in hrefs(body) if h.startswith("/") and not h.startswith("/api/docs-portal/")]
+    return [h for h in hrefs(body) if h.startswith("/") and not h.startswith("/docs/")]
 
 
 def is_portal_page(body: str, headers) -> bool:
@@ -185,19 +185,19 @@ def is_portal_page(body: str, headers) -> bool:
 
 
 def test_docs_portal_reachable_after_home_login_without_second_login(stack):
-    """Task 3.4: after the home login, /api/docs-portal/... answers 200 with no other
+    """Task 3.4: after the home login, /docs/... answers 200 with no other
     credential: Caddy asks the home app's /auth/docs-portal, whose 204 carries the portal's
     token, and copies it onto the relayed request only. The browser is never sent the token
     (no X-Docs-Token in any answer, the value in no body) and it is in no log. Since v0.2.7
-    (DOCS_BASE_PATH=/api/docs-portal, set by the launcher) the portal's links can be
+    (DOCS_BASE_PATH=/docs, set by the launcher) the portal's links can be
     followed: index to project page to document, each 200 from the portal, every link that
-    starts with "/" under /api/docs-portal/, and the trailing-slash redirect a 307 to a path
+    starts with "/" under /docs/, and the trailing-slash redirect a 307 to a path
     under the prefix."""
     stack.wait_healthy()
     seed_demo(stack)
     token = portal_token(stack)
-    for path in ("/api/docs-portal/", "/api/docs-portal/healthz",
-                 "/api/docs-portal/p/demo-project/d/README.md"):
+    for path in ("/docs/", "/docs/healthz",
+                 "/docs/p/demo-project/d/README.md"):
         status, headers, body = stack.fetch("GET", path)
         assert status == 200, (path, status, body[:200])
         assert no_docs_header(headers), path
@@ -208,14 +208,14 @@ def test_docs_portal_reachable_after_home_login_without_second_login(stack):
             csp = dict(headers).get("Content-Security-Policy", "")
             assert "default-src 'none'" in csp and "script-src" not in csp, csp
         assert token not in body and token not in json.dumps(headers), path
-    status, _, body = stack.fetch("GET", "/api/docs-portal/")
+    status, _, body = stack.fetch("GET", "/docs/")
     assert re.search(r"<h2>Projects \(\d+\)</h2>", body) and "demo-project" in body, body[:300]
-    # docs-portal v0.2.7 with the installer's DOCS_BASE_PATH=/api/docs-portal (owner's ruling
+    # docs-portal v0.2.7 with the installer's DOCS_BASE_PATH=/docs (owner's ruling
     # (8), 2026-11-20): every link the portal writes stays under the prefix, so a browser can
     # follow them through the front door. The index links to the project, the project page to
     # the document; each answers 200 from the portal with the session alone.
     assert links_leaving_prefix(body) == [], links_leaving_prefix(body)
-    project = "/api/docs-portal/p/demo-project"
+    project = "/docs/p/demo-project"
     assert project in hrefs(body), hrefs(body)
     status, headers, page = stack.fetch("GET", project)
     assert status == 200 and is_portal_page(page, headers), (project, status, page[:300])
@@ -232,15 +232,15 @@ def test_docs_portal_reachable_after_home_login_without_second_login(stack):
     # The trailing-slash redirect is the portal's own (v0.2.7): a path, under the prefix.
     status, headers, _ = stack.fetch("GET", f"{project}/")
     location = dict(headers).get("Location", "")
-    assert status == 307 and location.startswith("/api/docs-portal/"), (status, location)
+    assert status == 307 and location.startswith("/docs/"), (status, location)
     assert location == project and no_docs_header(headers), (status, location)
     # PR 62 review 1, Low 1: the session alone opens no API page (they load a CDN script on
     # this origin) and sends no write; Caddy answers before it asks the home app.
-    for path in ("/api/docs-portal/docs", "/api/docs-portal/redoc",
-                 "/api/docs-portal/openapi.json", "/api/docs-portal/DOCS"):
+    for path in ("/docs/docs", "/docs/redoc",
+                 "/docs/openapi.json", "/docs/DOCS"):
         status, headers, _ = stack.fetch("GET", path)
         assert status == 404 and no_docs_header(headers), (path, status)
-    status, headers, _ = stack.fetch("POST", "/api/docs-portal/p/demo-project/zip")
+    status, headers, _ = stack.fetch("POST", "/docs/p/demo-project/zip")
     assert status == 405 and dict(headers).get("Allow") == "GET, HEAD", (status, headers)
     assert token not in stack.logs(), "the docs-portal token appears in the stack's logs"
 
@@ -276,25 +276,25 @@ def test_docs_portal_rejects_forged_header_from_outside(stack):
     for headers in forged:
         for cookie in (None, "bp_session=anything"):
             sent = {**headers, **({"Cookie": cookie} if cookie else {})}
-            status, got, body = stack.fetch("GET", f"/api/docs-portal/p/{marker}/d/README.md",
+            status, got, body = stack.fetch("GET", f"/docs/p/{marker}/d/README.md",
                                             sent, session=False)
             assert (status, dict(got).get("Location"), body) == (302, "/login", ""), \
                 (sorted(headers), cookie is not None, status)
             assert no_docs_header(got), sorted(headers)
     # The same request in other spellings of the path, as sent (no session): never the
     # portal's answer, and the portal never asked.
-    for target in (f"//api/docs-portal/p/{marker}/d/README.md",
+    for target in (f"//docs/p/{marker}/d/README.md",
                    f"/API/Docs-Portal/p/{marker}/d/README.md",
-                   f"/api/docs-portal/p/{marker}/d/%2e%2e/README.md",
+                   f"/docs/p/{marker}/d/%2e%2e/README.md",
                    f"/api/%64ocs-portal/p/{marker}/d/README.md",
-                   f"/api/docs-portal//p/{marker}/d/README.md"):
+                   f"/docs//p/{marker}/d/README.md"):
         for headers in ({"X-Docs-Token": token}, {"Authorization": f"Bearer {token}"}):
             status, got, body = stack.raw("GET", target, headers)
             assert status in (302, 404) and "x-docs-token" not in got, (target, status)
             assert "<h2>" not in body and token not in body, target
     assert marker not in stack.logs(SERVICE), "a request without a session reached the portal"
     for headers in forged:
-        status, got, body = stack.fetch("GET", "/api/docs-portal/", headers)
+        status, got, body = stack.fetch("GET", "/docs/", headers)
         assert status == 200, f"{sorted(headers)} with a session: {status} {body[:200]}"
         assert re.search(r"<h2>Projects \(\d+\)</h2>", body), body[:300]
         assert no_docs_header(got), sorted(headers)
@@ -346,27 +346,27 @@ def test_docs_portal_serves_markdown_from_work(stack):
     stack.wait_healthy()
     seed_demo(stack)
     token = {"X-Docs-Token": portal_token(stack)}
-    status, body = stack.request("GET", "/api/docs-portal/", token)
+    status, body = stack.request("GET", "/docs/", token)
     assert status == 200 and "demo-project" in body, (status, body[:300])
 
-    status, headers, body = stack.fetch("GET", "/api/docs-portal/p/demo-project/d/README.md",
+    status, headers, body = stack.fetch("GET", "/docs/p/demo-project/d/README.md",
                                         token)
     assert status == 200, status
     assert dict(headers)["Content-Type"].startswith("text/html"), headers
     assert "<strong>the work folder</strong>" in body, body[:500]
 
-    status, body = stack.request("GET", "/api/docs-portal/p/demo-project/d/docs/guide.md", token)
+    status, body = stack.request("GET", "/docs/p/demo-project/d/docs/guide.md", token)
     assert status == 200, status
     assert "<script" not in body.lower() and "javascript:" not in body.lower(), body[:500]
 
-    status, headers, body = stack.fetch("GET", "/api/docs-portal/p/demo-project/pdf/README.md",
+    status, headers, body = stack.fetch("GET", "/docs/p/demo-project/pdf/README.md",
                                         token, timeout_s=60)
     assert status == 200, status
     assert dict(headers)["Content-Type"].startswith("application/pdf"), headers
     assert body.startswith("%PDF-"), body[:20]
 
-    for path in ("/api/docs-portal/p/demo-project/d/%2e%2e/%2e%2e/etc/passwd",
-                 "/api/docs-portal/p/..%2f..%2fetc/d/passwd"):
+    for path in ("/docs/p/demo-project/d/%2e%2e/%2e%2e/etc/passwd",
+                 "/docs/p/..%2f..%2fetc/d/passwd"):
         status, body = stack.request("GET", path, token)
         assert status != 200 and "root:" not in body, (path, status)
 
@@ -384,7 +384,7 @@ def test_docs_portal_reads_the_image_font_cache_without_writing_one(stack):
     stack.wait_healthy()
     seed_demo(stack)
     token = {"X-Docs-Token": portal_token(stack)}
-    status, _, body = stack.fetch("GET", "/api/docs-portal/p/demo-project/pdf/README.md", token,
+    status, _, body = stack.fetch("GET", "/docs/p/demo-project/pdf/README.md", token,
                                   timeout_s=60)
     assert status == 200 and body.startswith("%PDF-"), status
     proc = stack.exec(SERVICE, ["fc-list", ":", "family"])
@@ -573,7 +573,7 @@ def test_home_shows_docs_portal(stack):
     accepts and never answers, so its check times out) the light turns red with that check's
     reason and a fix line naming its container, the panel reads Down with the last good time,
     and event-router stays green; both recover once docs-portal runs again. /docs stays the
-    home app's page and says the portal's pages cannot open in this frame yet."""
+    home app's page and, since W12, frames the portal from the front door's /docs/."""
     stack.wait_healthy()
     body = wait_for(lambda: light_reading(stack, "green"), "the docs-portal light was not green")
     assert '<span class="name">Documentation portal</span>' in body, body
@@ -583,7 +583,8 @@ def test_home_shows_docs_portal(stack):
     assert '<span class="word" data-state="green">Healthy</span>' in panel, panel
     assert "docs-portal: ok: token enforced;" in panel, panel
     status, view = stack.http("/docs")
-    assert status == 200 and "Not in this frame yet" in view, status
+    assert status == 200 and '<iframe class="component" src="/docs/"' in view, status
+    assert "Not in this frame yet" not in view
     assert signal_service(stack, SERVICE, "STOP")
     try:
         body = wait_for(lambda: light_reading(stack, "red"), "the docs-portal light did not turn red")
