@@ -1,7 +1,7 @@
 {
   "marketplace": {
     "branch": "main",
-    "commit": "eab752a2eb86991244ee470f86c9d64e975adc9f",
+    "commit": "021c5fc4d33876a73b84a82f692b87ea57509b00",
     "component": "marketplace",
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
@@ -32,12 +32,12 @@
       "version": "3.8.3"
     },
     {
-      "commit": "5cc1831bc81a992144d0b24cd6aab017b4741a65",
+      "commit": "4b54cf8b484bcbf911e60fdb87daa699e611ad0e",
       "component": "governance",
       "name": "governance",
       "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
-      "tag": "governance--v0.3.13",
-      "version": "0.3.13"
+      "tag": "governance--v0.3.14",
+      "version": "0.3.14"
     },
     {
       "commit": "f78d64e33841a6ced7803d39d30ea42073c9e98e",
