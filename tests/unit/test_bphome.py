@@ -726,9 +726,10 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["needs-you"]
     for path, label in home_app.NAV:
         # The Terminal page is built (M4 slice S9): tests/unit/test_workspace_terminal.py;
-        # so is Approvals (Task 5.2): tests/unit/test_bphome_approvals.py.
+        # so is Approvals (Task 5.2): tests/unit/test_bphome_approvals.py. The mocked views
+        # (the owner's ruling W24) are tests/unit/test_bphome_previews.py.
         if path in ("/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project",
-                    *home_app.FRAMES):
+                    *home_app.FRAMES, *home_app.PREVIEWS):
             continue
         view = client.get(path)
         assert view.status_code == 200, path
@@ -1492,12 +1493,14 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
 def test_prd_and_design_are_staged_in_the_navigation():
     """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
     navigation entries now, after Documentation, with honest pages; the tools come after the
-    four real pages. Code hardener and Economics say release two (W12)."""
+    four real pages. Code hardener and Economics say release two (W12). The PRD view is mocked
+    up (the owner's ruling W24): tests/unit/test_bphome_previews.py."""
     paths = [path for path, _ in home_app.NAV]
     assert paths.index("/prd") == paths.index("/docs") + 1
     assert paths.index("/design") == paths.index("/prd") + 1
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
-    for path in ("/prd", "/design"):
+    assert "/prd" in home_app.PREVIEWS and "/prd" not in home_app.VIEW_WORDS
+    for path in ("/design",):
         assert home_app.VIEW_WORDS[path] == (home_app.NOT_BUILT, home_app.PLANNED_NEXT)
     for path in ("/codehardener", "/economics"):
         assert home_app.VIEW_WORDS[path] == (home_app.RELEASE_TWO, home_app.RELEASE_TWO_NEXT)

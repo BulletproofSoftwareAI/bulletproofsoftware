@@ -277,6 +277,8 @@ h1,h2,h3,p{margin:0}
   .panel.band{padding:22px 18px}
   .panel.band h2{font-size:24px}
   .track{grid-auto-columns:64px;overflow-x:auto;padding-bottom:6px}
+  /* W24: a mocked view's row labels give the text more room */
+  .preview .rows .src{width:84px}
 }
 /* at 360 px and less an entry can be wider than the bar between its fades: while the
    keyboard is in the bar nothing fades, so the focused entry is never dimmed */
@@ -289,3 +291,23 @@ h1,h2,h3,p{margin:0}
 .approvals li{border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px}
 .approvals li p{flex-basis:100%;margin:0;color:var(--ink-2);overflow-wrap:anywhere}
 .decide{flex-basis:100%;display:flex;gap:10px;margin-top:4px}
+/* W24: the mocked views of the tools still to come, with fictional sample data (the owner's
+   ruling W24), ported from the landing page's views (governance's landing/welcome.html) onto
+   this sheet's tokens. Each carries the "Preview · sample data" label. */
+.preview-lead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.preview-lead .lead{margin:0}
+.sample{font-size:12px;font-weight:600;border:1px dashed currentColor;border-radius:999px;padding:1px 9px;background:var(--hold-wash);color:var(--hold);white-space:nowrap}
+.panel > header .push{margin-left:auto}
+.preview .rows{list-style:none;margin:0;padding:0}
+.preview .rows li{display:flex;gap:12px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line-2);font-size:13.5px;min-width:0}
+.preview .rows li:first-child{border-top:0}
+.preview .rows .txt{min-width:0;overflow-wrap:anywhere}
+.preview .rows .src{flex:none;width:104px;color:var(--ink-3);font-size:12px;font-weight:600}
+.preview .rows .when,.preview .rows .meta{margin-left:auto;color:var(--ink-3);font-size:12px;white-space:nowrap;padding-left:8px}
+.chip{font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--pass-wash);color:var(--pass);white-space:nowrap}
+.chip[data-kind="hold"]{background:var(--hold-wash);color:var(--hold)}
+.chip[data-kind="blue"]{background:var(--blue-wash);color:var(--blue-deep)}
+.pill-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:10px}
+/* the tools' controls, drawn and inert: a preview acts on nothing */
+.btn{border-radius:8px;padding:5px 13px;font-weight:600;font-size:13px;border:1px solid var(--line);color:var(--ink);background:var(--surface)}
+.btn[data-kind="go"]{background:var(--blue-deep);border-color:var(--blue-deep);color:var(--paper)}

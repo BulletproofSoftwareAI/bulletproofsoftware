@@ -171,8 +171,6 @@ ABSENT = {
     "/compliance": "The compliance portal: controls, evidence, gates and documents.",
     "/docs": "The documentation portal's pages: every project's documents, and search.",
     "/economics": "Agent economics: the value figure, its trend and any anomalies.",
-    "/prd": "The PRD tool: each project's product requirements, written and kept with the "
-            "project.",
     "/design": "The Design tool: each project's design, its screens and the decisions behind "
                "them, kept with the project.",
 }
@@ -181,7 +179,7 @@ ABSENT = {
 RELEASE_TWO = "Release two"
 RELEASE_TWO_NEXT = ("This is part of release two, not release one. When it ships, it opens on "
                     "this page, inside this frame, with the same navigation.")
-# The PRD and Design tools are planned next (the owner's ruling W12b, 2026-11-23).
+# The Design tool is planned next (the owner's ruling W12b, 2026-11-23).
 NOT_BUILT = "Not built yet"
 PLANNED_NEXT = ("This tool is planned next, after the Memory, Compliance, Documentation and "
                 "Project pages. When it is built, it opens on this page, with the same "
@@ -193,8 +191,12 @@ PLANNED_NEXT = ("This tool is planned next, after the Memory, Compliance, Docume
 FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/"}
 VIEW_WORDS = {"/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
               "/economics": (RELEASE_TWO, RELEASE_TWO_NEXT),
-              "/prd": (NOT_BUILT, PLANNED_NEXT),
               "/design": (NOT_BUILT, PLANNED_NEXT)}
+# The tools still to come, mocked up (the owner's ruling W24: "Future developed tools should
+# also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
+# data and the PREVIEW label; static, it reads from no service and acts on nothing.
+PREVIEW = "Preview · sample data"
+PREVIEWS = {"/prd": "prd.html"}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.
@@ -778,6 +780,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
         return absent
 
+    def preview_view(path: str, label: str):
+        async def preview(request: Request) -> HTMLResponse:
+            return page(PREVIEWS[path], path, label, request=request, sample=PREVIEW)
+        preview.__name__ = f"preview_{label.lower().replace(' ', '_')}"
+        return preview
+
     def frame_view(path: str, label: str):
         async def framed(request: Request) -> HTMLResponse:
             return page("frame.html", path, label, request=request, src=FRAMES[path])
@@ -787,6 +795,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     for path, label in NAV:
         if path in FRAMES:
             route(path)(frame_view(path, label))
+        elif path in PREVIEWS:
+            route(path)(preview_view(path, label))
         elif path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH, PROJECT_PATH):
             route(path)(absent_view(path, label))
 

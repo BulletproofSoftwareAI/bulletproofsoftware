@@ -1,0 +1,28 @@
+{# The PRD view (the owner's ruling W24: "Future developed tools should also be mocked up. That is
+   what a Demo is"): the tool as it will look, with fictional sample data, the same as the landing
+   page's PRD view (governance's landing/welcome.html), and labelled as a preview. Static: nothing
+   on it is read from a service, and nothing on it acts. #}
+{% extends "base.html" %}
+{% block main %}
+<div class="preview-lead" data-view="{{ current }}"><p class="lead">Product requirements, drafted with an agent and approved by people.</p><span class="sample">{{ sample }}</span></div>
+<div class="grid">
+<section class="panel preview c5" data-panel="prd-documents" aria-labelledby="prd-documents-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="prd-documents-title">Requirements documents</h2></header>
+<ul class="rows">
+<li><span class="txt">Payments, rev. 3</span><span class="meta"><span class="chip">Approved</span></span></li>
+<li><span class="txt">Receipts, rev. 1</span><span class="meta"><span class="chip" data-kind="blue">Draft</span></span></li>
+<li><span class="txt">Accounts, rev. 2</span><span class="meta"><span class="chip" data-kind="hold">In review</span></span></li>
+</ul>
+</section>
+<section class="panel preview c7" data-panel="prd-receipts" aria-labelledby="prd-receipts-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="prd-receipts-title">Receipts, rev. 1</h2><span class="sub push">Draft · 8 requirements</span></header>
+<ul class="rows">
+<li><span class="src">R-1</span><span class="txt">Every paid order gets a receipt e-mail within a minute</span></li>
+<li><span class="src">R-2</span><span class="txt">The receipt lists items, tax and the payment method's last four digits</span></li>
+<li><span class="src">R-3</span><span class="txt">A customer can download the receipt as PDF from the order page</span></li>
+<li><span class="src">R-4</span><span class="txt">Refunds send an updated receipt</span></li>
+</ul>
+<p class="pill-row"><span class="btn" data-kind="go">Send for review</span><span class="btn">Ask the agent to tighten it</span></p>
+</section>
+</div>
+{% endblock %}
