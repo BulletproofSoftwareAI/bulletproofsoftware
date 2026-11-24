@@ -164,30 +164,20 @@ NAV: tuple[tuple[str, str], ...] = (
     ("/system", "System"),
 )
 
-# The navigation views that have nothing to show yet: what each will hold.
-ABSENT = {
-    "/memory": "Memory's own pages: totals, recent decisions, conflicts and search.",
-    "/compliance": "The compliance portal: controls, evidence, gates and documents.",
-    "/docs": "The documentation portal's pages: every project's documents, and search.",
-    "/economics": "Agent economics: the value figure, its trend and any anomalies.",
-}
 # Code hardener and Economics are release two (the owner's ruling W12, 2026-11-23): their
-# views and panels say so, and never that they are missing from this build.
+# overview panels say so, and never that they are missing from this build.
 RELEASE_TWO = "Release two"
-RELEASE_TWO_NEXT = ("This is part of release two, not release one. When it ships, it opens on "
-                    "this page, inside this frame, with the same navigation.")
 # The full views inside this frame (the owner's ruling W12, 2026-11-23): each component's
 # own pages from its front-door route (the Caddyfile's step 7), on this origin. The exact
 # paths stay this app's; the frame loads the prefix with its trailing slash (memory's
 # dashboard answers 404 without it).
 FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/"}
-VIEW_WORDS = {"/economics": (RELEASE_TWO, RELEASE_TWO_NEXT)}
 # The tools still to come, mocked up (the owner's ruling W24: "Future developed tools should
 # also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
 # data and the PREVIEW label; static, it reads from no service and acts on nothing.
 PREVIEW = "Preview · sample data"
 PREVIEWS = {"/prd": "prd.html", "/design": "design.html",
-            "/codehardener": "codehardener.html"}
+            "/codehardener": "codehardener.html", "/economics": "economics.html"}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout.
@@ -762,15 +752,6 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                            collector.entries.get("metrics-engine"), outcomes, clock(), when)
         return page("system.html", "/system", "System", request=request, outcomes=panel)
 
-    def absent_view(path: str, label: str):
-        word, next_line = VIEW_WORDS[path]
-
-        async def absent(request: Request) -> HTMLResponse:
-            return page("absent.html", path, label, request=request, word=word,
-                        holds=ABSENT[path], next_line=next_line)
-        absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
-        return absent
-
     def preview_view(path: str, label: str):
         async def preview(request: Request) -> HTMLResponse:
             return page(PREVIEWS[path], path, label, request=request, sample=PREVIEW)
@@ -788,8 +769,6 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             route(path)(frame_view(path, label))
         elif path in PREVIEWS:
             route(path)(preview_view(path, label))
-        elif path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH, PROJECT_PATH):
-            route(path)(absent_view(path, label))
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
     # the same cache as the overview's band (the exporter's summary, never /work): the band

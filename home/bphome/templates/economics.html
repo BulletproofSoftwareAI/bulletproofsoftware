@@ -1,0 +1,50 @@
+{# The Economics view (the owner's ruling W24: "Future developed tools should also be mocked up.
+   That is what a Demo is"): the tool as it will look, with fictional sample data, the same as the
+   landing page's Economics view (governance's landing/welcome.html), and labelled as a preview.
+   The figure is a value, the notional API cost avoided, never a spend. Static: nothing on it is
+   read from a service, and nothing on it acts. #}
+{% extends "base.html" %}
+{% block main %}
+<div class="preview-lead" data-view="{{ current }}"><p class="lead">Where the work ran and what it would have cost.</p><span class="sample">{{ sample }}</span></div>
+<div class="grid">
+<section class="panel preview c5" data-panel="econ-month" aria-labelledby="econ-month-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="econ-month-title">This month</h2></header>
+{% include "preview_value.html" %}
+<div class="ctl">
+<span>Local model</span><div class="meter"><i data-kind="blue" data-w="68"></i></div><span class="num">68%</span>
+<span>Subscription</span><div class="meter"><i data-kind="part" data-w="32"></i></div><span class="num">32%</span>
+</div>
+</section>
+<section class="panel preview c7" data-panel="econ-projects" aria-labelledby="econ-projects-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="econ-projects-title">By project</h2><span class="sub push">Share of each monthly cap used</span></header>
+<div class="ctl">
+<span>harbor-checkout</span><div class="meter"><i data-kind="blue" data-w="61"></i></div><span class="num">61%</span>
+<span>field-notes</span><div class="meter"><i data-kind="blue" data-w="34"></i></div><span class="num">34%</span>
+<span>tide-tables</span><div class="meter"><i data-kind="blue" data-w="12"></i></div><span class="num">12%</span>
+<span>ledger-sync</span><div class="meter"><i data-kind="blue" data-w="8"></i></div><span class="num">8%</span>
+</div>
+<ul class="rows after">
+<li><span class="txt">Suggested: run code review on the mid tier, not the top one</span><span class="meta"><span class="chip" data-kind="blue">Advice</span></span></li>
+<li><span class="txt">No cost spikes against each agent's baseline</span><span class="meta"><span class="chip">Normal</span></span></li>
+</ul>
+</section>
+<section class="panel preview c7" data-panel="econ-agents" aria-labelledby="econ-agents-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="econ-agents-title">By agent</h2><span class="sub push">4 agents · $212 in all</span></header>
+<ul class="rows">
+<li><span class="txt">Builder</span><span class="meta">96 tasks</span><span class="when">$88</span></li>
+<li><span class="txt">Code review</span><span class="meta">58 tasks</span><span class="when">$54</span></li>
+<li><span class="txt">Critic</span><span class="meta">61 tasks</span><span class="when">$39</span></li>
+<li><span class="txt">Documentation</span><span class="meta">35 tasks</span><span class="when">$31</span></li>
+</ul>
+</section>
+<section class="panel preview c5" data-panel="econ-tasks" aria-labelledby="econ-tasks-title">
+<header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="econ-tasks-title">Tasks this month</h2></header>
+<dl class="figures">
+<div><dt>Tasks</dt><dd><b>250</b>in all</dd></div>
+<div><dt>On the local model</dt><dd><b>170</b>68%</dd></div>
+<div><dt>On the subscription</dt><dd><b>80</b>32%</dd></div>
+<div><dt>Cost anomalies</dt><dd><b>0</b>this month</dd></div>
+</dl>
+</section>
+</div>
+{% endblock %}

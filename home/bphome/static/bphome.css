@@ -343,3 +343,17 @@ h1,h2,h3,p{margin:0}
 .sev li[data-kind="crit"] b{color:var(--fail)}
 .sev li[data-kind="high"]{background:var(--hold-wash)}
 .sev li[data-kind="high"] b{color:var(--hold)}
+/* Economics: the value figure, its trend, and meters filled to their share */
+.spark{display:block;width:100%;height:56px;margin-top:10px}
+.spark .a{fill:var(--blue-wash)}
+.spark .l{fill:none;stroke:var(--blue);stroke-width:2;vector-effect:non-scaling-stroke}
+.ctl{display:grid;grid-template-columns:auto minmax(0,1fr) auto;gap:8px 12px;align-items:center;font-size:13.5px;color:var(--ink-2);margin-top:14px}
+.ctl .num{font-family:var(--fig);font-weight:600;font-variant-numeric:tabular-nums;color:var(--ink);text-align:right}
+.meter{height:8px;border-radius:4px;background:var(--line-2);overflow:hidden}
+.meter i{display:block;height:100%;width:0;border-radius:4px;background:var(--pass)}
+.meter i[data-kind="blue"]{background:var(--blue)}
+.meter i[data-kind="part"]{background:var(--hold)}
+.meter i[data-w="8"]{width:8%}.meter i[data-w="12"]{width:12%}.meter i[data-w="32"]{width:32%}
+.meter i[data-w="34"]{width:34%}.meter i[data-w="61"]{width:61%}.meter i[data-w="68"]{width:68%}
+.preview .rows.after{margin-top:14px}
+.preview .rows .meta + .when{margin-left:0;min-width:5ch;text-align:right}

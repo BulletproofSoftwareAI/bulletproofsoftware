@@ -22,9 +22,9 @@ CSS = (REPO_ROOT / "home" / "bphome" / "static" / "bphome.css").read_text()
 TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
 LABEL = "Preview · sample data"
 # Every template that draws a preview, named here so none is missed.
-PREVIEW_TEMPLATES = ("prd.html", "design.html", "codehardener.html")
+PREVIEW_TEMPLATES = ("prd.html", "design.html", "codehardener.html", "economics.html")
 # The parts the previews share (the score, on the view and the overview's panel).
-PREVIEW_PARTS = ("preview_score.html",)
+PREVIEW_PARTS = ("preview_score.html", "preview_value.html")
 BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
                     r'title="Preview">[^<]+</button>')
 # What the views said before W24; none of it may remain on a mocked view.
@@ -44,12 +44,15 @@ SAMPLES = {
                       "Critical", "Open findings", "High and medium · 6 of 11 shown",
                       "Webhook handler accepts requests without checking the signature header",
                       "harbor-checkout", "Recent scans", "Scan now"),
+    "/economics": ("This month", "$212", "notional API cost avoided this month", "Local model",
+                   "By project", "Share of each monthly cap used", "By agent",
+                   "4 agents · $212 in all", "Tasks this month", "Cost anomalies"),
 }
 # (view, panel): the count its header states, which is the number of rows its first list has.
 COUNTS = {("/prd", "prd-documents"): 3, ("/prd", "prd-receipts"): 8,
           ("/design", "design-review"): 3, ("/design", "design-components"): 4,
           ("/codehardener", "ch-findings"): 6, ("/codehardener", "ch-projects"): 4,
-          ("/codehardener", "ch-scans"): 4}
+          ("/codehardener", "ch-scans"): 4, ("/economics", "econ-agents"): 4}
 
 
 def panel_of(page: str, key: str) -> str:
@@ -65,7 +68,7 @@ def test_the_label_is_the_exact_text_with_a_middle_dot():
     assert set(home_app.PREVIEWS.values()) <= set(PREVIEW_TEMPLATES)
     for path in home_app.PREVIEWS:
         assert path in dict(home_app.NAV), path
-        assert path not in home_app.VIEW_WORDS and path not in home_app.ABSENT, path
+        assert path not in home_app.FRAMES, path
 
 
 @pytest.mark.parametrize("path", sorted(SAMPLES))
@@ -162,3 +165,26 @@ def test_every_grid_span_a_preview_uses_is_defined():
             assert f".{span}{{grid-column:span {span[1:]}}}" in CSS, (name, span)
             assert span == "c12" or re.search(rf"\.{span}\b[^{{]*\{{grid-column:span 12\}}",
                                               narrow), (name, span)
+
+
+def test_the_economics_figures_agree(home):
+    """The agents' values add up to the month's figure and their tasks to the month's tasks;
+    the local and subscription shares are those tasks' shares; every meter is drawn to the
+    share it states, by a rule of the stylesheet (no style attribute)."""
+    client, collector, _, _ = home
+    run_round(collector)
+    page = client.get("/economics").text
+    value = int(re.search(r'<span class="big">\$(\d+)</span>', page).group(1))
+    agents = panel_of(page, "econ-agents")
+    assert sum(int(n) for n in re.findall(r'<span class="when">\$(\d+)</span>', agents)) == value
+    tasks = sum(int(n) for n in re.findall(r'<span class="meta">(\d+) tasks</span>', agents))
+    figures = dict(re.findall(r"<dt>([^<]+)</dt><dd><b>(\d+)</b>", page))
+    assert int(figures["Tasks"]) == tasks == 250
+    local, sub = int(figures["On the local model"]), int(figures["On the subscription"])
+    assert local + sub == tasks and f"<b>{local}</b>{round(100 * local / tasks)}%" in page
+    meters = re.findall(r'<div class="meter"><i data-kind="[a-z]+" data-w="(\d+)"></i></div>'
+                        r'<span class="num">(\d+)%</span>', page)
+    assert len(meters) == page.count('<div class="meter">') == 6
+    for drawn, said in meters:
+        assert drawn == said and f'.meter i[data-w="{drawn}"]{{width:{drawn}%}}' in CSS, drawn
+    assert ("68", "68") in meters and ("32", "32") in meters
