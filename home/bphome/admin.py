@@ -129,16 +129,18 @@ def reset(store: Store, stdin: TextIO, stdout: TextIO, stderr: TextIO,
         print(f"{NAME}: nothing was removed. To reset the admin, send the word "
               f"{RESET_WORD} on standard input", file=stderr)
         return 2
+    # The step-up copy first (W12c; review W12 r2, finding 1): a reset that cannot withdraw
+    # it from compliance changes nothing, and a reset killed after it leaves no old admin's
+    # TOTP key readable there. Removing it alone is harmless: the next start or setup writes
+    # it again from the record.
     try:
-        # The line first: a reset that cannot be recorded does not happen.
+        shares.remove(shares.STEP_UP)
+    except shares.ShareError as exc:
+        print(f"{NAME}: nothing was removed: {exc}", file=stderr)
+        return 1
+    try:
+        # Then the line: a reset that cannot be recorded does not happen.
         Audit(store, stdout).write(audit.ADMIN_RESET, LOCAL, clock())
-        # The step-up copy before the record: a reset killed in between leaves no old
-        # admin's TOTP key readable by compliance (W12c). A problem is one line, as in
-        # sync_shares; the sync after the removal tries again.
-        try:
-            shares.remove(shares.STEP_UP)
-        except shares.ShareError as exc:
-            print(f"{NAME}: {exc}", file=stderr)
         removed = remove(store, RESET_FILES)
         sync_shares(store, stderr)
     except StoreError as exc:

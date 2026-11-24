@@ -148,12 +148,12 @@ def wanted(store: Store) -> dict[str, bytes | None]:
     try:
         record = store.read_admin()
         out[STEP_UP.name] = record.totp_secret.encode("ascii") if record is not None else None
-    except CorruptRecord:
+    except (CorruptRecord, ValueError):  # ValueError: not ASCII (review W12 r2, finding 3)
         pass
     try:
         address = stored_address(store)
         out[SETTINGS.name] = address.display.encode("ascii") if address is not None else None
-    except Unreadable:
+    except (Unreadable, ValueError):
         pass
     return out
 

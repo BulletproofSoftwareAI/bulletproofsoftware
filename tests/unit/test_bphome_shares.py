@@ -187,3 +187,39 @@ def test_a_reset_removes_the_step_up_copy_before_the_admin_record(world, monkeyp
                     lambda: 1_800_000_000.0)
     assert held(step_up) is None
     assert store.read_admin() is not None  # the record itself was not reached
+
+
+def test_a_reset_that_cannot_withdraw_the_copy_changes_nothing(world, monkeypatch):
+    """Review W12 r2, finding 1: when the step-up copy cannot be removed, reset exits 1 and
+    the admin record stays, so compliance never keeps a key whose admin is gone."""
+    import io
+
+    store, step_up, settings = world
+    monkeypatch.setattr(shares, "STEP_UP", step_up)
+    monkeypatch.setattr(shares, "SETTINGS", settings)
+    store.publish_admin(example_admin())
+    assert shares.sync(store, (step_up, settings)) == []
+
+    def refused(_share):
+        raise shares.ShareError("the step-up TOTP copy cannot be removed (EACCES)")
+
+    monkeypatch.setattr(shares, "remove", refused)
+    err = io.StringIO()
+    assert admin.reset(store, io.StringIO(admin.RESET_WORD + "\n"), io.StringIO(), err,
+                       lambda: 1_800_000_000.0) == 1
+    assert "nothing was removed" in err.getvalue()
+    assert store.read_admin() is not None and held(step_up) is not None
+
+
+def test_an_address_that_is_not_ascii_leaves_the_share_as_it_is(world, monkeypatch):
+    """Review W12 r2, finding 3: a value that cannot be ASCII never stops the app."""
+    store, _, settings = world
+    put_ollama(store, "http://10.0.0.5:11434")
+
+    class Odd:
+        display = "http://hôst:11434"
+
+    monkeypatch.setattr(shares, "stored_address", lambda _store: Odd())
+    assert shares.SETTINGS.name not in shares.wanted(store)
+    assert shares.sync(store, (settings,)) == []
+
