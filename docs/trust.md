@@ -33,6 +33,31 @@ runs them; that file also holds the TRUST HEADER GATE's forged-header test (part
 The exact `/memory`, `/compliance` and `/docs` stay the home app's pages, which frame these
 routes.
 
+### W12: one origin
+
+The three routes are on the home app's own origin (`http://localhost:<port>`), framed or
+opened in their own tab. The frame's sandbox (`allow-same-origin allow-scripts allow-forms
+allow-downloads`, `home/bphome/templates/frame.html`) does not contain them: a same-origin
+page with scripts can reach its parent and lift its own sandbox. So a script that runs in
+one of these pages runs with the home app's authority: its same-origin requests carry
+`bp_session`, it can read the CSRF token of `/approvals` and post a decision, and it can open
+`/terminal/ws`, whose Origin check (`http://<Host>`) a same-origin script passes. Before W12
+the home app rendered every dashboard value itself, escaped, and no component's script ran
+on this origin (docs-portal's pages, under `/api/docs-portal/`, were already here).
+
+What this rests on: each component escapes what it renders. The memory dashboard shows
+memories that agents wrote, which is untrusted text; bpcd's portal shows documents and
+records entered through it. No cross-site scripting flaw is known in either (review W12 r1,
+finding 1, did not find one), and none is tested here.
+
+The alternative is a second origin: the three routes on a port of their own, so a component's
+script is cross-origin to the home app (it cannot read `/approvals`' token, and
+`/terminal/ws` refuses its Origin) while the one sign-in still works (cookies are not
+port-scoped). It needs each component's `frame-ancestors` to name the home app's origin
+instead of `'self'`, a second published port, and the home app framing an absolute address.
+**The owner's ruling of 2026-11-23, "Accept for now": the one-origin risk is accepted for this
+release; the second origin is release two's.**
+
 The owner's rulings of 2026-11-20 (relayed by the coordinating session):
 
 - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of

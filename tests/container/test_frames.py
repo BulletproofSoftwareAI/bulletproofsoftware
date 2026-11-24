@@ -15,11 +15,15 @@ Caddyfile, step 7; tests/unit/test_front_routes.py pins the statements).
 
 from __future__ import annotations
 
+import base64
 import re
+import secrets
+import time
 
 import pytest
 
-from compose_harness import SESSION_COOKIE
+from compose_harness import OLLAMA_STUB_FILE, SESSION_COOKIE, totp_code
+from test_lights import with_required_models
 
 FORBIDDEN_ORIGIN = "forbidden origin"
 NOT_FROM_PORTAL = "This decision was not submitted from the portal."
@@ -156,3 +160,116 @@ def test_the_docs_portal_moved_to_docs(stack):
     assert status == 200 and framed(headers), headers
     status, _, _ = stack.fetch("GET", "/api/docs-portal/")
     assert status == 404
+
+
+# --- Review W12 r1, finding 5: forged identities beside a session, and straight to bpcd ----
+
+
+def test_a_forged_identity_beside_a_session_is_replaced(stack):
+    """With a home session, a forged X-Bp-User or X-Bp-Identity never reaches the component:
+    the front door removes X-Bp-* and the home app's answer sets the one value. The
+    dashboard honours X-Bp-User only for DASHBOARD_USER (admin), and bpcd only exactly one
+    valid assertion, so a forged value that got through (alone or beside the real one)
+    would be refused there; the 200s show it did not."""
+    stack.wait_healthy()
+    for forged in ({"X-Bp-User": "mallory"}, {"X-Bp-User": ""}):
+        status, _, body = stack.fetch("GET", "/memory/api/stats", forged)
+        assert status == 200, (forged, status, body[:300])
+    for forged in ({"X-Bp-Identity": "v1.9999999999.YQ.x"}, {"X-Bp-Identity": ""}):
+        status, headers, body = stack.fetch("GET", "/compliance/", forged)
+        assert status == 200, (forged, status, dict(headers).get("Location"), body[:300])
+
+
+# Runs in bphome's container (uid 7108, which holds compliance's identity key in its data
+# directory) and calls compliance's gateway directly, past the front door: only an exact,
+# unexpired assertion for admin@localhost under that key opens bpcd's portal. Prints names
+# and statuses only, never the key or an assertion.
+DIRECT_IDENTITY = r"""
+import base64, hashlib, hmac, http.client, time
+raw = open("/data/bphome/compliance-identity-key").read().strip()
+mac_key = base64.urlsafe_b64decode(raw + "=" * (-len(raw) % 4))
+def b64(b):
+    return base64.urlsafe_b64encode(b).rstrip(b"=").decode()
+def mint(subject, exp, k=mac_key):
+    msg = f"bp-identity/v1\ncompliance\n{exp}\n{subject}".encode()
+    return f"v1.{exp}.{b64(subject.encode())}.{b64(hmac.new(k, msg, hashlib.sha256).digest())}"
+now = int(time.time())
+cases = [("none", None),
+         ("unsigned", f"v1.{now + 60}.{b64(b'admin@localhost')}.{b64(bytes(32))}"),
+         ("another key", mint("admin@localhost", now + 60, bytes(32))),
+         ("another subject", mint("mallory@localhost", now + 60)),
+         ("expired", mint("admin@localhost", now - 5)),
+         ("good", mint("admin@localhost", now + 60))]
+for name, value in cases:
+    c = http.client.HTTPConnection("compliance", 8180, timeout=15)
+    c.request("GET", "/", headers={"X-Bp-Identity": value} if value else {})
+    r = c.getresponse()
+    r.read()
+    print(f"{name}|{r.status}|{r.getheader('location') or ''}")
+"""
+
+
+def test_bpcd_itself_refuses_an_unsigned_or_wrong_identity(stack):
+    """docs/trust.md, W12: the assertion is checked by bpcd, not only kept out by the front
+    door. Straight to compliance's gateway from bphome: no header, an unsigned one, one
+    under another key, for another subject, or expired is the sign-in redirect; the exact
+    one opens the portal (the positive control)."""
+    stack.wait_healthy()
+    proc = stack.exec("bphome", ["python3", "-I", "-c", DIRECT_IDENTITY])
+    assert proc.returncode == 0, proc.stderr[-500:]
+    got = {name: (int(status), location) for name, status, location in
+           (line.split("|") for line in proc.stdout.strip().splitlines())}
+    assert got.pop("good")[0] == 200, proc.stdout
+    assert len(got) == 5, proc.stdout
+    for name, (status, location) in got.items():
+        assert status == 303 and location.endswith("/login"), (name, status, location)
+
+
+# --- Review W12 r1, finding 8: one authenticator entry (W12c) ------------------------------
+
+PY = "/opt/bp/compliance/venv/bin/python3"
+# Runs in compliance's container as its own user (7104, with the step-up group 7018 the
+# compose file adds), through bpcd dev14's own reader and check: reads
+# /secrets/step-up/totp-secret as bpcd's step-up does, and checks each code given. Prints
+# one word per code, never the file's content.
+STEP_UP_CHECK = r"""
+import sys
+from bpc.server.auth import verify_totp
+from bpc.server.secretfile import read_totp_secret_file
+step_up_key = read_totp_secret_file("/secrets/step-up/totp-secret", encoding="base32")
+for code in sys.argv[1:]:
+    print("accepted" if verify_totp(step_up_key, code, last_step=None) is not None else "refused")
+"""
+
+
+@pytest.fixture
+def formed_stack(stack_factory, tmp_path):
+    """Set up through the real form (as test_memory_dashboard's ollama_stack): setup writes
+    the step-up copy, which a seeded admin record alone does not until the next start."""
+    stack = stack_factory(extra_files=[OLLAMA_STUB_FILE, with_required_models(tmp_path)])
+    stack.wait_healthy(setup=False)
+    stack.setup_through_form()
+    return stack
+
+
+def random_key() -> str:
+    return base64.b32encode(secrets.token_bytes(20)).decode().rstrip("=")
+
+
+def test_bpcd_checks_step_up_codes_against_the_home_app_s_totp_key(formed_stack):
+    """W12c ("One shared secret"): bpcd dev14 reads bphome's 0440 copy (group step-up) with
+    its own file rules, and a code of the admin's TOTP key, the one the dashboard's sign-in
+    takes, is accepted; a code of another key is refused."""
+    stack = formed_stack
+    listing = stack.exec("bphome", ["ls", "-ln", "/secrets/step-up"])
+    assert listing.returncode == 0, listing.stderr
+    assert re.search(r"^-r--r----- +1 +7108 +7018 .* totp-secret$", listing.stdout, re.M), \
+        listing.stdout
+    mine = stack.next_code()
+    theirs = totp_code(random_key(), int(time.time() // 30))
+    while theirs == mine:  # one chance in a million: draw again
+        theirs = totp_code(random_key(), int(time.time() // 30))
+    proc = stack.exec("compliance", [PY, "-I", "-c", STEP_UP_CHECK, mine, theirs])
+    assert proc.returncode == 0, proc.stderr[-500:]
+    assert proc.stdout.split() == ["accepted", "refused"], proc.stdout
+

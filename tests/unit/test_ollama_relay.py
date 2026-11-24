@@ -810,21 +810,55 @@ def test_the_readme_says_where_the_ollama_address_is_set():
 # --- W12 (2026-11-23): the setup page's address, /settings/ollama-url ---------------------
 
 
-def test_the_setup_file_is_read_only_as_a_plain_ascii_file(tmp_path):
+def put_setup(f, data: bytes, mode: int = 0o440) -> None:
+    if f.exists():
+        os.chmod(f, 0o640)
+    f.write_bytes(data)
+    os.chmod(f, mode)
+
+
+def test_the_setup_file_is_read_only_as_a_plain_ascii_file(tmp_path, monkeypatch):
+    monkeypatch.setattr(relay_mod, "SETUP_UID", os.getuid())
+    monkeypatch.setattr(relay_mod, "SETUP_GID", os.getgid())
     f = tmp_path / "ollama-url"
     assert relay_mod.read_setup(str(f)) == "" and relay_mod.setup_stamp(str(f)) is None
-    f.write_bytes(b"http://10.0.0.5:11434\n")
+    put_setup(f, b"http://10.0.0.5:11434\n")
     assert relay_mod.read_setup(str(f)) == "http://10.0.0.5:11434"
     assert relay_mod.setup_stamp(str(f)) is not None
-    f.write_bytes("http://hôst:11434".encode("utf-8"))
+    put_setup(f, "http://hôst:11434".encode("utf-8"))
     assert relay_mod.read_setup(str(f)) == ""  # not ASCII: off
-    f.write_bytes(b"x" * (relay_mod.MAX_URL * 4 + 1))
+    put_setup(f, b"x" * (relay_mod.MAX_URL * 4 + 1))
     assert relay_mod.read_setup(str(f)) == ""  # too large: off
     target = tmp_path / "elsewhere"
-    target.write_bytes(b"http://10.0.0.5:11434")
+    put_setup(target, b"http://10.0.0.5:11434")
     link = tmp_path / "link"
     link.symlink_to(target)
     assert relay_mod.read_setup(str(link)) == ""  # a link is never followed
+
+
+@pytest.mark.parametrize("mode", [0o640, 0o460, 0o444, 0o441, 0o442, 0o600, 0o400])
+def test_the_setup_file_must_be_bphome_s_0440_settings_file(tmp_path, monkeypatch, mode):
+    """r1 finding 4: the file that chooses where memory's and the judge's traffic goes is
+    read only when it is bphome's (7108), group settings (7019), with no write bit and
+    nothing for others; 0400 and 0440 are the two modes that pass."""
+    monkeypatch.setattr(relay_mod, "SETUP_UID", os.getuid())
+    monkeypatch.setattr(relay_mod, "SETUP_GID", os.getgid())
+    f = tmp_path / "ollama-url"
+    put_setup(f, b"http://10.0.0.5:11434", mode)
+    want = "http://10.0.0.5:11434" if mode in (0o400,) else ""
+    assert relay_mod.read_setup(str(f)) == want, oct(mode)
+    put_setup(f, b"http://10.0.0.5:11434")
+    assert relay_mod.read_setup(str(f)) == "http://10.0.0.5:11434"
+    monkeypatch.setattr(relay_mod, "SETUP_UID", os.getuid() + 1)
+    assert relay_mod.read_setup(str(f)) == ""  # another owner
+    monkeypatch.setattr(relay_mod, "SETUP_UID", os.getuid())
+    monkeypatch.setattr(relay_mod, "SETUP_GID", os.getgid() + 1)
+    assert relay_mod.read_setup(str(f)) == ""  # another group
+
+
+def test_the_setup_file_s_owner_is_bphome_and_its_group_settings():
+    assert (relay_mod.SETUP_UID, relay_mod.SETUP_GID) == (7108, 7019)
+    assert not hasattr(relay_mod, "STATUS_ON")
 
 
 def test_the_operator_value_wins_and_the_status_names_the_source():

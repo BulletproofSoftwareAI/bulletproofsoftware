@@ -241,6 +241,8 @@ def test_every_request_goes_through_the_gate_in_order():
         ("header -X-Docs-Token", []),
         ("@badhost not host localhost 127.0.0.1 ::1 front", []),
         ('respond @badhost "misdirected request" 421', []),
+        ('@badport not header_regexp Host ^(?:\\[[0-9A-Fa-f:.]+\\]|[^:\\[\\]]+)(?::[0-9]{1,5})?$', []),
+        ('respond @badport "misdirected request" 421', []),
         ("@front_health path /healthz/front", []),
         ("handle @front_health {", [*READ_ONLY, 'respond "front: ok: caddy answers" 200']),
         ("@favicon path /favicon.ico", []),
@@ -560,7 +562,8 @@ def test_the_gate_statements_can_fail():
     moved = text.replace("\t\trequest_header -X-Bp-*\n", "", 1).replace(
         "\t\t@front_health path", "\t\trequest_header -X-Bp-*\n\n\t\t@front_health path", 1)
     assert moved != text and statements(moved) != statements()
-    assert [first for first, _ in statements(moved)].index("request_header -X-Bp-*") == 3
+    # After the Host check and the port guard (W12 r1, finding 7): five statements in.
+    assert [first for first, _ in statements(moved)].index("request_header -X-Bp-*") == 5
     open_api = text.replace("\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/ready\n"
                             "\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n\t\t\t}\n", "", 1)
     assert open_api != text
@@ -713,3 +716,22 @@ def test_bpcd_takes_a_post_on_its_own_write_paths_only(path, post):
     sign-out or "Connect a project" (refused in the identity mode anyway), not its ingest API,
     not a longer or shorter path, not another case."""
     assert bool(re.fullmatch(COMPLIANCE_POSTS.strip("^$"), path)) is post, path
+
+
+BADPORT = re.compile(r"^(?:\[[0-9A-Fa-f:.]+\]|[^:\[\]]+)(?::[0-9]{1,5})?$")
+
+
+@pytest.mark.parametrize("host,ok", [
+    ("localhost", True), ("localhost:8080", True), ("LOCALHOST:8080", True),
+    ("127.0.0.1:1", True), ("[::1]:8080", True), ("front:8080", True), ("front", True),
+    ("localhost:*", False), ("localhost:80*", False), ("localhost:*80", False),
+    ("localhost:", False), ("localhost:8080:1", False), ("[::1]:*", False),
+    ("localhost:123456", False), ("[::1]x:80", False)])
+def test_the_port_guard_lets_only_a_digit_port_through(host, ok):
+    """Review W12 r1, finding 7: the regexp of the Caddyfile's @badport, as Go's RE2 reads
+    it (the same for this pattern in Python's re): a Host's port is digits or nothing, so no
+    Origin check can become a wildcard match. tests/container/test_gate.py sends the same
+    Hosts to the running front door."""
+    assert '@badport not header_regexp Host ^(?:\\[[0-9A-Fa-f:.]+\\]|[^:\\[\\]]+)(?::[0-9]{1,5})?$' in CADDYFILE.read_text()
+    assert (BADPORT.fullmatch(host) is not None) is ok, host
+

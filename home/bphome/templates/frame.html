@@ -1,9 +1,12 @@
 {# A component's own pages inside this frame (the owner's ruling W12, 2026-11-23): memory's
    dashboard, bpcd's portal and the docs portal, each from its front-door route under its
-   prefix (the Caddyfile's step 7), on this origin. Each sends frame-ancestors 'self'. The
-   sandbox keeps the frame from navigating this page or opening windows; it needs scripts and
-   this origin for the dashboard's charts and fetches, forms for bpcd's, and downloads for the
-   docs portal's PDF and ZIP. #}
+   prefix (the Caddyfile's step 7), on this origin. Each sends frame-ancestors 'self', so no
+   other site can frame it. The sandbox is no boundary here: a same-origin page with
+   allow-scripts and allow-same-origin can reach this page and lift its own sandbox (the HTML
+   standard says so), so each component runs with this app's authority and is trusted as
+   this app is (docs/trust.md, "W12: one origin"). The flags only say what the components
+   need: scripts and this origin for the dashboard's charts and fetches, forms for bpcd's,
+   downloads for the docs portal's PDF and ZIP. #}
 {% extends "base.html" %}
 {% block main %}
 <section class="panel view framed" data-view="{{ current }}">

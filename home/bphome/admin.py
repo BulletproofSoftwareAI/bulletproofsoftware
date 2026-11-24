@@ -132,6 +132,13 @@ def reset(store: Store, stdin: TextIO, stdout: TextIO, stderr: TextIO,
     try:
         # The line first: a reset that cannot be recorded does not happen.
         Audit(store, stdout).write(audit.ADMIN_RESET, LOCAL, clock())
+        # The step-up copy before the record: a reset killed in between leaves no old
+        # admin's TOTP key readable by compliance (W12c). A problem is one line, as in
+        # sync_shares; the sync after the removal tries again.
+        try:
+            shares.remove(shares.STEP_UP)
+        except shares.ShareError as exc:
+            print(f"{NAME}: {exc}", file=stderr)
         removed = remove(store, RESET_FILES)
         sync_shares(store, stderr)
     except StoreError as exc:

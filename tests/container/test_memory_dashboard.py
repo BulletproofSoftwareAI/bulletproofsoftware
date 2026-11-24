@@ -31,7 +31,7 @@ import uuid
 
 import pytest
 
-from compose_harness import OLLAMA_STUB_FILE, HarnessError, signal_service
+from compose_harness import OLLAMA_STUB_FILE, OLLAMA_STUB_URL, HarnessError, signal_service
 from test_home import OLLAMA_LIGHT, wait_light
 from test_lights import with_required_models
 
@@ -111,6 +111,32 @@ def dashboard(stack, method: str, path: str, token: str = "") -> tuple[int, str,
     assert proc.returncode == 0, proc.stderr[-500:]
     status, location, body = proc.stdout.split("\n", 2)
     return int(status), location, body
+
+
+RELAY_STATUS_FROM_BPHOME = (
+    "import http.client as h; c = h.HTTPConnection('ollama-relay', 8180, timeout=10); "
+    "c.request('GET', '/relay/status'); r = c.getresponse(); print(r.status); "
+    "print(r.read().decode().strip())")
+
+
+def test_the_ollama_relay_uses_the_address_setup_stored(ollama_stack):
+    """W12, option (a) (2026-11-23): set up through the real form with the stub's address
+    and no BP_OLLAMA_URL, the relay reads /settings/ollama-url (bphome's 0440 copy of
+    ollama.json's address) and is on (setup), relaying the stub. BP_OLLAMA_URL would
+    override it (tests/unit/test_ollama_relay.py)."""
+    stack = ollama_stack
+    want = f"ollama-relay: on (setup): relaying {OLLAMA_STUB_URL} on :11434"
+    deadline = time.monotonic() + 60
+    while want not in stack.logs("ollama-relay") and time.monotonic() < deadline:
+        time.sleep(2)
+    assert want in stack.logs("ollama-relay"), stack.logs("ollama-relay")[-2000:]
+    listing = stack.exec("bphome", ["ls", "-ln", "/settings"])
+    assert listing.returncode == 0, listing.stderr
+    assert re.search(r"^-r--r----- +1 +7108 +7019 .* ollama-url$", listing.stdout, re.M), \
+        listing.stdout
+    reply = stack.exec("bphome", ["python3", "-I", "-c", RELAY_STATUS_FROM_BPHOME])
+    assert reply.returncode == 0, reply.stderr[-500:]
+    assert reply.stdout.split("\n")[:2] == ["200", "ollama-relay: on (setup)"], reply.stdout
 
 
 def test_memory_dashboard_health_check_passes(stack):
@@ -386,16 +412,18 @@ print(out.decode("latin-1")[:400])
 
 
 def test_the_ollama_relay_is_off_by_default(stack):
-    """M10: with no BP_OLLAMA_URL the relay, in its own container since the merge of
-    Milestone 3, says it is off and answers every Ollama route 503 with a fixed body, so
+    """M10: with no BP_OLLAMA_URL and no address stored by setup (this stack's admin is
+    seeded, so ollama.json and /settings/ollama-url are absent) the relay, in its own
+    container since the merge of Milestone 3, says it is off and answers every Ollama route 503 with a fixed body, so
     memory and the dashboard reach no Ollama (the dashboard's /health reports it
     unreachable). The relay's container stays healthy (off is a state it was set to) and so
     does the rest of the stack. A container its gateway does not let in (metrics-engine)
     gets no answer, and the relay's own port is not on the network."""
     stack.wait_healthy()
     logs = stack.logs("ollama-relay")
-    assert "ollama-relay: off: no Ollama address is set (BP_OLLAMA_URL is empty); on :11434 " \
-           "every request but /relay/status is answered 503" in logs, logs[-2000:]
+    assert ("ollama-relay: off: no Ollama address is set (BP_OLLAMA_URL is empty, and setup "
+            "has stored none); on :11434 every request but /relay/status is answered 503"
+            in logs), logs[-2000:]
     reply = stack.exec(SERVICE, ["python3", "-I", "-c", RELAY_FROM])
     assert reply.returncode == 0, reply.stderr[-1000:]
     assert reply.stdout.startswith("HTTP/1.1 503 "), reply.stdout
@@ -423,8 +451,7 @@ def test_the_ollama_relay_is_off_by_default(stack):
 # the dashboard's pages. Owner's ruling, 2026-11-20 (Q2, "Not in release one"): the front door
 # routes neither the memory dashboard's UI nor bpcd's portal UI in release one; the home
 # page's panels cover both. Routing, and sub-path support for the dashboard, go to release
-# two; the header's name is chosen then, not here. Skipped, not xfail: neither can run before
-# then.
+# two (the record of 2026-11-20; W12 supersedes it, below).
 
 
 

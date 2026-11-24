@@ -384,8 +384,8 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
 # was never cut; v0.1.0.dev12 as released, 5dee791, carries only the Code Hardener fixes, and
 # components.lock pins it); Q2, "Not in release one": the front door routes neither bpcd's portal UI nor
 # the memory dashboard's UI in release one, and the home page's panels cover both. The
-# header's name is chosen when the portal is routed, not here. Skipped, not xfail: neither
-# can run in release one.
+# header's name is chosen when the portal is routed (the record of 2026-11-20; W12
+# supersedes it, below).
 
 # W12 (2026-11-23) routes the portal: the two tests this section held as skipped scaffolding
 # are tests/container/test_frames.py's, under the same names.

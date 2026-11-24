@@ -285,7 +285,10 @@ def test_unknown_host_refused(stack):
     stack.wait_healthy(setup=False)
     refused = (421, "misdirected request")
     for host in ("rebind.example", "rebind.example:8080", "localhost.evil.example",
-                 "localhost.", "127.0.0.1.:8080", "127.0.0.2", "bphome", "bphome:8180"):
+                 "localhost.", "127.0.0.1.:8080", "127.0.0.2", "bphome", "bphome:8180",
+                 # W12 r1, finding 7: a port that is not digits (Caddy's header matcher would
+                 # read a trailing * of http://{hostport} as a wildcard).
+                 "localhost:*", "localhost:80*", "[::1]:*"):
         for target in ("/setup", "/", "/healthz", "/healthz/front", "/static/bphome.css",
                        "/api/event-router/health", "/auth/check"):
             status, _, body = stack.raw("GET", target, {"Host": host})

@@ -418,7 +418,7 @@ RUN set -eu; f=/opt/bp/etc/memory-dashboard/trusted-header; \
     [ "$(stat -c '%u:%g:%a:%h' "$f")" = "0:0:644:1" ] || { echo "$f is not root 0644 with one link" >&2; exit 1; }; \
     for d in / /opt /opt/bp /opt/bp/etc /opt/bp/etc/memory-dashboard; do \
       [ "$(stat -c '%u' "$d")" = 0 ] || { echo "$d is not root's" >&2; exit 1; }; \
-      [ $(( 0$(stat -c '%a' "$d") & 022 )) -eq 0 ] || { echo "$d is writable by group or others" >&2; exit 1; }; \
+      [ $(( 0$(stat -c '%a' "$d") & 022 )) -eq 0 ] || { echo "$d is open to writes by group or others" >&2; exit 1; }; \
     done; \
     [ "$(cat "$f")" = "X-Bp-User" ] || { echo "$f does not name X-Bp-User" >&2; exit 1; }
 # The home app's data directory (Task 3.1; Milestone 3 spec 2.3), the mount point of the

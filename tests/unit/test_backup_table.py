@@ -29,7 +29,8 @@ BEGIN = {"condition": "service_completed_successfully", "required": True}
 # that volume. Task 5.2: bphome writes bphome-data and approval-decisions. Milestone 4 (slices
 # S9 and S10, Task 4.5): the terminal, workspace, writes work, claude-config, workspace-home
 # and approval-requests.
-SECOND_VOLUME_ROWS = {"bphome-approvals": "bphome", "workspace-claude": "workspace",
+SECOND_VOLUME_ROWS = {"bphome-approvals": "bphome", "bphome-step-up": "bphome",
+                      "bphome-settings": "bphome", "workspace-claude": "workspace",
                       "workspace-home": "workspace", "workspace-approvals": "workspace"}
 
 
@@ -161,6 +162,8 @@ def test_the_saved_rows_are_what_the_plan_names():
         "judge-dir",
         # Task 5.2: a decision answers a hook that waits; the audit log (bphome) has its line.
         "bphome-approvals",
+        # W12c and W12 (2026-11-23): bphome writes both copies again from bphome-data.
+        "bphome-step-up", "bphome-settings",
         # Milestone 4: the terminal's other three volumes (its settings and plugins are
         # written again on every start; whether to save the sign-in is not settled), and the
         # exporter, which keeps nothing.

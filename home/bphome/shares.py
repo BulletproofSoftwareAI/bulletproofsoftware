@@ -14,15 +14,19 @@ read:
 sync() derives both from the data directory and makes each file match: written when it
 differs, removed when it should not exist. It runs when the app starts, after setup, after
 admin set-ollama and after admin reset, so a recreated volume is repaired at the next start.
-A file is written atomically: a new file in the same directory (O_CREAT|O_EXCL|O_NOFOLLOW,
-mode 0600), its group set, written, fsynced, made 0440, renamed over the old name, and the
-directory fsynced; a reader sees the old file or the new one, never part of one. Each
-directory must be a real directory (no link) owned by this uid with that group: anything else
-is refused and nothing is written there. No message here quotes a value.
+A file is written atomically: a new file in the same directory under a random name
+(O_CREAT|O_EXCL|O_NOFOLLOW, mode 0600), its group set, written, fsynced, made 0440, renamed
+over the old name, and the directory fsynced; a reader sees the old file or the new one,
+never part of one. A temp file a killed write left behind (.<name>.*.tmp) is removed before
+the next write or removal, so a restart is never stopped by one. Each directory must be a
+real directory (no link) owned by this uid with that group, closed to the group's writes and
+to others: anything else is refused and nothing is written there. No message here quotes a
+value.
 """
 from __future__ import annotations
 
 import os
+import secrets
 import stat
 from dataclasses import dataclass
 from pathlib import Path
@@ -57,11 +61,22 @@ def _open_dir(share: Share) -> int:
         raise ShareError(f"{share.label}: {share.directory} cannot be opened "
                          f"({exc.strerror or exc.__class__.__name__})") from None
     st = os.fstat(dfd)
-    if st.st_uid != os.getuid() or st.st_gid != share.gid or st.st_mode & 0o007:
+    if st.st_uid != os.getuid() or st.st_gid != share.gid or st.st_mode & 0o027:
         os.close(dfd)
         raise ShareError(f"{share.label}: {share.directory} is not this app's, group "
-                         f"{share.gid}, closed to others")
+                         f"{share.gid}, closed to the group's writes and to others")
     return dfd
+
+
+def _sweep(dfd: int, share: Share) -> None:
+    """Remove the temp files (.<name>.*.tmp) a killed write left in the share's directory."""
+    prefix = f".{share.name}."
+    for entry in os.listdir(dfd):
+        if entry.startswith(prefix) and entry.endswith(".tmp"):
+            try:
+                os.unlink(entry, dir_fd=dfd)
+            except FileNotFoundError:
+                pass
 
 
 def _current(dfd: int, name: str) -> bytes | None:
@@ -81,8 +96,9 @@ def _current(dfd: int, name: str) -> bytes | None:
 def write(share: Share, data: bytes) -> bool:
     """Make the share hold ``data``; False when it already did."""
     dfd = _open_dir(share)
-    tmp = f".{share.name}.{os.getpid()}.tmp"
+    tmp = f".{share.name}.{secrets.token_hex(8)}.tmp"
     try:
+        _sweep(dfd, share)
         if _current(dfd, share.name) == data:
             return False
         fd = os.open(tmp, _FLAGS, 0o600, dir_fd=dfd)
@@ -111,6 +127,7 @@ def remove(share: Share) -> bool:
     """Remove the share; False when it was not there."""
     dfd = _open_dir(share)
     try:
+        _sweep(dfd, share)
         os.unlink(share.name, dir_fd=dfd)
         os.fsync(dfd)
         return True

@@ -101,7 +101,25 @@ def test_a_changed_address_replaces_the_file_and_an_unchanged_one_is_left_alone(
     assert (settings.directory / settings.name).stat().st_ino != inode  # renamed over
 
 
-@pytest.mark.parametrize("mode", [0o2757, 0o2755, 0o2751])
+def test_a_temp_file_a_killed_write_left_is_swept_and_never_blocks(world):
+    """r1 finding 2: a write killed between its create and its rename leaves a temp file;
+    the next write (or removal) removes it and goes on, whatever the pid. Temp names are
+    random, never the pid's."""
+    _, step_up, _ = world
+    left = step_up.directory / f".{step_up.name}.{os.getpid()}.tmp"
+    left.write_bytes(b"half")
+    other = step_up.directory / f".{step_up.name}.0123456789abcdef.tmp"
+    other.write_bytes(b"half")
+    assert shares.write(step_up, b"A" * 32) is True
+    assert sorted(os.listdir(step_up.directory)) == ["totp-secret"]
+    (step_up.directory / f".{step_up.name}.1.tmp").write_bytes(b"half")
+    assert shares.remove(step_up) is True
+    assert os.listdir(step_up.directory) == []
+    source = (HERE.parents[1] / "home/bphome/shares.py").read_text()
+    assert "getpid" not in source and "secrets.token_hex(8)" in source
+
+
+@pytest.mark.parametrize("mode", [0o2757, 0o2755, 0o2751, 0o2770, 0o2730])
 def test_a_directory_open_to_others_gets_nothing(tmp_path, mode):
     d = share_dir(tmp_path, "open", mode)
     share = shares.Share(d, "totp-secret", GID, "step-up")
@@ -143,3 +161,29 @@ def test_one_share_s_problem_does_not_stop_the_other(world, tmp_path):
     assert len(problems) == 1 and problems[0].startswith("the step-up TOTP copy:")
     assert example_admin().totp_secret not in problems[0]
     assert held(settings)[0] == b"http://10.0.0.5:11434"
+
+
+def test_a_reset_removes_the_step_up_copy_before_the_admin_record(world, monkeypatch):
+    """r1 finding 9: bphome-admin reset removes compliance's TOTP copy first, so a reset
+    killed before the record goes leaves no old key readable by compliance."""
+    import io
+
+    store, step_up, settings = world
+    monkeypatch.setattr(shares, "STEP_UP", step_up)
+    monkeypatch.setattr(shares, "SETTINGS", settings)
+    store.publish_admin(example_admin())
+    assert shares.sync(store, (step_up, settings)) == []
+    assert held(step_up) is not None
+
+    class Killed(BaseException):
+        pass
+
+    def killed(*_args):
+        raise Killed
+
+    monkeypatch.setattr(admin, "remove", killed)
+    with pytest.raises(Killed):
+        admin.reset(store, io.StringIO(admin.RESET_WORD + "\n"), io.StringIO(), io.StringIO(),
+                    lambda: 1_800_000_000.0)
+    assert held(step_up) is None
+    assert store.read_admin() is not None  # the record itself was not reached

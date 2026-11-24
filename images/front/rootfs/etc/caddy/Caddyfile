@@ -208,6 +208,12 @@
 
 		@badhost not host localhost 127.0.0.1 ::1 front
 		respond @badhost "misdirected request" 421
+		# The port too is digits or nothing: the Origin checks below compare against
+		# http://{http.request.hostport}, and Caddy's header matcher reads a * at the end of
+		# its value as a wildcard, so a Host of localhost:* would make them prefix matches
+		# (review W12 r1, finding 7; a browser never sends one).
+		@badport not header_regexp Host ^(?:\[[0-9A-Fa-f:.]+\]|[^:\[\]]+)(?::[0-9]{1,5})?$
+		respond @badport "misdirected request" 421
 
 		@front_health path /healthz/front
 		handle @front_health {
