@@ -133,7 +133,13 @@ commit = "eab752a2eb86991244ee470f86c9d64e975adc9f"
 containers = ["workspace"]
 
 [components.memory]
-# main is at the tag commit (2026-11-23). v1.1.25 (the coordinator's rule of 2026-11-23: tagged
+# main is at the tag commit (2026-11-24). v1.1.27 (the owner's ruling W24, 2026-11-24: "No
+# dark background on memory pages"): v1.1.26 made the dashboard light; v1.1.27 hides a
+# service its install does not use (n8n reads "disabled" when N8N_HEALTH_URL is unset, not
+# "unreachable"), names the collections a store lacks in one line, and runs the sidebar the
+# full height. Dashboard templates and CSS only; routes, API, base path and read-only mode
+# unchanged. 2026-11-24: refs/tags/v1.1.27^{} is this commit (b091451, the merge of #47).
+# Before it, v1.1.25 (the coordinator's rule of 2026-11-23: tagged
 # before the final train, with the home app reading its nulls): /api/stats answers null, never
 # 0, for a number it could not read, and "unread" names what (home/bphome/memory.py shows
 # "could not be read"). No npm or Python requirement changed. Read with git ls-remote on
@@ -150,8 +156,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.25"
-commit = "66a7fa85bffa9ca9cd352fe8d1cc4b52a91088a0"
+tag = "v1.1.27"
+commit = "b091451ae03d304f98a3367f85de322362f6ac5f"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
