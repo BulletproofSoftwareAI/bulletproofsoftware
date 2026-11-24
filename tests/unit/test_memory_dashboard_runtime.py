@@ -371,7 +371,7 @@ def test_the_rule_fails_when_the_mode_is_widened(where, mutate):
 
 HEALTHY = {"status": "ok", "qdrant": "ok", "ollama": "unreachable", "decisions_db": "ok",
            "claude_memory_pg": "ok", "drm_canary": "ok", "memgraph": "disabled",
-           "n8n": "unreachable"}
+           "n8n": "disabled"}
 READ_ROUTES = ("/api/stats", "/api/recent", "/api/decisions")
 
 

@@ -576,12 +576,16 @@ def test_totp_secret_shown_once(fresh):
     grouped = setupform.grouped(key)
     secret_hash = fresh.app.state.pending.get(cookie, fresh.clock()).enrollment.password_hash
 
-    def assert_absent(answer: Answer, where: str) -> None:
+    def assert_absent(answer: Answer, where: str, path: str | None = None) -> None:
         for text in (answer.body, repr(answer.pairs)):
             assert key not in text and grouped not in text, where
             assert key not in text.replace(" ", ""), where
             assert secret_hash not in text and "otpauth" not in text, where
-        assert 'class="qr-code"' not in answer.body and answer.body.count("<svg") <= 1, where
+        # The brand mark, and on the overview alone the Economics panel's drawn trend (W24).
+        spark = answer.body.count('<svg class="spark"')
+        assert path == "/" or spark == 0, where
+        drawn = answer.body.count("<svg") - spark
+        assert 'class="qr-code"' not in answer.body and drawn <= 1, where
 
     # Another browser's GET does not touch this setup.
     assert_absent(fresh.get("/setup"), "another browser")
@@ -622,7 +626,7 @@ def test_totp_secret_shown_once(fresh):
     session = f"bp_session={done.cookie(SESSION_COOKIE)}"
     for path in ("/setup", "/login", "/", "/system", "/healthz", "/project"):
         for cookies in (None, session, f"{session}; bp_csrf={cookie}"):
-            assert_absent(fresh.get(path, cookies), (path, cookies is not None))
+            assert_absent(fresh.get(path, cookies), (path, cookies is not None), path)
     for text in ("".join(fresh.log_lines()), fresh.out.getvalue()):
         assert key not in text and secret_hash not in text and PASSPHRASE not in text
 

@@ -164,41 +164,25 @@ NAV: tuple[tuple[str, str], ...] = (
     ("/system", "System"),
 )
 
-# The navigation views that have nothing to show yet: what each will hold.
-ABSENT = {
-    "/memory": "Memory's own pages: totals, recent decisions, conflicts and search.",
-    "/codehardener": "Code hardener's findings, its quality score and every scan.",
-    "/compliance": "The compliance portal: controls, evidence, gates and documents.",
-    "/docs": "The documentation portal's pages: every project's documents, and search.",
-    "/economics": "Agent economics: the value figure, its trend and any anomalies.",
-    "/prd": "The PRD tool: each project's product requirements, written and kept with the "
-            "project.",
-    "/design": "The Design tool: each project's design, its screens and the decisions behind "
-               "them, kept with the project.",
-}
-# Code hardener and Economics are release two (the owner's ruling W12, 2026-11-23): their
-# views and panels say so, and never that they are missing from this build.
-RELEASE_TWO = "Release two"
-RELEASE_TWO_NEXT = ("This is part of release two, not release one. When it ships, it opens on "
-                    "this page, inside this frame, with the same navigation.")
-# The PRD and Design tools are planned next (the owner's ruling W12b, 2026-11-23).
-NOT_BUILT = "Not built yet"
-PLANNED_NEXT = ("This tool is planned next, after the Memory, Compliance, Documentation and "
-                "Project pages. When it is built, it opens on this page, with the same "
-                "navigation.")
 # The full views inside this frame (the owner's ruling W12, 2026-11-23): each component's
 # own pages from its front-door route (the Caddyfile's step 7), on this origin. The exact
 # paths stay this app's; the frame loads the prefix with its trailing slash (memory's
 # dashboard answers 404 without it).
 FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/"}
-VIEW_WORDS = {"/codehardener": (RELEASE_TWO, RELEASE_TWO_NEXT),
-              "/economics": (RELEASE_TWO, RELEASE_TWO_NEXT),
-              "/prd": (NOT_BUILT, PLANNED_NEXT),
-              "/design": (NOT_BUILT, PLANNED_NEXT)}
+# The tools still to come, mocked up (the owner's ruling W24: "Future developed tools should
+# also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
+# data and the PREVIEW label; static, it reads from no service and acts on nothing.
+PREVIEW = "Preview · sample data"
+PREVIEWS = {"/prd": "prd.html", "/design": "design.html",
+            "/codehardener": "codehardener.html", "/economics": "economics.html"}
+# The overview's panels that are mocked up the same way, each its own template.
+PANEL_PREVIEWS = {"activity": "preview_activity.html",
+                  "codehardener": "preview_codehardener.html",
+                  "economics": "preview_economics.html"}
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
-# span). The spans are the mockup's 12-column layout.
-NOT_CONNECTED = "Not connected in this build"
+# span). The spans are the mockup's 12-column layout. A panel in PANEL_PREVIEWS shows its
+# sample data under the PREVIEW label, and its line says what it will hold.
 # The Memory panel of an app made without memory's reader (tests; serve() always passes one).
 MEMORY_UNREAD = "Not read by this page"
 # A live panel (Task 2.10) shows its service's light from the same cache, in full, with
@@ -218,18 +202,17 @@ PANELS = (
     ("needs-you", "Needs you", "Nothing waits on you",
      "A governance approval appears here as soon as the workspace asks for one, and stays "
      "until it is answered or expires.", "c5"),
-    ("activity", "Activity", NOT_CONNECTED,
-     "One feed of what every part of BPS.ai did appears here once the front door can read "
-     "the event router.", "c7"),
+    ("activity", "Activity", PREVIEW,
+     "Will list what every part of BPS.ai did, latest first.", "c7"),
     ("memory", "Memory", MEMORY_UNREAD,
      "Totals, today's additions and recent decisions appear here once this page can read "
      "memory's dashboard.", "c4"),
-    ("codehardener", "Code hardener", RELEASE_TWO,
-     "The quality score and open findings appear here in release two.", "c4"),
+    ("codehardener", "Code hardener", PREVIEW,
+     "Will show the quality score and the open findings by severity.", "c4"),
     ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
     ("docs", "Documentation", None, DOCS_GAP, "c6"),
-    ("economics", "Economics", RELEASE_TWO,
-     "The value figure for this month appears here in release two.", "c6"),
+    ("economics", "Economics", PREVIEW,
+     "Will show the value figure for this month and its trend.", "c6"),
 )
 # The band without a run (Task 1.8): what makes one appear. The line names the file the
 # conductor writes, which a run started in the Terminal creates.
@@ -238,7 +221,7 @@ BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project
 # Where each overview panel's full view opens (a link, not an action).
 OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codehardener",
          "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
-         "system": "/system"}
+         "system": "/system", "activity": "/system#event-router"}
 
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
@@ -668,7 +651,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         waiting = await asyncio.to_thread(approvals.pending)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
                     opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem,
-                    waiting=waiting, decide_token=None)
+                    waiting=waiting, decide_token=None, previews=PANEL_PREVIEWS,
+                    sample=PREVIEW)
 
     async def approvals_page(request: Request, message: str | None = None,
                              status: int = 200) -> HTMLResponse:
@@ -767,16 +751,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def system(request: Request) -> HTMLResponse:
         panel = panel_view(collector.entries.get(OUTCOMES_KEY),
                            collector.entries.get("metrics-engine"), outcomes, clock(), when)
-        return page("system.html", "/system", "System", request=request, outcomes=panel)
+        return page("system.html", "/system", "System", request=request, outcomes=panel,
+                    sample=PREVIEW)
 
-    def absent_view(path: str, label: str):
-        word, next_line = VIEW_WORDS[path]
-
-        async def absent(request: Request) -> HTMLResponse:
-            return page("absent.html", path, label, request=request, word=word,
-                        holds=ABSENT[path], next_line=next_line)
-        absent.__name__ = f"absent_{label.lower().replace(' ', '_')}"
-        return absent
+    def preview_view(path: str, label: str):
+        async def preview(request: Request) -> HTMLResponse:
+            return page(PREVIEWS[path], path, label, request=request, sample=PREVIEW)
+        preview.__name__ = f"preview_{label.lower().replace(' ', '_')}"
+        return preview
 
     def frame_view(path: str, label: str):
         async def framed(request: Request) -> HTMLResponse:
@@ -787,8 +769,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     for path, label in NAV:
         if path in FRAMES:
             route(path)(frame_view(path, label))
-        elif path not in ("/", "/system", TERMINAL_PATH, APPROVALS_PATH, PROJECT_PATH):
-            route(path)(absent_view(path, label))
+        elif path in PREVIEWS:
+            route(path)(preview_view(path, label))
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
     # the same cache as the overview's band (the exporter's summary, never /work): the band

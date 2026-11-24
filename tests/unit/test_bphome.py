@@ -646,6 +646,8 @@ CSRF_FIELD = r'<input type="hidden" name="csrf" value="[A-Za-z0-9_-]{43}">'
 # its one script is terminal.js, an ES module that imports ghostty-web from /static/ghostty/.
 TERMINAL_SCRIPTS = ['<script type="module" src="/static/terminal.js"></script>']
 TERMINAL_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
+PREVIEW_BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
+                            r'title="Preview">')
 
 
 def test_pages_have_no_inline_script_style_form_or_action(home):
@@ -674,7 +676,12 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         buttons = [SIGN_OUT_BUTTON, THEME_BUTTON]
         if path == home_app.TERMINAL_PATH:
             buttons.append(TERMINAL_BUTTON)
-        assert re.findall(r"<button\b[^>]*>", html) == buttons, path
+        # W24: a mocked view's controls are disabled buttons, in no form, on its own page
+        # only (tests/unit/test_bphome_previews.py).
+        found = re.findall(r"<button\b[^>]*>", html)
+        drawn = [b for b in found if PREVIEW_BUTTON.fullmatch(b)]
+        assert not drawn or path in home_app.PREVIEWS, path
+        assert [b for b in found if b not in drawn] == buttons, path
         assert re.findall(r"<form\b[^>]*>", html) == [SIGN_OUT_FORM], path
         inputs = re.findall(r"<input\b[^>]*>", html)
         assert len(inputs) == 1 and re.fullmatch(CSRF_FIELD, inputs[0]), (path, inputs)
@@ -698,8 +705,9 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
 
 
 def test_every_other_panel_tells_the_truth(home):
-    """Revision 6, call 18: not-installed views say so with a grey word; Activity is not
-    connected in this build; the band (Task 1.8) says no run is in /work; no sample data."""
+    """Revision 6, call 18: no view says "not installed"; the band (Task 1.8) says no run is
+    in /work; no sample data, but in the panels the owner's ruling W24 mocks up (Activity,
+    Code hardener, Economics), each under the preview label."""
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/").text
@@ -707,42 +715,48 @@ def test_every_other_panel_tells_the_truth(home):
                              r'[^>]*>(.*?)</section>', page, re.S))
     assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
                            "compliance", "docs", "economics", "system"}
-    assert '<span class="word" data-state="none">Not connected in this build</span>' \
-        in panels["activity"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
     # test_bphome_compliance.py); Needs you is live since Task 5.2. Memory is part of this
     # build: this app has no reader for it, and its panel says that, never "not installed"
-    # (test_bphome_memory.py). Code hardener and Economics are release two (W12).
+    # (test_bphome_memory.py). Activity, Code hardener and Economics are mocked up (W24).
     assert '<span class="word" data-state="none">Not read by this page</span>' \
         in panels["memory"]
-    for name in ("codehardener", "economics"):
-        assert '<span class="word" data-state="none">Release two</span>' in panels[name], name
+    previewed = ("activity", "codehardener", "economics")
+    assert set(home_app.PANEL_PREVIEWS) == set(previewed)
+    for name in previewed:
+        assert f'<span class="sample">{home_app.PREVIEW}</span>' in panels[name], name
+        for word in ("Release two", "Not connected in this build"):
+            assert word not in panels[name], (name, word)
     assert "Not installed in this build" not in page
     # Task 5.2: governance approvals are part of this build. With none waiting the panel
     # says so; tests/unit/test_bphome_approvals.py has the list itself.
     assert '<span class="word" data-state="empty">Nothing waits on you</span>' \
         in panels["needs-you"]
+    # Every navigation entry opens a page: built (the Terminal, M4 slice S9:
+    # tests/unit/test_workspace_terminal.py; Approvals, Task 5.2:
+    # tests/unit/test_bphome_approvals.py), a component's own pages in the frame (W12), or a
+    # mocked view of a tool still to come (the owner's ruling W24:
+    # tests/unit/test_bphome_previews.py). None is a placeholder; none says "not installed".
+    assert {path for path, _ in home_app.NAV} == {
+        "/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project", *home_app.FRAMES,
+        *home_app.PREVIEWS}
     for path, label in home_app.NAV:
-        # The Terminal page is built (M4 slice S9): tests/unit/test_workspace_terminal.py;
-        # so is Approvals (Task 5.2): tests/unit/test_bphome_approvals.py.
-        if path in ("/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project",
-                    *home_app.FRAMES):
-            continue
         view = client.get(path)
         assert view.status_code == 200, path
-        # Call 18, as the owner's rulings W12 and W12b (2026-11-23) word it: each view that
-        # has nothing to show says what it is, in a grey word; none says "not installed".
-        word, next_line = home_app.VIEW_WORDS[path]
-        assert f'<span class="word" data-state="none">{word}</span>' in view.text, path
-        assert next_line in htmllib.unescape(view.text), path
-        assert home_app.ABSENT[path] in htmllib.unescape(view.text), path
         assert "Not installed in this build" not in view.text, path
-        assert re.findall(r"<script\b", view.text) == ["<script"], path  # theme.js only
-        assert f"<h1>{label}</h1>" in view.text
-    # No number on the page but the health count and the lights' own times.
-    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
+        assert f"<h1>{label}</h1>" in view.text, path
+    # No number on the page but the health count and the lights' own times, outside the
+    # mocked-up panels, named here one by one, each carrying the preview label (above).
+    rest = page
+    for name in previewed:
+        rest, cut = re.subn(rf'<section class="panel preview [a-z0-9 ]+" data-panel="{name}"'
+                            r"[^>]*>.*?</section>", "", rest, flags=re.S)
+        assert cut == 1, name
+    assert set(re.findall(r'data-panel="([a-z-]+)"', rest)) == set(panels) - set(previewed)
+    assert home_app.PREVIEW not in rest
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", rest))
     numbers = set(re.findall(r"\b\d+\b", text))
     allowed = {str(len(NAMES))} | set(re.findall(r"\d+", " ".join(
         home_app.when(collector.entries[n].checked_at) for n in NAMES)))
@@ -802,7 +816,7 @@ def test_the_page_speaks_to_an_owner_not_to_the_plan(home):
     lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, probes.QDRANT_FIX,
                                              home_app.STALE_FIX]
     lines += [spec.label for spec in LIGHTS]
-    lines += [line for _, _, _, line, _ in home_app.PANELS] + list(home_app.ABSENT.values())
+    lines += [line for _, _, _, line, _ in home_app.PANELS]
     for line in lines:
         assert not plan.search(line), line
         assert line[0].isupper(), line
@@ -1492,15 +1506,14 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
 def test_prd_and_design_are_staged_in_the_navigation():
     """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
     navigation entries now, after Documentation, with honest pages; the tools come after the
-    four real pages. Code hardener and Economics say release two (W12)."""
+    four real pages. The PRD, Design, Code hardener and Economics views are mocked up (the
+    owner's ruling W24): tests/unit/test_bphome_previews.py."""
     paths = [path for path, _ in home_app.NAV]
     assert paths.index("/prd") == paths.index("/docs") + 1
     assert paths.index("/design") == paths.index("/prd") + 1
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
-    for path in ("/prd", "/design"):
-        assert home_app.VIEW_WORDS[path] == (home_app.NOT_BUILT, home_app.PLANNED_NEXT)
-    for path in ("/codehardener", "/economics"):
-        assert home_app.VIEW_WORDS[path] == (home_app.RELEASE_TWO, home_app.RELEASE_TWO_NEXT)
+    for path in ("/prd", "/design", "/codehardener", "/economics"):
+        assert path in home_app.PREVIEWS, path
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()
     home_line = next(line for line in caddy.splitlines() if "@home path" in line).split()
     assert "/prd" in home_line and "/design" in home_line

@@ -4,7 +4,7 @@ These are the standing checks of tests/unit/test_memory_waits_for_release.py, wh
 the task while it waited for memory's release and is retired now that M1 to M14 are built
 (docs/plan.md, Task 2.2). Its to-do list (the plan's pending pieces) went with it; what stays
 true after the wiring stays checked here:
-1. components.lock pins memory v1.1.25, a release carrying feat/stack-integration, so a bump
+1. components.lock pins memory v1.1.27, a release carrying feat/stack-integration, so a bump
    fails here and sends the builder back to what the containers read from that release;
 2. the three containers are in compose and nothing else of memory is: the rows in the
    secret tables, no Caddy route, one light each for the two long-running containers;
@@ -32,9 +32,10 @@ MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
 # (the dashboard's requirements.txt and every launcher setting unchanged). Its tag's peeled
 # commit; 2026-11-23 again to v1.1.24 (W12: the dashboard inside the frame) and v1.1.25 (its
 # nulls for numbers it could not read), read with
-# `git ls-remote --tags .../bulletproof-memory.git 'v1.1.25*'` (refs/tags/v1.1.25^{}).
-RELEASED_TAG = "v1.1.25"
-RELEASED_COMMIT = "66a7fa85bffa9ca9cd352fe8d1cc4b52a91088a0"
+# `git ls-remote --tags .../bulletproof-memory.git 'v1.1.27*'` (refs/tags/v1.1.27^{}),
+# 2026-11-24 v1.1.27 (W24: the light dashboard, unused services hidden).
+RELEASED_TAG = "v1.1.27"
+RELEASED_COMMIT = "b091451ae03d304f98a3367f85de322362f6ac5f"
 MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard"}
 
 BUMP_MESSAGE = (
@@ -49,7 +50,7 @@ def memory_lock() -> dict:
 
 
 def test_memory_is_locked_to_the_stack_integration_release():
-    """M1, Task 3.4, W12: components.lock pins v1.1.25, which carries memory's feat/stack-integration."""
+    """M1, Task 3.4, W12: components.lock pins v1.1.27, which carries memory's feat/stack-integration."""
     lock = memory_lock()
     assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
         BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)

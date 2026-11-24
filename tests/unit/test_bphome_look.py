@@ -258,6 +258,9 @@ FORMS = {
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 RECONNECT_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
+# W24: a mocked view's controls, drawn as the Demo draws them and disabled; never in a form.
+PREVIEW_BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
+                            r'title="Preview">')
 
 
 def test_templates_carry_one_script_file_and_only_the_named_forms():
@@ -295,12 +298,16 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
                 assert ident and f'<label for="{ident.group(1)}">' in body, (path.name, field)
                 assert " autocomplete=" in field, (path.name, field)
     assert found == FORMS
-    # The only buttons outside a form are the theme switch and, on the Terminal page (M4 slice
-    # S9), Reconnect, which opens the page's one socket again and posts nothing.
+    # The only buttons outside a form are the theme switch, on the Terminal page (M4 slice
+    # S9) Reconnect, which opens the page's one socket again and posts nothing, and the
+    # disabled controls of the mocked views (W24), which carry the preview label.
+    previews = [b for p in sorted(TEMPLATES.glob("*.html")) if "{{ sample }}" in p.read_text()
+                for b in re.findall(r"<button\b[^>]*>", p.read_text())]
+    assert previews and all(PREVIEW_BUTTON.fullmatch(b) for b in previews), previews
     assert sorted(re.findall(r"<button\b[^>]*>", allt)) == sorted(
-        [THEME_BUTTON, RECONNECT_BUTTON]
+        [THEME_BUTTON, RECONNECT_BUTTON] + previews
         + [b for forms in FORMS.values() for _, buttons in forms for b in buttons])
-    assert len(re.findall(r"<button\b", allt)) == buttons_in_forms + 2
+    assert len(re.findall(r"<button\b", allt)) == buttons_in_forms + 2 + len(previews)
     assert RECONNECT_BUTTON in (TEMPLATES / "terminal.html").read_text()
     assert '<link rel="stylesheet" href="/static/bphome.css">' in base
     head = base[:base.index("</head>")]

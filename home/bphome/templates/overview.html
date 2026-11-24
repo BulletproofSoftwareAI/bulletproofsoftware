@@ -6,6 +6,9 @@
 {% for key, heading, word, line, span in panels %}
 {% if key == "memory" and mem %}
 {% include "memory.html" %}
+{% elif key in previews %}
+{# W24: a panel mocked up with sample data, under the preview label. #}
+{% include previews[key] %}
 {% elif key in live %}
 {# A live panel: its service's light from the cache, in full, then what is still to come. #}
 {% set light = lights|selectattr("name", "equalto", live[key])|first %}

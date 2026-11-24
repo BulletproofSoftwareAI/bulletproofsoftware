@@ -14,8 +14,8 @@
 
 ## Coming
 
-- Next: a PRD tool and a Design tool. They are menu entries now, and each page says it is not built yet.
-- Release two: Code hardener and Economics (each page says so today), markdown-for-agents, and the scheduler, so memory's scheduled maintenance runs only from release two.
+- Next: a PRD tool and a Design tool. They are menu entries now; until each tool ships, its page is a preview with fictional sample data, labelled "Preview · sample data".
+- Release two: Code hardener and Economics (until then each page is a labelled preview with sample data, as are their panels and the Activity panel on the Overview, and the System page's cards for runtime-security, metrics-engine, event-router and a2a-gateway), markdown-for-agents, and the scheduler, so memory's scheduled maintenance runs only from release two.
 
 To install a release: [docs/install.md](docs/install.md). It covers signing in to the registry, the release files, Ollama, an SSH tunnel for a server, upgrade, backup and restore, and the measured minimums.
 

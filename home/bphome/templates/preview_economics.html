@@ -1,0 +1,8 @@
+{# The overview's Economics panel, mocked up with fictional sample data (the owner's ruling W24):
+   the month's value and its trend, the same part as on the Economics view, and its shares. #}
+<section class="panel preview {{ span }}" data-panel="{{ key }}">
+<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2>{{ heading }}</h2><a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a></header>
+<p class="sample-row"><span class="sample">{{ sample }}</span></p>
+{% include "preview_value.html" %}
+<p class="sub">68% of tasks ran on the local model · no anomalies</p>
+</section>
