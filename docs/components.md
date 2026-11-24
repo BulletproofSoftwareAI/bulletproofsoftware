@@ -33,9 +33,9 @@ git ls-remote, when each default branch was at its new pin.
 | context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | at the pin |
 | docs-portal | bulletproof-docs-portal | `v0.2.8` | `17df9e8` | python-services | at the pin |
 | event-router | bulletproof-event-router | `v1.1.3` | `e6a6e87` | python-services | at the pin |
-| governance | bulletproof-governance-plugin | `governance--v0.3.13` | `5cc1831` | workspace | at the pin |
+| governance | bulletproof-governance-plugin | `governance--v0.3.14` | `4b54cf8` | workspace | at the pin |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.5` | `9cd4c73` | browser | 2 commits ahead |
-| marketplace | bulletproof-marketplace | no tag; `main` | `eab752a` | workspace | at the pin |
+| marketplace | bulletproof-marketplace | no tag; `main` | `021c5fc` | workspace | at the pin |
 | memory | bulletproof-memory | `v1.1.23` | `7b0653b` | workspace, node-services, python-services | at the pin |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.0` | `a29de4d` | python-services | 1 commit ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.2.13` | `f78d64e` | workspace | at the pin |

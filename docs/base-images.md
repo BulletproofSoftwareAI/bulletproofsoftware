@@ -234,9 +234,9 @@ component pin moves or an override goes stale.
 
 **governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
 builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
-its `components.lock` commit (`5cc1831bc81a992144d0b24cd6aab017b4741a65`, tag governance--v0.3.13; its
+its `components.lock` commit (`4b54cf8b484bcbf911e60fdb87daa699e611ad0e`, tag governance--v0.3.14; its
 requirements.in is governance--v0.3.6's, from which the lock was made, and its requirements.txt
-differs from v0.3.6's only in portalocker, 4.4.2 since v0.3.13, which the stack does not take).
+differs from v0.3.6's only in portalocker, 4.4.2 since v0.3.13 and unchanged in v0.3.14, which the stack does not take).
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
 httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
 x86_64, unchanged apart from portalocker, kept at 3.2.0 (`governance.overrides`: v0.3.13's 4.4.2 is a
