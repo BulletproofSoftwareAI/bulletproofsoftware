@@ -36,9 +36,10 @@ routes.
 ### W12: one origin
 
 The three routes are on the home app's own origin (`http://localhost:<port>`), framed or
-opened in their own tab. The frame's sandbox (`allow-same-origin allow-scripts allow-forms
-allow-downloads`, `home/bphome/templates/frame.html`) does not contain them: a same-origin
-page with scripts can reach its parent and lift its own sandbox. So a script that runs in
+opened in their own tab. The frame (`home/bphome/templates/frame.html`) has no sandbox
+attribute, because none could contain them: a same-origin page with scripts can reach its
+parent and lift its own sandbox (Chrome warns that such a frame "can escape its sandboxing").
+So a script that runs in
 one of these pages runs with the home app's authority: its same-origin requests carry
 `bp_session`, it can read the CSRF token of `/approvals` and post a decision, and it can open
 `/terminal/ws`, whose Origin check (`http://<Host>`) a same-origin script passes. Before W12

@@ -164,8 +164,8 @@ def test_docs_panel_escapes_the_reason(home):
 
 
 def test_docs_view_frames_the_portal(home):
-    """W12 (2026-11-23): /docs frames the portal from the front door's /docs/; the sandbox
-    allows its PDF and ZIP downloads, and nothing navigates this page."""
+    """W12 (2026-11-23): /docs frames the portal from the front door's /docs/, with no sandbox
+    attribute (docs/trust.md, "W12: one origin")."""
     client, collector, _, _ = home
     run_round(collector)
     response = client.get("/docs")
@@ -173,8 +173,8 @@ def test_docs_view_frames_the_portal(home):
     view = response.text
     assert "<h1>Documentation</h1>" in view
     assert ('<iframe class="component" src="/docs/" title="Documentation" '
-            'sandbox="allow-same-origin allow-scripts allow-forms allow-downloads" referrerpolicy="same-origin"></iframe>') in view
-    assert "allow-top-navigation" not in view and "allow-popups" not in view
+            'referrerpolicy="same-origin"></iframe>') in view
+    assert "sandbox=" not in view
     assert "Not in this frame yet" not in view and "Not installed in this build" not in view
 
 

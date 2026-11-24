@@ -688,7 +688,6 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         if path in home_app.FRAMES:
             assert re.findall(r"<iframe\b[^>]*>", html) == [
                 f"<iframe class=\"component\" src=\"{home_app.FRAMES[path]}\" title=\"{dict(home_app.NAV)[path]}\" "
-                "sandbox=\"allow-same-origin allow-scripts allow-forms allow-downloads\" "
                 "referrerpolicy=\"same-origin\">"], path
         assert "version" not in lower, path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower

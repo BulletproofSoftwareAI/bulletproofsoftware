@@ -143,8 +143,9 @@ def test_compliance_panel_never_shows_stale_as_live(home):
 
 def test_compliance_view_frames_bpcd_s_portal(home):
     """W12 (2026-11-23): /compliance frames bpcd's portal from the front door's
-    /compliance/ (signed in by the home app's X-Bp-Identity), sandboxed, with a link to open it
-    in its own tab; no "not in this frame" word is left."""
+    /compliance/ (signed in by the home app's X-Bp-Identity), with a link to open it in its
+    own tab; no sandbox attribute (it could not contain a same-origin page: docs/trust.md,
+    "W12: one origin"); no "not in this frame" word is left."""
     client, collector, _, _ = home
     run_round(collector)
     response = client.get("/compliance")
@@ -152,7 +153,8 @@ def test_compliance_view_frames_bpcd_s_portal(home):
     view = response.text
     assert "<h1>Compliance</h1>" in view
     assert ('<iframe class="component" src="/compliance/" title="Compliance" '
-            'sandbox="allow-same-origin allow-scripts allow-forms allow-downloads" referrerpolicy="same-origin"></iframe>') in view
+            'referrerpolicy="same-origin"></iframe>') in view
+    assert "sandbox=" not in view
     assert '<a class="open" href="/compliance/" target="_blank" rel="noopener">' in view
     assert "Not in this frame yet" not in view and "Not installed in this build" not in view
 
