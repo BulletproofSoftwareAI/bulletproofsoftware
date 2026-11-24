@@ -120,6 +120,28 @@ def test_no_preview_template_can_act(name):
     assert "{{ sample }}" in text or name in PREVIEW_PARTS, name
 
 
+@pytest.mark.parametrize("name", PREVIEW_TEMPLATES + PREVIEW_PARTS)
+def test_no_preview_draws_a_health_state(name):
+    """A preview's dot is its own dashed grey state, never a light's green, amber or red."""
+    text = (TEMPLATES / name).read_text()
+    for state in ("green", "amber", "red", "none", "checking", "stale"):
+        assert f'data-state="{state}"' not in text, (name, state)
+    assert set(re.findall(r'data-state="([a-z]+)"', text)) <= {"preview"}, name
+    assert '.dot[data-state="preview"]{background:transparent;border:1.5px dashed var(--idle)}' \
+        in CSS
+
+
+def test_every_rendered_preview_panel_has_the_preview_dot(home):
+    client, collector, _, _ = home
+    run_round(collector)
+    for path in ("/", "/system", *home_app.PREVIEWS):
+        page = client.get(path).text
+        bodies = re.findall(r'<section class="panel preview[^"]*"[^>]*>(.*?)</section>', page, re.S)
+        assert bodies, path
+        for body in bodies:
+            assert set(re.findall(r'data-state="([a-z]+)"', body)) == {"preview"}, (path, body)
+
+
 @pytest.mark.parametrize("view, key", sorted(COUNTS))
 def test_a_stated_count_is_the_count_listed(home, view, key):
     client, collector, _, _ = home
@@ -142,7 +164,8 @@ def test_the_preview_styles_use_only_the_theme_tokens():
     assert "  .preview .rows .src{width:84px}" in re.search(
         r"@media \(max-width:820px\)\{(.*?)\n\}", CSS, re.S).group(1)
     for selector in (".sample{", ".chip{", '.chip[data-kind="hold"]{', '.chip[data-kind="blue"]{',
-                     ".btn{", '.btn[data-kind="go"]{', ".preview .rows li{", ".frames{", ".mock{"):
+                     ".btn{", '.btn[data-kind="go"]{', ".preview .rows li{", ".frames{", ".mock{",
+                     ".btn:disabled{", '.btn[data-kind="go"]:disabled{'):
         assert selector in rules, selector
     assert "background:var(--hold-wash);color:var(--hold)" in rules
     assert "background:var(--blue-deep);border-color:var(--blue-deep);color:var(--paper)" in rules
@@ -200,7 +223,7 @@ def test_the_economics_figures_agree(home):
 
 # The overview's mocked-up panels: a few lines of each, and what they said before W24.
 PANEL_SAMPLES = {
-    "activity": ("What every part of BPS.ai did, latest first.",
+    "activity": ("Will list what every part of BPS.ai did, latest first.",
                  "Scan of harbor-checkout: no new critical findings", "Payments, rev. 3 approved",
                  "Routed 22 tasks to the local model"),
     "codehardener": ("Quality score", "All 4 projects · up 5 since the last scan", "Critical"),
@@ -249,7 +272,11 @@ def test_each_service_card_on_system_has_its_anchor_and_the_label(home):
         assert body.count(f'<span class="sample">{LABEL}</span>') == 1, name
         # The card is for a real service: its light is on this page.
         assert f'<li class="light" data-light="{name}" ' in page, name
-    assert page.count(f'<span class="sample">{LABEL}</span>') == len(SERVICE_CARDS)
+    # One label on the section that holds the cards, one on each card.
+    assert page.count(f'<span class="sample">{LABEL}</span>') == len(SERVICE_CARDS) + 1
+    for name in SERVICE_CARDS:
+        heading = re.search(rf'<h2 id="svc-{name}-title">([^<]+)</h2>', page).group(1)
+        assert heading.endswith(", preview"), heading
     feed = panel_of(page, "svc-event-router")
     overview = client.get("/").text
     activity = panel_of(overview, "activity")
@@ -297,4 +324,28 @@ def test_the_metrics_engine_card_figures_agree(home):
         assert f'.meter i[data-w="{drawn}"]{{width:{drawn}%}}' in CSS, drawn
     total = sum(int(t) for _, _, t, _ in bars)
     value = sum(int(v) for _, _, _, v in bars)
-    assert f"Last 7 days · {total} tasks · ${value} avoided" in body
+    assert f"Sample: last 7 days · {total} tasks · ${value} avoided" in body
+
+
+def test_the_service_previews_are_a_section_of_their_own_after_the_real_lights(home):
+    """The four cards stand in one section after the lights and the task outcomes, headed as
+    what the services will show and saying the figures are fictional; no line asks the owner
+    for anything, since the real Needs-you panel and approvals say what waits."""
+    client, collector, _, _ = home
+    run_round(collector)
+    page = client.get("/system").text
+    m = re.search(r'<section class="preview-group" aria-labelledby="svc-previews-title">(.*)'
+                  r"</section>\s*</main>", page, re.S)
+    assert m, page[-3000:]
+    group = m.group(1)
+    assert '<h2 id="svc-previews-title">What these services will show</h2>' \
+        f'<span class="sample">{LABEL}</span>' in group
+    assert "The figures below are fictional sample data. The lights above are this stack's " \
+        "real state." in htmllib.unescape(group)
+    assert page.index('data-panel="outcomes"') < page.index('class="preview-group"')
+    for name in SERVICE_CARDS:
+        assert f'id="{name}"' in group, name
+    for path in ("/system", "/"):
+        text = htmllib.unescape(re.sub(r"<[^>]+>", " ", client.get(path).text))
+        for line in ("asked you", "your approval"):
+            assert line not in text, (path, line)

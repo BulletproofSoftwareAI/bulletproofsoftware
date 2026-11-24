@@ -302,6 +302,13 @@ h1,h2,h3,p{margin:0}
 .preview-lead .lead{margin:0}
 .sample{font-size:12px;font-weight:600;border:1px dashed currentColor;border-radius:999px;padding:1px 9px;background:var(--hold-wash);color:var(--hold);white-space:nowrap}
 .panel > header .push{margin-left:auto}
+/* a preview's dot is dashed grey: it draws no health state */
+.dot[data-state="preview"]{background:transparent;border:1.5px dashed var(--idle)}
+/* the System view's service previews: a section of their own, below the real lights */
+.preview-group{margin-top:34px;padding-top:22px;border-top:2px dashed var(--line)}
+.preview-group > header{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.preview-group > header h2{font-size:18px;font-weight:650;letter-spacing:-.01em}
+.preview-group > .lead{margin:0}
 /* on an overview panel, the label is the line under the header */
 .sample-row{margin:-4px 0 12px}
 .preview .rows{list-style:none;margin:0;padding:0}
@@ -319,6 +326,8 @@ h1,h2,h3,p{margin:0}
 /* the tools' controls, drawn as the Demo draws them and disabled: a preview acts on nothing */
 .btn{border-radius:8px;padding:5px 13px;font-weight:600;font-size:13px;line-height:1.5;border:1px solid var(--line);color:var(--ink);background:var(--surface);cursor:default}
 .btn[data-kind="go"]{background:var(--blue-deep);border-color:var(--blue-deep);color:var(--paper)}
+.btn:disabled{background:var(--line-2);border-color:var(--line);color:var(--ink-2)}
+.btn[data-kind="go"]:disabled{background:var(--blue-wash);border-color:var(--blue-wash);color:var(--blue-deep)}
 /* the Design view: each screen drawn in blocks of the theme's own colours */
 .frames{list-style:none;margin:18px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
 .frame{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-start;min-width:0}

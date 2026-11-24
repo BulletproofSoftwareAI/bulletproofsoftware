@@ -203,16 +203,16 @@ PANELS = (
      "A governance approval appears here as soon as the workspace asks for one, and stays "
      "until it is answered or expires.", "c5"),
     ("activity", "Activity", PREVIEW,
-     "What every part of BPS.ai did, latest first.", "c7"),
+     "Will list what every part of BPS.ai did, latest first.", "c7"),
     ("memory", "Memory", MEMORY_UNREAD,
      "Totals, today's additions and recent decisions appear here once this page can read "
      "memory's dashboard.", "c4"),
     ("codehardener", "Code hardener", PREVIEW,
-     "The quality score and the open findings by severity.", "c4"),
+     "Will show the quality score and the open findings by severity.", "c4"),
     ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
     ("docs", "Documentation", None, DOCS_GAP, "c6"),
     ("economics", "Economics", PREVIEW,
-     "The value figure for this month and its trend.", "c6"),
+     "Will show the value figure for this month and its trend.", "c6"),
 )
 # The band without a run (Task 1.8): what makes one appear. The line names the file the
 # conductor writes, which a run started in the Terminal creates.

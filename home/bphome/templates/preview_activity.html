@@ -3,7 +3,7 @@
    of BPS.ai did, newest first. Its lines agree with the mocked views (the scan, the approval);
    it opens onto the System view's event-router card. #}
 <section class="panel preview {{ span }}" data-panel="{{ key }}">
-<header><span class="dot" data-state="green" aria-hidden="true"></span><h2>{{ heading }}</h2><span class="sub">{{ line }}</span><a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a></header>
+<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2>{{ heading }}</h2><span class="sub">{{ line }}</span><a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a></header>
 <p class="sample-row"><span class="sample">{{ sample }}</span></p>
 {% include "preview_feed.html" %}
 </section>
