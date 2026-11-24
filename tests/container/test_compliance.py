@@ -307,10 +307,13 @@ def test_compliance_runs_as_its_own_user_with_only_its_own_secrets(stack):
     # here; what it may hold is the one copy (tests/container/test_frames.py checks it).
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/step-up"])
     assert proc.returncode == 0 and set(proc.stdout.split()) <= {"totp-secret"}, proc.stdout
+    # Read-only in compliance (compose.yaml mounts it read_only): bpcd can write nothing there.
+    proc = stack.exec(SERVICE, ["sh", "-c", "touch /secrets/step-up/probe 2>/dev/null; echo $?"])
+    assert proc.stdout.strip() not in ("", "0"), proc.stdout
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/compliance"])
     assert proc.returncode == 0 and sorted(proc.stdout.split()) == [
-        "admin-password", "ingest-seed", "ingest-token", "summary-seed", "summary-token",
-        "totp-secret"], "unexpected files in /secrets/compliance (names only were compared)"
+        "admin-password", "identity-key", "ingest-seed", "ingest-token", "summary-seed",
+        "summary-token", "totp-secret"], "unexpected files in /secrets/compliance (names only were compared)"
     proc = stack.exec(SERVICE, ["stat", "-c", "%a %u", "/data/compliance/bpcd"])
     assert proc.stdout.split() == ["700", UID], proc.stdout
 

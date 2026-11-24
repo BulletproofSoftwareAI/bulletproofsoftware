@@ -121,10 +121,14 @@ def launch(p, base: str):
     origin, so a secure context. Scoped to exactly that origin. Without it, Chrome logs that
     bpcd's Cross-Origin-Opener-Policy "has been ignored, because the URL's origin was
     untrustworthy", which a user on localhost never sees (coordinator ruling (c), 2026-11-23;
-    check() records window.isSecureContext so the test shows the flag took effect)."""
+    check() records window.isSecureContext so the test shows the flag took effect). The full
+    Chromium build (channel "chromium", in the image) is needed: Playwright's default
+    headless shell ignores the flag (tried 2026-11-23 on this image: isSecureContext stays
+    false with it, plain or with a persistent profile; true with the full build)."""
     parts = urllib.parse.urlsplit(base)
     origin = f"{parts.scheme}://{parts.netloc}"
-    return p.chromium.launch(args=[f"--unsafely-treat-insecure-origin-as-secure={origin}"])
+    return p.chromium.launch(channel="chromium",
+                             args=[f"--unsafely-treat-insecure-origin-as-secure={origin}"])
 
 
 def context(browser, base: str, **how):

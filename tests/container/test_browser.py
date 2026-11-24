@@ -16,6 +16,10 @@ Checked on every page of the home app:
     page follows the system setting until a choice is made;
   - the self-hosted fonts load; keyboard focus is visible;
   - a paste on the Terminal page reaches the shell bracketed, its own markers stripped.
+
+Every probe (check, shots, setup) runs Chromium judging the front door's origin as a browser
+judges http://localhost:<port>, the one supported address (README.md:27;
+browser_probe.launch), and check proves it took (window.isSecureContext).
 """
 
 from __future__ import annotations

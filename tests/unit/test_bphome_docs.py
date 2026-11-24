@@ -12,9 +12,9 @@ where they will appear and shows no sample data. Since Task 3.4 the home app hol
 copy of docs-portal's token, which it gives only to Caddy, on /auth/docs-portal, for the
 request Caddy relays to the portal (docs/trust.md); no page carries it.
 
-The view at /docs stays the home app's page: the portal's pages use root-absolute
-links and refuse to be framed (frame-ancestors 'none'), so they cannot open inside
-this frame yet; the view says that, not "not installed".
+The view at /docs stays the home app's page; since W12 (2026-11-23) it frames the
+portal's own pages from the front door's /docs/ (docs-portal v0.2.9 sends
+frame-ancestors 'self').
 """
 
 from __future__ import annotations

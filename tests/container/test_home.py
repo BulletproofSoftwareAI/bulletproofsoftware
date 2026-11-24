@@ -562,12 +562,13 @@ def test_home_is_read_only(stack):
     for method, path, status, headers, _ in direct(stack, undocumented):
         location = {k.lower(): v for k, v in headers}.get("location")
         assert (status, location) == (302, "/login"), (path, status, location)
-    # /docs is the home app's own Documentation view, never FastAPI's API documentation. Since
-    # Task 2.10 the view says the portal runs but its pages cannot open in this frame yet
-    # (it was the "Not installed in this build" placeholder before).
+    # /docs is the home app's own Documentation view, never FastAPI's API documentation.
+    # Since W12 (2026-11-23) the view frames the portal from the front door's /docs/ (before
+    # it said "Not in this frame yet", and "Not installed in this build" before Task 2.10).
     status, body = stack.http("/docs")
     assert status == 200 and "<h1>Documentation</h1>" in body, status
-    assert "Not in this frame yet" in body and "Not installed in this build" not in body
+    assert '<iframe class="component" src="/docs/" title="Documentation"' in body, body[-800:]
+    assert "Not in this frame yet" not in body and "Not installed in this build" not in body
     assert "swagger" not in body.lower() and "openapi" not in body.lower()
 
 

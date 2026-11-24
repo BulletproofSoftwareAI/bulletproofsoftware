@@ -10,8 +10,8 @@ with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
 30 s rule (project.py), and so does the System view's task-outcomes panel from
 metrics-engine (outcomes.py, Task 2.5). The Documentation panel (Task 2.10) shows
-docs-portal's light from the same cache, and the /docs view says the portal's pages
-cannot open in this frame yet. Every other panel and navigation view says truthfully that
+docs-portal's light from the same cache. The /memory, /compliance and /docs views frame
+each component's own pages (W12, FRAMES and templates/frame.html). Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly /setup, /login and
 /logout also take a form post. Pages carry no script and no style of their own, the only
