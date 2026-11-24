@@ -126,15 +126,17 @@ NO_DATA = {"egress"}
 
 
 def volume_owners() -> dict[str, str]:
-    """Every volume of the stack (all 18, main's claude-code of Task 4.1, pull request 47's
-    approval-decisions of Task 5.2, and train 1's claude-config and workspace-home (M4 slice
-    S9) and approval-requests (Task 4.5) included:
+    """Every volume of the stack (all 20, main's claude-code of Task 4.1, pull request 47's
+    approval-decisions of Task 5.2, train 1's claude-config and workspace-home (M4 slice
+    S9) and approval-requests (Task 4.5), and W12's step-up and settings included:
     tests/unit/test_compose_config.py pins the table to compose.yaml's volumes), each with the
     owner it is read as."""
     rows = [line.split() for line in VOLUME_OWNERS_TABLE.read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
     owners = {row[0]: f"{row[1]}:{row[2]}" for row in rows}
-    assert len(owners) == 18, owners
+    assert len(owners) == 20, owners
+    # W12c and W12 (2026-11-23): the two shares bphome (7108) writes.
+    assert (owners.get("step-up"), owners.get("settings")) == ("7108:7018", "7108:7019"), owners
     return owners
 
 # The test-only migrations (failed-migration test), written into the state volume as 7000.

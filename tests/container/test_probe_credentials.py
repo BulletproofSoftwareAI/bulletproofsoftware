@@ -296,12 +296,16 @@ def test_shared_secret_copies_match(stack):
         "memory/pg-password memory-dashboard/memory-pg-password same",
         "memory-dashboard/read-token bphome/memory-dashboard-read-token same",
         # Task 3.4: bphome's copy of docs-portal's token, for the front door's question.
-        "docs-portal/token bphome/docs-portal-token same"]
-    # The rows in etc/secrets (21) plus the rows in etc/shared-secrets (16) plus the derived
-    # tokens (4): 41 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
+        "docs-portal/token bphome/docs-portal-token same",
+        # W12 (2026-11-23): bphome's copy of compliance's identity key, which signs
+        # /auth/compliance's assertion (docs/trust.md).
+        "compliance/identity-key bphome/compliance-identity-key same"]
+    # The rows in etc/secrets (23) plus the rows in etc/shared-secrets (17) plus the derived
+    # tokens (4): 44 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
     # copies; Task 2.2 slices A and B 4 secrets, 6 copies and memory-dashboard's Qdrant
     # token; Task 2.3 compliance's 4 secrets and its 2 prefixed tokens; Task 3.2 bphome's
-    # session key; Task 3.4 bphome's copy of docs-portal's token).
+    # session key; Task 3.4 bphome's copy of docs-portal's token; W12 compliance's identity
+    # key and bphome's copy of it, beside a row merged since).
     health = stack.run("init", [], entrypoint="/opt/bp/bin/healthcheck")
     assert (health.returncode, health.stdout) == (0, secrets_in_place()), health
     # firststart sees only its own directory, with its own group (it is a one-shot, so a
@@ -318,15 +322,17 @@ def test_shared_secret_copies_match(stack):
                                                 "echo --; id -G"])
     assert listing.returncode == 0, listing.stderr
     dirs, files, groups = (part.split() for part in listing.stdout.split("--\n"))
-    assert dirs == ["bphome"], listing.stdout
+    # W12c (2026-11-23): beside its own folder, the step-up share it writes for compliance.
+    assert dirs == ["bphome", "step-up"], listing.stdout
     # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel;
     # Task 2.2, M11: the copy of memory-dashboard's read token, for the Memory panel; Task
-    # 3.2: the home app's own session key.
-    assert files == ["docs-portal-token", "memory-dashboard-read-token",
+    # 3.2: the home app's own session key; W12: the copy of compliance's identity key.
+    assert files == ["compliance-identity-key", "docs-portal-token", "memory-dashboard-read-token",
                      "metrics-engine-api-token", "postgres-bp-health", "project-state-token",
                      "qdrant-token", "session-key", "valkey-health"], listing.stdout
     # Task 4.5: and bp's 7400, to read the governance hook's 0640 requests (no secret group).
-    assert groups == ["7108", "7005", "7400"], listing.stdout
+    # W12c and W12: 7018 and 7019, the groups of the step-up and settings shares it writes.
+    assert groups == ["7108", "7005", "7400", "7018", "7019"], listing.stdout
     # front, Caddy alone, has no secrets directory at all and only its own group.
     listing = stack.exec("front", ["sh", "-c", "ls -d /secrets 2>/dev/null; echo --; id -G"])
     assert listing.stdout.split("--\n") == ["", "7200\n"], listing.stdout

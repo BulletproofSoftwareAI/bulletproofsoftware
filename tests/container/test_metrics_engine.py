@@ -294,8 +294,9 @@ def test_metrics_engine_sees_only_its_own_secrets(stack):
     proc = stack.exec("event-router", ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["event-router"]), proc
     # Milestone 3, slice S1: the home app is bphome's container; front mounts no secret.
+    # W12c (2026-11-23): beside it, the step-up share it writes for compliance (docs/trust.md).
     proc = stack.exec("bphome", ["ls", "-A", "/secrets"])
-    assert (proc.returncode, proc.stdout.split()) == (0, ["bphome"]), proc
+    assert (proc.returncode, proc.stdout.split()) == (0, ["bphome", "step-up"]), proc
     for container in ("front", "bphome", "workspace", "project-state", "event-router"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/metrics-engine"])
         assert proc.returncode != 0, f"{container} mounts metrics-engine's secrets"

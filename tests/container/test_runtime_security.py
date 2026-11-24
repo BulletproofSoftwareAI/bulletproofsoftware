@@ -251,8 +251,9 @@ def test_runtime_security_sees_only_its_own_secrets(stack):
     # container, bphome, has its own only, with no runtime-security secret in it.
     front = stack.exec("front", ["sh", "-c", "test -e /secrets"])
     assert front.returncode != 0, "front has a /secrets directory"
+    # W12c (2026-11-23): beside it, the step-up share it writes for compliance (docs/trust.md).
     home = stack.exec("bphome", ["ls", "-A", "/secrets"])
-    assert home.stdout.split() == ["bphome"], home.stdout
+    assert home.stdout.split() == ["bphome", "step-up"], home.stdout
     home = stack.exec("bphome", ["ls", "-A", "/secrets/bphome"])
     assert home.returncode == 0 and home.stdout.split(), home.stdout
     assert not [n for n in home.stdout.split() if n.startswith("runtime-security")], home.stdout

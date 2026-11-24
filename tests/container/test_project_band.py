@@ -257,7 +257,12 @@ def test_project_state_is_untrusted(stack):
     ])
     body = wait_band(stack, "run", "alert(1)")
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
-    assert "<script" not in body and "<img" not in body and "<a " not in body
+    assert "<script" not in body and "<img" not in body
+    # The one link is the band's own Open (W12, on /), never one from the state file.
+    assert re.findall(r"<a\b[^>]*>", body) == [
+        '<a class="open" href="/project" aria-label="Open Project">'], body
+    assert "&lt;a href=&#34;javascript:alert(3)&#34;&gt;" in body
+    assert "javascript:" not in body.replace("&#34;javascript:alert(3)&#34;", "")
     assert "\x00" not in body and "\x1b" not in body and "\u202e" not in body
     assert "y" * 300 not in body
     # The hostile gate name is shown as text beside its status; the hostile value is no gate.
