@@ -231,9 +231,9 @@ def names_relay():
         names: dict = {}
         looked_up: list = []
 
-        async def addresses(self, name: str, port: int = 0) -> set[str]:
+        async def addresses(self, name: str, port: int = 0) -> list[str]:
             self.looked_up.append(name)
-            return set(self.names.get(name, ()))
+            return list(self.names.get(name, ()))
 
         def forbidden(self, ip) -> str | None:
             return None if ip.is_loopback else super().forbidden(ip)
@@ -528,6 +528,154 @@ def test_an_upstream_that_resolves_into_the_stack_is_never_dialled(stack):
     out = raw(port, b"GET /api/tags HTTP/1.1\r\nHost: ollama-relay:8180\r\n\r\n")
     assert out.startswith(b"HTTP/1.1 502 ")
     assert Upstream.seen == []
+
+
+# --- W34 (2026-11-24): every allowed address, IPv4 first, until one answers ------------------
+
+
+def dial_log(monkeypatch, unreachable=()):
+    """Record every address the relay dials; one in UNREACHABLE fails as an address with no
+    route does (EHOSTUNREACH), the others are dialled for real."""
+    import errno
+    real = relay_mod.asyncio.open_connection
+    dialled = []
+
+    async def open_connection(host, port, **kw):
+        dialled.append(host)
+        if host in unreachable:
+            raise OSError(errno.EHOSTUNREACH, "No route to host")
+        return await real(host, port, **kw)
+
+    monkeypatch.setattr(relay_mod.asyncio, "open_connection", open_connection)
+    return dialled
+
+
+TAGS = b"GET /api/tags HTTP/1.1\r\nHost: ollama-relay:8180\r\n\r\n"
+
+
+def test_the_candidates_are_ipv4_first_in_the_resolver_s_order_each_once():
+    relay = names_relay()(relay_mod.parse_url("http://ollama.example:11434"))
+    relay.names = {"ollama.example": ["2001:db8::2", "10.0.0.5", "2001:db8::1", "10.0.0.6",
+                                      "10.0.0.5", "::ffff:10.0.0.7"]}
+    got = asyncio.run(relay.targets())
+    assert [str(ip) for ip in got] == ["10.0.0.5", "10.0.0.6", "10.0.0.7", "2001:db8::2"]
+    assert relay_mod.MAX_CANDIDATES == 4
+
+
+def test_the_resolver_s_order_is_kept_not_a_set_s():
+    """addresses() is a list in getaddrinfo's order: a set iterated in one order for the life
+    of the process, and the relay took the same IPv6 address for every request."""
+    relay = relay_mod.Relay(relay_mod.parse_url("http://ollama.example:11434"))
+    answer_ = [(socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fdc4:f303:9324::254", 11434, 0, 0)),
+               (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.65.254", 11434)),
+               (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fdc4:f303:9324::254", 11434, 0, 0))]
+
+    async def go():
+        loop = asyncio.get_running_loop()
+
+        async def getaddrinfo(*a, **kw):
+            return answer_
+
+        loop.getaddrinfo = getaddrinfo
+        return await relay.addresses("host.docker.internal", 11434)
+
+    assert asyncio.run(go()) == ["fdc4:f303:9324::254", "192.168.65.254"]
+
+
+def test_an_ipv6_first_answer_with_no_ipv6_route_still_reaches_ollama_over_ipv4(
+        stack, monkeypatch, capsys):
+    """The 4.6 case (W34): host.docker.internal answers its IPv6 address first, and IPv6 has no
+    route. The relay dials the IPv4 address first and never the IPv6 one, request after
+    request, and says once that it connected over IPv4."""
+    relay, port = stack
+    up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
+    threading.Thread(target=up.serve_forever, daemon=True).start()
+    try:
+        relay.upstream_port = up.server_address[1]
+        relay.names = {**relay.names, "ollama.example": ["2001:db8::1", "127.0.0.1"]}
+        dialled = dial_log(monkeypatch, unreachable={"2001:db8::1"})
+        for _ in range(3):
+            out = raw(port, TAGS)
+            assert out.startswith(b"HTTP/1.1 200 "), out[:200]
+        assert dialled == ["127.0.0.1"] * 3
+        err = capsys.readouterr().err
+        assert err == f"ollama-relay: Ollama at {relay.upstream.url}: connected over IPv4 (127.0.0.1)\n", err
+    finally:
+        up.shutdown()
+        up.server_close()
+    assert relay.loop_errors == []
+
+
+def test_an_address_that_does_not_answer_is_logged_and_the_next_one_is_tried(
+        stack, monkeypatch, capsys):
+    relay, port = stack
+    relay.names = {**relay.names, "ollama.example": ["::1", "192.0.2.7"]}
+    dialled = dial_log(monkeypatch, unreachable={"192.0.2.7"})
+    out = raw(port, TAGS)
+    assert out.startswith(b"HTTP/1.1 200 "), out[:200]
+    assert dialled == ["192.0.2.7", "::1"] and len(Upstream.seen) == 1
+    err = capsys.readouterr().err
+    assert err == (f"ollama-relay: Ollama at {relay.upstream.url}: connected over IPv6 (::1), "
+                   "after IPv4 192.0.2.7 OSError\n"), err
+    # The same fall-over again is not logged again: one line per change of address.
+    assert raw(port, TAGS).startswith(b"HTTP/1.1 200 ") and capsys.readouterr().err == ""
+
+
+def test_when_every_address_fails_it_is_one_fixed_502_after_trying_each(
+        stack, monkeypatch, capsys):
+    relay, port = stack
+    relay.names = {**relay.names, "ollama.example": ["2001:db8::5", "192.0.2.7", "192.0.2.8",
+                                                     "192.0.2.9", "192.0.2.10", "192.0.2.11"]}
+    dialled = dial_log(monkeypatch, unreachable=set(relay.names["ollama.example"]))
+    started = time.monotonic()
+    out = raw(port, TAGS)
+    assert out.startswith(b"HTTP/1.1 502 ") and b"Ollama is not reachable through the relay" in out
+    assert time.monotonic() - started < relay_mod.MAX_CANDIDATES * relay_mod.CONNECT_TIMEOUT_S + 1
+    # At most MAX_CANDIDATES, IPv4 first: the IPv6 one is fifth, so it is not tried.
+    assert dialled == ["192.0.2.7", "192.0.2.8", "192.0.2.9", "192.0.2.10"]
+    err = capsys.readouterr().err
+    assert err == (f"ollama-relay: Ollama at {relay.upstream.url} is not reachable: Unreachable "
+                   "(tried IPv4 192.0.2.7 OSError, IPv4 192.0.2.8 OSError, IPv4 192.0.2.9 "
+                   "OSError, IPv4 192.0.2.10 OSError)\n"), err
+    assert Upstream.seen == [] and relay.loop_errors == []
+
+
+def test_addresses_that_never_answer_each_get_their_own_connect_timeout(stack, monkeypatch):
+    """Each candidate that hangs is given up after CONNECT_TIMEOUT_S (0.3 s here), the next
+    one tried, and the 502 comes after MAX_CANDIDATES of them: the documented bound."""
+    relay, port = stack
+    monkeypatch.setattr(relay_mod, "CONNECT_TIMEOUT_S", 0.3)
+    relay.names = {**relay.names, "ollama.example": [f"192.0.2.{i}" for i in range(7, 13)]}
+    dialled = []
+
+    async def hang(host, port, **kw):
+        dialled.append(host)
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(relay_mod.asyncio, "open_connection", hang)
+    started = time.monotonic()
+    out = raw(port, TAGS)
+    took = time.monotonic() - started
+    assert out.startswith(b"HTTP/1.1 502 "), out[:200]
+    assert dialled == ["192.0.2.7", "192.0.2.8", "192.0.2.9", "192.0.2.10"]
+    assert 4 * 0.3 <= took < 4 * 0.3 + 1, took
+    assert relay.loop_errors == []
+
+
+def test_an_address_the_rules_refuse_is_never_dialled_even_as_a_fallback(stack, monkeypatch):
+    """Link-local (cloud metadata), unspecified, multicast and any stack name's address are
+    never among the candidates, before or after one that fails."""
+    relay, port = stack
+    refused = ["169.254.169.254", "fe80::1", "0.0.0.0", "224.0.0.1", "10.9.9.8"]
+    relay.names = {**relay.names, "ollama.example": [*refused, "192.0.2.7", "::1"]}
+    dialled = dial_log(monkeypatch, unreachable={"192.0.2.7"})
+    out = raw(port, TAGS)
+    assert out.startswith(b"HTTP/1.1 200 "), out[:200]
+    assert dialled == ["192.0.2.7", "::1"]
+    relay.names = {**relay.names, "ollama.example": refused}
+    dialled.clear()
+    out = raw(port, TAGS)
+    assert out.startswith(b"HTTP/1.1 502 ") and dialled == []
 
 
 @pytest.mark.parametrize("ip, refused", [

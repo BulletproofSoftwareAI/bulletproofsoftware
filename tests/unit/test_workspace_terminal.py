@@ -264,14 +264,41 @@ def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
 
 
 # --- bp-login-shell, ttyd's command ------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _signals_as_they_were():
+    """bp-login-shell's main() sets SIGPIPE, SIGXFSZ, SIGINT and SIGQUIT in this process (review
+    w34 r2): put all four back after every test, so Ctrl-C still stops pytest cleanly."""
+    sigs = (signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT, signal.SIGQUIT)
+    saved = {sig: signal.getsignal(sig) for sig in sigs}
+    yield
+    for sig, handler in saved.items():
+        signal.signal(sig, handler)
 # ttyd ignores SIGPIPE (libwebsockets) and resets nothing before it execs its command, so the
 # shell and everything run from it would inherit SIGPIPE ignored (the W2 trial's long check).
 # tests/container/test_terminal.py measures it in the real terminal; these pin the program.
 
 
+def seed_runs(shell, monkeypatch, result=None):
+    """Record each subprocess.run of SHELL (the --judge-only seed); RESULT is what it returns
+    or, an exception, raises (default: exit 0, nothing on stderr)."""
+    runs = []
+
+    def fake_run(argv, **kw):
+        runs.append((list(argv), kw))
+        if isinstance(result, BaseException):
+            raise result
+        return result or subprocess.CompletedProcess(argv, 0, None, b"")
+
+    monkeypatch.setattr(shell.subprocess, "run", fake_run)
+    return runs
+
+
 def test_login_shell_resets_sigpipe_and_execs_exactly_a_login_bash(monkeypatch):
     shell = load(LOGIN_SHELL, "bp_login_shell")
     calls = []
+    seed_runs(shell, monkeypatch)
     monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append((path, list(argv))))
     monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGPIPE, signal.SIGXFSZ)}
@@ -290,14 +317,164 @@ def test_login_shell_resets_sigpipe_and_execs_exactly_a_login_bash(monkeypatch):
 def test_login_shell_refuses_any_argument_and_is_a_constant_program(monkeypatch, capsys):
     shell = load(LOGIN_SHELL, "bp_login_shell")
     calls = []
+    runs = seed_runs(shell, monkeypatch)
     monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append(path))
     monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL), "-c", "id"])
-    assert shell.main() == 2 and calls == []
+    assert shell.main() == 2 and calls == [] and runs == []
     assert "takes no arguments" in capsys.readouterr().err
     text = LOGIN_SHELL.read_text()
     assert text.startswith("#!/usr/bin/python3 -I\n") and os.access(LOGIN_SHELL, os.X_OK)
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert "environ" not in code and "getenv" not in code
+
+
+
+# W34 (2026-11-24): each session first applies the judge chosen at setup (bp-claude-seed
+# --judge-only), bounded, and the shell starts whatever that run does.
+
+
+def test_login_shell_applies_the_judge_choice_before_the_shell_with_a_fixed_argv(monkeypatch):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    order = []
+    runs = seed_runs(shell, monkeypatch)
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: order.append(("exec", len(runs))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    shell.main()
+    assert order == [("exec", 1)]
+    argv, kw = runs[0]
+    assert argv == ["/opt/bp/libexec/bp-claude-seed", "--judge-only"]
+    assert kw["env"] == {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    assert kw["timeout"] == 5 and kw["check"] is False
+    assert kw["stdin"] == subprocess.DEVNULL and kw["stdout"] == subprocess.DEVNULL
+    assert kw["stderr"] == subprocess.PIPE
+    assert (shell.SEED_ARGV, shell.SEED_TIMEOUT_S) == (
+        ["/opt/bp/libexec/bp-claude-seed", "--judge-only"], 5)
+
+
+@pytest.mark.parametrize("result, line", [
+    (subprocess.CompletedProcess([], 1, None,
+                                 b"\nbp-claude-seed: refused: /data/setup/judge/model.json is "
+                                 b"not a bp-judge/1 object; validation-gate's judge uses claude "
+                                 b"-p\nsecond line\n"),
+     "bp-login-shell: bp-claude-seed: refused: /data/setup/judge/model.json is not a bp-judge/1 "
+     "object; validation-gate's judge uses claude -p\n"),
+    (subprocess.CompletedProcess([], 2, None, b""),
+     "bp-login-shell: /opt/bp/libexec/bp-claude-seed exited with code 2\n"),
+    (subprocess.TimeoutExpired(["x"], 5),
+     "bp-login-shell: the judge chosen at setup may not have been applied: the run took over 5 "
+     "s; the next session tries again\n"),
+    (FileNotFoundError(2, "No such file or directory"),
+     "bp-login-shell: cannot run /opt/bp/libexec/bp-claude-seed (FileNotFoundError); this "
+     "session keeps the judge's config as it was\n"),
+    (RuntimeError("anything"),
+     "bp-login-shell: cannot run /opt/bp/libexec/bp-claude-seed (RuntimeError); this session "
+     "keeps the judge's config as it was\n"),
+])
+def test_whatever_the_judge_run_does_the_shell_starts_after_one_line(monkeypatch, capsys,
+                                                                       result, line):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    calls = []
+    seed_runs(shell, monkeypatch, result)
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append((path, list(argv))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    shell.main()
+    assert calls == [("/bin/bash", ["/bin/bash", "-l"])]
+    assert capsys.readouterr().err == line
+
+
+
+def test_ctrl_c_and_ctrl_backslash_cannot_end_the_session_before_its_shell(monkeypatch, capsys):
+    """Review w34 r1 (Medium): SIGINT and SIGQUIT are ignored while the judge's run goes on (the
+    seed inherits that), and at their defaults again at the exec; even a KeyboardInterrupt
+    out of the run still ends in the shell."""
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen["during"] = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGQUIT))
+        raise KeyboardInterrupt
+
+    def fake_exec(path, argv):
+        seen["exec"] = (path, signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGQUIT))
+
+    monkeypatch.setattr(shell.subprocess, "run", fake_run)
+    monkeypatch.setattr(shell.os, "execv", fake_exec)
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGQUIT)}
+    try:
+        shell.main()
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    assert seen["during"] == (signal.SIG_IGN, signal.SIG_IGN)
+    assert seen["exec"] == ("/bin/bash", signal.SIG_DFL, signal.SIG_DFL)
+    assert "(KeyboardInterrupt)" in capsys.readouterr().err
+
+
+def test_a_signal_ignored_when_the_session_started_stays_ignored_in_the_shell(monkeypatch):
+    """Review w34 r2: as an exec leaves it. If ttyd had SIGQUIT ignored, the shell still has it
+    ignored; SIGINT, which Python catches, is at its default."""
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    seen = {}
+    seed_runs(shell, monkeypatch)
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: seen.update(
+        exec=(signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGQUIT))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGQUIT, signal.SIG_IGN)
+    shell.main()
+    assert seen["exec"] == (signal.SIG_DFL, signal.SIG_IGN)
+
+
+def test_a_real_sigint_during_the_judge_run_still_starts_the_shell(tmp_path):
+    """For real, in a process: the seed stand-in sends SIGINT to its whole process group (what
+    Ctrl-C on the pty does) and exits 0; the login shell goes on to exec its shell (here a
+    stand-in that prints a marker)."""
+    stand_in = tmp_path / "seed"
+    stand_in.write_text("#!/bin/sh\nkill -INT 0\nkill -QUIT 0\nexit 0\n")
+    stand_in.chmod(0o755)
+    drive = tmp_path / "drive.py"
+    drive.write_text(
+        "import importlib.machinery, importlib.util, sys\n"
+        f"loader = importlib.machinery.SourceFileLoader('s', {str(LOGIN_SHELL)!r})\n"
+        "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('s', loader))\n"
+        "loader.exec_module(m)\n"
+        f"m.SEED_ARGV = [{str(stand_in)!r}, '--judge-only']\n"
+        "m.SHELL = '/bin/sh'\n"
+        "m.ARGV = ['/bin/sh', '-c', 'echo SHELL-STARTED']\n"
+        "sys.argv = ['bp-login-shell']\n"
+        "m.main()\n")
+    proc = subprocess.run([sys.executable, "-I", str(drive)], capture_output=True, text=True,
+                          timeout=30, start_new_session=True)
+    assert proc.stdout == "SHELL-STARTED\n", (proc.returncode, proc.stdout, proc.stderr)
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
+
+def test_a_judge_run_that_succeeds_prints_nothing(monkeypatch, capsys):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    seed_runs(shell, monkeypatch, subprocess.CompletedProcess([], 0, None, b""))
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: None)
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    shell.main()
+    assert capsys.readouterr() == ("", "")
+
+
+def test_a_hung_seed_is_killed_at_the_timeout_and_the_shell_still_starts(monkeypatch, tmp_path,
+                                                                           capsys):
+    """For real: a seed that never ends is killed by subprocess.run's timeout (5 s shipped;
+    0.5 s here) and the shell starts."""
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    hang = tmp_path / "hang"
+    hang.write_text("#!/bin/sh\nexec sleep 60\n")
+    hang.chmod(0o755)
+    monkeypatch.setattr(shell, "SEED_ARGV", [str(hang), "--judge-only"])
+    monkeypatch.setattr(shell, "SEED_TIMEOUT_S", 0.5)
+    calls = []
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append(path))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    started = time.monotonic()
+    shell.main()
+    assert time.monotonic() - started < 3 and calls == ["/bin/bash"]
+    assert "the run took over 0.5 s" in capsys.readouterr().err
 
 
 # --- data/check -----------------------------------------------------------------------------

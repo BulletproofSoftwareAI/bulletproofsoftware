@@ -45,7 +45,14 @@ Authorization, Cookie, API key or proxy credential ever leaves the stack, whatev
 sends. The answer is passed back
 unchanged, streamed as it comes (a model's first token can take minutes: IDLE_TIMEOUT_S),
 and the connection is closed after it. Upstream addresses are resolved for each connection;
-one that a stack name resolves to, or that the address rules refuse, is never dialled. An
+one that a stack name resolves to, or that the address rules refuse, is never dialled. The
+others are tried in turn (W34, 2026-11-24), IPv4 before IPv6, at most MAX_CANDIDATES, each
+with its own connect timeout: host.docker.internal also resolves to an IPv6 address that can
+have no route, and taking one address only made every request a 502 until a restart. So a
+request waits at most RESOLVE_TIMEOUT_S twice (the upstream, then the stack's names) plus
+MAX_CANDIDATES x CONNECT_TIMEOUT_S (12 s) before its 502. One line per request at most: the
+502's, naming each address tried, its family and its error; or, when the address a request
+connects to differs from the last one, a line naming it and the addresses that failed first. An
 https upstream is verified against the image's CA bundle. A refused route is 403, a request
 the relay will not read 400, 411 or 413, an unreachable Ollama 502, each with a fixed body.
 
@@ -101,6 +108,8 @@ MAX_BODY = 8 * 1024 * 1024
 MAX_URL = 256
 HEAD_TIMEOUT_S = 30
 CONNECT_TIMEOUT_S = 2
+# The upstream addresses one request tries, each with its own CONNECT_TIMEOUT_S (W34).
+MAX_CANDIDATES = 4
 RESOLVE_TIMEOUT_S = 2
 IDLE_TIMEOUT_S = 900
 HOSTNAME = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*")
@@ -241,6 +250,10 @@ def address(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     return mapped if mapped is not None else ip
 
 
+class Unreachable(OSError):
+    """Every candidate failed; the text lists them ("IPv4 a.b.c.d OSError, IPv6 ...")."""
+
+
 class Relay:
     """``upstream`` None is the relay off: it answers its status route and 503 otherwise."""
 
@@ -251,16 +264,22 @@ class Relay:
         self.upstream_port = upstream.port if upstream is not None else 0
         self.stack = stack
         self.slots = asyncio.Semaphore(CONNECTIONS)
+        # The address of the last connection made (None: none yet); a change is logged.
+        self.connected = None
 
-    async def addresses(self, name: str, port: int = 0) -> set[str]:
-        """The addresses ``name`` resolves to now (Docker's DNS for a compose name)."""
+    async def addresses(self, name: str, port: int = 0) -> list[str]:
+        """The addresses ``name`` resolves to now (Docker's DNS for a compose name), in the
+        resolver's order, each once. A list, not a set: a set of strings iterates in an order
+        fixed for the life of the process (string hashing), so the relay once took the same
+        unroutable IPv6 address of host.docker.internal for every request until a restart
+        (the owner's ruling W34, 2026-11-24)."""
         loop = asyncio.get_running_loop()
         try:
             infos = await asyncio.wait_for(
                 loop.getaddrinfo(name, port or None, type=socket.SOCK_STREAM), RESOLVE_TIMEOUT_S)
         except (OSError, asyncio.TimeoutError, UnicodeError):
-            return set()
-        return {info[4][0] for info in infos}
+            return []
+        return list(dict.fromkeys(info[4][0] for info in infos))
 
     def forbidden(self, ip) -> str | None:
         return forbidden_ip(ip)
@@ -275,29 +294,47 @@ class Relay:
         ip = address(peer)
         return ip is not None and ip.is_loopback
 
-    async def target(self):
-        """The upstream address to dial now, or None: one the rules allow and no stack name
-        resolves to."""
+    async def targets(self) -> list:
+        """The upstream addresses to try now, in order, at most MAX_CANDIDATES: only those the
+        rules allow and no stack name resolves to; IPv4 before IPv6, the resolver's order
+        kept within each family (host.docker.internal's IPv6 address can have no route)."""
         candidates = [address(a) for a in await self.addresses(self.upstream.host,
                                                                self.upstream_port)]
         inside = await self.resolved(self.stack)
+        allowed = []
         for ip in candidates:
-            if ip is not None and ip not in inside and self.forbidden(ip) is None:
-                return ip
-        return None
+            if (ip is not None and ip not in inside and ip not in allowed
+                    and self.forbidden(ip) is None):
+                allowed.append(ip)
+        return sorted(allowed, key=lambda ip: ip.version)[:MAX_CANDIDATES]
 
     async def dial(self):
-        ip = await self.target()
-        if ip is None:
+        """A connection to the first address of targets() that answers, each tried with its
+        own CONNECT_TIMEOUT_S. When every one fails, Unreachable names them all (the caller's
+        502 line); when the address connected to is not the last one's, one line says so."""
+        ips = await self.targets()
+        if not ips:
             raise OSError("no address the relay may dial")
         tls = None
         if self.upstream.scheme == "https":
             tls = ssl.create_default_context()
             tls.minimum_version = ssl.TLSVersion.TLSv1_2
-        return await asyncio.wait_for(
-            asyncio.open_connection(str(ip), self.upstream_port, ssl=tls,
-                                    server_hostname=self.upstream.host if tls else None),
-            CONNECT_TIMEOUT_S)
+        failed = []
+        for ip in ips:
+            try:
+                conn = await asyncio.wait_for(
+                    asyncio.open_connection(str(ip), self.upstream_port, ssl=tls,
+                                            server_hostname=self.upstream.host if tls else None),
+                    CONNECT_TIMEOUT_S)
+            except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
+                failed.append(f"IPv{ip.version} {ip} {exc.__class__.__name__}")
+                continue
+            if ip != self.connected:
+                self.connected = ip
+                first = f", after {', '.join(failed)}" if failed else ""
+                log(f"Ollama at {self.upstream.url}: connected over IPv{ip.version} ({ip}){first}")
+            return conn
+        raise Unreachable(", ".join(failed))
 
     async def handle(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         async with self.slots:
@@ -390,7 +427,8 @@ class Relay:
         try:
             up_reader, up_writer = await self.dial()
         except (OSError, asyncio.TimeoutError, ssl.SSLError) as exc:
-            log(f"Ollama at {self.upstream.url} is not reachable: {exc.__class__.__name__}")
+            tried = f" (tried {exc})" if isinstance(exc, Unreachable) else ""
+            log(f"Ollama at {self.upstream.url} is not reachable: {exc.__class__.__name__}{tried}")
             writer.write(answer(502, "Bad Gateway", "Ollama is not reachable through the relay"))
             await writer.drain()
             return

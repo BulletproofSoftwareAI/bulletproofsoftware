@@ -6,7 +6,13 @@ Who and when: bp, uid 7400, at every start of the terminal, after the Claude Cod
 and before bp-claude-plugins and ttyd (services/workspace/run, slice S9; nothing runs it before
 then). Before the plugins, so the data directories are set before any plugin runs: governance
 does not move an existing data directory (its README). The terminal light goes amber with this
-program's stderr line when it exits non-zero.
+program's stderr line when it exits non-zero. And with its one argument, --judge-only
+(JUDGE_ONLY_FLAG; the owner's ruling W34, 2026-11-24), each time a terminal session starts:
+bp-login-shell runs it before the login bash, so a judge chosen on the setup page after the
+terminal started applies at the next session, with no restart. That run merges the judge's
+config alone (below): settings.json is neither read nor written, the seed's settings are not
+read, and it waits up to JUDGE_LOCK_WAIT_S for the directory lock before it is refused (under
+bp-login-shell's own timeout). Run twice, it writes nothing the second time.
 
 What: SOURCE (/opt/bp/claude-seed/settings.json, root's, read-only) into TARGET
 (/data/claude/settings.json, bp's Claude Code user settings: CLAUDE_CONFIG_DIR=/data/claude, the
@@ -65,7 +71,7 @@ The judge's model (Marc's ruling, 2026-11-20: the user picks it from their own O
 on the setup page). The home app stores the choice as CHOICE_DIR/CHOICE_NAME
 (/data/setup/judge/model.json: bphome-data's subpath judge, mounted read-only; schema
 bp-judge/1, exactly {"schema", "model", "models"}: the name and the list it was checked
-against). It is read once per run, before TARGET, and refused (never followed, never trusted
+against). It is read once per run, once the directory lock is held and before TARGET, and refused (never followed, never trusted
 in part) when CHOICE_DIR or the file is a symbolic link or not a directory or a regular file,
 is not owned by uid CHOICE_UID (the home app's), or has a group write bit or any bit for
 others (the home app's own reader rule, as TARGET's directory has; group read is allowed); when the
@@ -84,23 +90,23 @@ validation-gate, which reads strings, numbers and booleans only, ignores it; one
 record and the keys change in the same rename). A value bp set by hand is never changed, and
 the record forgets that key. OWNED_RECORD itself is the seed's: it is the one present key the
 seed rewrites or removes (removed when the seed owns no key). A setup change thus reaches the
-judge at the next terminal start. A refused choice does not stop the run: TARGET and
+judge each time a terminal session starts (the --judge-only run), and at a terminal start. A refused choice does not stop the run: TARGET and
 JUDGE_TARGET are merged as for no choice, the stdout line is printed, and then one stderr line
 says what was refused (exit 1, so the terminal light shows it). The line names the path, never
 a model name.
 
-Constants, not settings: no argument is accepted and no environment variable is read; every
+Constants, not settings: no argument but --judge-only is accepted and no environment variable is read; every
 path is relative to the directory opened once without following a link. No credential is
 involved and the seed holds none (tests/unit/test_claude_seed.py).
 
 Output: one line on stdout naming what was added, changed or removed ("added a, b, changed c,
 removed d": key paths, never values) or "nothing to add",
-for each file, the two parts joined by "; "; a refusal is one line on stderr. Each starts "bp-claude-seed: ". A failure after the rename
+for each file, the two parts joined by "; " (one part with --judge-only); a refusal is one line on stderr. Each starts "bp-claude-seed: ". A failure after the rename
 (the directory's fsync, or the stdout line itself) is one stderr line saying TARGET was
 written and what failed.
 Exit codes: 0 merged or nothing to add; 1 TARGET or its directory refused, a write failed, it
 was written and a step after the rename failed, or the judge's choice was refused; 2 an
-argument, the wrong user, or a damaged seed.
+argument but --judge-only, the wrong user, or a damaged seed.
 """
 
 import copy
@@ -113,6 +119,7 @@ import os
 import secrets
 import stat
 import sys
+import time
 
 PROG = "bp-claude-seed"
 SOURCE = "/opt/bp/claude-seed/settings.json"
@@ -144,6 +151,13 @@ JUDGE_SETTING = "VALIDATION_GATE_JUDGE"
 FALLBACK_JUDGE = "claude-cli"
 OWNED_SETTINGS = (JUDGE_SETTING, MODEL_SETTING)
 OWNED_RECORD = "bp-claude-seed:owns"
+# The one argument (W34, 2026-11-24): the judge's config alone, at each terminal session.
+JUDGE_ONLY_FLAG = "--judge-only"
+# How long that run waits for the directory lock (review w34 r1, r2): well under
+# bp-login-shell's own 5 s, leaving time for the write, and a bound of its own, should its
+# session end first.
+JUDGE_LOCK_WAIT_S = 3.0
+LOCK_POLL_S = 0.05
 
 
 class UsageError(Exception):
@@ -532,17 +546,26 @@ def open_subdirectory(dfd: int, name: str, path: str, settings: Settings) -> int
     return fd
 
 
-def lock_directory(dfd: int, path: str) -> None:
+def lock_directory(dfd: int, path: str, wait: float = 0) -> None:
     """An exclusive flock on the directory, held until DFD is closed (the kernel drops it when
     a run dies). A second run is refused rather than waiting: it must not remove the first
-    run's temp file, and the first run is about to merge the same seed anyway."""
-    try:
-        fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        raise Refused(f"{path} is being merged by another start (its lock is held); "
-                      "left as it is") from None
-    except OSError as exc:
-        raise Refused(f"{path} cannot be locked ({exc.strerror}); left as it is") from None
+    run's temp file, and the first run is about to merge the same seed anyway. With WAIT
+    seconds (the --judge-only run of each terminal session: JUDGE_LOCK_WAIT_S) it retries for
+    that long first: two sessions opened at once must both end with the choice applied, and a
+    run whose session has gone cannot hold the lock past its own bound. Once the lock is held,
+    no other run is writing, so no temp file it sees is a live run's."""
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(dfd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise Refused(f"{path} is being merged by another start (its lock is held); "
+                              "left as it is") from None
+        except OSError as exc:
+            raise Refused(f"{path} cannot be locked ({exc.strerror}); left as it is") from None
+        time.sleep(LOCK_POLL_S)
 
 
 def identity(st):
@@ -843,23 +866,30 @@ def _written(done: list) -> str:
     return " and ".join(f"{path} was written ({what})" for path, what in done)
 
 
-def run(settings: Settings) -> int:
+def run(settings: Settings, judge_only: bool = False) -> int:
+    """Both files, or with JUDGE_ONLY (JUDGE_ONLY_FLAG) the judge's config alone: TARGET is
+    neither read nor written, and the lock is waited for rather than refused."""
     if os.getuid() != settings.uid or os.geteuid() != settings.uid:
         raise UsageError(f"runs only as uid {settings.uid}, not uid {os.geteuid()}")
-    seed = read_seed(settings)
+    if judge_only and settings.judge_source is None:
+        raise UsageError(f"{JUDGE_ONLY_FLAG} needs the judge's seed")
+    seed = None if judge_only else read_seed(settings)
     judge = None if settings.judge_source is None else read_judge_seed(settings)
-    # The user's choice of model, before anything is written; a refusal is said last.
-    choice, choice_refused = (None, None) if judge is None else read_choice(settings)
     path = settings.target
     name = os.path.basename(path)
     reports, done = [], []
     dfd = open_directory(settings)
     try:
-        lock_directory(dfd, os.path.dirname(path))
-        what = seed_file(dfd, name, path, seed, settings)
-        reports.append(f"{path}: " + ("nothing to add" if what is None else what))
-        if what is not None:
-            done.append((path, what))
+        lock_directory(dfd, os.path.dirname(path), wait=JUDGE_LOCK_WAIT_S if judge_only else 0)
+        # The user's choice of model, with the lock held (review w34 r1: a run that waited must
+        # not apply a choice older than the last run's) and before anything is written; a
+        # refusal is said last.
+        choice, choice_refused = (None, None) if judge is None else read_choice(settings)
+        if not judge_only:
+            what = seed_file(dfd, name, path, seed, settings)
+            reports.append(f"{path}: " + ("nothing to add" if what is None else what))
+            if what is not None:
+                done.append((path, what))
         if judge is not None:
             rest, wanted = judge_wanted(judge, choice)
             jpath = settings.judge_target
@@ -921,11 +951,11 @@ def _quiet_stdout() -> None:
 
 def main(argv=None, settings: Settings = Settings()) -> int:
     args = sys.argv[1:] if argv is None else argv
-    if args:
-        complain("takes no argument")
+    if args not in ([], [JUDGE_ONLY_FLAG]):
+        complain(f"takes no argument but {JUDGE_ONLY_FLAG}")
         return 2
     try:
-        return run(settings)
+        return run(settings, judge_only=bool(args))
     except UsageError as exc:
         complain(str(exc))
         return 2
