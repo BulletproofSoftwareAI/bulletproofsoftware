@@ -547,7 +547,8 @@ if sys.argv[4] == "pause-before-rename":
             time.sleep(0.025)
         return real_rename(*a, **k)
     os.rename = paused
-sys.exit(cs.main([], settings))
+# BP_TEST_JUDGE_ONLY (the driver's, too): the --judge-only run of each terminal session.
+sys.exit(cs.main(["--judge-only"] if os.environ.get("BP_TEST_JUDGE_ONLY") else [], settings))
 """
 
 
@@ -1683,6 +1684,155 @@ def test_a_second_start_is_refused_while_one_holds_the_lock_and_touches_no_judge
             a.wait()
     assert (a.returncode, err) == (0, ""), err
     assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == NO_CHOICE
+
+
+
+# --- --judge-only: the judge's config at each terminal session (the owner's ruling W34) --------
+
+
+def driver_env(place, judge_only: bool = True) -> dict:
+    env = {"PATH": "/usr/bin:/bin", "BP_TEST_JUDGE_SEED": str(place.judge_seed),
+           "BP_TEST_CHOICE_DIR": str(place.choice_dir)}
+    if judge_only:
+        env["BP_TEST_JUDGE_ONLY"] = "1"
+    return env
+
+
+def test_the_one_argument_is_judge_only(cs):
+    assert cs.JUDGE_ONLY_FLAG == "--judge-only"
+
+
+@pytest.mark.parametrize("args", [["--judge-only", "--judge-only"], ["--judge-only", "x"],
+                                  ["--judge"], ["--judge-only=1"], ["-j"], [""]])
+def test_any_argument_but_judge_only_alone_is_refused(cs, judge_place, capsys, args):
+    rc, out, err = run(cs, judge_place, capsys, *args)
+    assert rc == 2 and out == "" and err.count("\n") == 1 and "--judge-only" in err, err
+    assert not judge_place.target.exists() and not judge_place.judge_dir.exists()
+
+
+def test_judge_only_follows_the_choice_and_never_touches_settings_json(cs, judge_place,
+                                                                         capsys):
+    """settings.json lacks every seed key, so a full start would write it: --judge-only leaves
+    its bytes, inode, mode and mtime, and writes only the judge's config, with the choice."""
+    judge_place.write_user({"mine": 1})
+    before = snapshot(judge_place.target)
+    choose(judge_place, PICK)
+    rc, out, err = run(cs, judge_place, capsys, "--judge-only")
+    assert (rc, err) == (0, ""), err
+    assert snapshot(judge_place.target) == before and judge_place.leftovers() == ["validation-gate"]
+    assert judge_of(judge_place) == chosen(PICK)
+    assert out.count("\n") == 1 and out.startswith(f"bp-claude-seed: {judge_place.judge}: added ")
+    assert str(judge_place.target) + ":" not in out and PICK not in out, out
+
+
+def test_judge_only_makes_no_settings_json_and_reads_no_settings_seed(cs, judge_place, capsys):
+    """The judge half alone: a damaged settings seed (a usage error for a full start) is not
+    even read, and an absent settings.json stays absent."""
+    judge_place.seed.write_text("{")
+    rc, _out, err = run(cs, judge_place, capsys, "--judge-only")
+    assert (rc, err) == (0, ""), err
+    assert not judge_place.target.exists() and judge_of(judge_place) == NO_CHOICE
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert rc == 2 and "seed" in err
+
+
+def test_judge_only_is_idempotent(cs, judge_place, capsys):
+    choose(judge_place, PICK)
+    rc, _out, err = run(cs, judge_place, capsys, "--judge-only")
+    assert (rc, err) == (0, "")
+    before = snapshot(judge_place.judge)
+    rc, out, err = run(cs, judge_place, capsys, "--judge-only")
+    assert (rc, err) == (0, "")
+    assert out == f"bp-claude-seed: {judge_place.judge}: nothing to add\n"
+    assert snapshot(judge_place.judge) == before and judge_leftovers(judge_place) == []
+
+
+def test_each_session_applies_the_choice_as_it_is_now(cs, judge_place, capsys):
+    """A first terminal start before setup (no choice: claude-cli), then sessions: each picks up
+    the setup page's choice as it is then, the way a restart did before W34."""
+    rc, _out, err = run(cs, judge_place, capsys)
+    assert (rc, err) == (0, "") and judge_of(judge_place) == NO_CHOICE
+    settings_before = snapshot(judge_place.target)
+    for model in (PICK, LISTED[0], PICK):
+        choose(judge_place, model)
+        rc, _out, err = run(cs, judge_place, capsys, "--judge-only")
+        assert (rc, err) == (0, "") and judge_of(judge_place) == chosen(model)
+    judge_place.choice.unlink()
+    rc, _out, err = run(cs, judge_place, capsys, "--judge-only")
+    assert (rc, err) == (0, "") and judge_of(judge_place) == NO_CHOICE
+    assert snapshot(judge_place.target) == settings_before
+
+
+def test_judge_only_says_a_refused_choice_as_a_start_does(cs, judge_place, capsys):
+    choose(judge_place, "not-listed:1b")
+    rc, out, err = run(cs, judge_place, capsys, "--judge-only")
+    assert rc == 1 and out.count("\n") == 1, (out, err)
+    assert err.startswith("bp-claude-seed: refused: ") and "not-listed" not in err, err
+    assert err.endswith("; validation-gate's judge uses claude -p\n"), err
+    assert judge_of(judge_place) == NO_CHOICE and not judge_place.target.exists()
+
+
+def test_judge_only_waits_for_a_start_holding_the_lock_then_applies_the_choice(judge_place,
+                                                                                tmp_path):
+    """A full start pauses before its first rename, lock held: a session's --judge-only run
+    waits (it is not refused, and writes nothing meanwhile), then applies the choice."""
+    choose(judge_place, PICK)
+    driver = tmp_path / "driver.py"
+    driver.write_text(DRIVER)
+    ready, go = tmp_path / "ready", tmp_path / "go"
+    argv = [sys.executable, "-I", "-B", str(driver), str(SCRIPT), str(judge_place.seed),
+            str(judge_place.target)]
+    a = subprocess.Popen([*argv, "pause-before-rename", str(ready), str(go)],
+                         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         env=driver_env(judge_place, judge_only=False))
+    b = None
+    try:
+        for _ in range(400):
+            if ready.exists() or a.poll() is not None:
+                break
+            time.sleep(0.025)
+        assert ready.exists(), a.communicate(timeout=10)
+        b = subprocess.Popen([*argv, "normal"], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                             text=True, env=driver_env(judge_place))
+        time.sleep(1.0)
+        assert b.poll() is None, b.communicate(timeout=10)
+        assert not judge_place.judge_dir.exists()
+        go.touch()
+        out_a, err_a = a.communicate(timeout=10)
+        out_b, err_b = b.communicate(timeout=10)
+    finally:
+        for p in (a, b):
+            if p is not None and p.poll() is None:
+                p.kill()
+                p.wait()
+    assert (a.returncode, err_a) == (0, ""), err_a
+    assert (b.returncode, err_b) == (0, ""), err_b
+    assert out_b == f"bp-claude-seed: {judge_place.judge}: nothing to add\n", out_b
+    assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == chosen(PICK)
+    assert judge_leftovers(judge_place) == [] and judge_place.leftovers() == ["validation-gate"]
+
+
+def test_two_sessions_opened_at_once_both_apply_the_choice_20_times(judge_place, tmp_path):
+    """ttyd allows two clients (-m 2): two --judge-only runs started together, 20 rounds, the
+    choice changed before each. Both exit 0 with no stderr line, the config is whole and names
+    that round's choice, and no temp file is left."""
+    driver = tmp_path / "driver.py"
+    driver.write_text(DRIVER)
+    argv = [sys.executable, "-I", "-B", str(driver), str(SCRIPT), str(judge_place.seed),
+            str(judge_place.target), "normal"]
+    env = driver_env(judge_place)
+    for i in range(20):
+        model = LISTED[i % 2]
+        choose(judge_place, model)
+        procs = [subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                  text=True, env=env) for _ in range(2)]
+        results = [p.communicate(timeout=30) for p in procs]
+        for p, (_out, err) in zip(procs, results):
+            assert (p.returncode, err) == (0, ""), (i, err)
+        assert judge_of(judge_place) == chosen(model), i
+        assert judge_leftovers(judge_place) == [], i
+        assert stat.S_IMODE(os.lstat(judge_place.judge).st_mode) == 0o600
+    assert not judge_place.target.exists()
 
 
 def test_the_image_build_checks_the_judge_seed_with_the_programs_own_reader():

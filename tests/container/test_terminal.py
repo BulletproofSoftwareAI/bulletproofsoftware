@@ -136,6 +136,26 @@ def verdict(stack) -> dict:
     return json.loads(proc.stdout)["services"][0]
 
 
+
+def started_at(stack, service: str = "workspace") -> str:
+    cid = stack.compose("ps", "-q", service, check=True).stdout.strip()
+    proc = subprocess.run(["docker", "inspect", "-f", "{{.State.StartedAt}}", cid],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.strip()
+
+
+def new_session(stack, marker: str) -> str:
+    """What a user does after setup (W34, 2026-11-24): open a terminal session, with no
+    restart. bp-login-shell runs bp-claude-seed --judge-only before the shell; what the session
+    shows up to the marker is returned, and the container must not have restarted."""
+    before = started_at(stack)
+    out = run_in_terminal(stack, "true", marker)
+    assert started_at(stack) == before, "the terminal restarted"
+    assert "bp-login-shell:" not in out, out[-2000:]
+    return out
+
+
 def test_terminal_volumes_are_bps_on_a_fresh_stack(stack):
     """Since m38-s44's fix the -workspace image has no /data/claude (its build check fails if it
     has one), so on a fresh stack, with the root file system read-only, the claude-config
@@ -558,7 +578,7 @@ def stub_seen(name: str) -> list[dict]:
 
 def test_the_judge_reaches_ollama_through_the_relay_and_nothing_new(stack_factory):
     """With BP_OLLAMA_URL naming a stub Ollama outside the stack, and the stub's model picked as
-    the judge on the setup page (then a terminal restart, so the seed reads the choice): the
+    the judge on the setup page (then a new terminal session, no restart: W34): the
     terminal's validation-gate reads the seeded config (/data/claude/validation-gate/
     config.json), resolves its judge to Ollama at http://ollama-relay:8180/api/generate with
     the chosen model, and gets the
@@ -581,8 +601,7 @@ def test_the_judge_reaches_ollama_through_the_relay_and_nothing_new(stack_factor
         assert run.returncode == 0, run.stderr[-1000:]
         stack.wait_healthy(setup=False)
         stack.setup_through_form(address=f"http://{stub}:11434", judge=STUB_MODEL)
-        stack.compose("restart", SERVICE, check=True, timeout_s=120)
-        stack.wait_healthy()
+        new_session(stack, "judge-session")
         deadline = time.monotonic() + 60
         # The line names its source (W12): BP_OLLAMA_URL, set above, wins over setup's.
         while (f"ollama-relay: on (BP_OLLAMA_URL): relaying http://{stub}:11434 on :11434"
@@ -731,12 +750,14 @@ print(json.dumps(out))
 """
 
 
-def test_a_judge_chosen_on_the_setup_page_reaches_the_terminal_after_a_restart(stack_factory):
+def test_a_judge_chosen_on_the_setup_page_reaches_the_next_session_without_a_restart(
+        stack_factory):
     """Through bphome's real setup POST against the stub Ollama (compose.ollama-stub.yaml, which
     lists example-model:1b): before setup the terminal's judge is claude-cli with no model; the
     pick is judge/model.json in bphome-data, which the terminal sees read-only at
-    /data/setup/judge (the home app's 7108, 0750 and 0640, writable by bp in neither); after a
-    terminal restart validation-gate's config names the pick, with auto, owned by the seed."""
+    /data/setup/judge (the home app's 7108, 0750 and 0640, writable by bp in neither); at the
+    next terminal session, with no restart (W34, 2026-11-24: bp-login-shell runs bp-claude-seed
+    --judge-only), validation-gate's config names the pick, with auto, owned by the seed."""
     pick = OLLAMA_STUB_MODELS[0]
     stack = stack_factory(extra_files=[OLLAMA_STUB_FILE])
     stack.wait_healthy(setup=False)
@@ -753,8 +774,9 @@ def test_a_judge_chosen_on_the_setup_page_reaches_the_terminal_after_a_restart(s
     assert "OLLAMA_VERIFIER_MODEL" not in before["config"], before
 
     stack.setup_through_form(judge=pick)
-    stack.compose("restart", SERVICE, check=True, timeout_s=120)
-    stack.wait_healthy()
+    settings_before = stack.exec(SERVICE, ["stat", "-c", "%i %Y %s", "/data/claude/settings.json"],
+                                 user="7400").stdout
+    new_session(stack, "judge-pick")
     after = state()
     assert after["choice"] == {"schema": "bp-judge/1", "model": pick,
                                "models": list(OLLAMA_STUB_MODELS)}, after
@@ -765,10 +787,15 @@ def test_a_judge_chosen_on_the_setup_page_reaches_the_terminal_after_a_restart(s
     assert config["bp-claude-seed:owns"] == {"VALIDATION_GATE_JUDGE": "auto",
                                              "OLLAMA_VERIFIER_MODEL": pick}, config
     assert config["OLLAMA_URL"] == "http://ollama-relay:8180/api/generate", config
-    # The seed's line at that start named the keys and never the model, and refused nothing.
-    logs = stack.logs(SERVICE)
-    assert "bp-claude-seed: refused" not in logs
-    # Review 2, Low 3: the whole change of a first pick over the seed's own claude-cli
-    # (bp-claude-seed's describe(): added, then changed, key paths only).
-    assert ("/data/claude/validation-gate/config.json: added OLLAMA_VERIFIER_MODEL, changed "
-            "VALIDATION_GATE_JUDGE, bp-claude-seed:owns") in logs, logs[-2000:]
+    # The session's run refused nothing (new_session: no bp-login-shell line), and wrote the
+    # judge's config alone: settings.json keeps its inode, mtime and size.
+    assert "bp-claude-seed: refused" not in stack.logs(SERVICE)
+    assert stack.exec(SERVICE, ["stat", "-c", "%i %Y %s", "/data/claude/settings.json"],
+                      user="7400").stdout == settings_before
+    # A second session finds nothing to change: config.json keeps its inode and mtime.
+    stamp = stack.exec(SERVICE, ["stat", "-c", "%i %Y",
+                                 "/data/claude/validation-gate/config.json"], user="7400").stdout
+    new_session(stack, "judge-again")
+    assert stack.exec(SERVICE, ["stat", "-c", "%i %Y",
+                                "/data/claude/validation-gate/config.json"],
+                      user="7400").stdout == stamp

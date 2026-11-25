@@ -269,9 +269,25 @@ def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
 # tests/container/test_terminal.py measures it in the real terminal; these pin the program.
 
 
+def seed_runs(shell, monkeypatch, result=None):
+    """Record each subprocess.run of SHELL (the --judge-only seed); RESULT is what it returns
+    or, an exception, raises (default: exit 0, nothing on stderr)."""
+    runs = []
+
+    def fake_run(argv, **kw):
+        runs.append((list(argv), kw))
+        if isinstance(result, BaseException):
+            raise result
+        return result or subprocess.CompletedProcess(argv, 0, None, b"")
+
+    monkeypatch.setattr(shell.subprocess, "run", fake_run)
+    return runs
+
+
 def test_login_shell_resets_sigpipe_and_execs_exactly_a_login_bash(monkeypatch):
     shell = load(LOGIN_SHELL, "bp_login_shell")
     calls = []
+    seed_runs(shell, monkeypatch)
     monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append((path, list(argv))))
     monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGPIPE, signal.SIGXFSZ)}
@@ -290,14 +306,97 @@ def test_login_shell_resets_sigpipe_and_execs_exactly_a_login_bash(monkeypatch):
 def test_login_shell_refuses_any_argument_and_is_a_constant_program(monkeypatch, capsys):
     shell = load(LOGIN_SHELL, "bp_login_shell")
     calls = []
+    runs = seed_runs(shell, monkeypatch)
     monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append(path))
     monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL), "-c", "id"])
-    assert shell.main() == 2 and calls == []
+    assert shell.main() == 2 and calls == [] and runs == []
     assert "takes no arguments" in capsys.readouterr().err
     text = LOGIN_SHELL.read_text()
     assert text.startswith("#!/usr/bin/python3 -I\n") and os.access(LOGIN_SHELL, os.X_OK)
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
     assert "environ" not in code and "getenv" not in code
+
+
+
+# W34 (2026-11-24): each session first applies the judge chosen at setup (bp-claude-seed
+# --judge-only), bounded, and the shell starts whatever that run does.
+
+
+def test_login_shell_applies_the_judge_choice_before_the_shell_with_a_fixed_argv(monkeypatch):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    order = []
+    runs = seed_runs(shell, monkeypatch)
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: order.append(("exec", len(runs))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    shell.main()
+    assert order == [("exec", 1)]
+    argv, kw = runs[0]
+    assert argv == ["/opt/bp/libexec/bp-claude-seed", "--judge-only"]
+    assert kw["env"] == {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+    assert kw["timeout"] == 5 and kw["check"] is False
+    assert kw["stdin"] == subprocess.DEVNULL and kw["stdout"] == subprocess.DEVNULL
+    assert kw["stderr"] == subprocess.PIPE
+    assert (shell.SEED_ARGV, shell.SEED_TIMEOUT_S) == (
+        ["/opt/bp/libexec/bp-claude-seed", "--judge-only"], 5)
+
+
+@pytest.mark.parametrize("result, line", [
+    (subprocess.CompletedProcess([], 1, None,
+                                 b"\nbp-claude-seed: refused: /data/setup/judge/model.json is "
+                                 b"not a bp-judge/1 object; validation-gate's judge uses claude "
+                                 b"-p\nsecond line\n"),
+     "bp-login-shell: bp-claude-seed: refused: /data/setup/judge/model.json is not a bp-judge/1 "
+     "object; validation-gate's judge uses claude -p\n"),
+    (subprocess.CompletedProcess([], 2, None, b""),
+     "bp-login-shell: /opt/bp/libexec/bp-claude-seed exited with code 2\n"),
+    (subprocess.TimeoutExpired(["x"], 5),
+     "bp-login-shell: the judge chosen at setup was not applied within 5 s; this session keeps "
+     "the judge's config as it was\n"),
+    (FileNotFoundError(2, "No such file or directory"),
+     "bp-login-shell: cannot run /opt/bp/libexec/bp-claude-seed (FileNotFoundError); this "
+     "session keeps the judge's config as it was\n"),
+    (RuntimeError("anything"),
+     "bp-login-shell: cannot run /opt/bp/libexec/bp-claude-seed (RuntimeError); this session "
+     "keeps the judge's config as it was\n"),
+])
+def test_whatever_the_judge_run_does_the_shell_starts_after_one_line(monkeypatch, capsys,
+                                                                       result, line):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    calls = []
+    seed_runs(shell, monkeypatch, result)
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append((path, list(argv))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    shell.main()
+    assert calls == [("/bin/bash", ["/bin/bash", "-l"])]
+    assert capsys.readouterr().err == line
+
+
+def test_a_judge_run_that_succeeds_prints_nothing(monkeypatch, capsys):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    seed_runs(shell, monkeypatch, subprocess.CompletedProcess([], 0, None, b""))
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: None)
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    shell.main()
+    assert capsys.readouterr() == ("", "")
+
+
+def test_a_hung_seed_is_killed_at_the_timeout_and_the_shell_still_starts(monkeypatch, tmp_path,
+                                                                           capsys):
+    """For real: a seed that never ends is killed by subprocess.run's timeout (5 s shipped;
+    0.5 s here) and the shell starts."""
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    hang = tmp_path / "hang"
+    hang.write_text("#!/bin/sh\nexec sleep 60\n")
+    hang.chmod(0o755)
+    monkeypatch.setattr(shell, "SEED_ARGV", [str(hang), "--judge-only"])
+    monkeypatch.setattr(shell, "SEED_TIMEOUT_S", 0.5)
+    calls = []
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append(path))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    started = time.monotonic()
+    shell.main()
+    assert time.monotonic() - started < 3 and calls == ["/bin/bash"]
+    assert "not applied within 0.5 s" in capsys.readouterr().err
 
 
 # --- data/check -----------------------------------------------------------------------------

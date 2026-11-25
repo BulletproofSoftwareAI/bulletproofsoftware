@@ -21,14 +21,55 @@ This program is ttyd's command. It sets SIGPIPE back to its default, and SIGXFSZ
 Python's start-up ignores (as subprocess's restore_signals does). Then it replaces itself with
 /bin/bash -l, so ps and the shell's $0 show the login bash, as before. Both the program and
 its arguments are constants; an argument on the command line is refused.
+
+Before the exec (the owner's ruling W34, 2026-11-24), it runs `bp-claude-seed --judge-only`
+(SEED_ARGV) with fixed variables (SEED_ENV) and at most SEED_TIMEOUT_S, so the judge chosen on the
+setup page applies each time a terminal session starts, with no restart of the terminal.
+Whatever that run does (a non-zero exit, a timeout, a seed that cannot start), the shell
+starts: a failure is one "bp-login-shell: " line on the terminal, and the session keeps the
+judge's config as it was. The seed's stdout ("nothing to add", or the keys it changed) is
+not shown.
 """
 import os
 import signal
+import subprocess
 import sys
 
 SHELL = "/bin/bash"
 ARGV = [SHELL, "-l"]
 RESET = (signal.SIGPIPE, signal.SIGXFSZ)
+SEED = "/opt/bp/libexec/bp-claude-seed"
+SEED_ARGV = [SEED, "--judge-only"]
+SEED_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+SEED_TIMEOUT_S = 5
+
+
+def warn(text: str) -> None:
+    try:
+        sys.stderr.write(f"bp-login-shell: {text}\n")
+        sys.stderr.flush()
+    except (OSError, ValueError):
+        pass
+
+
+def apply_judge() -> None:
+    """The judge's config from the setup page's choice (SEED_ARGV). Never raises: the shell
+    starts whatever happens here."""
+    try:
+        proc = subprocess.run(SEED_ARGV, env=SEED_ENV, stdin=subprocess.DEVNULL,
+                              stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                              timeout=SEED_TIMEOUT_S, check=False)
+    except subprocess.TimeoutExpired:
+        warn(f"the judge chosen at setup was not applied within {SEED_TIMEOUT_S} s; this "
+             "session keeps the judge's config as it was")
+        return
+    except Exception as exc:  # noqa: BLE001 - the shell must start
+        warn(f"cannot run {SEED} ({exc.__class__.__name__}); this session keeps the judge's "
+             "config as it was")
+        return
+    if proc.returncode != 0:
+        lines = [ln for ln in proc.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
+        warn(lines[0][:500] if lines else f"{SEED} exited with code {proc.returncode}")
 
 
 def main() -> int:
@@ -37,6 +78,7 @@ def main() -> int:
         return 2
     for sig in RESET:
         signal.signal(sig, signal.SIG_DFL)
+    apply_judge()
     os.execv(SHELL, ARGV)
     return 1  # not reached: execv replaces this process or raises
 
