@@ -14,14 +14,22 @@
 # installs them in a builder stage, as -python-services does with pip.
 #
 # Same line format and rules as build/wolfi-python.lock (its header). Every pin is cooled.
-# Read on 2026-11-15: the nodejs-26=26.12.1-r2 closure on the pinned base (`apk add` in a
-# throwaway container on linux/arm64), minus the packages wolfi-python.lock already pins;
-# every build date from the signed APKINDEX of apk.cgr.dev/chainguard, the same versions and
-# UTC dates on aarch64 and x86_64. tests/build/test_wolfi_python_lock.py pins the set.
-cutoff=2026-10-25
+# Read on 2026-11-25: the nodejs-26=26.13.1-r0 closure on the pinned base with
+# wolfi-python.lock installed (`apk add` in a throwaway container on linux/arm64 and
+# linux/amd64), minus the packages wolfi-python.lock already pins; every build date from the
+# signed APKINDEX of apk.cgr.dev/chainguard, the same versions and UTC dates on aarch64 and
+# x86_64. tests/build/test_wolfi_python_lock.py pins the set.
+# Re-pinned 2026-11-25 from 26.12.1-r2: Wolfi's security database records 26.13.1-r0 as the
+# fix for CVE-2026-123863 (HIGH, found by the 1.0.0 release scan). It is a new upstream
+# release, so it is pinned cooled: built 2026-11-11T21:46:55Z, on the cutoff, it is the
+# youngest pin, and the installer refuses a build before 2026-11-25T21:46:55Z. Node 26.13
+# links ICU 79, so icu78 became icu79 (79.1-r2, the newest cooled build). c-ares, libuv and
+# libnghttp2-14 keep their cooled pins: the newer builds apk would take (1.34.9-r1, 1.53.0-r1,
+# 1.71.0-r2) are younger than the cutoff, and the security database lists no fix for them.
+cutoff=2026-11-11
 c-ares=1.34.9-r0 cooled built=2026-10-20
-icu78-data-full=78.3-r4 cooled built=2026-10-01
-libicu78=78.3-r4 cooled built=2026-10-01
+icu79-data-full=79.1-r2 cooled built=2026-11-09
+libicu79=79.1-r2 cooled built=2026-11-09
 libnghttp2-14=1.70.0-r6 cooled built=2026-10-25
 libuv=1.53.0-r0 cooled built=2026-09-24
-nodejs-26=26.12.1-r2 cooled built=2026-10-21
+nodejs-26=26.13.1-r0 cooled built=2026-11-11

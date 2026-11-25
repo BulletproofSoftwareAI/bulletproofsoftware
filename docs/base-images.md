@@ -68,7 +68,7 @@ recorded build dates (cutoff 2026-11-02)`.
 | # | Criterion | Result | Evidence |
 |---|---|---|---|
 | 1 | Pinned by digest, digest at least 14 days old | **PASS** | The index served for `sha256:d69a74aa…` hashes to that digest (re-fetched 2026-11-08) and lists linux/amd64 (`sha256:386b3674…`) and linux/arm64 (`sha256:4e354e15…`). The `.sig` tag's bundle names Rekor log index **3431670292**; `rekor.sigstore.dev` returns `integratedTime` **2026-10-24T01:09:45Z** for it. |
-| 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures). Every one of the 42 probe packages is cooled since the 2026-11-16 re-pin (the two former security builds, `libexpat1` and `py3-pip-wheel`, are now cooled too; before it they were the two exceptions); the same set and versions on both architectures. |
+| 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures; since the 2026-11-25 re-pin `nodejs-26=26.13.1-r0`, `v26.13.1`: "Re-pin of nodejs-26 (2026-11-25)"). Every one of the 42 probe packages is cooled since the 2026-11-16 re-pin (the two former security builds, `libexpat1` and `py3-pip-wheel`, are now cooled too; before it they were the two exceptions); the same set and versions on both architectures. |
 | 3 | Both architectures build | **PASS** | init, python-services and front each build for linux/arm64 (native) and linux/amd64 (emulated). `uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six. |
 | 4 | `trivy image --severity HIGH,CRITICAL --ignore-unfixed` finds nothing fixable | **PASS since the 2026-11-16 re-pin** (0 findings in all four role images on both architectures; "Re-pin of libexpat1 (2026-11-16)"). It was FAIL from 2026-11-08 until then | Under D1: 2 HIGH in `libexpat1` 2.9.0-r0 (CVE-2026-113351, CVE-2026-115506) in every role build; the fix, upstream 2.10.0-r0, cools on 2026-11-16. With `libexpat1=2.10.0-r0` (the first reading of the ruling) the six role builds and both Node probes had 0 findings (trivy 0.69.1, 2026-11-08). Counts per image: "Scan of the Task 1.5 images". |
 
@@ -96,8 +96,10 @@ builds exist for most of them and were not taken: "Re-pin of libexpat1 (2026-11-
 
 The Node probe set, for the Node roles to come (`-node-services`, `-workspace`): the Python set
 plus `nodejs-26=26.12.1-r2`, `c-ares=1.34.9-r0`, `icu78-data-full=78.3-r4`, `libicu78=78.3-r4`,
-`libuv=1.53.0-r0` and `libnghttp2-14=1.70.0-r6`, all cooled. `build/wolfi-node.lock` (Task 2.2)
-pins exactly these six on top of `build/wolfi-python.lock`, and `install_wolfi_python.sh
+`libuv=1.53.0-r0` and `libnghttp2-14=1.70.0-r6`, all cooled. (Since the 2026-11-25 re-pin:
+`nodejs-26=26.13.1-r0`, `icu79-data-full=79.1-r2` and `libicu79=79.1-r2` in place of the 26.12.1
+and ICU 78 lines, the other three unchanged: "Re-pin of nodejs-26 (2026-11-25)".)
+`build/wolfi-node.lock` (Task 2.2) pins exactly these six on top of `build/wolfi-python.lock`, and `install_wolfi_python.sh
 wolfi-python.lock wolfi-node.lock` installs both. The Node image, which carries the one Python
 too (plan Revision 8, owner's answer 3), waits for memory's release (`docs/plan.md`, Task 2.2, M2).
 
@@ -346,6 +348,35 @@ After the re-pin, the role images were built from the re-pinned lock at `f612b25
 (2026-11-16T11:55:46Z, above), for linux/arm64 and linux/amd64. The same command reports
 **0 findings in all eight builds**: init, python-services, workspace and front on both
 architectures; trivy's summary line for each target reads 0, and no CVE is listed.
+
+## Re-pin of nodejs-26 (2026-11-25)
+
+**Why.** The 1.0.0 release dry run on `ad2f6b4` stopped at its image-risk step: trivy reported
+**CVE-2026-123863 (HIGH)** in `nodejs-26` 26.12.1-r2 in the `-node-services` image, fixed in
+26.13.1-r0. Wolfi's security database (`packages.wolfi.dev/os/security.json`, read 2026-11-25)
+records 26.13.1-r0 as the fix for CVE-2026-123863 and GHSA-cwc7-c9hg-jq89. The owner chose to bump
+it before the release.
+
+**The pin.** 26.13.1-r0 is a new upstream release, not a rebuild of a cooled 26.12.1 build, so D1
+admits it only as `cooled`. Both architectures' signed APKINDEX (`apk.cgr.dev/chainguard`,
+fetched 2026-11-25) list it with `t:` **2026-11-11T21:46:55Z**. Pinned on 2026-11-25, the cutoff
+is **2026-11-11** (`cutoff=2026-11-11` in `build/wolfi-node.lock`; the Python lock keeps
+2026-11-02). It is the youngest pin, so the installer refuses an image build before
+**2026-11-25T21:46:55Z** (`test_real_node_lock_passes_the_installer_with_the_runtime_lock`
+checks one second short of it). 26.13.0-r0/r1 are older, but the fix is only in 26.13.1.
+
+**The closure.** `apk add nodejs-26=26.13.1-r0` in a throwaway container of the pinned base, with
+`build/wolfi-python.lock` installed first, on linux/arm64 and linux/amd64, adds the same six
+packages on both. Node 26.13 links ICU 79 (`so:libicui18n.so.79`, `so:libicuuc.so.79`), so
+`icu78-data-full` and `libicu78` 78.3-r4 became `icu79-data-full` and `libicu79` **79.1-r2**
+(built 2026-11-09T20:39:23Z, the newest build on or before the cutoff). apk on its own would take
+`c-ares` 1.34.9-r1 (2026-11-18), `libuv` 1.53.0-r1 (2026-11-17) and `libnghttp2-14` 1.71.0-r2
+(2026-11-23), all younger than the cutoff and with no fix recorded in the security database, so
+those three keep their cooled pins (`c-ares=1.34.9-r0`, `libuv=1.53.0-r0`,
+`libnghttp2-14=1.70.0-r6`). With both locks pinned, the container lists 42 packages, `node
+--version` prints `v26.13.1`, and `apk add --simulate` of `build/wolfi-npm.lock` still adds only
+`node-gyp` 13.1.0-r1 and `npm-12` 12.2.1-r1. Node's ABI stays 147 within Node 26, so memory's
+`better-sqlite3` addon (`build/third-party.lock`, node-v147) is unchanged.
 
 ## Decision D2: Caddy built from source
 
