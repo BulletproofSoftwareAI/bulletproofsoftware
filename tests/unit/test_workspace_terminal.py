@@ -264,6 +264,17 @@ def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
 
 
 # --- bp-login-shell, ttyd's command ------------------------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def _signals_as_they_were():
+    """bp-login-shell's main() sets SIGPIPE, SIGXFSZ, SIGINT and SIGQUIT in this process (review
+    w34 r2): put all four back after every test, so Ctrl-C still stops pytest cleanly."""
+    sigs = (signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT, signal.SIGQUIT)
+    saved = {sig: signal.getsignal(sig) for sig in sigs}
+    yield
+    for sig, handler in saved.items():
+        signal.signal(sig, handler)
 # ttyd ignores SIGPIPE (libwebsockets) and resets nothing before it execs its command, so the
 # shell and everything run from it would inherit SIGPIPE ignored (the W2 trial's long check).
 # tests/container/test_terminal.py measures it in the real terminal; these pin the program.
@@ -350,8 +361,8 @@ def test_login_shell_applies_the_judge_choice_before_the_shell_with_a_fixed_argv
     (subprocess.CompletedProcess([], 2, None, b""),
      "bp-login-shell: /opt/bp/libexec/bp-claude-seed exited with code 2\n"),
     (subprocess.TimeoutExpired(["x"], 5),
-     "bp-login-shell: the judge chosen at setup was not applied within 5 s; this session keeps "
-     "the judge's config as it was\n"),
+     "bp-login-shell: the judge chosen at setup may not have been applied: the run took over 5 "
+     "s; the next session tries again\n"),
     (FileNotFoundError(2, "No such file or directory"),
      "bp-login-shell: cannot run /opt/bp/libexec/bp-claude-seed (FileNotFoundError); this "
      "session keeps the judge's config as it was\n"),
@@ -398,6 +409,21 @@ def test_ctrl_c_and_ctrl_backslash_cannot_end_the_session_before_its_shell(monke
     assert seen["during"] == (signal.SIG_IGN, signal.SIG_IGN)
     assert seen["exec"] == ("/bin/bash", signal.SIG_DFL, signal.SIG_DFL)
     assert "(KeyboardInterrupt)" in capsys.readouterr().err
+
+
+def test_a_signal_ignored_when_the_session_started_stays_ignored_in_the_shell(monkeypatch):
+    """Review w34 r2: as an exec leaves it. If ttyd had SIGQUIT ignored, the shell still has it
+    ignored; SIGINT, which Python catches, is at its default."""
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    seen = {}
+    seed_runs(shell, monkeypatch)
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: seen.update(
+        exec=(signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGQUIT))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    signal.signal(signal.SIGINT, signal.default_int_handler)
+    signal.signal(signal.SIGQUIT, signal.SIG_IGN)
+    shell.main()
+    assert seen["exec"] == (signal.SIG_DFL, signal.SIG_IGN)
 
 
 def test_a_real_sigint_during_the_judge_run_still_starts_the_shell(tmp_path):
@@ -448,7 +474,7 @@ def test_a_hung_seed_is_killed_at_the_timeout_and_the_shell_still_starts(monkeyp
     started = time.monotonic()
     shell.main()
     assert time.monotonic() - started < 3 and calls == ["/bin/bash"]
-    assert "not applied within 0.5 s" in capsys.readouterr().err
+    assert "the run took over 0.5 s" in capsys.readouterr().err
 
 
 # --- data/check -----------------------------------------------------------------------------

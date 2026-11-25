@@ -153,9 +153,10 @@ OWNED_SETTINGS = (JUDGE_SETTING, MODEL_SETTING)
 OWNED_RECORD = "bp-claude-seed:owns"
 # The one argument (W34, 2026-11-24): the judge's config alone, at each terminal session.
 JUDGE_ONLY_FLAG = "--judge-only"
-# How long that run waits for the directory lock (review w34 r1): under bp-login-shell's own
-# 5 s, and a bound of its own, should its session end first.
-JUDGE_LOCK_WAIT_S = 4.0
+# How long that run waits for the directory lock (review w34 r1, r2): well under
+# bp-login-shell's own 5 s, leaving time for the write, and a bound of its own, should its
+# session end first.
+JUDGE_LOCK_WAIT_S = 3.0
 LOCK_POLL_S = 0.05
 
 

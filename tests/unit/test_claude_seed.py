@@ -1812,10 +1812,10 @@ def test_judge_only_waits_for_a_start_holding_the_lock_then_applies_the_choice(j
 
 def test_judge_only_gives_up_on_a_lock_held_past_its_own_bound(cs, judge_place, capsys,
                                                                 monkeypatch):
-    """A lock held longer than JUDGE_LOCK_WAIT_S (4 s shipped, under bp-login-shell's 5 s; 0.3 s
+    """A lock held longer than JUDGE_LOCK_WAIT_S (3 s shipped, under bp-login-shell's 5 s; 0.3 s
     here): the run is refused with one line after about that long, and writes nothing."""
     import fcntl
-    assert (cs.JUDGE_LOCK_WAIT_S, cs.LOCK_POLL_S) == (4.0, 0.05)
+    assert (cs.JUDGE_LOCK_WAIT_S, cs.LOCK_POLL_S) == (3.0, 0.05)
     monkeypatch.setattr(cs, "JUDGE_LOCK_WAIT_S", 0.3)
     choose(judge_place, PICK)
     fd = os.open(judge_place.dir, os.O_RDONLY | os.O_DIRECTORY)
