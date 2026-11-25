@@ -224,7 +224,8 @@ DEVICE_NODES = {"dev/null": (1, 3), "dev/random": (1, 8), "dev/urandom": (1, 9),
 
 
 def rootfs_tar(path: Path, role: str, extra: dict[str, bytes] | None = None,
-               files: int = 12) -> None:
+               files: int = 12, devices: dict | None = None,
+               device_links: dict[str, str] | None = None) -> None:
     members = {"etc/os-release": b"ID=wolfi\n"}
     members.update({f"usr/lib/f{i}": f"file {i}\n".encode() for i in range(files)})
     if role in ("init", "python-services"):
@@ -239,9 +240,13 @@ def rootfs_tar(path: Path, role: str, extra: dict[str, bytes] | None = None,
             tar.addfile(info, io.BytesIO(data))
         # What docker export adds to every image's filesystem: the runtime's character devices,
         # which only root may create on unpacking (the 1.0.0 dry run, 2026-11-25).
-        for name, (major, minor) in DEVICE_NODES.items():
+        for name, (major, minor) in {**DEVICE_NODES, **(devices or {})}.items():
             info = tarfile.TarInfo(name)
             info.type, info.mode, info.devmajor, info.devminor = tarfile.CHRTYPE, 0o666, major, minor
+            tar.addfile(info)
+        for name, target in (device_links or {}).items():
+            info = tarfile.TarInfo(name)
+            info.type, info.linkname = tarfile.LNKTYPE, target
             tar.addfile(info)
 
 
@@ -892,6 +897,50 @@ def test_the_runtime_s_device_nodes_are_skipped_and_a_file_under_dev_is_still_sc
     proc = publish_run(world)
     assert_blocked(world, proc, "personal-data")
     assert (world.work / "rootfs" / "front" / "amd64" / "dev" / "notes").is_file()
+
+
+HIT = "see private-host-4711 for details\n".encode()
+
+
+@pytest.mark.parametrize("device", ["usr*", "x *usr*", "usr", "*"])
+def test_a_device_whose_name_is_a_pattern_cannot_hide_other_files(world, device):
+    """Review pr113 r1 (High): devices are dropped by entry type, never by a pattern made from
+    a name, so a device the image names "usr*" (or "*") does not take usr/ out of the scans."""
+    replant(world, "front", {"usr/share/planted": HIT}, devices={device: (1, 3)})
+    proc = publish_run(world)
+    assert_blocked(world, proc, "personal-data")
+    assert (world.work / "rootfs" / "front" / "amd64" / "usr" / "share" / "planted").is_file()
+
+
+def test_a_regular_file_whose_path_ends_like_a_device_is_still_scanned(world):
+    """Review pr113 r1 (Medium): opt/dev/null, a regular file, is not dev/null the device."""
+    replant(world, "front", {"opt/dev/null": HIT})
+    proc = publish_run(world)
+    assert_blocked(world, proc, "personal-data")
+    assert (world.work / "rootfs" / "front" / "amd64" / "opt" / "dev" / "null").is_file()
+
+
+def test_a_hard_link_to_a_device_is_dropped_with_it(world):
+    """Review pr113 r1 (Low): a hard link to a dropped device would fail the unpack."""
+    replant(world, "front", {}, device_links={"usr/lib/null-link": "dev/null"})
+    assert run(world, "preflight", "components", "build", "export").returncode == 0
+    assert not (world.work / "rootfs" / "front" / "amd64" / "usr" / "lib" / "null-link").exists()
+
+
+def test_strip_devices_copies_every_other_member_and_counts_the_dropped(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_lib", ROOT / "build" / "release_lib.py")
+    lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lib)
+    src, dst = tmp_path / "in.tar", tmp_path / "out.tar"
+    rootfs_tar(src, "front", {"dev/notes": b"x\n", "opt/dev/null": b"y\n"},
+               devices={"usr*": (1, 3)}, device_links={"usr/lib/l": "dev/zero"})
+    assert lib.main(["strip-devices", str(src), str(dst)]) == 0
+    with tarfile.open(src) as a, tarfile.open(dst) as b:
+        kept = {m.name for m in a if not m.isdev() and m.name != "usr/lib/l"}
+        assert {m.name for m in b} == kept
+        assert not any(m.isdev() for m in b)
+        assert b.extractfile("opt/dev/null").read() == b"y\n"
 
 
 def test_pipeline_blocks_on_an_export_with_no_files(world):

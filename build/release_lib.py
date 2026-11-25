@@ -16,6 +16,10 @@ Usage:
   release_lib.py junit-passed REPORT TEST...       0 when every named test ran and passed
   release_lib.py manifest-digest                   print the digest of the manifest JSON on stdin
   release_lib.py docker-login REGISTRY             0 when docker's config names a stored login
+  release_lib.py strip-devices IN OUT              copy the tar IN to OUT without its character
+                                                   and block devices (by entry type, never by
+                                                   name) and the hard links to them; print the
+                                                   number dropped
   release_lib.py roles COMPOSE                     print "ROLE VARIABLE TARGET" per own image: the
                                                    roles and variables of check_images_lock.py,
                                                    each with the one compose service that builds
@@ -33,6 +37,7 @@ import json
 import os
 import re
 import sys
+import tarfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -331,12 +336,39 @@ def cmd_roles(args: list[str]) -> int:
     return 0
 
 
+def cmd_strip_devices(args: list[str]) -> int:
+    """docker export adds the container runtime's character devices (dev/null, dev/random,
+    dev/urandom, dev/zero), which only root may create, so a non-root `tar -xf` of the export
+    fails (the 1.0.0 dry run, 2026-11-25). Drop them by entry type: a pattern made from a name
+    could also drop a directory or another file (review pr113 r1). Every other member is copied
+    as it is, a regular file under dev/ included."""
+    if len(args) != 2:
+        raise InputError("strip-devices takes IN and OUT")
+    src, dst = args
+    dropped: set[str] = set()
+    try:
+        with tarfile.open(src, "r:") as tin, \
+                tarfile.open(dst, "w:", format=tarfile.PAX_FORMAT) as tout:
+            for member in tin:
+                if member.isdev():
+                    dropped.add(member.name)
+                    continue
+                if member.islnk() and member.linkname in dropped:
+                    dropped.add(member.name)
+                    continue
+                tout.addfile(member, tin.extractfile(member) if member.isreg() else None)
+    except (OSError, tarfile.TarError) as exc:
+        raise InputError(f"{src} cannot be copied as a tar: {exc}") from None
+    print(len(dropped))
+    return 0
+
+
 COMMANDS = {"digests": cmd_digests, "state": cmd_state, "sha256": cmd_sha256,
             "sums": cmd_sums,
             "trivy-verdict": cmd_trivy_verdict, "sbom-check": cmd_sbom_check,
             "licences": cmd_licences, "junit-passed": cmd_junit_passed,
             "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login,
-            "roles": cmd_roles}
+            "roles": cmd_roles, "strip-devices": cmd_strip_devices}
 
 
 def main(argv: list[str] | None = None) -> int:
