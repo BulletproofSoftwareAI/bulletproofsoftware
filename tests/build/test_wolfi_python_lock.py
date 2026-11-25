@@ -711,10 +711,15 @@ def test_a_missing_further_lock_stops_the_build(fake, tmp_path):
 # Python image's own files, owner's answer 3 in plan Revision 8) and Node 26 for the
 # services. The Node lock pins only what Node adds; a package is pinned in one lock only.
 
-# The nodejs-26=26.12.1-r2 closure on the pinned base, minus what wolfi-python.lock
-# already pins (read from `apk add` in a throwaway container on 2026-11-15, the build dates
+# The nodejs-26=26.13.1-r0 closure on the pinned base, minus what wolfi-python.lock
+# already pins (read from `apk add` in a throwaway container on 2026-11-25, the build dates
 # from the signed APKINDEX of apk.cgr.dev/chainguard, the same on aarch64 and x86_64).
-NODE_ADDS = {"c-ares", "icu78-data-full", "libicu78", "libnghttp2-14", "libuv", "nodejs-26"}
+NODE_ADDS = {"c-ares", "icu79-data-full", "libicu79", "libnghttp2-14", "libuv", "nodejs-26"}
+# The real lock's Node, as `node --version` prints it.
+REAL_NODEVER = "v26.13.1"
+# nodejs-26 26.13.1-r0's build time in the signed APKINDEX of apk.cgr.dev/chainguard, the
+# same on aarch64 and x86_64 (fetched 2026-11-25): 2026-11-11T21:46:55Z.
+NODEJS_26_13_1_R0_T = 1794433615
 
 
 def node_rows() -> list[re.Match]:
@@ -731,7 +736,7 @@ def test_node_lock_rows_follow_the_cooldown_rules():
 
 def test_node_lock_pins_node_26_on_top_of_the_python_runtime():
     pins = {m["name"]: m["ver"] for m in node_rows()}
-    assert pins["nodejs-26"] == "26.12.1-r2"
+    assert pins["nodejs-26"] == "26.13.1-r0"
     assert set(pins) == NODE_ADDS
     assert not [n for n in pins if n.startswith(("python", "py3"))], "Python belongs to its lock"
     assert not [n for n in pins if n in ("npm", "corepack", "yarn", "pnpm")
@@ -749,14 +754,40 @@ def test_real_node_lock_passes_the_installer_with_the_runtime_lock(fake):
     index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
-    # The build runs when the Python lock's cutoff (2026-11-02, the libexpat1 re-pin) is 14
-    # days old, as in test_real_lock_passes_the_installer.
+    # The build runs when the Node lock's cutoff (2026-11-11, the nodejs-26=26.13.1-r0
+    # re-pin) is 14 days old and its youngest pin is too.
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(),), now="2026-11-16T12:00:00")
+                    extra=(NODE_LOCK.read_text(),), now="2026-11-26T00:00:00",
+                    nodever=REAL_NODEVER)
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(rows) + 2
     assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
-                                f"locked; {pyver}, node v26.12.1\n"), proc.stdout
+                                f"locked; {pyver}, node {REAL_NODEVER}\n"), proc.stdout
+
+
+def test_real_node_lock_builds_only_once_nodejs_26_is_14_days_old(fake):
+    """The re-pinned nodejs-26 is the youngest cooled pin: an image build of the real
+    locks is refused until 2026-11-25T21:46:55Z, 14 days after its build time, although
+    the cutoff (dates only) already passes at 00:00 that day (as
+    test_real_lock_builds_only_once_libexpat1_is_14_days_old)."""
+    assert NODEJS_26_13_1_R0_T == stamp("2026-11-11", "21:46:55")
+    rows = lock_rows() + node_rows()
+    index = [(m["name"], m["ver"], NODEJS_26_13_1_R0_T if m["name"] == "nodejs-26"
+              else stamp(m["built"])) for m in rows]
+    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
+    installed = [f"{m['name']}-{m['ver']}" for m in rows]
+    pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
+    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
+                    extra=(NODE_LOCK.read_text(),), now="2026-11-25T21:46:54",
+                    nodever=REAL_NODEVER)
+    assert proc.returncode == 1, proc.stderr
+    assert ("pin nodejs-26=26.13.1-r0: built 2026-11-11, less than 14 days before this build"
+            in proc.stderr), proc.stderr
+    assert not fake.apk_ran_add()
+    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
+                    extra=(NODE_LOCK.read_text(),), now="2026-11-25T21:46:55",
+                    nodever=REAL_NODEVER)
+    assert proc.returncode == 0, proc.stderr
 
 
 NODE = "cutoff=2026-10-25\nnodejs-26=26.12.1-r2 cooled built=2026-10-21\n"
@@ -828,7 +859,8 @@ def test_real_npm_lock_passes_the_installer_with_both_runtime_locks(fake):
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()), now="2026-11-16T12:00:00")
+                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()), now="2026-11-26T00:00:00",
+                    nodever=REAL_NODEVER)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
-                                f"locked; {pyver}, node v26.12.1\n"), proc.stdout
+                                f"locked; {pyver}, node {REAL_NODEVER}\n"), proc.stdout
