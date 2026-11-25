@@ -220,6 +220,9 @@ with open(os.path.join(stub, f"env-stage-{os.getpid()}.log"), "w") as fh:
 '''
 
 
+DEVICE_NODES = {"dev/null": (1, 3), "dev/random": (1, 8), "dev/urandom": (1, 9), "dev/zero": (1, 5)}
+
+
 def rootfs_tar(path: Path, role: str, extra: dict[str, bytes] | None = None,
                files: int = 12) -> None:
     members = {"etc/os-release": b"ID=wolfi\n"}
@@ -234,6 +237,12 @@ def rootfs_tar(path: Path, role: str, extra: dict[str, bytes] | None = None,
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), 0o644
             tar.addfile(info, io.BytesIO(data))
+        # What docker export adds to every image's filesystem: the runtime's character devices,
+        # which only root may create on unpacking (the 1.0.0 dry run, 2026-11-25).
+        for name, (major, minor) in DEVICE_NODES.items():
+            info = tarfile.TarInfo(name)
+            info.type, info.mode, info.devmajor, info.devminor = tarfile.CHRTYPE, 0o666, major, minor
+            tar.addfile(info)
 
 
 def junit(cases: dict[str, str]) -> str:
@@ -870,6 +879,19 @@ def test_a_pattern_that_is_not_a_regular_expression_stops_the_scan(world):
     proc = publish_run(world)
     assert_blocked(world, proc, "not a valid extended regular expression")
     assert "private-host" not in proc.stdout + proc.stderr
+
+
+def test_the_runtime_s_device_nodes_are_skipped_and_a_file_under_dev_is_still_scanned(world):
+    """Every planted filesystem holds docker export's four character devices: the pipeline
+    unpacks it as a user who may not create them, and the device entries are not there. A
+    regular file under dev/ is unpacked and scanned like any other."""
+    assert run(world, "preflight", "components", "build", "export").returncode == 0
+    dev = world.work / "rootfs" / "init" / "amd64" / "dev"
+    assert not any((dev / name.split("/", 1)[1]).exists() for name in DEVICE_NODES)
+    replant(world, "front", {"dev/notes": b"see private-host-4711 for details\n"})
+    proc = publish_run(world)
+    assert_blocked(world, proc, "personal-data")
+    assert (world.work / "rootfs" / "front" / "amd64" / "dev" / "notes").is_file()
 
 
 def test_pipeline_blocks_on_an_export_with_no_files(world):

@@ -536,7 +536,16 @@ step_export() {
             docker export --output "$_dest.tar" "$_cid" ||
                 die "The $_role ($_arch) filesystem could not be exported."
             docker rm "$_cid" >/dev/null
-            tar -xf "$_dest.tar" -C "$_dest" ||
+            # docker export adds the container runtime's character devices (dev/null,
+            # dev/random, dev/urandom, dev/zero), which only root may create, so the unpack
+            # failed on the Mac and on GitHub's runner. Skip exactly the device entries the
+            # archive lists (types c and b); every other entry, a regular file under dev/
+            # included, is unpacked and scanned.
+            set --
+            for _node in $(tar -tvf "$_dest.tar" | awk '$1 ~ /^[cb]/ { print $NF }'); do
+                set -- "$@" --exclude "$_node"
+            done
+            tar -xf "$_dest.tar" -C "$_dest" "$@" ||
                 die "The $_role ($_arch) filesystem could not be unpacked."
             rm -f "$_dest.tar"
             chmod -R u+rwX "$_dest"
