@@ -350,13 +350,26 @@ def cmd_strip_devices(args: list[str]) -> int:
         with tarfile.open(src, "r:") as tin, \
                 tarfile.open(dst, "w:", format=tarfile.PAX_FORMAT) as tout:
             for member in tin:
-                if member.isdev():
+                if member.ischr() or member.isblk():
                     dropped.add(member.name)
                     continue
                 if member.islnk() and member.linkname in dropped:
                     dropped.add(member.name)
                     continue
                 tout.addfile(member, tin.extractfile(member) if member.isreg() else None)
+        # tarfile ends its loop without an error at a damaged header after the first member,
+        # and at a cut on a member boundary (review pr113 r2; bsdtar lists both with exit 0):
+        # what follows the last member must be the end-of-archive marker, two zero blocks at
+        # least, and nothing but zeros.
+        zeros = 0
+        with open(src, "rb") as raw:
+            raw.seek(tin.offset)
+            while chunk := raw.read(1 << 20):
+                if chunk.strip(b"\0"):
+                    raise InputError(f"{src} has data after its last readable member")
+                zeros += len(chunk)
+        if zeros < 2 * tarfile.BLOCKSIZE:
+            raise InputError(f"{src} ends without the end-of-archive marker (cut short)")
     except (OSError, tarfile.TarError) as exc:
         raise InputError(f"{src} cannot be copied as a tar: {exc}") from None
     print(len(dropped))

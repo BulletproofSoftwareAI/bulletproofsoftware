@@ -927,6 +927,50 @@ def test_a_hard_link_to_a_device_is_dropped_with_it(world):
     assert not (world.work / "rootfs" / "front" / "amd64" / "usr" / "lib" / "null-link").exists()
 
 
+@pytest.mark.parametrize("damage", ["junk-header", "truncated"])
+def test_a_damaged_export_fails_the_step_and_is_never_scanned_in_part(world, damage):
+    """Review pr113 r2 (Medium): tarfile stops quietly at a damaged header after the first
+    member; the step must fail closed, as tar -xf of the raw export did."""
+    path = world.stub / "rootfs-front.tar"
+    data = path.read_bytes()
+    with tarfile.open(path) as tar:
+        # Near the end, so enough files are left for check_rootfs: only the damage can stop it.
+        cut = [m.offset for m in tar.getmembers()][-2]
+    data = data[:cut] + (b"X" * 512 + data[cut:] if damage == "junk-header" else b"")
+    path.write_bytes(data)
+    proc = run(world, "preflight", "components", "build", "export")
+    assert proc.returncode == 1 and "front (" in proc.stderr, proc.stderr
+
+
+def test_strip_devices_refuses_data_after_the_last_member(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_lib", ROOT / "build" / "release_lib.py")
+    lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lib)
+    src = tmp_path / "in.tar"
+    rootfs_tar(src, "front")
+    data = src.read_bytes()
+    with tarfile.open(src) as tar:
+        cut = [m.offset for m in tar.getmembers()][2]
+    src.write_bytes(data[:cut] + b"X" * 512 + data[cut:])
+    assert lib.main(["strip-devices", str(src), str(tmp_path / "out.tar")]) == 2
+
+
+def test_a_fifo_is_kept(tmp_path):
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_lib", ROOT / "build" / "release_lib.py")
+    lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lib)
+    src, dst = tmp_path / "in.tar", tmp_path / "out.tar"
+    with tarfile.open(src, "w") as tar:
+        info = tarfile.TarInfo("run/fifo")
+        info.type = tarfile.FIFOTYPE
+        tar.addfile(info)
+    assert lib.main(["strip-devices", str(src), str(dst)]) == 0
+    with tarfile.open(dst) as tar:
+        assert [m.name for m in tar] == ["run/fifo"]
+
+
 def test_strip_devices_copies_every_other_member_and_counts_the_dropped(tmp_path):
     import importlib.util
     spec = importlib.util.spec_from_file_location("release_lib", ROOT / "build" / "release_lib.py")

@@ -540,6 +540,8 @@ step_export() {
             # may create: they are dropped by entry type (never by a name made into a pattern,
             # which the image could choose), with any hard link to them; everything else,
             # a regular file under dev/ included, is unpacked and scanned.
+            tar -tf "$_dest.tar" >/dev/null ||
+                die "The $_role ($_arch) filesystem export is not a whole tar."
             py strip-devices "$_dest.tar" "$_dest.files.tar" >/dev/null ||
                 die "The $_role ($_arch) filesystem could not be read as a tar."
             mv -f "$_dest.files.tar" "$_dest.tar"
