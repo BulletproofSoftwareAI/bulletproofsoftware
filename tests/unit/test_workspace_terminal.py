@@ -371,6 +371,58 @@ def test_whatever_the_judge_run_does_the_shell_starts_after_one_line(monkeypatch
     assert capsys.readouterr().err == line
 
 
+
+def test_ctrl_c_and_ctrl_backslash_cannot_end_the_session_before_its_shell(monkeypatch, capsys):
+    """Review w34 r1 (Medium): SIGINT and SIGQUIT are ignored while the judge's run goes on (the
+    seed inherits that), and at their defaults again at the exec; even a KeyboardInterrupt
+    out of the run still ends in the shell."""
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    seen = {}
+
+    def fake_run(argv, **kw):
+        seen["during"] = (signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGQUIT))
+        raise KeyboardInterrupt
+
+    def fake_exec(path, argv):
+        seen["exec"] = (path, signal.getsignal(signal.SIGINT), signal.getsignal(signal.SIGQUIT))
+
+    monkeypatch.setattr(shell.subprocess, "run", fake_run)
+    monkeypatch.setattr(shell.os, "execv", fake_exec)
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    saved = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGQUIT)}
+    try:
+        shell.main()
+    finally:
+        for sig, handler in saved.items():
+            signal.signal(sig, handler)
+    assert seen["during"] == (signal.SIG_IGN, signal.SIG_IGN)
+    assert seen["exec"] == ("/bin/bash", signal.SIG_DFL, signal.SIG_DFL)
+    assert "(KeyboardInterrupt)" in capsys.readouterr().err
+
+
+def test_a_real_sigint_during_the_judge_run_still_starts_the_shell(tmp_path):
+    """For real, in a process: the seed stand-in sends SIGINT to its whole process group (what
+    Ctrl-C on the pty does) and exits 0; the login shell goes on to exec its shell (here a
+    stand-in that prints a marker)."""
+    stand_in = tmp_path / "seed"
+    stand_in.write_text("#!/bin/sh\nkill -INT 0\nkill -QUIT 0\nexit 0\n")
+    stand_in.chmod(0o755)
+    drive = tmp_path / "drive.py"
+    drive.write_text(
+        "import importlib.machinery, importlib.util, sys\n"
+        f"loader = importlib.machinery.SourceFileLoader('s', {str(LOGIN_SHELL)!r})\n"
+        "m = importlib.util.module_from_spec(importlib.util.spec_from_loader('s', loader))\n"
+        "loader.exec_module(m)\n"
+        f"m.SEED_ARGV = [{str(stand_in)!r}, '--judge-only']\n"
+        "m.SHELL = '/bin/sh'\n"
+        "m.ARGV = ['/bin/sh', '-c', 'echo SHELL-STARTED']\n"
+        "sys.argv = ['bp-login-shell']\n"
+        "m.main()\n")
+    proc = subprocess.run([sys.executable, "-I", str(drive)], capture_output=True, text=True,
+                          timeout=30, start_new_session=True)
+    assert proc.stdout == "SHELL-STARTED\n", (proc.returncode, proc.stdout, proc.stderr)
+    assert proc.returncode == 0 and proc.stderr == "", proc.stderr
+
 def test_a_judge_run_that_succeeds_prints_nothing(monkeypatch, capsys):
     shell = load(LOGIN_SHELL, "bp_login_shell")
     seed_runs(shell, monkeypatch, subprocess.CompletedProcess([], 0, None, b""))

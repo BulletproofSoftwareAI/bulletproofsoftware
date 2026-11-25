@@ -28,7 +28,9 @@ setup page applies each time a terminal session starts, with no restart of the t
 Whatever that run does (a non-zero exit, a timeout, a seed that cannot start), the shell
 starts: a failure is one "bp-login-shell: " line on the terminal, and the session keeps the
 judge's config as it was. The seed's stdout ("nothing to add", or the keys it changed) is
-not shown.
+not shown. Ctrl-C and Ctrl-backslash during that run (review w34 r1) must not end the session: SIGINT
+and SIGQUIT (QUIET) are ignored while it runs, by the seed too, and set to their defaults
+before the exec, as an exec left them before W34.
 """
 import os
 import signal
@@ -42,6 +44,7 @@ SEED = "/opt/bp/libexec/bp-claude-seed"
 SEED_ARGV = [SEED, "--judge-only"]
 SEED_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 SEED_TIMEOUT_S = 5
+QUIET = (signal.SIGINT, signal.SIGQUIT)
 
 
 def warn(text: str) -> None:
@@ -63,13 +66,17 @@ def apply_judge() -> None:
         warn(f"the judge chosen at setup was not applied within {SEED_TIMEOUT_S} s; this "
              "session keeps the judge's config as it was")
         return
-    except Exception as exc:  # noqa: BLE001 - the shell must start
+    except BaseException as exc:  # noqa: BLE001 - the shell must start
         warn(f"cannot run {SEED} ({exc.__class__.__name__}); this session keeps the judge's "
              "config as it was")
         return
-    if proc.returncode != 0:
-        lines = [ln for ln in proc.stderr.decode("utf-8", "replace").splitlines() if ln.strip()]
-        warn(lines[0][:500] if lines else f"{SEED} exited with code {proc.returncode}")
+    try:
+        if proc.returncode != 0:
+            lines = [ln for ln in proc.stderr.decode("utf-8", "replace").splitlines()
+                     if ln.strip()]
+            warn(lines[0][:500] if lines else f"{SEED} exited with code {proc.returncode}")
+    except BaseException:  # noqa: BLE001 - the shell must start
+        warn(f"{SEED} failed; this session keeps the judge's config as it was")
 
 
 def main() -> int:
@@ -78,7 +85,11 @@ def main() -> int:
         return 2
     for sig in RESET:
         signal.signal(sig, signal.SIG_DFL)
+    for sig in QUIET:
+        signal.signal(sig, signal.SIG_IGN)
     apply_judge()
+    for sig in QUIET:
+        signal.signal(sig, signal.SIG_DFL)
     os.execv(SHELL, ARGV)
     return 1  # not reached: execv replaces this process or raises
 

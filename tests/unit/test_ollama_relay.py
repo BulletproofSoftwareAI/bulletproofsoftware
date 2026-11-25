@@ -599,8 +599,7 @@ def test_an_ipv6_first_answer_with_no_ipv6_route_still_reaches_ollama_over_ipv4(
             assert out.startswith(b"HTTP/1.1 200 "), out[:200]
         assert dialled == ["127.0.0.1"] * 3
         err = capsys.readouterr().err
-        assert err.count("connected over IPv4 (127.0.0.1)") == 1, err
-        assert "2001:db8::1" not in err and "not reachable" not in err, err
+        assert err == f"ollama-relay: Ollama at {relay.upstream.url}: connected over IPv4 (127.0.0.1)\n", err
     finally:
         up.shutdown()
         up.server_close()
@@ -616,8 +615,10 @@ def test_an_address_that_does_not_answer_is_logged_and_the_next_one_is_tried(
     assert out.startswith(b"HTTP/1.1 200 "), out[:200]
     assert dialled == ["192.0.2.7", "::1"] and len(Upstream.seen) == 1
     err = capsys.readouterr().err
-    assert "IPv4 192.0.2.7 did not answer: OSError" in err, err
-    assert "connected over IPv6 (::1)" in err, err
+    assert err == (f"ollama-relay: Ollama at {relay.upstream.url}: connected over IPv6 (::1), "
+                   "after IPv4 192.0.2.7 OSError\n"), err
+    # The same fall-over again is not logged again: one line per change of address.
+    assert raw(port, TAGS).startswith(b"HTTP/1.1 200 ") and capsys.readouterr().err == ""
 
 
 def test_when_every_address_fails_it_is_one_fixed_502_after_trying_each(
@@ -633,8 +634,32 @@ def test_when_every_address_fails_it_is_one_fixed_502_after_trying_each(
     # At most MAX_CANDIDATES, IPv4 first: the IPv6 one is fifth, so it is not tried.
     assert dialled == ["192.0.2.7", "192.0.2.8", "192.0.2.9", "192.0.2.10"]
     err = capsys.readouterr().err
-    assert err.count("did not answer: OSError") == 4 and err.count("is not reachable") == 1, err
+    assert err == (f"ollama-relay: Ollama at {relay.upstream.url} is not reachable: Unreachable "
+                   "(tried IPv4 192.0.2.7 OSError, IPv4 192.0.2.8 OSError, IPv4 192.0.2.9 "
+                   "OSError, IPv4 192.0.2.10 OSError)\n"), err
     assert Upstream.seen == [] and relay.loop_errors == []
+
+
+def test_addresses_that_never_answer_each_get_their_own_connect_timeout(stack, monkeypatch):
+    """Each candidate that hangs is given up after CONNECT_TIMEOUT_S (0.3 s here), the next
+    one tried, and the 502 comes after MAX_CANDIDATES of them: the documented bound."""
+    relay, port = stack
+    monkeypatch.setattr(relay_mod, "CONNECT_TIMEOUT_S", 0.3)
+    relay.names = {**relay.names, "ollama.example": [f"192.0.2.{i}" for i in range(7, 13)]}
+    dialled = []
+
+    async def hang(host, port, **kw):
+        dialled.append(host)
+        await asyncio.sleep(60)
+
+    monkeypatch.setattr(relay_mod.asyncio, "open_connection", hang)
+    started = time.monotonic()
+    out = raw(port, TAGS)
+    took = time.monotonic() - started
+    assert out.startswith(b"HTTP/1.1 502 "), out[:200]
+    assert dialled == ["192.0.2.7", "192.0.2.8", "192.0.2.9", "192.0.2.10"]
+    assert 4 * 0.3 <= took < 4 * 0.3 + 1, took
+    assert relay.loop_errors == []
 
 
 def test_an_address_the_rules_refuse_is_never_dialled_even_as_a_fallback(stack, monkeypatch):

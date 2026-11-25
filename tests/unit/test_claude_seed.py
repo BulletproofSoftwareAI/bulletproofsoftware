@@ -1012,8 +1012,9 @@ def test_the_program_reads_no_environment_and_runs_nothing(cs):
             imported |= {a.name.split(".")[0] for a in n.names}
         elif isinstance(n, ast.ImportFrom):
             imported.add((n.module or "").split(".")[0])
+    # time: the --judge-only run's bounded wait for the lock (JUDGE_LOCK_WAIT_S, review w34 r1).
     assert imported <= {"copy", "dataclasses", "errno", "fcntl", "json", "math", "os", "secrets",
-                        "stat", "sys"}, imported
+                        "stat", "sys", "time"}, imported
     assert "subprocess" not in imported and "shutil" not in imported
     assert SCRIPT.read_text().startswith("#!/usr/bin/python3 -I\n")
     assert os.access(SCRIPT, os.X_OK)
@@ -1698,10 +1699,6 @@ def driver_env(place, judge_only: bool = True) -> dict:
     return env
 
 
-def test_the_one_argument_is_judge_only(cs):
-    assert cs.JUDGE_ONLY_FLAG == "--judge-only"
-
-
 @pytest.mark.parametrize("args", [["--judge-only", "--judge-only"], ["--judge-only", "x"],
                                   ["--judge"], ["--judge-only=1"], ["-j"], [""]])
 def test_any_argument_but_judge_only_alone_is_refused(cs, judge_place, capsys, args):
@@ -1811,6 +1808,44 @@ def test_judge_only_waits_for_a_start_holding_the_lock_then_applies_the_choice(j
     assert judge_place.user() == EXPECTED_SEED and judge_of(judge_place) == chosen(PICK)
     assert judge_leftovers(judge_place) == [] and judge_place.leftovers() == ["validation-gate"]
 
+
+
+def test_judge_only_gives_up_on_a_lock_held_past_its_own_bound(cs, judge_place, capsys,
+                                                                monkeypatch):
+    """A lock held longer than JUDGE_LOCK_WAIT_S (4 s shipped, under bp-login-shell's 5 s; 0.3 s
+    here): the run is refused with one line after about that long, and writes nothing."""
+    import fcntl
+    assert (cs.JUDGE_LOCK_WAIT_S, cs.LOCK_POLL_S) == (4.0, 0.05)
+    monkeypatch.setattr(cs, "JUDGE_LOCK_WAIT_S", 0.3)
+    choose(judge_place, PICK)
+    fd = os.open(judge_place.dir, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        started = time.monotonic()
+        rc, out, err = run(cs, judge_place, capsys, "--judge-only")
+        took = time.monotonic() - started
+    finally:
+        os.close(fd)
+    assert_refused(rc, out, err, "another")
+    assert 0.3 <= took < 1.5, took
+    assert not judge_place.judge_dir.exists()
+    rc, _out, err = run(cs, judge_place, capsys, "--judge-only")
+    assert (rc, err) == (0, "") and judge_of(judge_place) == chosen(PICK)
+
+
+def test_the_choice_is_read_with_the_lock_held(cs, judge_place, capsys, monkeypatch):
+    """Review w34 r1: a run that waited for the lock must apply the choice as it is once it
+    holds it, not as it was when it started waiting."""
+    events = []
+    real_lock, real_read = cs.lock_directory, cs.read_choice
+    monkeypatch.setattr(cs, "lock_directory",
+                        lambda *a, **k: (events.append("lock"), real_lock(*a, **k))[1])
+    monkeypatch.setattr(cs, "read_choice",
+                        lambda *a, **k: (events.append("choice"), real_read(*a, **k))[1])
+    for args in (["--judge-only"], []):
+        events.clear()
+        rc, _out, err = run(cs, judge_place, capsys, *args)
+        assert (rc, err) == (0, "") and events == ["lock", "choice"], (args, events)
 
 def test_two_sessions_opened_at_once_both_apply_the_choice_20_times(judge_place, tmp_path):
     """ttyd allows two clients (-m 2): two --judge-only runs started together, 20 rounds, the
