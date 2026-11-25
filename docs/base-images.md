@@ -363,7 +363,7 @@ fetched 2026-11-25) list it with `t:` **2026-11-11T21:46:55Z**. Pinned on 2026-1
 is **2026-11-11** (`cutoff=2026-11-11` in `build/wolfi-node.lock`; the Python lock keeps
 2026-11-02). It is the youngest pin, so the installer refuses an image build before
 **2026-11-25T21:46:55Z** (`test_real_node_lock_builds_only_once_nodejs_26_is_14_days_old`
-checks one second either side of it). 26.13.0-r0/r1 are older, but the fix is only in 26.13.1.
+checks the second before it and the second itself). 26.13.0-r0/r1 are older, but the fix is only in 26.13.1.
 26.13.1-r1 (built 2026-11-13T00:55:59Z) is younger than the cutoff, and the security database
 records no fix in it, so r0 is the pin.
 
