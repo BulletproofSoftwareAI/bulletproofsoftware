@@ -362,8 +362,10 @@ admits it only as `cooled`. Both architectures' signed APKINDEX (`apk.cgr.dev/ch
 fetched 2026-11-25) list it with `t:` **2026-11-11T21:46:55Z**. Pinned on 2026-11-25, the cutoff
 is **2026-11-11** (`cutoff=2026-11-11` in `build/wolfi-node.lock`; the Python lock keeps
 2026-11-02). It is the youngest pin, so the installer refuses an image build before
-**2026-11-25T21:46:55Z** (`test_real_node_lock_passes_the_installer_with_the_runtime_lock`
-checks one second short of it). 26.13.0-r0/r1 are older, but the fix is only in 26.13.1.
+**2026-11-25T21:46:55Z** (`test_real_node_lock_builds_only_once_nodejs_26_is_14_days_old`
+checks one second either side of it). 26.13.0-r0/r1 are older, but the fix is only in 26.13.1.
+26.13.1-r1 (built 2026-11-13T00:55:59Z) is younger than the cutoff, and the security database
+records no fix in it, so r0 is the pin.
 
 **The closure.** `apk add nodejs-26=26.13.1-r0` in a throwaway container of the pinned base, with
 `build/wolfi-python.lock` installed first, on linux/arm64 and linux/amd64, adds the same six

@@ -717,6 +717,9 @@ def test_a_missing_further_lock_stops_the_build(fake, tmp_path):
 NODE_ADDS = {"c-ares", "icu79-data-full", "libicu79", "libnghttp2-14", "libuv", "nodejs-26"}
 # The real lock's Node, as `node --version` prints it.
 REAL_NODEVER = "v26.13.1"
+# nodejs-26 26.13.1-r0's build time in the signed APKINDEX of apk.cgr.dev/chainguard, the
+# same on aarch64 and x86_64 (fetched 2026-11-25): 2026-11-11T21:46:55Z.
+NODEJS_26_13_1_R0_T = 1794433615
 
 
 def node_rows() -> list[re.Match]:
@@ -760,13 +763,31 @@ def test_real_node_lock_passes_the_installer_with_the_runtime_lock(fake):
     assert len(fake.add_args()) == len(rows) + 2
     assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
                                 f"locked; {pyver}, node {REAL_NODEVER}\n"), proc.stdout
-    # The real nodejs-26 build time (t: 2026-11-11T21:46:55Z): one second short of 14 days,
-    # the installer refuses the build.
-    index = [(n, v, stamp("2026-11-11", "21:46:55") if n == "nodejs-26" else t) for n, v, t in index]
+
+
+def test_real_node_lock_builds_only_once_nodejs_26_is_14_days_old(fake):
+    """The re-pinned nodejs-26 is the youngest cooled pin: an image build of the real
+    locks is refused until 2026-11-25T21:46:55Z, 14 days after its build time, although
+    the cutoff (dates only) already passes at 00:00 that day (as
+    test_real_lock_builds_only_once_libexpat1_is_14_days_old)."""
+    assert NODEJS_26_13_1_R0_T == stamp("2026-11-11", "21:46:55")
+    rows = lock_rows() + node_rows()
+    index = [(m["name"], m["ver"], NODEJS_26_13_1_R0_T if m["name"] == "nodejs-26"
+              else stamp(m["built"])) for m in rows]
+    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
+    installed = [f"{m['name']}-{m['ver']}" for m in rows]
+    pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
                     extra=(NODE_LOCK.read_text(),), now="2026-11-25T21:46:54",
                     nodever=REAL_NODEVER)
-    assert proc.returncode != 0 and "nodejs-26=26.13.1-r0" in proc.stderr, proc.stderr
+    assert proc.returncode == 1, proc.stderr
+    assert ("pin nodejs-26=26.13.1-r0: built 2026-11-11, less than 14 days before this build"
+            in proc.stderr), proc.stderr
+    assert not fake.apk_ran_add()
+    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
+                    extra=(NODE_LOCK.read_text(),), now="2026-11-25T21:46:55",
+                    nodever=REAL_NODEVER)
+    assert proc.returncode == 0, proc.stderr
 
 
 NODE = "cutoff=2026-10-25\nnodejs-26=26.12.1-r2 cooled built=2026-10-21\n"
