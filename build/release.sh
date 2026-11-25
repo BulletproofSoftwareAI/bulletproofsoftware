@@ -536,6 +536,15 @@ step_export() {
             docker export --output "$_dest.tar" "$_cid" ||
                 die "The $_role ($_arch) filesystem could not be exported."
             docker rm "$_cid" >/dev/null
+            # docker export adds the container runtime's character devices, which only root
+            # may create: they are dropped by entry type (never by a name made into a pattern,
+            # which the image could choose), with any hard link to them; everything else,
+            # a regular file under dev/ included, is unpacked and scanned.
+            tar -tf "$_dest.tar" >/dev/null ||
+                die "The $_role ($_arch) filesystem export is not a whole tar."
+            py strip-devices "$_dest.tar" "$_dest.files.tar" >/dev/null ||
+                die "The $_role ($_arch) filesystem could not be read as a tar."
+            mv -f "$_dest.files.tar" "$_dest.tar"
             tar -xf "$_dest.tar" -C "$_dest" ||
                 die "The $_role ($_arch) filesystem could not be unpacked."
             rm -f "$_dest.tar"
