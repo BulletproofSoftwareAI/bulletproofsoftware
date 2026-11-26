@@ -485,8 +485,9 @@ step_components() {
         # others cannot read stops the run.
         (umask 022 && run_stage "$_component") ||
             die "The component $_component could not be staged at its locked commit."
-        [ -d "$root/.build/components/$_component" ] && [ ! -L "$root/.build/components/$_component" ] ||
+        if [ ! -d "$root/.build/components/$_component" ] || [ -L "$root/.build/components/$_component" ]; then
             die "The component $_component was not staged in .build/components."
+        fi
         _closed=$(find "$root/.build/components/$_component" \( \( -type f ! -perm -0044 \) -o \
             \( -type d ! -perm -0055 \) \) -print) ||
             die "The staged component $_component could not be read."
