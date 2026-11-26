@@ -57,8 +57,8 @@ starting `release.sh:` and a non-zero exit status; the steps after it do not run
 | build | `==> Building the role images for linux/amd64 linux/arm64 (nothing is pushed)` | One `docker buildx bake` over `compose.yaml`: init, python-services, node-services, workspace, front (the roles of `build/check_images_lock.py`, each built by the one compose service whose build context is `images/<role>`), both platforms, loaded into the local image store, with no provenance or SBOM attestation (`--provenance=false --sbom=false`), so the pushed index holds only the image manifests the scans read. Prints each image's digest. | yes |
 | export | `==> Exporting each image's filesystem, per platform` | Ten filesystems under `.build/release/<version>/rootfs/`. | yes |
 | risk | `==> image-risk: no fixable HIGH or CRITICAL (trivy)` | `trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` on each; also fails when trivy detected no operating system. | yes |
-| gitleaks | `==> gitleaks over each exported filesystem` | `gitleaks dir --redact` on each. | yes |
-| placeholders | `==> Placeholder scan: no placeholders.txt value outside that file` | Every value of `images/init/rootfs/opt/bp/etc/placeholders.txt`; the list's own installed copy is allowed only when it is byte-for-byte the list. | yes |
+| gitleaks | `==> gitleaks over each exported filesystem` | `gitleaks dir --redact` on each. A finding passes only when `build/gitleaks-allow.lock` names it by role, rule, path and line and the file still has the pinned SHA-256; an entry that matched nothing stops the run too. | yes |
+| placeholders | `==> Placeholder scan: no placeholders.txt value outside that file` | Every value of `images/init/rootfs/opt/bp/etc/placeholders.txt`, several greps at once; the list's own installed copy is allowed only when it is byte-for-byte the list. A hit passes only when `build/placeholder-allow.lock` names it by role, platform (or any), mode, the exact patterns it matched and path, the file still has the pinned SHA-256 (a `.pyc` without its source-mtime field) and the list and the pattern files built from it are the ones the lock was read against (checked before any scan); an entry that matched nothing stops the run too. A grep stopped by a signal is named. The lock was read with the Mac's BSD grep; any bump of a pinned package or binary it names stops the run until those hits are read again. | yes |
 | personal | `==> Personal-data scan (patterns from outside this repository)` | Your patterns against file contents and path names. Prints counts only, never a pattern or a match. | yes |
 | sbom | `==> SBOM per image and platform (syft, SPDX)` | Ten SPDX files, each named `bulletproofsoftware-<role>` with paths relative to the image (`--source-name`, `--base-path`), never after the folder it was scanned in; fails on one with no package. | yes |
 | licences | `==> Licence inventory from the SBOMs` | Writes `licences.md`; the first table is everything not known to be permissive, for you to read. It lists, it does not judge: a non-permissive licence does not stop the run. | on an empty SBOM |
@@ -350,8 +350,12 @@ built and no registry was reached. Open until the first real run:
   `io.containerd.snapshotter`);
 - that `SYFT_CHECK_FOR_APP_UPDATE=false` turns syft's update check off (the review named it;
   syft's command reference read on 2026-11-18 does not mention it);
-- how many false positives the placeholder rules give on real images (a whole line `password`
-  in a word list, a key such as `auth_backend: memory`); each stops the run and names the file;
+- how many false positives the placeholder rules give on later images. On the 1.0.0 dry-run
+  exports of main 9958cb9 (2026-11-26) they gave 145 hits in 73 files, all read and none a
+  secret (third-party code, docs and tests that assign or name a variable called password,
+  three upstream binaries' strings, and five comments or test inputs of this project's own
+  detectors); they are pinned in `build/placeholder-allow.lock`, and any new hit stops the run
+  and names the file;
 - what the four scans say about the real images: trivy's operating-system detection on an
   exported filesystem, gitleaks findings in vendored packages, placeholder words in real files,
   your patterns' format (one regular expression per line is assumed);
