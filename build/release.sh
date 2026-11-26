@@ -156,7 +156,9 @@ run_gh() {
 
 # --- helpers ----------------------------------------------------------------------------------
 
-py() { python3 -I "$root/build/release_lib.py" "$@"; }
+# -B: this script's own Python writes no __pycache__ into the checkout (-I ignores the
+# PYTHON* variables, PYTHONDONTWRITEBYTECODE included).
+py() { python3 -I -B "$root/build/release_lib.py" "$@"; }
 
 # load_roles: ROLES and role_table from build/check_images_lock.py and compose.yaml.
 load_roles() {
@@ -182,7 +184,9 @@ with_images() {
     for _image_role in $ROLES; do
         set -- "$(role_var "$_image_role")=${REGISTRY}$_image_role:$version" "$@"
     done
-    env "BP_VERSION=$version" "BP_BUSYBOX_IMAGE=${REGISTRY}init:$version" "$@"
+    # PYTHONDONTWRITEBYTECODE: the suite's pytest (started without -I) writes no __pycache__
+    # into images/ or home/, which check_tree refuses again at the publish step.
+    env "BP_VERSION=$version" "BP_BUSYBOX_IMAGE=${REGISTRY}init:$version" PYTHONDONTWRITEBYTECODE=1 "$@"
 }
 
 digest_of() { awk -v role="$1" '$1 == role { print $2 }' "$work/build/digests"; }
@@ -256,6 +260,7 @@ check_tree() {
     _dirty=$(git status --porcelain) || die "git could not read the working tree."
     [ -z "$_dirty" ] ||
         die "The working tree has uncommitted or untracked files; commit or remove them, then run this again."
+    check_contexts "remove them, then run this again"
     git rev-parse -q --verify refs/remotes/origin/main >/dev/null ||
         die "There is no origin/main in this checkout; fetch it, then run this again."
     git merge-base --is-ancestor "$commit" refs/remotes/origin/main ||
@@ -263,6 +268,36 @@ check_tree() {
     if _tagged=$(git rev-parse -q --verify "refs/tags/v$version^{commit}" 2>/dev/null); then
         [ "$_tagged" = "$commit" ] ||
             die "The tag v$version already exists and points at another commit; choose the next version."
+    fi
+}
+
+# check_contexts ADVICE: images/ and home/ hold only what git tracks, as git has it. Those two
+# folders are copied into the images whole (each role's rootfs, bpinit, bpgateway, the home
+# app), so a file git ignores there ships too: the 1.0.0 dry run of 2026-11-26 found a test's
+# __pycache__/bp-login-shellcpython-314.pyc in the workspace image, holding the path of this
+# machine it was compiled at. A tracked file marked skip-worktree or assume-unchanged is
+# refused as well, since git status does not show its edits. git reads this checkout only (no
+# inherited GIT_DIR, GIT_WORK_TREE or GIT_INDEX_FILE) and with no file-system monitor or
+# untracked cache. Only names inside the repository are printed. Run at preflight, around the
+# build, and at publish.
+check_contexts() {
+    _untracked=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -c core.fsmonitor=false \
+        -c core.untrackedCache=false status --porcelain --ignored --untracked-files=all \
+        -- images home) || die "git could not read the working tree."
+    if [ -n "$_untracked" ]; then
+        # git's two status letters, then a space, then the path.
+        printf '%s\n' "$_untracked" | awk '{ s = substr($0, 1, 2); p = substr($0, 4)
+            if (s == "??" || s == "!!") print "    not in git: " p
+            else print "    changed from the commit: " p }' | head -n 20 >&2
+        die "images/ or home/ holds files that are not the commit's (listed above), which the images would copy; $1."
+    fi
+    _listed=$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git ls-files -v -- images home) ||
+        die "git could not list the tracked files."
+    _flagged=$(printf '%s\n' "$_listed" | grep -v '^H ') || [ "$?" -eq 1 ] ||
+        die "git could not list the tracked files."
+    if [ -n "$_flagged" ]; then
+        printf '%s\n' "$_flagged" | sed 's/^[^ ]* /    hidden from git status: /' | head -n 20 >&2
+        die "A tracked file under images/ or home/ is marked skip-worktree or assume-unchanged (listed above), so its edits would ship unseen; $1."
     fi
 }
 
@@ -552,7 +587,11 @@ step_build() {
         set -- "$@" "$(role_target "$_role")"
         _pairs="$_pairs $_role=$(role_target "$_role")"
     done
+    check_contexts "remove them, then build again"
     with_images "$@" || die "The image build failed."
+    # Again after the build: a file that appeared while it read the folders may be in an image.
+    # Before the digests are recorded, so no later step can use these images.
+    check_contexts "the images just built may hold them: remove them, then build again"
     # shellcheck disable=SC2086  # one ROLE=TARGET argument per role
     py digests "$work/build/metadata.json" $_pairs >"$work/build/digests.new" ||
         die "The build did not record an image digest for every role; nothing can be checked."

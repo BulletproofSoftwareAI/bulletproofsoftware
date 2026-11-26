@@ -444,8 +444,10 @@ def test_a_real_sigint_during_the_judge_run_still_starts_the_shell(tmp_path):
         "m.ARGV = ['/bin/sh', '-c', 'echo SHELL-STARTED']\n"
         "sys.argv = ['bp-login-shell']\n"
         "m.main()\n")
-    proc = subprocess.run([sys.executable, "-I", str(drive)], capture_output=True, text=True,
-                          timeout=30, start_new_session=True)
+    # -B: the driver loads bp-login-shell from images/, and a .pyc written beside it would be
+    # copied into the workspace image (the 1.0.0 dry run of 2026-11-26 found one).
+    proc = subprocess.run([sys.executable, "-I", "-B", str(drive)], capture_output=True,
+                          text=True, timeout=30, start_new_session=True)
     assert proc.stdout == "SHELL-STARTED\n", (proc.returncode, proc.stdout, proc.stderr)
     assert proc.returncode == 0 and proc.stderr == "", proc.stderr
 
