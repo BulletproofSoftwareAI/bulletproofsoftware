@@ -1485,8 +1485,14 @@ What the proxy now does for every request that passes the address-class rules (i
    is refused`. Kernel tables that cannot be read refuse the request (502, nothing dialled).
    A bare name's failure stays ignored: its answer is the service's address on a network
    egress shares, which step 3 asks as well.
-It is learned again for every such request, as the bare names were. The cost is 4 PTR, 4
-`egress.<network>` and 44 stack-name queries to 127.0.0.11, a few milliseconds.
+It is learned with at most `STACK_LOOKUPS_AT_ONCE` (4) lookups in flight, each under its own
+`STACK_RESOLVE_TIMEOUT_S`, and reused for up to `STACK_CACHE_S` (30 s) while egress's own
+networks are unchanged and none was refused; a refused result is never reused. The cost is
+4 PTR, 4 `egress.<network>` and 44 stack-name queries to 127.0.0.11. That is a few
+milliseconds when the host's DNS is fast. But Docker forwards a name it does not hold
+upstream one at a time, measured at about 50 ms each on a home network on 2026-11-25. All of
+them at once, each with its own 2 s limit, then timed out in the queue and refused every
+request (the 9ecd612 full suite's 5 failures), hence the slots and the cache.
 
 The owner may want to overrule:
 - the trust in `SELF_NAME = "egress"`, the compose service name, to check a learned name;

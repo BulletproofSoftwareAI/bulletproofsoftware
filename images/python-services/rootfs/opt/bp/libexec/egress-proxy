@@ -32,7 +32,11 @@ A request. One request head (at most HEAD_LIMIT bytes, within HEAD_TIMEOUT_S), t
     TOTAL_TIMEOUT_S. At most TUNNELS requests are served at once; one more is 503.
 Every refusal has the same fixed body, REFUSAL_BODY: it repeats nothing the client sent.
 
-Stack addresses, learned again for every request that gets this far. Docker's resolver
+Stack addresses, learned for a request that gets this far with at most STACK_LOOKUPS_AT_ONCE
+lookups in flight, and reused for up to STACK_CACHE_S seconds while egress's own networks are
+unchanged and none of them is refused: Docker's resolver forwards a name it does not hold to
+the upstream DNS one at a time (measured, about 50 ms each on a home network), so a burst of
+lookups would pass their time limits in its queue and refuse every request. Docker's resolver
 answers a compose name with the service's address on ONE network it shares with the asker,
 so the bare names (STACK_NAMES) alone miss a service's address on a second shared network.
 egress therefore learns its own networks from the kernel, with no variable and no Docker API:
@@ -112,6 +116,13 @@ MAX_LIST_BYTES = 65536
 HEAD_TIMEOUT_S = 10
 RESOLVE_TIMEOUT_S = 5
 STACK_RESOLVE_TIMEOUT_S = 2
+# Docker's embedded resolver forwards a name it does not hold to the upstream DNS one at a
+# time (measured: about 50 ms each on a home network; 62 at once all passed the 2 s limit), so
+# the stack lookups are asked a few at a time, each timed from when it is sent.
+STACK_LOOKUPS_AT_ONCE = 4
+# How long the stack addresses learned for one set of own networks are reused, when none of
+# those networks was refused.
+STACK_CACHE_S = 30
 CONNECT_TIMEOUT_S = 10
 IDLE_TIMEOUT_S = 300
 TOTAL_TIMEOUT_S = 3600
@@ -593,7 +604,8 @@ class Proxy:
                  log: Callable[[str], None] = log, tunnels: int = TUNNELS,
                  head_timeout: float = HEAD_TIMEOUT_S, resolve_timeout: float = RESOLVE_TIMEOUT_S,
                  connect_timeout: float = CONNECT_TIMEOUT_S,
-                 idle_timeout: float = IDLE_TIMEOUT_S, total_timeout: float = TOTAL_TIMEOUT_S):
+                 idle_timeout: float = IDLE_TIMEOUT_S, total_timeout: float = TOTAL_TIMEOUT_S,
+                 clock: Callable[[], float] = time.monotonic):
         self.allow = frozenset(allow)
         self.resolve = resolve
         self.connect = connect
@@ -601,8 +613,15 @@ class Proxy:
         self.interfaces = interfaces
         self.reverse = reverse
         self.network_lookup = network_lookup
+        self.clock = clock
         # The unnamed networks already logged, so each is logged once while it stays unnamed.
         self.unnamed: set[tuple[str, str]] = set()
+        # The stack lookups' slots (STACK_LOOKUPS_AT_ONCE), made in the loop that first asks,
+        # and made again in another loop (a Proxy can be built outside any loop).
+        self.slots: tuple[asyncio.AbstractEventLoop, asyncio.Semaphore] | None = None
+        # The last stack addresses learned with no own network refused: (own networks, when,
+        # addresses). None after a failure or a refused network.
+        self.stack_cache: tuple[tuple, float, frozenset] | None = None
         self.log = log
         self.tunnels = tunnels
         self.head_timeout = head_timeout
@@ -727,12 +746,26 @@ class Proxy:
             raise Refused(403, "not on the allow list")
         return name
 
+    def stack_slots(self) -> asyncio.Semaphore:
+        """The STACK_LOOKUPS_AT_ONCE slots of the running loop."""
+        loop = asyncio.get_running_loop()
+        if self.slots is None or self.slots[0] is not loop:
+            self.slots = (loop, asyncio.Semaphore(STACK_LOOKUPS_AT_ONCE))
+        return self.slots[1]
+
+    async def stack_lookup(self, lookup: Callable[..., Awaitable], *args):
+        """One stack lookup, holding a slot while it runs. Its STACK_RESOLVE_TIMEOUT_S starts
+        once the slot is taken, so it measures this lookup, not the wait for a slot; the
+        lookup is not even begun before then."""
+        async with self.stack_slots():
+            return await asyncio.wait_for(lookup(*args), STACK_RESOLVE_TIMEOUT_S)
+
     async def bare(self, name: str) -> list[str]:
         """A bare stack name's answers (its address on one network it shares with egress);
         [] when it fails: every own network is also asked by name below, and a failure
         there refuses that network whole."""
         try:
-            return list(await asyncio.wait_for(self.resolve(name), STACK_RESOLVE_TIMEOUT_S))
+            return list(await self.stack_lookup(self.resolve, name))
         except (OSError, asyncio.TimeoutError, UnicodeError, ValueError):
             return []
 
@@ -740,8 +773,7 @@ class Proxy:
         """"<name>.<network>"'s answers: [] when the resolver says no such name, None when
         the lookup failed or timed out (the caller then refuses the network whole)."""
         try:
-            return list(await asyncio.wait_for(self.network_lookup(name, version),
-                                               STACK_RESOLVE_TIMEOUT_S))
+            return list(await self.stack_lookup(self.network_lookup, name, version))
         except NoSuchName:
             return []
         except (OSError, asyncio.TimeoutError, UnicodeError, ValueError):
@@ -752,8 +784,7 @@ class Proxy:
         if own.address is None:
             return None, "the kernel gives egress no address in it"
         try:
-            answers = await asyncio.wait_for(self.reverse(str(own.address)),
-                                             STACK_RESOLVE_TIMEOUT_S)
+            answers = await self.stack_lookup(self.reverse, str(own.address))
         except asyncio.TimeoutError:
             return None, "no reverse answer within the time limit"
         except NoSuchName:
@@ -773,12 +804,25 @@ class Proxy:
     async def stack_addresses(self) -> tuple[set, list]:
         """The addresses of the stack's services on every network egress is attached to, and
         the own networks refused whole because their services cannot be named: (addresses,
-        [(Own, why)]). Refused when egress's own networks cannot be read."""
+        [(Own, why)]). Refused when egress's own networks cannot be read.
+        The own networks are read on every call; the lookups are skipped when the last result
+        was learned for the same own networks less than STACK_CACHE_S ago with none refused.
+        Anything else (other networks, an older result, a refused network, a failure) asks
+        again, and only a result with no refused network is kept, so a failure is never
+        hidden by an earlier success."""
         try:
             own = list(self.interfaces())
         except (OSError, ValueError, UnicodeError) as exc:
+            self.stack_cache = None
             raise Refused(502, f"egress cannot read its own networks: "
                                f"{exc.__class__.__name__}") from None
+        key = tuple(sorted((o.iface, str(o.network), str(o.address)) for o in own))
+        now = self.clock()
+        if self.stack_cache is not None:
+            cached_key, learned, cached = self.stack_cache
+            if cached_key == key and 0 <= now - learned < STACK_CACHE_S:
+                return set(cached), []
+        self.stack_cache = None
         named = await asyncio.gather(*(self.network_name(o) for o in own))
         closed: list[tuple[Own, str]] = []
         asks: list[tuple[str, Own]] = []
@@ -800,6 +844,8 @@ class Proxy:
                 continue
             inside |= {ip for ip in map(as_address, answers) if ip is not None}
         self.note_unnamed(closed)
+        if not closed:
+            self.stack_cache = (key, now, frozenset(inside))
         return inside, closed
 
     def note_unnamed(self, closed: list) -> None:
