@@ -27,15 +27,19 @@ Usage:
                                                    file's SHA-256, and every LOCK entry for ROLE
                                                    matched; else 1, each finding or entry printed
                                                    by rule, path and line (never its text)
-  release_lib.py placeholder-allow HITS ROOT ROLE ARCH LOCK LIST
+  release_lib.py placeholder-allow HITS ROOT ROLE ARCH LOCK LIST PATTERNS
                                                    0 when every placeholder hit in HITS (lines
                                                    "MODE<tab>PATTERN<tab>FILE" from a scan of
                                                    ROOT, the ROLE image's ARCH filesystem) is one
                                                    LOCK accepts, by mode, patterns, path and the
-                                                   file's SHA-256, LIST (placeholders.txt) is the
-                                                   one LOCK was read against, and every LOCK entry
+                                                   file's SHA-256, LIST (placeholders.txt) and
+                                                   PATTERNS (the pattern files built from it) are
+                                                   the ones LOCK was read against, every LOCK entry
                                                    for ROLE and ARCH matched; else 1, each hit or
                                                    entry printed by path (never its text)
+  release_lib.py placeholder-lock LOCK LIST PATTERNS
+                                                   0 when LOCK is well formed and LIST and
+                                                   PATTERNS are the ones it was read against
   release_lib.py roles COMPOSE                     print "ROLE VARIABLE TARGET" per own image: the
                                                    roles and variables of check_images_lock.py,
                                                    each with the one compose service that builds
@@ -473,31 +477,33 @@ def cmd_gitleaks_allow(args: list[str]) -> int:
     return 1 if refused or unused else 0
 
 
-# build/placeholder-allow.lock: one "list sha256=<hash of placeholders.txt>" line, then
+# build/placeholder-allow.lock: one "list sha256=<hash of placeholders.txt>" line, one
+# "patterns sha256=<hash of the pattern files release.sh builds from it>" line, then
 # "<role> <platform or any> <mode>:<pattern>[,<pattern>...] <path in the image> sha256=<hash>",
 # the hash as placeholder_sha256 takes it.
-PLACEHOLDER_LIST_LINE = re.compile(r"list sha256=(?P<sha>[0-9a-f]{64})")
+PLACEHOLDER_HEAD_LINE = re.compile(r"(?P<what>list|patterns) sha256=(?P<sha>[0-9a-f]{64})")
 PLACEHOLDER_LINE = re.compile(r"(?P<role>[a-z][a-z0-9-]*) (?P<arch>[a-z][a-z0-9]*) "
                               r"(?P<mode>F|E|iE):(?P<patterns>[1-9][0-9]*(?:,[1-9][0-9]*)*) "
                               r"(?P<path>\S+) sha256=(?P<sha>[0-9a-f]{64})")
 PLACEHOLDER_HIT = re.compile(r"(?P<mode>F|E|iE)\t(?P<pattern>[1-9][0-9]*)\t(?P<file>.+)")
 
 
-def read_placeholder_lock(path: str) -> tuple[str, list[dict]]:
+def read_placeholder_lock(path: str) -> tuple[dict[str, str], list[dict]]:
     try:
         text = Path(path).read_text(encoding="utf-8")
     except OSError as exc:
         raise InputError(f"cannot read {path}: {exc}") from None
-    list_sha, entries, seen = None, [], set()
+    heads: dict[str, str] = {}
+    entries, seen = [], set()
     for number, raw in enumerate(text.splitlines(), 1):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        head = PLACEHOLDER_LIST_LINE.fullmatch(line)
+        head = PLACEHOLDER_HEAD_LINE.fullmatch(line)
         if head:
-            if list_sha is not None:
-                raise InputError(f"{path}:{number}: a second 'list sha256=' line")
-            list_sha = head["sha"]
+            if head["what"] in heads:
+                raise InputError(f"{path}:{number}: a second '{head['what']} sha256=' line")
+            heads[head["what"]] = head["sha"]
             continue
         match = PLACEHOLDER_LINE.fullmatch(line)
         parts = match["path"].split("/") if match else []
@@ -512,9 +518,10 @@ def read_placeholder_lock(path: str) -> tuple[str, list[dict]]:
         entries.append({"role": match["role"], "arch": match["arch"], "mode": match["mode"],
                         "patterns": patterns, "path": match["path"], "sha256": match["sha"],
                         "used": False})
-    if list_sha is None:
-        raise InputError(f"{path}: no 'list sha256=<hash of placeholders.txt>' line")
-    return list_sha, entries
+    for what in ("list", "patterns"):
+        if what not in heads:
+            raise InputError(f"{path}: no '{what} sha256=<hash>' line")
+    return heads, entries
 
 
 def placeholder_sha256(root: Path, rel: str) -> str | None:
@@ -526,22 +533,42 @@ def placeholder_sha256(root: Path, rel: str) -> str | None:
     if sha is None or not rel.endswith(".pyc"):
         return sha
     data = (root / rel).read_bytes()
-    if len(data) < 16 or data[4:8] != b"\0\0\0\0":
+    if len(data) < 16 or data[2:4] != b"\r\n" or data[4:8] != b"\0\0\0\0":
         return sha
     return hashlib.sha256(data[:8] + b"\0\0\0\0" + data[12:]).hexdigest()
 
 
+def placeholder_heads_match(heads: dict[str, str], lock: str, placeholder_list: str,
+                            patterns_file: str) -> bool:
+    for what, given in (("list", placeholder_list), ("patterns", patterns_file)):
+        sha = file_sha256(Path(given).parent, Path(given).name)
+        if sha != heads[what]:
+            print(f"the placeholder {what} is not the one {Path(lock).name} was read against "
+                  f"(its SHA-256 is {sha}): every hit must be read again")
+            return False
+    return True
+
+
+def cmd_placeholder_lock(args: list[str]) -> int:
+    if len(args) != 3:
+        raise InputError("placeholder-lock needs LOCK LIST PATTERNS")
+    heads, _ = read_placeholder_lock(args[0])
+    return 0 if placeholder_heads_match(heads, *args) else 1
+
+
 def cmd_placeholder_allow(args: list[str]) -> int:
-    if len(args) != 6:
-        raise InputError("placeholder-allow needs HITS ROOT ROLE ARCH LOCK LIST")
-    hits_path, root, role, arch, lock, placeholder_list = args
-    list_sha, entries = read_placeholder_lock(lock)
-    if file_sha256(Path(placeholder_list).parent, Path(placeholder_list).name) != list_sha:
-        print(f"{Path(placeholder_list).name} is not the list {Path(lock).name} was read against "
-              "(its SHA-256 differs): every hit must be read again")
+    if len(args) != 7:
+        raise InputError("placeholder-allow needs HITS ROOT ROLE ARCH LOCK LIST PATTERNS")
+    hits_path, root, role, arch, lock, placeholder_list, patterns_file = args
+    heads, entries = read_placeholder_lock(lock)
+    if not placeholder_heads_match(heads, lock, placeholder_list, patterns_file):
         return 1
     try:
-        lines = Path(hits_path).read_bytes().decode("utf-8", "surrogateescape").splitlines()
+        text = Path(hits_path).read_bytes().decode("utf-8", "surrogateescape")
+        # Lines end at \n only: a file name may hold \r or another of splitlines()' breaks.
+        lines = text.split("\n")
+        if lines[-1] == "":
+            lines.pop()
     except OSError as exc:
         raise InputError(f"cannot read {hits_path}: {exc}") from None
     root_real = Path(os.path.realpath(root))
@@ -595,7 +622,8 @@ COMMANDS = {"digests": cmd_digests, "state": cmd_state, "sha256": cmd_sha256,
             "licences": cmd_licences, "junit-passed": cmd_junit_passed,
             "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login,
             "roles": cmd_roles, "strip-devices": cmd_strip_devices,
-            "gitleaks-allow": cmd_gitleaks_allow, "placeholder-allow": cmd_placeholder_allow}
+            "gitleaks-allow": cmd_gitleaks_allow, "placeholder-allow": cmd_placeholder_allow,
+            "placeholder-lock": cmd_placeholder_lock}
 
 
 def main(argv: list[str] | None = None) -> int:

@@ -319,9 +319,11 @@ def make_world(tmp_path):
     shutil.copy(PLACEHOLDERS, PLACEHOLDERS_IN(repo))
     (repo / "build" / "stage_component.py").write_text(STAGE, encoding="utf-8")
     (repo / "build" / "gitleaks-allow.lock").write_text("# no finding is accepted here\n")
+    # The real list and the real script, so the real lock's two hash lines; no entry.
     (repo / "build" / "placeholder-allow.lock").write_text(
-        "# no hit is accepted here\nlist sha256="
-        f"{hashlib.sha256(PLACEHOLDERS.read_bytes()).hexdigest()}\n")
+        "# no hit is accepted here\n" + "".join(
+            ln + "\n" for ln in (ROOT / "build" / "placeholder-allow.lock").read_text().splitlines()
+            if ln.startswith(("list sha256=", "patterns sha256="))))
     for name in ("a2a-gateway", "event-router"):
         (repo / "build" / "components" / f"{name}.files").write_text("# paths\n")
     (repo / "tests" / "container" / "test_login.py").write_text(
@@ -2058,22 +2060,29 @@ def test_the_real_allow_list_is_well_formed_and_names_real_roles():
 # --- build/placeholder-allow.lock and release_lib.py placeholder-allow (owner, 2026-11-26) ----
 
 PH_LIST = b"changeme\n"
+PH_PATTERNS = b"# fixed\n# value\n^password$\n# keyed\n"
 
 
 def ph_case(tmp_path, entries: list[str], hits: list[tuple[str, int, str]],
-            content: bytes = b"password\n", list_text: bytes = PH_LIST, arch: str = "amd64"):
+            content: bytes = b"password\n", list_text: bytes = PH_LIST, arch: str = "amd64",
+            patterns_text: bytes | None = None):
+    patterns_text = PH_PATTERNS if patterns_text is None else patterns_text
     root = tmp_path / "rootfs"
     (root / "opt" / "app").mkdir(parents=True, exist_ok=True)
     (root / "opt" / "app" / "x.txt").write_bytes(content)
     sha = hashlib.sha256(b"password\n").hexdigest()
     placeholder_list = tmp_path / "placeholders.txt"
     placeholder_list.write_bytes(list_text)
+    patterns = tmp_path / "placeholders.all"
+    patterns.write_bytes(patterns_text)
     lock = tmp_path / "ph.lock"
     lock.write_text(f"# test\nlist sha256={hashlib.sha256(PH_LIST).hexdigest()}\n"
+                    f"patterns sha256={hashlib.sha256(PH_PATTERNS).hexdigest()}\n"
                     + "".join(e.format(sha=sha) + "\n" for e in entries))
     hits_file = tmp_path / "hits"
     hits_file.write_text("".join(f"{m}\t{n}\t{root / p}\n" for m, n, p in hits))
-    return [str(hits_file), str(root), "front", arch, str(lock), str(placeholder_list)]
+    return [str(hits_file), str(root), "front", arch, str(lock), str(placeholder_list),
+            str(patterns)]
 
 
 PH_ENTRY = "front any E:9 opt/app/x.txt sha256={sha}"
@@ -2200,9 +2209,9 @@ def test_a_pyc_is_pinned_apart_from_its_source_mtime(tmp_path):
 
 
 def test_the_real_placeholder_allow_list_is_well_formed():
-    list_sha, entries = release_lib().read_placeholder_lock(
+    heads, entries = release_lib().read_placeholder_lock(
         str(ROOT / "build" / "placeholder-allow.lock"))
-    assert list_sha == hashlib.sha256(PLACEHOLDERS.read_bytes()).hexdigest(), \
+    assert heads["list"] == hashlib.sha256(PLACEHOLDERS.read_bytes()).hexdigest(), \
         "placeholders.txt changed: read every placeholder hit again and re-pin the lock"
     assert entries, "the lock is empty"
     assert {e["role"] for e in entries} <= set(ROLES)
@@ -2337,3 +2346,54 @@ def test_a_hit_that_no_single_pattern_names_stops_the_scan(checked):
     assert proc.returncode == 1
     assert "matched the placeholder patterns but no single one" in proc.stderr
     assert "The placeholder scan could not read front (amd64)" in proc.stderr
+
+
+def test_placeholder_allow_refuses_other_patterns(tmp_path, capsys):
+    """The numbers in the lock are lines of the pattern files release.sh builds: a changed rule
+    with the same list is a new reading (review ph-r1, LOW 1)."""
+    args = ph_case(tmp_path, [PH_ENTRY], [PH_HIT], patterns_text=PH_PATTERNS + b"x\n")
+    assert ph_main(args) == 1
+    assert "the placeholder patterns is not the one" in capsys.readouterr().out
+    assert release_lib().main(["placeholder-lock", *args[4:]]) == 1
+    assert release_lib().main(["placeholder-lock", *ph_case(tmp_path / "ok", [], [])[4:]]) == 0
+
+
+def test_a_changed_rule_in_the_script_is_refused_before_any_scan(checked):
+    script = checked.repo / "build" / "release.sh"
+    text = script.read_text()
+    script.write_text(text.replace("printf '://[^/@:[:space:]]*:%s@\\n'",
+                                   "printf '://[^/@:[:space:]]*:%s@ \\n'", 1))
+    assert script.read_text() != text
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1
+    assert "read against another placeholder list or other patterns" in proc.stderr
+    assert "scanned" not in proc.stdout
+
+
+def test_a_hit_whose_name_holds_a_carriage_return_is_named_and_refused(tmp_path, capsys):
+    """Hit lines end at \\n only (review ph-r1, LOW 2): such a name is read whole and refused by
+    name (a lock path is one word, so it can never be pinned), not misread as a broken line."""
+    args = ph_case(tmp_path, [], [("E", 9, "opt/app/a\rb")])
+    (tmp_path / "rootfs" / "opt" / "app" / "a\rb").write_bytes(b"password\n")
+    assert ph_main(args) == 1
+    assert "'opt/app/a\\rb' E:9 (no entry in the allow list)" in capsys.readouterr().out
+
+
+def test_a_pyc_without_the_magic_tail_is_hashed_whole(tmp_path):
+    """Only a real .pyc header (magic ending \\r\\n, flags 0) loses its mtime (ph-r1, LOW 3)."""
+    lib = release_lib()
+    for name, mtime in (("a.pyc", 1), ("b.pyc", 2)):
+        data = bytearray(pyc(mtime))
+        data[2:4] = b"xx"
+        (tmp_path / name).write_bytes(bytes(data))
+    assert lib.placeholder_sha256(tmp_path, "a.pyc") != lib.placeholder_sha256(tmp_path, "b.pyc")
+
+
+def test_a_stopped_grep_names_no_path_of_this_machine(checked):
+    """The signal messages print the path inside the image, not the work folder (ph-r1, LOW 4)."""
+    plant_in_export(checked, "password\n")
+    fake_grep(checked, 'if [ "$2" = -q ]; then kill -9 $$; fi')
+    proc = run(checked, "placeholders")
+    assert "while reading srv/app/settings" in proc.stderr
+    assert str(checked.work) not in proc.stderr.replace(
+        "The placeholder scan could not read", "")

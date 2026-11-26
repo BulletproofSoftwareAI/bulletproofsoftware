@@ -460,15 +460,15 @@ files_matching() {
     _fm_rc=0
     # shellcheck disable=SC2016  # the inner script must reach sh unexpanded
     xargs -0 -P "$SCAN_JOBS" -n "$SCAN_BATCH" sh -c '
-        mode=$1; patterns=$2; out=$(mktemp "$3/hits.XXXXXX") || exit 2; shift 3
+        mode=$1; patterns=$2; out=$(mktemp "$3/hits.XXXXXX") || exit 2; dir=$4; shift 4
         rc=0
         grep "$mode" -l -f "$patterns" -- "$@" >"$out" || rc=$?
         if [ "$rc" -gt 128 ]; then
             printf "release.sh: grep was stopped by signal %s while scanning %s file(s) from %s\n" \
-                "$((rc - 128))" "$#" "$1" >&2
+                "$((rc - 128))" "$#" "${1#"$dir"/}" >&2
             exit 2
         fi
-        [ "$rc" -le 1 ] || exit 2' sh "$1" "$2" "$_fm" <"$_fm/files" || _fm_rc=$?
+        [ "$rc" -le 1 ] || exit 2' sh "$1" "$2" "$_fm" "$3" <"$_fm/files" || _fm_rc=$?
     if [ "$_fm_rc" -eq 0 ]; then
         find "$_fm" -name 'hits.*' -type f -exec cat {} + || _fm_rc=$?
     fi
@@ -677,7 +677,7 @@ placeholder_patterns() {
     # One file per invocation: each pattern of the mode in turn, so a hit names its patterns.
     # shellcheck disable=SC2016  # the inner script must reach sh unexpanded
     xargs -0 -P "$SCAN_JOBS" -n 1 sh -c '
-        mode=$1; split=$2; count=$3; out=$(mktemp "$4/hits.XXXXXX") || exit 2; file=$5
+        mode=$1; split=$2; count=$3; out=$(mktemp "$4/hits.XXXXXX") || exit 2; dir=$5; file=$6
         n=1; found=0
         while [ "$n" -le "$count" ]; do
             rc=0
@@ -687,7 +687,7 @@ placeholder_patterns() {
                 found=$((found + 1))
             elif [ "$rc" -gt 128 ]; then
                 printf "release.sh: grep was stopped by signal %s while reading %s\n" \
-                    "$((rc - 128))" "$file" >&2
+                    "$((rc - 128))" "${file#"$dir"/}" >&2
                 exit 2
             elif [ "$rc" -ne 1 ]; then
                 exit 2
@@ -697,10 +697,10 @@ placeholder_patterns() {
         # The whole set matched, so one pattern must: none is a hit this step cannot name.
         if [ "$found" -eq 0 ]; then
             printf "release.sh: %s matched the placeholder patterns but no single one\n" \
-                "$file" >&2
+                "${file#"$dir"/}" >&2
             exit 2
         fi' sh "$1" "$tmpdir/split.$_set" "$(wc -l <"$tmpdir/placeholders.$_set" | tr -d ' ')" \
-        "$_pa" <"$tmpdir/hits.kept" ||
+        "$_pa" "$4" <"$tmpdir/hits.kept" ||
         die "The placeholder scan could not read $2 ($3); nothing was published."
     find "$_pa" -name 'hits.*' -type f -exec cat {} + >>"$tmpdir/attributed" ||
         die "The placeholder scan could not read its own results for $2 ($3)."
@@ -717,7 +717,7 @@ placeholders_one() {
     # lock was read against; an entry that matched nothing stops the run too.
     _status=0
     py placeholder-allow "$tmpdir/attributed" "$3" "$1" "$2" "$root/$PLACEHOLDER_ALLOW" \
-        "$root/$PLACEHOLDER_LIST" >&2 || _status=$?
+        "$root/$PLACEHOLDER_LIST" "$tmpdir/placeholders.all" >&2 || _status=$?
     case $_status in
         0) ;;
         1) placeholder_refused=$((placeholder_refused + 1)) ;;
@@ -786,6 +786,21 @@ step_placeholders() {
     done <"$root/$PLACEHOLDER_LIST"
     [ "$_values" -gt 0 ] || die "$PLACEHOLDER_LIST holds no values; nothing was scanned for."
     note "$_values placeholder values"
+    # The three pattern files as one, for the lock's `patterns sha256=` line: the numbers in the
+    # lock are lines of these files, which release.sh builds, not of placeholders.txt itself.
+    for _set in fixed value keyed; do
+        printf '# %s\n' "$_set"
+        cat "$tmpdir/placeholders.$_set"
+    done >"$tmpdir/placeholders.all"
+    # Before any scan: a lock read against another list or other patterns accepts nothing.
+    _status=0
+    py placeholder-lock "$root/$PLACEHOLDER_ALLOW" "$root/$PLACEHOLDER_LIST" \
+        "$tmpdir/placeholders.all" >&2 || _status=$?
+    case $_status in
+        0) ;;
+        1) die "$PLACEHOLDER_ALLOW was read against another placeholder list or other patterns; nothing was published." ;;
+        *) die "$PLACEHOLDER_ALLOW cannot be read; nothing was published." ;;
+    esac
     # Each pattern on its own too, numbered by its line, for naming which patterns a hit matched.
     for _set in fixed value keyed; do
         _n=0

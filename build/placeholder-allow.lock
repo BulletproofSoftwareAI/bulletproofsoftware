@@ -3,9 +3,11 @@
 # build/release.sh's placeholders step accepts a hit only when one line here names its role,
 # platform (or any), mode and the exact set of patterns it matched, and the file in the image
 # still has the SHA-256 below. Any other hit stops the release, and so does a line that matched
-# nothing. The `list` line pins images/init/rootfs/opt/bp/etc/placeholders.txt: the patterns
-# are numbered by their line in the pattern file the step builds from it, so a changed list
-# means every hit is read again. Values are never written here.
+# nothing. The `list` line pins images/init/rootfs/opt/bp/etc/placeholders.txt and the
+# `patterns` line the three pattern files the step builds from it (as one: "# fixed", its
+# lines, "# value", ..., "# keyed", ...); a pattern is numbered by its line in its own file, so
+# a changed list or a changed rule in release.sh means every hit is read again. The step
+# checks both before it scans. Values are never written here.
 #
 # Line format: <role> <amd64|arm64|any> <F|E|iE>:<pattern>[,<pattern>...] <path in the image>
 #              sha256=<SHA-256 of the whole file>
@@ -13,9 +15,13 @@
 # as the value of a secret-like key, any case. For a .pyc whose flags word is 0 the SHA-256 is
 # taken with its 4-byte source-mtime field (bytes 8-11) set to zero, because pip stamps the
 # install time into it (release_lib.py placeholder_sha256).
-# Read 2026-11-26 on the 1.0.0 dry-run exports of main 9958cb9.
+# Read 2026-11-26 on the 1.0.0 dry-run exports of main 9958cb9, with the Mac's BSD grep
+# (2.6.0-FreeBSD). Another grep may match a binary or a case-insensitive pattern differently;
+# that refuses a hit (the run stops), it never accepts one. A bump of any pinned package or
+# binary named here also stops the run until its hits are read again.
 
 list sha256=6716c71feb7eade8a5530632eaebd210a68577119f276d02910a59ac7ba66084
+patterns sha256=961dfdfd627548cf32a04add5a9686332cfc03489acf0d56434ca7cc8c7c85d8
 
 # Our own code. Each line names a placeholder in order to catch it, not to use it:
 # memory's secret-env.js:173 and memory-dashboard's secret_files.py:209 are comments on the
