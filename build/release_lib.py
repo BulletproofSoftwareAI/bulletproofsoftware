@@ -491,7 +491,7 @@ PLACEHOLDER_HIT = re.compile(r"(?P<mode>F|E|iE)\t(?P<pattern>[1-9][0-9]*)\t(?P<f
 def read_placeholder_lock(path: str) -> tuple[dict[str, str], list[dict]]:
     try:
         text = Path(path).read_text(encoding="utf-8")
-    except OSError as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         raise InputError(f"cannot read {path}: {exc}") from None
     heads: dict[str, str] = {}
     entries, seen = [], set()
@@ -541,7 +541,10 @@ def placeholder_sha256(root: Path, rel: str) -> str | None:
 def placeholder_heads_match(heads: dict[str, str], lock: str, placeholder_list: str,
                             patterns_file: str) -> bool:
     for what, given in (("list", placeholder_list), ("patterns", patterns_file)):
-        sha = file_sha256(Path(given).parent, Path(given).name)
+        try:
+            sha = file_sha256(Path(given).parent, Path(given).name)
+        except OSError as exc:
+            raise InputError(f"cannot read {given}: {exc}") from None
         if sha != heads[what]:
             print(f"the placeholder {what} is not the one {Path(lock).name} was read against "
                   f"(its SHA-256 is {sha}): every hit must be read again")

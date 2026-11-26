@@ -2296,6 +2296,8 @@ def test_a_grep_stopped_by_a_signal_is_named(checked):
     proc = run(checked, "placeholders")
     assert proc.returncode == 1
     assert "grep was stopped by signal 9 while scanning" in proc.stderr
+    # The batch's first file is named inside the image, never by a path of this machine.
+    assert str(checked.work) not in proc.stderr
     assert "The placeholder scan could not read" in proc.stderr
     assert not (checked.work / "passed" / "placeholders").exists()
 
@@ -2397,3 +2399,16 @@ def test_a_stopped_grep_names_no_path_of_this_machine(checked):
     assert "while reading srv/app/settings" in proc.stderr
     assert str(checked.work) not in proc.stderr.replace(
         "The placeholder scan could not read", "")
+
+
+def test_an_unreadable_or_undecodable_lock_is_a_read_error(tmp_path, capsys):
+    """Review ph-r2, LOW 2: exit 2 ("cannot be read"), never a traceback read as exit 1."""
+    args = ph_case(tmp_path, [PH_ENTRY], [PH_HIT])
+    Path(args[4]).write_bytes(b"\xff\xfe not utf-8\n")
+    assert release_lib().main(["placeholder-lock", *args[4:]]) == 2
+    args = ph_case(tmp_path / "b", [PH_ENTRY], [PH_HIT])
+    Path(args[5]).chmod(0)
+    try:
+        assert release_lib().main(["placeholder-lock", *args[4:]]) == 2
+    finally:
+        Path(args[5]).chmod(0o600)

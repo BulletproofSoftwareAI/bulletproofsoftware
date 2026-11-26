@@ -658,7 +658,8 @@ placeholder_patterns() {
     case $1 in
         -F) _set=fixed ;;
         -E) _set=value ;;
-        *) _set=keyed ;;
+        -iE) _set=keyed ;;
+        *) die "No placeholder pattern set for grep mode $1." ;;
     esac
     [ -s "$tmpdir/placeholders.$_set" ] || return 0
     files_matching "$1" "$tmpdir/placeholders.$_set" "$4" >"$tmpdir/hits" ||
@@ -788,9 +789,11 @@ step_placeholders() {
     note "$_values placeholder values"
     # The three pattern files as one, for the lock's `patterns sha256=` line: the numbers in the
     # lock are lines of these files, which release.sh builds, not of placeholders.txt itself.
-    for _set in fixed value keyed; do
-        printf '# %s\n' "$_set"
-        cat "$tmpdir/placeholders.$_set"
+    # Each set's header names its grep mode too (placeholder_patterns), so a changed mode or
+    # mapping changes the hash as a changed pattern does.
+    for _set in fixed:-F value:-E keyed:-iE; do
+        printf '# %s %s\n' "${_set%%:*}" "${_set#*:}"
+        cat "$tmpdir/placeholders.${_set%%:*}"
     done >"$tmpdir/placeholders.all"
     # Before any scan: a lock read against another list or other patterns accepts nothing.
     _status=0
