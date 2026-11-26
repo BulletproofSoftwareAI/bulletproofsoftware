@@ -890,3 +890,34 @@ def test_stopped_reason_ok_takes_exactly_the_collectors_two_reasons():
                       "compliance: GET /healthz/services did not answer HTTP",
                       "compliance: the gateway reported no entry for it", ""):
         assert not ch.stopped_reason_ok("compliance", near_miss), near_miss
+
+
+# --- images_under_test / version_under_test (the 1.0.0 dry run of 2026-11-26) ----------------
+
+def test_the_images_and_version_under_test_follow_the_environment(monkeypatch):
+    """build/release.sh's tests step sets BP_VERSION and the image variables to the release's;
+    the upgrade tests compare with these, not with dev.env."""
+    dev = ch.dev_images()
+    for var in dev:
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.delenv(ch.VERSION_VAR, raising=False)
+    assert ch.images_under_test() == dev
+    assert ch.version_under_test() == ch.dev_version()
+    release = {var: f"{ref.rpartition(':')[0]}:1.0.0" for var, ref in dev.items()}
+    for var, ref in release.items():
+        monkeypatch.setenv(var, ref)
+    monkeypatch.setenv(ch.VERSION_VAR, "1.0.0")
+    assert ch.images_under_test() == release
+    assert ch.version_under_test() == "1.0.0"
+    # compose_env starts the same images and version from the same environment.
+    import os
+    env = ch.compose_env(dict(os.environ), None, "bp-test-0123456789ab")
+    assert {var: env[var] for var in release} == release and env[ch.VERSION_VAR] == "1.0.0"
+
+
+def test_an_empty_value_falls_back_to_dev_env(monkeypatch):
+    for var in ch.dev_images():
+        monkeypatch.setenv(var, "")
+    monkeypatch.setenv(ch.VERSION_VAR, "")
+    assert ch.images_under_test() == ch.dev_images()
+    assert ch.version_under_test() == ch.dev_version()

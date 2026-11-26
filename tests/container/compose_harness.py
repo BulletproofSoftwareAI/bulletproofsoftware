@@ -611,7 +611,7 @@ def up_args(services: tuple[str, ...] | list[str] = ()) -> list[str]:
 
 
 def parse_dev_env(text: str) -> dict[str, str]:
-    """Parse ``dev.env``: exactly the four own-image variables, each ``name:tag``.
+    """Parse ``dev.env``: exactly the five own-image variables, each ``name:tag``.
 
     A digest, or a missing, extra or repeated variable, is refused: the harness
     starts the images a local build produced, and nothing else. The one line that is
@@ -670,10 +670,25 @@ def dev_version(root: Path = REPO_ROOT) -> str:
     return parse_dev_version((root / DEV_ENV_FILE).read_text(encoding="utf-8"))
 
 
+def images_under_test() -> dict[str, str]:
+    """The own-image references of the build under test: each variable's value in this
+    process's environment (build/release.sh's tests step sets all five to the release
+    images, ``<name>:<version>``), else ``dev.env``'s. compose_env starts these by default."""
+    return {var: os.environ.get(var) or ref for var, ref in dev_images().items()}
+
+
+def version_under_test() -> str:
+    """The version the build under test carries: ``BP_VERSION`` from this process's
+    environment (build/release.sh's tests step sets the release version), else ``dev.env``'s.
+    The 1.0.0 dry run of 2026-11-26 failed two upgrade tests that compared the release
+    images' 1.0.0 with dev.env's 0.0.0-dev and started dev.env's :dev init beside them."""
+    return os.environ.get(VERSION_VAR) or dev_version()
+
+
 def compose_env(base: dict[str, str], tag: str | None, project: str) -> dict[str, str]:
     """Environment for every compose call.
 
-    The four own-image variables are always set: to ``dev.env``'s reference with
+    The five own-image variables are always set: to ``dev.env``'s reference with
     its tag replaced by ``tag`` when one is given, else to the caller's own value,
     else to ``dev.env``'s reference. ``BP_VERSION`` (the build argument of every own
     image; Task 8.2) is the caller's own value, else ``dev.env``'s: these calls name no

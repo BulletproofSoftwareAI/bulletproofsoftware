@@ -2,13 +2,14 @@
 
 There is no previous release tag yet. "Previous" here is the same tree built with an older
 BP_VERSION, 0.0.0-0.prev: a pre-release whose first identifier is numeric, so it sorts below
-dev.env's 0.0.0-dev (semantic-version precedence; "0.0.0-prev" would sort above it, because
-"prev" comes after "dev" as text). Only the init image is built again (``previous_image``,
-once per module, from the build cache of the development build): /opt/bp/etc/version of the
-init image is the one version every Task 8.1 check reads (init, firststart and the
-pre-upgrade one-shots all run it). Switching a stack between the two is switching
-BP_INIT_IMAGE, with `docker compose down` (volumes kept) in between, as an owner stops the
-old release and starts the new one.
+dev.env's 0.0.0-dev and below any release version such as 1.0.0, the version under test when
+build/release.sh runs this suite (semantic-version precedence; "0.0.0-prev" would sort above
+0.0.0-dev, because "prev" comes after "dev" as text). Only the init image is built again
+(``previous_image``, once per module, from the build cache of the development build):
+/opt/bp/etc/version of the init image is the one version every Task 8.1 check reads (init,
+firststart and the pre-upgrade one-shots all run it). Switching a stack between the two is
+switching BP_INIT_IMAGE, with `docker compose down` (volumes kept) in between, as an owner
+stops the old release and starts the new one.
 
 The upgrade itself is the owner's command (docs/backup.md, "Upgrades"):
 docker compose --profile upgrade up -d (Stack.upgrade). The failed-migration test injects
@@ -31,8 +32,8 @@ import tarfile
 import compression.zstd as zstd
 import pytest
 
-from compose_harness import (PROJECT_LABEL, REPO_ROOT, HarnessError, dev_images, dev_version,
-                             down_args, up_args)
+from compose_harness import (PROJECT_LABEL, REPO_ROOT, HarnessError, dev_images, down_args,
+                             images_under_test, up_args, version_under_test)
 
 PREV_VERSION = "0.0.0-0.prev"
 PREV_TAG = "test-prev"
@@ -166,7 +167,7 @@ KEEP = "printf 'kept across versions\\n' > /work/keep.txt"
 def previous_image() -> str:
     """The init image of this tree built with BP_VERSION=0.0.0-0.prev, tagged :test-prev
     (the build cache of the development build makes it quick; nothing is pulled)."""
-    dev = dev_images()["BP_INIT_IMAGE"]
+    dev = dev_images()["BP_INIT_IMAGE"]  # dev.env's name; its own tag below
     ref = f"{dev.rpartition(':')[0]}:{PREV_TAG}"
     env = {k: v for k, v in os.environ.items() if not k.startswith(("BP_", "COMPOSE_"))}
     env.update(BP_INIT_IMAGE=ref, BP_VERSION=PREV_VERSION)
@@ -249,18 +250,18 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
     stop(stack)
     before = snapshot(stack)
 
-    stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    stack.env["BP_INIT_IMAGE"] = images_under_test()["BP_INIT_IMAGE"]
     plain = stack.compose(*up_args())
     assert plain.returncode != 0 and "init" in plain.stderr, plain.stderr[-2000:]
     assert stack.wait_exited("pre-init") == 0
     assert stack.wait_exited("init") == 8
     assert stack.logs("pre-init").splitlines() == [
         f"init: the data of this install is version {PREV_VERSION} and this image is "
-        f"{dev_version()}: no step runs before the data is backed up; init runs them after "
+        f"{version_under_test()}: no step runs before the data is backed up; init runs them after "
         f"the backup, or refuses"]
     assert stack.logs("init").splitlines() == [
         f"init: the data of this install is version {PREV_VERSION} and this image is "
-        f"{dev_version()}: it needs an upgrade, and no backup of it was made for one; "
+        f"{version_under_test()}: it needs an upgrade, and no backup of it was made for one; "
         f"nothing was changed. Upgrade with: {UPGRADE} (it backs the data up into the "
         f"backups volume first; docs/backup.md, \"Upgrades\"). If that was the command, its "
         f"backup failed: {UPGRADE_LOGS}"]
@@ -275,7 +276,7 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
     assert up.returncode == 0, up.stderr[-3000:]
     assert stack.wait_exited("firststart") == 0
     after = state(stack)
-    assert after["version"] == f"{dev_version()}\n"
+    assert after["version"] == f"{version_under_test()}\n"
     assert list(after["pre-upgrade"]) == [PREV_VERSION]
     # The record's fingerprint (review 2 of Task 8.1, finding 2): the newest change times of
     # the state volume and of the file volumes, as bp upgrade begin took them.
@@ -284,13 +285,13 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
     assert archives(stack) == [ARCHIVE]
     manifest = manifest_of(stack, ARCHIVE)
     assert (manifest["name"], manifest["version"], manifest["written_by"]) == (
-        ARCHIVE[:-len(".tar.zst")], PREV_VERSION, dev_version())
+        ARCHIVE[:-len(".tar.zst")], PREV_VERSION, version_under_test())
     assert {row["service"] for row in manifest["rows"]} >= {"init", "postgres", "qdrant",
                                                            "bphome", "workspace"}
     log = stack.logs("firststart")
-    assert (f"init: upgrading the data from version {PREV_VERSION} to {dev_version()}; its "
+    assert (f"init: upgrading the data from version {PREV_VERSION} to {version_under_test()}; its "
             f"backup is {ARCHIVE} in the backups volume") in log
-    assert f"init: version {dev_version()} recorded (upgraded from {PREV_VERSION})" in log
+    assert f"init: version {version_under_test()} recorded (upgraded from {PREV_VERSION})" in log
     stack.wait_healthy()
     assert read_kept(stack) == "kept across versions\n"
 
@@ -299,7 +300,7 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
     assert stack.wait_exited("firststart") == 0
     assert archives(stack) == [ARCHIVE]
     assert (f"nothing to back up before this start: the data is at this image's version, "
-            f"{dev_version()}") in profiled_logs(stack, "pre-upgrade-begin")
+            f"{version_under_test()}") in profiled_logs(stack, "pre-upgrade-begin")
     stack.wait_healthy()
 
 
@@ -329,7 +330,7 @@ def test_failed_migration_stops_and_keeps_backup(stack_factory, previous_image, 
 
     migrations(fail=True)
     stack.files.append(override)
-    stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    stack.env["BP_INIT_IMAGE"] = images_under_test()["BP_INIT_IMAGE"]
     failed = stack.upgrade()
     assert failed.returncode != 0 and "firststart" in failed.stderr, failed.stderr[-2000:]
     assert stack.wait_exited("firststart") == 3
@@ -359,7 +360,7 @@ def test_failed_migration_stops_and_keeps_backup(stack_factory, previous_image, 
     assert resumed.returncode == 0, resumed.stderr[-3000:]
     assert stack.wait_exited("firststart") == 0
     now = state(stack)
-    assert now["version"] == f"{dev_version()}\n"
+    assert now["version"] == f"{version_under_test()}\n"
     assert now["witness"] == ["test-upgrade backed-up", "test-upgrade backed-up", "test-after"]
     assert now["markers"] == ["test-after.done", "test-upgrade.done"]
     assert archives(stack) == [ARCHIVE]
@@ -397,7 +398,7 @@ def test_resume_with_a_stale_record_takes_a_second_backup(stack_factory, previou
 
     migrations(fail=True)
     stack.files.append(override)
-    stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    stack.env["BP_INIT_IMAGE"] = images_under_test()["BP_INIT_IMAGE"]
     failed = stack.upgrade()
     assert failed.returncode != 0 and "firststart" in failed.stderr, failed.stderr[-2000:]
     assert stack.wait_exited("firststart") == 3
@@ -425,7 +426,7 @@ def test_resume_with_a_stale_record_takes_a_second_backup(stack_factory, previou
     assert re.fullmatch(rf"pre-upgrade-{re.escape(PREV_VERSION)}-[0-9]{{8}}T[0-9]{{6}}Z\.tar\.zst",
                         second), kept
     now = state(stack)
-    assert now["version"] == f"{dev_version()}\n"
+    assert now["version"] == f"{version_under_test()}\n"
     assert now["witness"] == ["test-upgrade backed-up", "test-upgrade backed-up", "test-after"]
     assert now["markers"] == ["test-after.done", "test-upgrade.done"]
     stack.wait_healthy()
@@ -454,7 +455,7 @@ def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):
     stack = stack_factory()
     stack.wait_healthy()
     stack.seed_work(KEEP)
-    assert state(stack)["version"] == f"{dev_version()}\n"
+    assert state(stack)["version"] == f"{version_under_test()}\n"
     stop(stack)
     before = snapshot(stack)
 
@@ -463,9 +464,9 @@ def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):
     assert down.returncode != 0 and "pre-init" in down.stderr, down.stderr[-2000:]
     assert stack.wait_exited("pre-init") == 7
     assert stack.logs("pre-init").splitlines() == [
-        f"init: the data of this install was written by version {dev_version()}, which is "
+        f"init: the data of this install was written by version {version_under_test()}, which is "
         f"newer than this image ({PREV_VERSION}); nothing was changed and nothing else starts. "
-        f"Start it with version {dev_version()} or later, or restore into fresh volumes a "
+        f"Start it with version {version_under_test()} or later, or restore into fresh volumes a "
         f"backup that version {PREV_VERSION} wrote (docs/backup.md, \"Upgrades\")"]
     rows = stack.ps()
     assert [r.get("Service") for r in rows
@@ -474,11 +475,11 @@ def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):
     assert snapshot(stack) == before
 
     stop(stack)
-    stack.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    stack.env["BP_INIT_IMAGE"] = images_under_test()["BP_INIT_IMAGE"]
     stack.up()
     stack.wait_healthy()
     assert read_kept(stack) == "kept across versions\n"
-    assert state(stack)["version"] == f"{dev_version()}\n"
+    assert state(stack)["version"] == f"{version_under_test()}\n"
 
 
 def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
@@ -493,7 +494,7 @@ def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
     a.wait_healthy()
     a.seed_work(KEEP)
     stop(a)
-    a.env["BP_INIT_IMAGE"] = dev_images()["BP_INIT_IMAGE"]
+    a.env["BP_INIT_IMAGE"] = images_under_test()["BP_INIT_IMAGE"]
     up = a.upgrade()
     assert up.returncode == 0, up.stderr[-3000:]
     assert a.wait_exited("firststart") == 0
@@ -515,7 +516,7 @@ def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
     assert b.logs("init").splitlines() == [
         f"init: the data of this install is a restore of the data of version {PREV_VERSION} "
         f"(docs/backup.md, \"Go back\") whose stores are not loaded yet, and this image is "
-        f"{dev_version()}; nothing was changed and nothing else starts. Finish the restore "
+        f"{version_under_test()}; nothing was changed and nothing else starts. Finish the restore "
         f"with: {RESTORE_STORES}"]
     running = {str(r.get("Service")) for r in b.ps() if r.get("State") == "running"}
     assert running - NO_DATA == set(EARLY_STORES), b.ps()
@@ -538,7 +539,7 @@ def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
     two = b.tool("restore-stores")
     assert two.returncode == 0, two.stderr.decode(errors="replace") + b.ps_text()
     assert (f"the restore of {ARCHIVE} is complete: the data of version {PREV_VERSION}, "
-            f"which this image ({dev_version()}) does not start") in two.stderr.decode()
+            f"which this image ({version_under_test()}) does not start") in two.stderr.decode()
     assert states(b).get("firststart") in (None, "created"), b.ps()
     assert state(b)["version"] is None and state(b)["markers"] == []
 

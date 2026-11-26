@@ -612,7 +612,8 @@ def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(worl
     assert run(world, "all", env={"BP_VERSION": "9.9.9"}).returncode == 0
     runs = [a for t, a in calls(world) if t == "pytest"]
     assert len(runs) == 2
-    assert "-m container tests/container" in runs[0] and "test_lights" not in runs[0]
+    # Not `signin` (the 1.0.0 dry run of 2026-11-26): those fail by design without a sign-in.
+    assert "-m container and not signin tests/container" in runs[0] and "test_lights" not in runs[0]
     assert "tests/container/test_lights.py::test_lights_all_green_after_setup" in runs[1]
     envs = sorted(world.stub.glob("env-pytest-*.log"), key=lambda p: p.stat().st_mtime_ns)
     platforms = [re.findall(r"^DOCKER_DEFAULT_PLATFORM=(.*)$", p.read_text(), re.M) for p in envs]
@@ -1917,8 +1918,10 @@ def test_the_guide_gives_the_full_amd64_run_on_the_released_digests():
     after = text.split("## After the script", 1)[1].split("\n## ", 1)[0]
     for line in ("set -a; . ./images.lock; set +a",
                  'export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"',
+                 "export BP_VERSION=<version>",
                  "docker compose --env-file images.lock pull",
-                 "python -m pytest -q -m container tests/container -p no:cacheprovider"):
+                 'python -m pytest -q -m "container and not signin" tests/container '
+                 "-p no:cacheprovider"):
         assert line in after, line
     # PR 48, finding 11: pytest's last line changes with what ran (skipped, deselected, xfailed,
     # no warnings), so the guide asks for what must be absent from it, not for a fixed shape.
