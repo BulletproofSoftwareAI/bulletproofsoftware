@@ -862,7 +862,7 @@ def test_a_finding_the_allow_list_does_not_name_stops_the_release(world):
     (world.stub / "gitleaks-exit").write_text("3\n")
     proc = publish_run(world)
     assert_blocked(world, proc, "that build/gitleaks-allow.lock does not accept")
-    assert "finding: generic-api-key opt/bp/front/app.js:1 (no entry in the allow list)" in proc.stderr
+    assert "finding: 'generic-api-key' 'opt/bp/front/app.js':1 (no entry in the allow list)" in proc.stderr
     assert "REDACTED" not in proc.stderr and "key=" not in proc.stderr
 
 
@@ -2002,7 +2002,7 @@ def test_gitleaks_allow_refuses_a_changed_file(tmp_path, capsys):
     assert release_lib().main(["gitleaks-allow", *args]) == 1
     out = capsys.readouterr().out
     assert "its file's SHA-256 is not the pinned one" in out
-    assert "allow-list entry matched nothing: generic-api-key opt/app/x.js:1" in out
+    assert "allow-list entry matched nothing: 'generic-api-key' 'opt/app/x.js':1" in out
 
 
 def test_gitleaks_allow_refuses_an_entry_that_matched_nothing(tmp_path, capsys):
@@ -2016,16 +2016,24 @@ def test_gitleaks_allow_ignores_another_roles_entries(tmp_path):
     assert release_lib().main(["gitleaks-allow", *args]) == 0
 
 
-def test_gitleaks_allow_refuses_a_file_through_a_link_or_outside_the_root(tmp_path, capsys):
+def test_gitleaks_allow_does_not_accept_an_entry_through_a_link(tmp_path, capsys):
+    """An entry naming a path through a link inside the image never matches: the finding is
+    judged at its real path, which no entry names."""
     args = allow_case(tmp_path, [ENTRY.replace("opt/app/x.js", "opt/link/x.js")],
                       [("generic-api-key", "opt/link/x.js", 1)])
     (tmp_path / "rootfs" / "opt" / "link").symlink_to("app")
-    report = json.loads(Path(args[0]).read_text())
-    report[0]["File"] = str(tmp_path / "rootfs" / "opt" / "link" / "x.js")
-    report.append({"RuleID": "generic-api-key", "File": str(tmp_path / "allow.lock"), "StartLine": 1})
-    Path(args[0]).write_text(json.dumps(report))
     assert release_lib().main(["gitleaks-allow", *args]) == 1
-    assert "(a file outside the scanned filesystem)" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "finding: 'generic-api-key' 'opt/app/x.js':1 (no entry in the allow list)" in out
+    assert "allow-list entry matched nothing: 'generic-api-key' 'opt/link/x.js':1" in out
+
+
+def test_gitleaks_allow_refuses_a_finding_outside_the_root(tmp_path, capsys):
+    args = allow_case(tmp_path, [], [])
+    Path(args[0]).write_text(json.dumps(
+        [{"RuleID": "generic-api-key", "File": str(tmp_path / "allow.lock"), "StartLine": 1}]))
+    assert release_lib().main(["gitleaks-allow", *args]) == 1
+    assert "'(a file outside the scanned filesystem)'" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("line", ["front generic-api-key /opt/app/x.js:1 sha256={sha}",

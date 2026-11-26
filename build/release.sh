@@ -488,8 +488,9 @@ step_components() {
         [ -d "$root/.build/components/$_component" ] && [ ! -L "$root/.build/components/$_component" ] ||
             die "The component $_component was not staged in .build/components."
         _closed=$(find "$root/.build/components/$_component" \( \( -type f ! -perm -0044 \) -o \
-            \( -type d ! -perm -0055 \) \) -print 2>/dev/null | head -n 1) ||
+            \( -type d ! -perm -0055 \) \) -print) ||
             die "The staged component $_component could not be read."
+        _closed=$(printf '%s\n' "$_closed" | head -n 1)
         [ -z "$_closed" ] ||
             die "The staged component $_component holds ${_closed#"$root/"}, which the image's service users could not read."
     done
@@ -598,6 +599,7 @@ gitleaks_one() {
     done
     # gitleaks exits 3 on a finding (--exit-code 3) and 1 on its own errors, so a scan that
     # failed is never read as one that found something the allow list accepts.
+    rm -f "$work/gitleaks/$1-$2.json"
     _rc=0
     (cd "$tmpdir/empty" && gitleaks dir --no-banner --redact --exit-code 3 --ignore-gitleaks-allow \
         --gitleaks-ignore-path "$tmpdir/empty" --report-format json \

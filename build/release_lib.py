@@ -454,10 +454,10 @@ def cmd_gitleaks_allow(args: list[str]) -> int:
         where = rel if rel is not None else "(a file outside the scanned filesystem)"
         why = ("its file's SHA-256 is not the pinned one" if entry is not None
                else "no entry in the allow list")
-        print(f"finding: {rule} {where}:{line} ({why})")
+        print(f"finding: {rule!r} {where!r}:{line} ({why})")
     unused = [e for e in entries if not e["used"]]
     for e in unused:
-        print(f"allow-list entry matched nothing: {e['rule']} {e['path']}:{e['line']}")
+        print(f"allow-list entry matched nothing: {e['rule']!r} {e['path']!r}:{e['line']}")
     print(f"{role}: {len(findings)} finding(s), {accepted} accepted by the allow list, "
           f"{refused} refused, {len(unused)} allow-list entr{'y' if len(unused) == 1 else 'ies'} "
           "unused")

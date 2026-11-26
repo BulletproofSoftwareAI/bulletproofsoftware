@@ -844,8 +844,9 @@ class Proxy:
                 continue
             inside |= {ip for ip in map(as_address, answers) if ip is not None}
         self.note_unnamed(closed)
-        if not closed:
-            self.stack_cache = (key, now, frozenset(inside))
+        # Learns may overlap; whichever ends last decides, and a refused one always clears,
+        # so an earlier success never hides a later failure (review fix-r1, LOW 2).
+        self.stack_cache = None if closed else (key, now, frozenset(inside))
         return inside, closed
 
     def note_unnamed(self, closed: list) -> None:
