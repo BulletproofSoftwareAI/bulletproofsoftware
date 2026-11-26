@@ -151,7 +151,16 @@ esac
 GITLEAKS = r'''
 case "$1" in
   version) echo "8.30.1";;
-  dir) exit "$(cat "$STUB/gitleaks-exit")";;
+  dir)
+    report=; prev=; scanned=
+    for a in "$@"; do [ "$prev" = --report-path ] && report=$a; prev=$a; scanned=$a; done
+    # The report a scan writes: gitleaks-report (with @ROOT@ for the scanned folder) or none.
+    if [ -f "$STUB/gitleaks-report" ]; then
+      sed "s#@ROOT@#$scanned#g" "$STUB/gitleaks-report" > "$report"
+    else
+      echo '[]' > "$report"
+    fi
+    exit "$(cat "$STUB/gitleaks-exit")";;
   *) exit 64;;
 esac
 '''
@@ -217,6 +226,19 @@ with open(os.path.join(stub, "calls.log"), "a") as fh:
     fh.write("stage\\t" + " ".join(sys.argv[1:]) + "\\n")
 with open(os.path.join(stub, f"env-stage-{os.getpid()}.log"), "w") as fh:
     fh.write("\\n".join(f"{k}={v}" for k, v in os.environ.items()))
+# Like the real one: a folder per component in .build/components, made under the caller's umask
+# (recorded), and a file the test may close to its owner (stage-mode).
+mask = os.umask(0); os.umask(mask)
+with open(os.path.join(stub, "stage-umask.log"), "a") as fh:
+    fh.write(oct(mask) + "\\n")
+staged = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".build", "components",
+                      sys.argv[1], "src")
+os.makedirs(staged, exist_ok=True)
+with open(os.path.join(staged, "package.json"), "w") as fh:
+    fh.write("{}\\n")
+mode_file = os.path.join(stub, "stage-mode")
+if os.path.exists(mode_file):
+    os.chmod(os.path.join(staged, "package.json"), int(open(mode_file).read(), 8))
 '''
 
 
@@ -296,6 +318,7 @@ def make_world(tmp_path):
         shutil.copy(ROOT / rel, repo / rel)
     shutil.copy(PLACEHOLDERS, PLACEHOLDERS_IN(repo))
     (repo / "build" / "stage_component.py").write_text(STAGE, encoding="utf-8")
+    (repo / "build" / "gitleaks-allow.lock").write_text("# no finding is accepted here\n")
     for name in ("a2a-gateway", "event-router"):
         (repo / "build" / "components" / f"{name}.files").write_text("# paths\n")
     (repo / "tests" / "container" / "test_login.py").write_text(
@@ -820,6 +843,43 @@ def test_pipeline_blocks_when_the_risk_scanner_fails(world):
 def test_pipeline_blocks_on_a_gitleaks_finding(world):
     (world.stub / "gitleaks-exit").write_text("1\n")
     assert_blocked(world, publish_run(world), "gitleaks")
+
+
+def test_a_gitleaks_error_is_a_failed_scan_not_a_finding(world):
+    """gitleaks exits 1 on its own errors (no report is written): the step says so, and the
+    allow list is never consulted."""
+    (world.stub / "gitleaks-exit").write_text("1\n")
+    assert_blocked(world, publish_run(world), "gitleaks could not scan init (amd64) (exit 1)")
+
+
+def gitleaks_finding(path: str, rule: str = "generic-api-key", line: int = 1) -> str:
+    return json.dumps([{"RuleID": rule, "File": f"@ROOT@/{path}", "StartLine": line,
+                        "Secret": "REDACTED", "Match": "key=REDACTED"}])
+
+
+def test_a_finding_the_allow_list_does_not_name_stops_the_release(world):
+    (world.stub / "gitleaks-report").write_text(gitleaks_finding("opt/bp/front/app.js"))
+    (world.stub / "gitleaks-exit").write_text("3\n")
+    proc = publish_run(world)
+    assert_blocked(world, proc, "that build/gitleaks-allow.lock does not accept")
+    assert "finding: generic-api-key opt/bp/front/app.js:1 (no entry in the allow list)" in proc.stderr
+    assert "REDACTED" not in proc.stderr and "key=" not in proc.stderr
+
+
+def test_the_staging_runs_under_umask_022(world):
+    """The script's own umask 077 never reaches a staged component (the 2026-11-25 dry run
+    shipped memory's package.json as root's alone, and memory-setup could not start)."""
+    proc = run(world, "preflight", "components")
+    assert proc.returncode == 0, proc.stderr
+    assert (world.stub / "stage-umask.log").read_text().split() == ["0o22", "0o22"]
+
+
+def test_a_staged_file_others_cannot_read_stops_the_release(world):
+    (world.stub / "stage-mode").write_text("600\n")
+    proc = run(world, "preflight", "components")
+    assert proc.returncode == 1, proc.stderr
+    assert ("The staged component a2a-gateway holds .build/components/a2a-gateway/src/package.json, "
+            "which the image's service users could not read." in proc.stderr), proc.stderr
 
 
 @pytest.mark.parametrize("where", ["content", "file name"])
@@ -1892,3 +1952,93 @@ def test_the_guides_package_commands_name_the_registry_the_script_pushes_to():
         assert account in (f"users/{owner}", "user"), account
         assert package.startswith(prefix), package
     assert f"github.com/{owner}?tab=packages" in text
+
+
+# --- build/gitleaks-allow.lock and release_lib.py gitleaks-allow (owner, 2026-11-25) ---------
+
+def release_lib():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("release_lib", ROOT / "build" / "release_lib.py")
+    lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lib)
+    return lib
+
+
+def allow_case(tmp_path, entries: list[str], findings: list[tuple[str, str, int]],
+               content: bytes = b"t.FourKeyMap=1\n"):
+    root = tmp_path / "rootfs"
+    (root / "opt" / "app").mkdir(parents=True)
+    (root / "opt" / "app" / "x.js").write_bytes(content)
+    sha = hashlib.sha256(b"t.FourKeyMap=1\n").hexdigest()
+    lock = tmp_path / "allow.lock"
+    lock.write_text("# test\n" + "".join(e.format(sha=sha) + "\n" for e in entries))
+    report = tmp_path / "report.json"
+    report.write_text(json.dumps([{"RuleID": r, "File": str(root / p), "StartLine": n,
+                                   "Secret": "REDACTED"} for r, p, n in findings]))
+    return [str(report), str(root), "front", str(lock)]
+
+
+ENTRY = "front generic-api-key opt/app/x.js:1 sha256={sha}"
+
+
+def test_gitleaks_allow_accepts_a_pinned_finding(tmp_path, capsys):
+    args = allow_case(tmp_path, [ENTRY], [("generic-api-key", "opt/app/x.js", 1)] * 2)
+    assert release_lib().main(["gitleaks-allow", *args]) == 0
+    assert "2 finding(s), 2 accepted" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("finding", [("generic-api-key", "opt/app/x.js", 2),
+                                     ("curl-auth-user", "opt/app/x.js", 1),
+                                     ("generic-api-key", "opt/app/y.js", 1)])
+def test_gitleaks_allow_refuses_another_line_rule_or_file(tmp_path, capsys, finding):
+    args = allow_case(tmp_path, [ENTRY], [("generic-api-key", "opt/app/x.js", 1), finding])
+    assert release_lib().main(["gitleaks-allow", *args]) == 1
+    assert "(no entry in the allow list)" in capsys.readouterr().out
+
+
+def test_gitleaks_allow_refuses_a_changed_file(tmp_path, capsys):
+    args = allow_case(tmp_path, [ENTRY], [("generic-api-key", "opt/app/x.js", 1)],
+                      content=b"t.FourKeyMap=2\n")
+    assert release_lib().main(["gitleaks-allow", *args]) == 1
+    out = capsys.readouterr().out
+    assert "its file's SHA-256 is not the pinned one" in out
+    assert "allow-list entry matched nothing: generic-api-key opt/app/x.js:1" in out
+
+
+def test_gitleaks_allow_refuses_an_entry_that_matched_nothing(tmp_path, capsys):
+    args = allow_case(tmp_path, [ENTRY], [])
+    assert release_lib().main(["gitleaks-allow", *args]) == 1
+    assert "allow-list entry matched nothing" in capsys.readouterr().out
+
+
+def test_gitleaks_allow_ignores_another_roles_entries(tmp_path):
+    args = allow_case(tmp_path, [ENTRY.replace("front ", "workspace ")], [])
+    assert release_lib().main(["gitleaks-allow", *args]) == 0
+
+
+def test_gitleaks_allow_refuses_a_file_through_a_link_or_outside_the_root(tmp_path, capsys):
+    args = allow_case(tmp_path, [ENTRY.replace("opt/app/x.js", "opt/link/x.js")],
+                      [("generic-api-key", "opt/link/x.js", 1)])
+    (tmp_path / "rootfs" / "opt" / "link").symlink_to("app")
+    report = json.loads(Path(args[0]).read_text())
+    report[0]["File"] = str(tmp_path / "rootfs" / "opt" / "link" / "x.js")
+    report.append({"RuleID": "generic-api-key", "File": str(tmp_path / "allow.lock"), "StartLine": 1})
+    Path(args[0]).write_text(json.dumps(report))
+    assert release_lib().main(["gitleaks-allow", *args]) == 1
+    assert "(a file outside the scanned filesystem)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("line", ["front generic-api-key /opt/app/x.js:1 sha256={sha}",
+                                  "front generic-api-key opt/../x.js:1 sha256={sha}",
+                                  "front generic-api-key opt/app/x.js sha256={sha}",
+                                  "front generic-api-key opt/app/x.js:1 sha256=abc"])
+def test_gitleaks_allow_refuses_a_malformed_lock_line(tmp_path, line):
+    args = allow_case(tmp_path, [line], [])
+    assert release_lib().main(["gitleaks-allow", *args]) == 2
+
+
+def test_the_real_allow_list_is_well_formed_and_names_real_roles():
+    entries = release_lib().read_allow_lock(str(ROOT / "build" / "gitleaks-allow.lock"))
+    assert entries, "the lock is empty"
+    assert {e["role"] for e in entries} <= set(ROLES)
+    assert len({(e["role"], e["rule"], e["path"], e["line"]) for e in entries}) == len(entries)

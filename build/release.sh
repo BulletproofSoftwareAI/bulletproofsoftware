@@ -479,7 +479,19 @@ step_components() {
         [ -f "$_files" ] || die "build/components holds no component file list."
         _component=$(basename "$_files" .files)
         note "$_component"
-        run_stage "$_component" || die "The component $_component could not be staged at its locked commit."
+        # The script's umask 077 would reach the clone and so the image: every component file
+        # root's alone, unreadable to the service users (the 2026-11-25 dry run's memory-setup
+        # failed on its package.json). Staging runs under 022, and a staged file or folder that
+        # others cannot read stops the run.
+        (umask 022 && run_stage "$_component") ||
+            die "The component $_component could not be staged at its locked commit."
+        [ -d "$root/.build/components/$_component" ] && [ ! -L "$root/.build/components/$_component" ] ||
+            die "The component $_component was not staged in .build/components."
+        _closed=$(find "$root/.build/components/$_component" \( \( -type f ! -perm -0044 \) -o \
+            \( -type d ! -perm -0055 \) \) -print 2>/dev/null | head -n 1) ||
+            die "The staged component $_component could not be read."
+        [ -z "$_closed" ] ||
+            die "The staged component $_component holds ${_closed#"$root/"}, which the image's service users could not read."
     done
 }
 
@@ -584,10 +596,20 @@ gitleaks_one() {
             die "The image $1 ($2) holds a gitleaks configuration ($_own) at its root, which would decide its own scan; nothing was published."
         fi
     done
-    (cd "$tmpdir/empty" && gitleaks dir --no-banner --redact --exit-code 1 --ignore-gitleaks-allow \
+    # gitleaks exits 3 on a finding (--exit-code 3) and 1 on its own errors, so a scan that
+    # failed is never read as one that found something the allow list accepts.
+    _rc=0
+    (cd "$tmpdir/empty" && gitleaks dir --no-banner --redact --exit-code 3 --ignore-gitleaks-allow \
         --gitleaks-ignore-path "$tmpdir/empty" --report-format json \
-        --report-path "$work/gitleaks/$1-$2.json" "$3") ||
-        die "gitleaks found a secret in $1 ($2), or could not scan it; nothing was published."
+        --report-path "$work/gitleaks/$1-$2.json" "$3") || _rc=$?
+    case $_rc in
+        0 | 3) ;;
+        *) die "gitleaks could not scan $1 ($2) (exit $_rc); nothing was published." ;;
+    esac
+    # A finding passes only when build/gitleaks-allow.lock names it by rule, path and line AND
+    # the file still has the pinned SHA-256; an entry that matched nothing stops the run too.
+    py gitleaks-allow "$work/gitleaks/$1-$2.json" "$3" "$1" "$root/build/gitleaks-allow.lock" >&2 ||
+        die "gitleaks found a secret in $1 ($2) that build/gitleaks-allow.lock does not accept; nothing was published."
 }
 
 step_gitleaks() {
