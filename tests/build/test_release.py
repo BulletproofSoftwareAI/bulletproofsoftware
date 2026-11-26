@@ -50,7 +50,7 @@ CHECKS = ("risk", "gitleaks", "placeholders", "personal", "sbom", "licences", "t
           "manifest")
 REAL_TOOLS = ("sh", "find", "grep", "tar", "rm", "mkdir", "cat", "awk", "sed", "cmp", "chmod",
               "head", "wc", "tr", "cp", "mv", "uname", "dirname", "basename", "sort", "env",
-              "mktemp", "ls", "id")
+              "mktemp", "ls", "id", "xargs")
 
 # Words that must never follow these tools in a default run.
 PUBLISHING = [("docker", "push"), ("docker", "login"), ("cosign", "sign"), ("cosign", "verify"),
@@ -319,6 +319,9 @@ def make_world(tmp_path):
     shutil.copy(PLACEHOLDERS, PLACEHOLDERS_IN(repo))
     (repo / "build" / "stage_component.py").write_text(STAGE, encoding="utf-8")
     (repo / "build" / "gitleaks-allow.lock").write_text("# no finding is accepted here\n")
+    (repo / "build" / "placeholder-allow.lock").write_text(
+        "# no hit is accepted here\nlist sha256="
+        f"{hashlib.sha256(PLACEHOLDERS.read_bytes()).hexdigest()}\n")
     for name in ("a2a-gateway", "event-router"):
         (repo / "build" / "components" / f"{name}.files").write_text("# paths\n")
     (repo / "tests" / "container" / "test_login.py").write_text(
@@ -761,7 +764,7 @@ def plant_in_export(world, text: str) -> None:
 def test_a_short_placeholder_set_as_a_secret_mid_line_blocks(checked, line):
     plant_in_export(checked, line)
     proc = run(checked, "placeholders")
-    assert proc.returncode == 1 and "placeholder value in front (amd64): srv/app/settings" \
+    assert proc.returncode == 1 and "placeholder value in front (amd64): 'srv/app/settings'" \
         in proc.stderr
 
 
@@ -2050,3 +2053,287 @@ def test_the_real_allow_list_is_well_formed_and_names_real_roles():
     assert entries, "the lock is empty"
     assert {e["role"] for e in entries} <= set(ROLES)
     assert len({(e["role"], e["rule"], e["path"], e["line"]) for e in entries}) == len(entries)
+
+
+# --- build/placeholder-allow.lock and release_lib.py placeholder-allow (owner, 2026-11-26) ----
+
+PH_LIST = b"changeme\n"
+
+
+def ph_case(tmp_path, entries: list[str], hits: list[tuple[str, int, str]],
+            content: bytes = b"password\n", list_text: bytes = PH_LIST, arch: str = "amd64"):
+    root = tmp_path / "rootfs"
+    (root / "opt" / "app").mkdir(parents=True, exist_ok=True)
+    (root / "opt" / "app" / "x.txt").write_bytes(content)
+    sha = hashlib.sha256(b"password\n").hexdigest()
+    placeholder_list = tmp_path / "placeholders.txt"
+    placeholder_list.write_bytes(list_text)
+    lock = tmp_path / "ph.lock"
+    lock.write_text(f"# test\nlist sha256={hashlib.sha256(PH_LIST).hexdigest()}\n"
+                    + "".join(e.format(sha=sha) + "\n" for e in entries))
+    hits_file = tmp_path / "hits"
+    hits_file.write_text("".join(f"{m}\t{n}\t{root / p}\n" for m, n, p in hits))
+    return [str(hits_file), str(root), "front", arch, str(lock), str(placeholder_list)]
+
+
+PH_ENTRY = "front any E:9 opt/app/x.txt sha256={sha}"
+PH_HIT = ("E", 9, "opt/app/x.txt")
+
+
+def ph_main(args):
+    return release_lib().main(["placeholder-allow", *args])
+
+
+def test_placeholder_allow_accepts_a_pinned_hit(tmp_path, capsys):
+    assert ph_main(ph_case(tmp_path, [PH_ENTRY], [PH_HIT])) == 0
+    assert "front (amd64): 1 hit(s), 1 accepted" in capsys.readouterr().out
+
+
+def test_placeholder_allow_needs_the_same_patterns(tmp_path, capsys):
+    """A pinned file that now matches one more pattern is a new reading, not the old one."""
+    assert ph_main(ph_case(tmp_path, [PH_ENTRY], [PH_HIT, ("E", 10, "opt/app/x.txt")])) == 1
+    out = capsys.readouterr().out
+    assert "'opt/app/x.txt' E:9,10 (the allow list names other patterns for it)" in out
+    assert ph_main(ph_case(tmp_path, ["front any E:9,10 opt/app/x.txt sha256={sha}"],
+                           [PH_HIT, ("E", 10, "opt/app/x.txt")])) == 0
+
+
+@pytest.mark.parametrize("hit", [("iE", 9, "opt/app/x.txt"), ("E", 9, "opt/app/y.txt")])
+def test_placeholder_allow_refuses_another_mode_or_file(tmp_path, capsys, hit):
+    (tmp_path / "rootfs" / "opt" / "app").mkdir(parents=True)
+    (tmp_path / "rootfs" / "opt" / "app" / "y.txt").write_bytes(b"password\n")
+    assert ph_main(ph_case(tmp_path, [PH_ENTRY], [PH_HIT, hit])) == 1
+    assert "(no entry in the allow list)" in capsys.readouterr().out
+
+
+def test_placeholder_allow_refuses_a_changed_file(tmp_path, capsys):
+    assert ph_main(ph_case(tmp_path, [PH_ENTRY], [PH_HIT], content=b"password\n\n")) == 1
+    out = capsys.readouterr().out
+    assert "its file's SHA-256 is not the pinned one" in out
+    assert "allow-list entry matched nothing in front (amd64): E:9 'opt/app/x.txt'" in out
+
+
+def test_placeholder_allow_refuses_an_entry_that_matched_nothing(tmp_path, capsys):
+    assert ph_main(ph_case(tmp_path, [PH_ENTRY], [])) == 1
+    assert "allow-list entry matched nothing" in capsys.readouterr().out
+
+
+def test_placeholder_allow_refuses_a_changed_list(tmp_path, capsys):
+    assert ph_main(ph_case(tmp_path, [PH_ENTRY], [PH_HIT], list_text=b"changeme\nadmin\n")) == 1
+    assert "every hit must be read again" in capsys.readouterr().out
+
+
+def test_placeholder_allow_keeps_a_platform_entry_to_its_platform(tmp_path):
+    amd64 = PH_ENTRY.replace(" any ", " amd64 ")
+    assert ph_main(ph_case(tmp_path, [amd64], [PH_HIT])) == 0
+    # On arm64 the amd64 line is neither used nor missed; the hit there has no entry.
+    assert ph_main(ph_case(tmp_path, [amd64], [PH_HIT], arch="arm64")) == 1
+    assert ph_main(ph_case(tmp_path, [amd64], [], arch="arm64")) == 0
+    # A line for any platform must match on each one.
+    assert ph_main(ph_case(tmp_path, [PH_ENTRY], [], arch="arm64")) == 1
+
+
+def test_placeholder_allow_ignores_another_roles_entries(tmp_path):
+    assert ph_main(ph_case(tmp_path, [PH_ENTRY.replace("front ", "workspace ")], [])) == 0
+
+
+def test_placeholder_allow_refuses_a_hit_outside_the_root(tmp_path, capsys):
+    args = ph_case(tmp_path, [], [])
+    Path(args[0]).write_text(f"E\t9\t{tmp_path / 'ph.lock'}\n")
+    assert ph_main(args) == 1
+    assert "(a file outside the scanned filesystem)" in capsys.readouterr().out
+
+
+def test_placeholder_allow_does_not_accept_an_entry_through_a_link(tmp_path, capsys):
+    args = ph_case(tmp_path, [PH_ENTRY.replace("opt/app/", "opt/link/")],
+                   [("E", 9, "opt/link/x.txt")])
+    (tmp_path / "rootfs" / "opt" / "link").symlink_to("app")
+    assert ph_main(args) == 1
+    out = capsys.readouterr().out
+    assert "'opt/app/x.txt' E:9 (no entry in the allow list)" in out
+
+
+@pytest.mark.parametrize("line", ["front any E:9 /opt/app/x.txt sha256={sha}",
+                                  "front any E:9 opt/../x.txt sha256={sha}",
+                                  "front any X:9 opt/app/x.txt sha256={sha}",
+                                  "front any E:0 opt/app/x.txt sha256={sha}",
+                                  "front any E opt/app/x.txt sha256={sha}",
+                                  "front any E:9 opt/app/x.txt sha256=abc",
+                                  PH_ENTRY + "\n" + PH_ENTRY,
+                                  "list sha256=" + "0" * 64])
+def test_placeholder_allow_refuses_a_malformed_lock_line(tmp_path, line):
+    assert ph_main(ph_case(tmp_path, [line], [])) == 2
+
+
+def test_placeholder_allow_needs_the_list_line(tmp_path):
+    args = ph_case(tmp_path, [PH_ENTRY], [PH_HIT])
+    Path(args[4]).write_text(PH_ENTRY.format(sha="0" * 64) + "\n")
+    assert ph_main(args) == 2
+
+
+def test_placeholder_allow_refuses_a_malformed_hit_line(tmp_path):
+    args = ph_case(tmp_path, [PH_ENTRY], [])
+    Path(args[0]).write_text("E 9 opt/app/x.txt\n")
+    assert ph_main(args) == 2
+
+
+def pyc(mtime: int, body: bytes = b"\xe3code", flags: int = 0) -> bytes:
+    return (b"\x2b\x0e\r\n" + flags.to_bytes(4, "little") + mtime.to_bytes(4, "little")
+            + (len(body)).to_bytes(4, "little") + body)
+
+
+def test_a_pyc_is_pinned_apart_from_its_source_mtime(tmp_path):
+    lib = release_lib()
+    (tmp_path / "a.pyc").write_bytes(pyc(1_794_000_000))
+    (tmp_path / "b.pyc").write_bytes(pyc(1_794_000_007))
+    (tmp_path / "c.pyc").write_bytes(pyc(1_794_000_000, body=b"\xe3other"))
+    (tmp_path / "d.pyc").write_bytes(pyc(1_794_000_000, flags=1))
+    (tmp_path / "e.pyc").write_bytes(pyc(1_794_000_007, flags=1))
+    (tmp_path / "a.py").write_bytes(pyc(1_794_000_000))
+    (tmp_path / "b.py").write_bytes(pyc(1_794_000_007))
+    sha = {n: lib.placeholder_sha256(tmp_path, n) for n in
+           ("a.pyc", "b.pyc", "c.pyc", "d.pyc", "e.pyc", "a.py", "b.py")}
+    assert sha["a.pyc"] == sha["b.pyc"] != sha["c.pyc"]
+    # A hash-checked .pyc (flags not 0) and any other file are hashed whole.
+    assert sha["d.pyc"] != sha["e.pyc"] and sha["a.py"] != sha["b.py"]
+    assert sha["d.pyc"] == lib.file_sha256(tmp_path, "d.pyc")
+
+
+def test_the_real_placeholder_allow_list_is_well_formed():
+    list_sha, entries = release_lib().read_placeholder_lock(
+        str(ROOT / "build" / "placeholder-allow.lock"))
+    assert list_sha == hashlib.sha256(PLACEHOLDERS.read_bytes()).hexdigest(), \
+        "placeholders.txt changed: read every placeholder hit again and re-pin the lock"
+    assert entries, "the lock is empty"
+    assert {e["role"] for e in entries} <= set(ROLES)
+    assert {e["arch"] for e in entries} <= {"any", "amd64", "arm64"}
+    keys = [(e["role"], e["mode"], e["path"]) for e in entries]
+    # A file is either one line for any platform or one line per platform.
+    for e in entries:
+        if e["arch"] == "any":
+            assert keys.count((e["role"], e["mode"], e["path"])) == 1, e["path"]
+
+
+def plant_files(world, files: dict[str, str]) -> None:
+    for rel, text in files.items():
+        target = world.work / "rootfs" / "front" / "amd64" / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text)
+
+
+def test_every_hit_of_a_scan_in_many_batches_is_named(checked):
+    """The greps run several at once over batches of files: no hit is lost or garbled."""
+    files = {f"srv/many/f{i:03d}": "nothing here\n" for i in range(400)}
+    for i in (0, 63, 64, 211, 399):
+        files[f"srv/many/f{i:03d}"] = "password\n"
+    plant_files(checked, files)
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1, proc.stderr
+    named = re.findall(r"placeholder value in front \(amd64\): 'srv/many/(f\d+)'", proc.stderr)
+    assert sorted(named) == ["f000", "f063", "f064", "f211", "f399"]
+    assert "front (amd64): 5 hit(s), 0 accepted by the allow list, 5 refused" in proc.stderr
+
+
+def pin_planted(world, proc, arch: str, rel: str = "srv/app/settings") -> None:
+    """Pin, from the refusal, the planted file's hit, as a reviewer would after reading it."""
+    found = re.search(r"placeholder value in front \(amd64\): '" + re.escape(rel) + r"' (\S+) ",
+                      proc.stderr)
+    assert found, proc.stderr
+    sha = hashlib.sha256((world.work / "rootfs" / "front" / "amd64" / rel).read_bytes()).hexdigest()
+    lock = world.repo / "build" / "placeholder-allow.lock"
+    lock.write_text(lock.read_text() + f"front {arch} {found[1]} {rel} sha256={sha}\n")
+
+
+def pin_planted_at(world, rel: str) -> None:
+    pin_planted(world, run(world, "placeholders"), "amd64", rel)
+
+
+def test_a_pinned_hit_passes_the_placeholder_step(checked):
+    plant_in_export(checked, "password\n")
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1 and "(no entry in the allow list)" in proc.stderr
+    pin_planted(checked, proc, "amd64")
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 0, proc.stderr
+    assert "front (amd64): 1 hit(s), 1 accepted by the allow list, 0 refused" in proc.stderr
+
+
+def test_a_pinned_hit_for_any_platform_must_be_on_each(checked):
+    plant_in_export(checked, "password\n")
+    pin_planted(checked, run(checked, "placeholders"), "any")
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1
+    assert "allow-list entry matched nothing in front (arm64)" in proc.stderr
+    assert "that build/placeholder-allow.lock does not accept" in proc.stderr
+
+
+def test_a_changed_placeholder_list_needs_a_new_reading(checked):
+    with PLACEHOLDERS_IN(checked.repo).open("a") as fh:
+        fh.write("another-long-placeholder\n")
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1 and "every hit must be read again" in proc.stderr
+
+
+def fake_grep(world, body: str) -> None:
+    real = shutil.which("grep")
+    grep = world.bin / "grep"
+    grep.unlink()
+    grep.write_text(f"#!/bin/sh\n{body}\nexec \"{real}\" \"$@\"\n")
+    grep.chmod(0o755)
+
+
+def test_a_grep_stopped_by_a_signal_is_named(checked):
+    fake_grep(checked, 'if [ "$1" = -iE ]; then kill -9 $$; fi')
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1
+    assert "grep was stopped by signal 9 while scanning" in proc.stderr
+    assert "The placeholder scan could not read" in proc.stderr
+    assert not (checked.work / "passed" / "placeholders").exists()
+
+
+def test_a_grep_that_fails_stops_the_scan(checked):
+    fake_grep(checked, 'if [ "$1" = -E ]; then echo "grep: broken" >&2; exit 2; fi')
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1 and "The placeholder scan could not read" in proc.stderr
+    assert "signal" not in proc.stderr
+
+
+def test_a_grep_stopped_while_naming_patterns_is_named(checked):
+    """The second pass, which names the patterns of each hit, fails closed the same way."""
+    plant_in_export(checked, "password\n")
+    fake_grep(checked, 'if [ "$2" = -q ]; then kill -9 $$; fi')
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1
+    assert "grep was stopped by signal 9 while reading" in proc.stderr
+    assert "The placeholder scan could not read front (amd64)" in proc.stderr
+
+
+def test_the_scans_survive_an_inherited_errexit(checked):
+    """Where /bin/sh is bash and SHELLOPTS is in the environment (as on the owner's Mac on
+    2026-11-26), bash hands release.sh's `set -e` to every `sh -c` it starts. A grep batch that
+    matched nothing must not end its script: that stopped the 1.0.0 dry run."""
+    bash = shutil.which("bash")
+    assert bash, "these tests need bash"
+    (checked.bin / "sh").unlink()
+    (checked.bin / "sh").symlink_to(bash)
+    files = {f"srv/many/f{i:03d}": "nothing here\n" for i in range(200)}
+    files["srv/many/f150"] = "password\n"
+    plant_files(checked, files)
+    proc = run(checked, "placeholders", shell=bash, env={"SHELLOPTS": ""})
+    assert "could not read" not in proc.stderr, proc.stderr
+    assert proc.returncode == 1
+    assert "placeholder value in front (amd64): 'srv/many/f150'" in proc.stderr
+    pin_planted_at(checked, "srv/many/f150")
+    proc = run(checked, "placeholders", shell=bash, env={"SHELLOPTS": ""})
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_a_hit_that_no_single_pattern_names_stops_the_scan(checked):
+    """The second pass must name at least one pattern for each hit, or the hit is not
+    silently dropped: here the single-pattern greps (-q) never match."""
+    plant_in_export(checked, "password\n")
+    fake_grep(checked, 'if [ "$2" = -q ]; then exit 1; fi')
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 1
+    assert "matched the placeholder patterns but no single one" in proc.stderr
+    assert "The placeholder scan could not read front (amd64)" in proc.stderr

@@ -27,6 +27,15 @@ Usage:
                                                    file's SHA-256, and every LOCK entry for ROLE
                                                    matched; else 1, each finding or entry printed
                                                    by rule, path and line (never its text)
+  release_lib.py placeholder-allow HITS ROOT ROLE ARCH LOCK LIST
+                                                   0 when every placeholder hit in HITS (lines
+                                                   "MODE<tab>PATTERN<tab>FILE" from a scan of
+                                                   ROOT, the ROLE image's ARCH filesystem) is one
+                                                   LOCK accepts, by mode, patterns, path and the
+                                                   file's SHA-256, LIST (placeholders.txt) is the
+                                                   one LOCK was read against, and every LOCK entry
+                                                   for ROLE and ARCH matched; else 1, each hit or
+                                                   entry printed by path (never its text)
   release_lib.py roles COMPOSE                     print "ROLE VARIABLE TARGET" per own image: the
                                                    roles and variables of check_images_lock.py,
                                                    each with the one compose service that builds
@@ -464,13 +473,129 @@ def cmd_gitleaks_allow(args: list[str]) -> int:
     return 1 if refused or unused else 0
 
 
+# build/placeholder-allow.lock: one "list sha256=<hash of placeholders.txt>" line, then
+# "<role> <platform or any> <mode>:<pattern>[,<pattern>...] <path in the image> sha256=<hash>",
+# the hash as placeholder_sha256 takes it.
+PLACEHOLDER_LIST_LINE = re.compile(r"list sha256=(?P<sha>[0-9a-f]{64})")
+PLACEHOLDER_LINE = re.compile(r"(?P<role>[a-z][a-z0-9-]*) (?P<arch>[a-z][a-z0-9]*) "
+                              r"(?P<mode>F|E|iE):(?P<patterns>[1-9][0-9]*(?:,[1-9][0-9]*)*) "
+                              r"(?P<path>\S+) sha256=(?P<sha>[0-9a-f]{64})")
+PLACEHOLDER_HIT = re.compile(r"(?P<mode>F|E|iE)\t(?P<pattern>[1-9][0-9]*)\t(?P<file>.+)")
+
+
+def read_placeholder_lock(path: str) -> tuple[str, list[dict]]:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InputError(f"cannot read {path}: {exc}") from None
+    list_sha, entries, seen = None, [], set()
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        head = PLACEHOLDER_LIST_LINE.fullmatch(line)
+        if head:
+            if list_sha is not None:
+                raise InputError(f"{path}:{number}: a second 'list sha256=' line")
+            list_sha = head["sha"]
+            continue
+        match = PLACEHOLDER_LINE.fullmatch(line)
+        parts = match["path"].split("/") if match else []
+        if not match or match["path"].startswith("/") or "" in parts or "." in parts or ".." in parts:
+            raise InputError(f"{path}:{number}: not '<role> <platform|any> <mode>:<patterns> "
+                             "<path> sha256=<hex>' with a relative path")
+        patterns = tuple(sorted({int(p) for p in match["patterns"].split(",")}))
+        key = (match["role"], match["arch"], match["mode"], match["path"], match["sha"])
+        if key in seen:
+            raise InputError(f"{path}:{number}: the same hit is listed twice")
+        seen.add(key)
+        entries.append({"role": match["role"], "arch": match["arch"], "mode": match["mode"],
+                        "patterns": patterns, "path": match["path"], "sha256": match["sha"],
+                        "used": False})
+    if list_sha is None:
+        raise InputError(f"{path}: no 'list sha256=<hash of placeholders.txt>' line")
+    return list_sha, entries
+
+
+def placeholder_sha256(root: Path, rel: str) -> str | None:
+    """file_sha256, except that a timestamp-checked .pyc (flags word 0) is hashed with its
+    source-mtime field (bytes 8-11) set to zero: pip stamps the install time into every .py,
+    so that field changes with each build while the compiled code does not (1.0.0 dry run of
+    2026-11-26: amd64 and arm64 .pyc files differed in those 4 bytes only)."""
+    sha = file_sha256(root, rel)
+    if sha is None or not rel.endswith(".pyc"):
+        return sha
+    data = (root / rel).read_bytes()
+    if len(data) < 16 or data[4:8] != b"\0\0\0\0":
+        return sha
+    return hashlib.sha256(data[:8] + b"\0\0\0\0" + data[12:]).hexdigest()
+
+
+def cmd_placeholder_allow(args: list[str]) -> int:
+    if len(args) != 6:
+        raise InputError("placeholder-allow needs HITS ROOT ROLE ARCH LOCK LIST")
+    hits_path, root, role, arch, lock, placeholder_list = args
+    list_sha, entries = read_placeholder_lock(lock)
+    if file_sha256(Path(placeholder_list).parent, Path(placeholder_list).name) != list_sha:
+        print(f"{Path(placeholder_list).name} is not the list {Path(lock).name} was read against "
+              "(its SHA-256 differs): every hit must be read again")
+        return 1
+    try:
+        lines = Path(hits_path).read_bytes().decode("utf-8", "surrogateescape").splitlines()
+    except OSError as exc:
+        raise InputError(f"cannot read {hits_path}: {exc}") from None
+    root_real = Path(os.path.realpath(root))
+    hits: dict[tuple[str, str], set[int]] = {}
+    for number, line in enumerate(lines, 1):
+        match = PLACEHOLDER_HIT.fullmatch(line)
+        if not match:
+            raise InputError(f"{hits_path}:{number}: not 'MODE<tab>PATTERN<tab>FILE'")
+        hits.setdefault((match["mode"], match["file"]), set()).add(int(match["pattern"]))
+    entries = [e for e in entries if e["role"] == role and e["arch"] in ("any", arch)]
+    refused = accepted = 0
+    for (mode, file), found in sorted(hits.items()):
+        file_real = Path(os.path.realpath(file))
+        try:
+            rel = file_real.relative_to(root_real).as_posix()
+        except ValueError:
+            rel = None
+        patterns = tuple(sorted(found))
+        named = ",".join(map(str, patterns))
+        candidates = [e for e in entries
+                      if rel is not None and (e["mode"], e["path"]) == (mode, rel)]
+        sha = placeholder_sha256(root_real, rel) if candidates else None
+        entry = next((e for e in candidates
+                      if e["patterns"] == patterns and e["sha256"] == sha), None)
+        if entry is not None:
+            entry["used"] = True
+            accepted += 1
+            continue
+        refused += 1
+        where = repr(rel) if rel is not None else "(a file outside the scanned filesystem)"
+        if not candidates:
+            why = "no entry in the allow list"
+        elif not any(e["sha256"] == sha for e in candidates):
+            why = "its file's SHA-256 is not the pinned one"
+        else:
+            why = "the allow list names other patterns for it"
+        print(f"placeholder value in {role} ({arch}): {where} {mode}:{named} ({why})")
+    unused = [e for e in entries if not e["used"]]
+    for e in unused:
+        print(f"allow-list entry matched nothing in {role} ({arch}): {e['mode']}:"
+              f"{','.join(map(str, e['patterns']))} {e['path']!r}")
+    print(f"{role} ({arch}): {len(hits)} hit(s), {accepted} accepted by the allow list, "
+          f"{refused} refused, {len(unused)} allow-list entr{'y' if len(unused) == 1 else 'ies'} "
+          "unused")
+    return 1 if refused or unused else 0
+
+
 COMMANDS = {"digests": cmd_digests, "state": cmd_state, "sha256": cmd_sha256,
             "sums": cmd_sums,
             "trivy-verdict": cmd_trivy_verdict, "sbom-check": cmd_sbom_check,
             "licences": cmd_licences, "junit-passed": cmd_junit_passed,
             "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login,
             "roles": cmd_roles, "strip-devices": cmd_strip_devices,
-            "gitleaks-allow": cmd_gitleaks_allow}
+            "gitleaks-allow": cmd_gitleaks_allow, "placeholder-allow": cmd_placeholder_allow}
 
 
 def main(argv: list[str] | None = None) -> int:

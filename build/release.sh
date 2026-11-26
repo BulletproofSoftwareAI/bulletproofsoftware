@@ -19,7 +19,7 @@
 #   export        each image's filesystem, per platform, into the work directory
 #   risk          image-risk: no fixable HIGH or CRITICAL (trivy)                    [blocks]
 #   gitleaks      gitleaks over each exported filesystem                              [blocks]
-#   placeholders  no placeholders.txt value outside that file                         [blocks]
+#   placeholders  no placeholders.txt value outside that file and its allow list      [blocks]
 #   personal      the owner's personal-data patterns, read from outside this repo     [blocks]
 #   sbom          an SPDX SBOM per image and platform (syft)                          [blocks]
 #   licences      the licence inventory from the SBOMs, non-permissive items listed   [blocks]
@@ -66,6 +66,12 @@ ROOTFS_FLOOR=10
 PLACEHOLDER_LONG=12
 # A key that holds a secret, for the short placeholders: matched without regard to case.
 SECRET_KEY='(pass|pw|pwd|secret|token|key|auth|cred)[A-Za-z0-9_.-]*'
+# The content scans run this many greps at once, each over at most SCAN_BATCH files.
+SCAN_JOBS=$(getconf _NPROCESSORS_ONLN 2>/dev/null) || SCAN_JOBS=4
+case $SCAN_JOBS in '' | *[!0-9]* | 0) SCAN_JOBS=4 ;; esac
+SCAN_BATCH=64
+# build/placeholder-allow.lock: the placeholder-scan hits read and judged not to be a secret.
+PLACEHOLDER_ALLOW=build/placeholder-allow.lock
 
 # Pinned minimum versions. docker: the first engine whose default image store keeps manifest
 # lists. buildx, trivy, gitleaks, gh: the versions whose options this script was checked
@@ -438,14 +444,36 @@ for_each_rootfs() {
     done
 }
 
-# files_matching -F|-E PATTERNS DIR: the regular files under DIR with a line matching one of
-# PATTERNS. Links are not followed. Fails only when grep itself fails.
+# files_matching -F|-E|-iE PATTERNS DIR: the regular files under DIR with a line matching one
+# of PATTERNS, one per line. Links are not followed. Fails when the listing or any grep fails;
+# a grep stopped by a signal is named as such. The greps run SCAN_JOBS at a time, each writing
+# its own file, so no two outputs interleave (the -iE pass over an exported filesystem took up
+# to 5 minutes alone). Each inner script reads grep's status as `|| rc=$?`: where /bin/sh is
+# bash and SHELLOPTS is in the environment, this script's `set -e` reaches every `sh -c`, and
+# a bare grep that matched nothing (status 1) would end it. That stopped the 1.0.0 dry run of
+# 2026-11-26 ("could not read python-services (amd64)") at its first batch without a match.
 files_matching() {
+    need_tmpdir
+    _fm=$(mktemp -d "$tmpdir/match.XXXXXX") || return 1
+    # find's own status, not a pipeline's: a listing that failed part-way scanned too little.
+    find "$3" -type f -print0 >"$_fm/files" || { rm -rf "$_fm"; return 1; }
+    _fm_rc=0
     # shellcheck disable=SC2016  # the inner script must reach sh unexpanded
-    find "$3" -type f -exec sh -c '
-        mode=$1; patterns=$2; shift 2
-        grep "$mode" -l -f "$patterns" -- "$@"
-        [ "$?" -le 1 ]' sh "$1" "$2" {} +
+    xargs -0 -P "$SCAN_JOBS" -n "$SCAN_BATCH" sh -c '
+        mode=$1; patterns=$2; out=$(mktemp "$3/hits.XXXXXX") || exit 2; shift 3
+        rc=0
+        grep "$mode" -l -f "$patterns" -- "$@" >"$out" || rc=$?
+        if [ "$rc" -gt 128 ]; then
+            printf "release.sh: grep was stopped by signal %s while scanning %s file(s) from %s\n" \
+                "$((rc - 128))" "$#" "$1" >&2
+            exit 2
+        fi
+        [ "$rc" -le 1 ] || exit 2' sh "$1" "$2" "$_fm" <"$_fm/files" || _fm_rc=$?
+    if [ "$_fm_rc" -eq 0 ]; then
+        find "$_fm" -name 'hits.*' -type f -exec cat {} + || _fm_rc=$?
+    fi
+    rm -rf "$_fm"
+    return "$_fm_rc"
 }
 
 # --- steps ------------------------------------------------------------------------------------
@@ -623,30 +651,78 @@ step_gitleaks() {
     pass_check gitleaks
 }
 
-placeholders_one() {
-    : >"$tmpdir/hits"
-    if [ -s "$tmpdir/placeholders.fixed" ]; then
-        files_matching -F "$tmpdir/placeholders.fixed" "$3" >>"$tmpdir/hits" ||
-            die "The placeholder scan could not read $1 ($2); nothing was published."
-    fi
-    if [ -s "$tmpdir/placeholders.value" ]; then
-        files_matching -E "$tmpdir/placeholders.value" "$3" >>"$tmpdir/hits" ||
-            die "The placeholder scan could not read $1 ($2); nothing was published."
-    fi
-    if [ -s "$tmpdir/placeholders.keyed" ]; then
-        files_matching -iE "$tmpdir/placeholders.keyed" "$3" >>"$tmpdir/hits" ||
-            die "The placeholder scan could not read $1 ($2); nothing was published."
-    fi
-    sort -u "$tmpdir/hits" >"$tmpdir/hits.sorted"
+# placeholder_patterns MODE ROLE ARCH DIR: for each file under DIR that a MODE pattern matches
+# (but the installed list itself, when it is the list), one line "MODE<tab>N<tab>FILE" per
+# pattern N (the line of that mode's pattern file) the file matches, in $tmpdir/attributed.
+placeholder_patterns() {
+    case $1 in
+        -F) _set=fixed ;;
+        -E) _set=value ;;
+        *) _set=keyed ;;
+    esac
+    [ -s "$tmpdir/placeholders.$_set" ] || return 0
+    files_matching "$1" "$tmpdir/placeholders.$_set" "$4" >"$tmpdir/hits" ||
+        die "The placeholder scan could not read $2 ($3); nothing was published."
+    : >"$tmpdir/hits.kept"
     while IFS= read -r _hit; do
-        _rel=${_hit#"$3"/}
         # The list itself is allowed where it is installed, and only when it is the list.
-        if [ "$_rel" = opt/bp/etc/placeholders.txt ] && cmp -s "$_hit" "$root/$PLACEHOLDER_LIST"; then
+        if [ "${_hit#"$4"/}" = opt/bp/etc/placeholders.txt ] &&
+            cmp -s "$_hit" "$root/$PLACEHOLDER_LIST"; then
             continue
         fi
-        warn "placeholder value in $1 ($2): $_rel"
-        placeholder_hits=$((placeholder_hits + 1))
-    done <"$tmpdir/hits.sorted"
+        printf '%s\0' "$_hit" >>"$tmpdir/hits.kept"
+    done <"$tmpdir/hits"
+    [ -s "$tmpdir/hits.kept" ] || return 0
+    _pa=$(mktemp -d "$tmpdir/attribute.XXXXXX") || die "Cannot make a temporary folder."
+    # One file per invocation: each pattern of the mode in turn, so a hit names its patterns.
+    # shellcheck disable=SC2016  # the inner script must reach sh unexpanded
+    xargs -0 -P "$SCAN_JOBS" -n 1 sh -c '
+        mode=$1; split=$2; count=$3; out=$(mktemp "$4/hits.XXXXXX") || exit 2; file=$5
+        n=1; found=0
+        while [ "$n" -le "$count" ]; do
+            rc=0
+            grep "$mode" -q -f "$split.$n" -- "$file" || rc=$?
+            if [ "$rc" -eq 0 ]; then
+                printf "%s\t%s\t%s\n" "${mode#-}" "$n" "$file" >>"$out"
+                found=$((found + 1))
+            elif [ "$rc" -gt 128 ]; then
+                printf "release.sh: grep was stopped by signal %s while reading %s\n" \
+                    "$((rc - 128))" "$file" >&2
+                exit 2
+            elif [ "$rc" -ne 1 ]; then
+                exit 2
+            fi
+            n=$((n + 1))
+        done
+        # The whole set matched, so one pattern must: none is a hit this step cannot name.
+        if [ "$found" -eq 0 ]; then
+            printf "release.sh: %s matched the placeholder patterns but no single one\n" \
+                "$file" >&2
+            exit 2
+        fi' sh "$1" "$tmpdir/split.$_set" "$(wc -l <"$tmpdir/placeholders.$_set" | tr -d ' ')" \
+        "$_pa" <"$tmpdir/hits.kept" ||
+        die "The placeholder scan could not read $2 ($3); nothing was published."
+    find "$_pa" -name 'hits.*' -type f -exec cat {} + >>"$tmpdir/attributed" ||
+        die "The placeholder scan could not read its own results for $2 ($3)."
+    rm -rf "$_pa"
+}
+
+placeholders_one() {
+    : >"$tmpdir/attributed"
+    for _mode in -F -E -iE; do
+        placeholder_patterns "$_mode" "$1" "$2" "$3"
+    done
+    # A hit passes only when build/placeholder-allow.lock names it by role, platform, mode,
+    # patterns and path, the file still has the pinned SHA-256 and the list is the one the
+    # lock was read against; an entry that matched nothing stops the run too.
+    _status=0
+    py placeholder-allow "$tmpdir/attributed" "$3" "$1" "$2" "$root/$PLACEHOLDER_ALLOW" \
+        "$root/$PLACEHOLDER_LIST" >&2 || _status=$?
+    case $_status in
+        0) ;;
+        1) placeholder_refused=$((placeholder_refused + 1)) ;;
+        *) die "The placeholder allow list could not be checked for $1 ($2); nothing was published." ;;
+    esac
     note "$1 ($2): scanned"
 }
 
@@ -710,10 +786,18 @@ step_placeholders() {
     done <"$root/$PLACEHOLDER_LIST"
     [ "$_values" -gt 0 ] || die "$PLACEHOLDER_LIST holds no values; nothing was scanned for."
     note "$_values placeholder values"
-    placeholder_hits=0
+    # Each pattern on its own too, numbered by its line, for naming which patterns a hit matched.
+    for _set in fixed value keyed; do
+        _n=0
+        while IFS= read -r _pattern; do
+            _n=$((_n + 1))
+            printf '%s\n' "$_pattern" >"$tmpdir/split.$_set.$_n"
+        done <"$tmpdir/placeholders.$_set"
+    done
+    placeholder_refused=0
     for_each_rootfs placeholders_one
-    [ "$placeholder_hits" -eq 0 ] ||
-        die "A known placeholder secret is in an image ($placeholder_hits file(s), listed above); nothing was published."
+    [ "$placeholder_refused" -eq 0 ] ||
+        die "A known placeholder secret is in an image ($placeholder_refused image(s), listed above) that $PLACEHOLDER_ALLOW does not accept; nothing was published."
     pass_check placeholders
 }
 
