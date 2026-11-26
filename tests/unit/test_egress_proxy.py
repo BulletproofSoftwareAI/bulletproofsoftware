@@ -739,6 +739,213 @@ def test_an_own_address_the_kernel_does_not_give_refuses_its_network(mod):
     run(go())
 
 
+# --- the stack lookups' pace and reuse (DNS speed must not refuse egress) -------------------
+#
+# Measured on a home network: Docker's embedded resolver forwards a name it does not hold to
+# the upstream DNS one at a time, about 50 ms each (1/5/10/15/30 lookups at once took
+# 82/243/467/672/1409 ms; 62 at once all passed the 2 s limit).
+
+
+class SerialWorld(World):
+    """Docker's embedded resolver as measured: every lookup (bare, reverse, on a network)
+    waits its turn and takes ``delay`` seconds. ``peak`` is the most lookups begun and not
+    yet answered at once (queued or asked); ``calls`` counts them all."""
+
+    def __init__(self, *args, delay: float, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.delay = delay
+        self.queue: asyncio.Lock | None = None
+        self.in_flight = 0
+        self.peak = 0
+        self.calls = 0
+
+    async def serially(self, ask, *args):
+        if self.queue is None:
+            self.queue = asyncio.Lock()
+        self.calls += 1
+        self.in_flight += 1
+        self.peak = max(self.peak, self.in_flight)
+        try:
+            async with self.queue:
+                await asyncio.sleep(self.delay)
+                return await ask(*args)
+        finally:
+            self.in_flight -= 1
+
+    async def resolve(self, name: str) -> list[str]:
+        return await self.serially(super().resolve, name)
+
+    async def network_lookup(self, name: str, version: int) -> list[str]:
+        return await self.serially(super().network_lookup, name, version)
+
+    async def reverse(self, address: str) -> list[str]:
+        return await self.serially(super().reverse, address)
+
+
+def many_networks(count: int):
+    """``count`` own networks egress can name: (own, ptr, on_network) for a World."""
+    own, ptr, on_network = [], {}, {}
+    for i in range(count):
+        net, address = f"{P}_net{i}", f"11.0.{i}.5"
+        own.append((f"eth{i}", f"11.0.{i}.0/24", address))
+        ptr[address] = [f"{P}-egress.{net}."]
+        on_network[f"egress.{net}"] = [address]
+    return own, ptr, on_network
+
+
+def test_a_slow_serial_resolver_does_not_close_egress_s_networks(mod, monkeypatch):
+    """Five own networks: 5 reverse, 5 egress.<network>, 23 bare and 115 "<name>.<network>"
+    lookups, through a resolver that answers one at a time. The shipped pace (50 ms each, a
+    2 s limit) is scaled by 5 to keep the test short (10 ms, 0.4 s): 40 lookups fit in one
+    limit, so a burst of all of them at once (each timed from when it was begun) passes its
+    limit in the queue and closes networks. A few at a time, each timed from its slot, every
+    lookup answers, no network is closed and the listed name tunnels."""
+    assert mod.STACK_RESOLVE_TIMEOUT_S == 2
+    monkeypatch.setattr(mod, "STACK_RESOLVE_TIMEOUT_S", 0.4)
+    own, ptr, on_network = many_networks(5)
+
+    async def go():
+        dest, dport, _ = await destination()
+        world = SerialWorld({LISTED: [PUBLIC]}, {PUBLIC: dport}, own=own, ptr=ptr,
+                            on_network=on_network, delay=0.01)
+        try:
+            async with Run(mod, world) as r:
+                reader, writer, status, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+                assert status == 200
+                assert await asyncio.wait_for(reader.readexactly(len(HELLO)), 5) == HELLO
+                writer.close()
+        finally:
+            await closed(dest)
+        return world, r
+
+    world, r = run(go())
+    stack_calls = world.calls - world.lookups.count(LISTED)
+    assert stack_calls >= 125, stack_calls
+    assert own_network_lines(r.lines) == [], r.lines
+    assert world.dials == [(PUBLIC, 443)]
+    # Never more stack lookups at the resolver than there are slots.
+    assert world.peak <= mod.STACK_LOOKUPS_AT_ONCE, world.peak
+
+
+def test_a_stack_lookup_s_time_limit_starts_when_it_takes_a_slot(mod, monkeypatch):
+    """A resolver that serves STACK_LOOKUPS_AT_ONCE lookups at once, each just under the
+    limit: three times as many lookups all answer, because each limit starts with its slot."""
+    monkeypatch.setattr(mod, "STACK_RESOLVE_TIMEOUT_S", 0.5)
+    slots = mod.STACK_LOOKUPS_AT_ONCE
+    state = {"in": 0, "peak": 0}
+
+    async def go():
+        workers = asyncio.Semaphore(slots)
+
+        async def ask(*_args):
+            state["in"] += 1
+            state["peak"] = max(state["peak"], state["in"])
+            try:
+                async with workers:
+                    await asyncio.sleep(0.4)
+                    return [PUBLIC]
+            finally:
+                state["in"] -= 1
+
+        proxy = mod.Proxy(frozenset(), resolve=ask, network_lookup=ask, reverse=ask)
+        return await asyncio.gather(
+            *(proxy.on_network(f"front.{FIXTURE}", 4) for _ in range(2 * slots)),
+            *(proxy.bare("front") for _ in range(slots)))
+
+    assert run(go()) == [[PUBLIC]] * (3 * slots)
+    assert state["peak"] == slots
+
+
+def stack_lookups(world: World) -> int:
+    """The stack lookups made so far (every lookup but the listed name's own)."""
+    return len(world.network_lookups) + len(world.lookups) - world.lookups.count(LISTED)
+
+
+def test_the_stack_addresses_are_reused_within_the_cache_time(mod):
+    """Two requests within STACK_CACHE_S ask the stack names once; the reused addresses still
+    refuse a stack service. Past STACK_CACHE_S they are asked again."""
+    assert mod.Proxy(frozenset()).clock is time.monotonic
+    now = [1000.0]
+
+    async def go():
+        dest, dport, _ = await destination()
+        world = fixture_world([PUBLIC], routes={PUBLIC: dport, FRONT_SECOND: 1})
+        try:
+            async with Run(mod, world, clock=lambda: now[0]) as r:
+                _, writer, first, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+                writer.close()
+                asked = stack_lookups(world)
+                now[0] += mod.STACK_CACHE_S - 1
+                world.answers[LISTED] = [FRONT_SECOND]
+                _, _, second, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+                reused = stack_lookups(world)
+                now[0] += 1
+                world.answers[LISTED] = [PUBLIC]
+                _, writer, third, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+                writer.close()
+        finally:
+            await closed(dest)
+        return world, r, (first, second, third), asked, reused
+
+    world, r, statuses, asked, reused = run(go())
+    assert statuses == (200, 403, 200)
+    assert asked > 0 and reused == asked
+    assert stack_lookups(world) == 2 * asked
+    assert world.lookups.count(LISTED) == 3
+    [refused] = [line for line in request_lines(r.lines) if line[0] == "refused"]
+    assert "stack service" in refused[3], r.lines
+
+
+def test_the_stack_addresses_are_asked_again_when_egress_s_networks_change(mod):
+    """The own networks are read for every request: another set of them asks again, and the
+    set learned last is then reused."""
+    async def go():
+        dest, dport, _ = await destination()
+        world = fixture_world([PUBLIC], routes={PUBLIC: dport})
+        counts = []
+        try:
+            async with Run(mod, world, clock=lambda: 1000.0) as r:
+                for own in (OWN, OWN[:1], OWN[:1], OWN):
+                    world.own = own
+                    _, writer, status, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+                    writer.close()
+                    assert status == 200
+                    counts.append(stack_lookups(world))
+        finally:
+            await closed(dest)
+        return counts
+
+    first, second, third, fourth = run(go())
+    assert 0 < first < second
+    assert third == second
+    assert fourth > third
+
+
+def test_a_refused_network_is_never_reused(mod):
+    """A lookup that fails closes egress-fixture: the next request asks again (and is still
+    refused), so a failure is never hidden. Once it answers, that result is reused."""
+    async def go():
+        world = fixture_world([FRONT_SECOND], routes={FRONT_SECOND: 1},
+                              on_network={**ON_NETWORK, f"front.{FIXTURE}":
+                                          OSError(110, "Connection timed out")})
+        statuses, asks = [], []
+        async with Run(mod, world, clock=lambda: 1000.0) as r:
+            for i in range(4):
+                if i == 2:
+                    world.on_network[f"front.{FIXTURE}"] = [FRONT_SECOND]
+                _, _, status, _, _ = await r.ask(connect_head(f"{LISTED}:443"))
+                statuses.append(status)
+                asks.append(world.network_lookups.count(f"front.{FIXTURE}"))
+        return world, r, statuses, asks
+
+    world, r, statuses, asks = run(go())
+    assert statuses == [403] * 4 and world.dials == []
+    assert asks == [1, 2, 3, 3]
+    # Identical refusals are counted, not repeated: one line for each reason.
+    [closed_why, stack_why] = [line[3] for line in request_lines(r.lines)]
+    assert "cannot name" in closed_why and "stack service" in stack_why, r.lines
+
+
 # egress's /proc/net/route on the fixture stack, as measured (eth3 edge with the default
 # route, eth2 agent, eth1 install, eth0 egress-fixture; trailing blanks as the kernel pads).
 ROUTE_MEASURED = (

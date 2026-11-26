@@ -1,0 +1,30 @@
+# gitleaks-allow.lock: the gitleaks findings in the release images that were read and judged
+# not to be secrets (owner's ruling, 2026-11-25: "Pinned allow list"). build/release.sh's
+# gitleaks step accepts a finding only when one line here names its role, rule, path and line
+# AND the file in the image still has the SHA-256 below. Any other finding stops the release,
+# and so does a line that matched nothing (a stale line). A new file version means a new
+# reading. Values are never written here; the reports are --redact.
+#
+# Line format: <role> <rule> <path in the image>:<line> sha256=<SHA-256 of the whole file>
+# Read 2026-11-25 on the 1.0.0 dry-run exports of main 9ecd612; the same file and hash on
+# linux/amd64 and linux/arm64, so one line covers both.
+
+# xterm.js 6.0.0 (MIT), unmodified: lib/xterm.js of the npm tarball pinned in
+# build/third-party.lock (tarball 908e66e0..., this file 14903579...). Line 1 is the minified
+# library. The two matches are the identifiers `t.FourKeyMap=` and `t.SequencerByKey=`.
+python-services generic-api-key opt/bp/bphome/app/bphome/static/xterm/xterm.js:1 sha256=14903579ff54664cd72f8e8699e6961a6272c21863ec1c3b118cdc8af5d4a972
+
+# memory (components.lock), its built proof-config.js: line 54 builds a key FILE NAME,
+# `join(base.keys, "ed25519-....pem")`, the path of the key pair, not a key.
+node-services generic-api-key opt/bp/memory/dist/proof-config.js:54 sha256=b12e91cea5da1405889c966005b278479be1212da495466e0eedf508263d1b01
+
+# Node 26's own C++ headers (nodejs-26=26.13.1-r0, build/wolfi-node.lock): line 173 is the
+# constant `const int kApiTaggedSize = kApiInt32Size;`.
+node-services generic-api-key usr/include/node/v8-internal.h:173 sha256=73db93bad8c49dd348aa3aa1f3778e4110be5a00474e992be5cb2154a51ca909
+
+# The conductor-dev plugin's agent docs (marketplace, components.lock):
+# conductor-doc-gen.md line 1212 is a table row whose example GPG key ID is a placeholder
+# (`ABC...`); conductor-qa.md line 408 shows SonarQube's documented default login,
+# `curl -u admin:admin "http://localhost:9000/..."`.
+workspace generic-api-key opt/bp/claude-seed/marketplace/plugins/conductor-dev/agents/conductor-doc-gen.md:1212 sha256=3f648ec817e58adfd48a4b84eb86d00c284716146262aa986638b6e5c3a134d7
+workspace curl-auth-user opt/bp/claude-seed/marketplace/plugins/conductor-dev/agents/conductor-qa.md:408 sha256=390386434bdfeb6e55bba548950d325feccf2ff58e69e118fe2073276ddc7d5d

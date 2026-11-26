@@ -20,6 +20,13 @@ Usage:
                                                    and block devices (by entry type, never by
                                                    name) and the hard links to them; print the
                                                    number dropped
+  release_lib.py gitleaks-allow REPORT ROOT ROLE LOCK
+                                                   0 when every finding in gitleaks' REPORT (a
+                                                   scan of ROOT, the ROLE image's filesystem) is
+                                                   one LOCK accepts, by rule, path, line and the
+                                                   file's SHA-256, and every LOCK entry for ROLE
+                                                   matched; else 1, each finding or entry printed
+                                                   by rule, path and line (never its text)
   release_lib.py roles COMPOSE                     print "ROLE VARIABLE TARGET" per own image: the
                                                    roles and variables of check_images_lock.py,
                                                    each with the one compose service that builds
@@ -376,12 +383,94 @@ def cmd_strip_devices(args: list[str]) -> int:
     return 0
 
 
+# build/gitleaks-allow.lock: "<role> <rule> <path in the image>:<line> sha256=<the file's hash>".
+ALLOW_LINE = re.compile(r"(?P<role>[a-z][a-z0-9-]*) (?P<rule>[A-Za-z0-9][A-Za-z0-9_.-]*) "
+                        r"(?P<path>[^\s:]+):(?P<line>[1-9][0-9]*) sha256=(?P<sha>[0-9a-f]{64})")
+
+
+def read_allow_lock(path: str) -> list[dict]:
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as exc:
+        raise InputError(f"cannot read {path}: {exc}") from None
+    entries = []
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = ALLOW_LINE.fullmatch(line)
+        parts = match["path"].split("/") if match else []
+        if not match or match["path"].startswith("/") or "" in parts or "." in parts or ".." in parts:
+            raise InputError(f"{path}:{number}: not '<role> <rule> <path>:<line> sha256=<hex>' "
+                             "with a relative path")
+        entries.append({"role": match["role"], "rule": match["rule"], "path": match["path"],
+                        "line": int(match["line"]), "sha256": match["sha"], "used": False})
+    return entries
+
+
+def file_sha256(root: Path, rel: str) -> str | None:
+    """The hash of the regular file ROOT/REL, or None when it is a link, is missing or lies
+    outside ROOT (no component of REL may be a link)."""
+    here = root
+    for part in rel.split("/"):
+        here = here / part
+        if here.is_symlink():
+            return None
+    if not here.is_file():
+        return None
+    digest = hashlib.sha256()
+    with open(here, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def cmd_gitleaks_allow(args: list[str]) -> int:
+    if len(args) != 4:
+        raise InputError("gitleaks-allow needs REPORT ROOT ROLE LOCK")
+    report, root, role, lock = args
+    findings = load_json(report)
+    if not isinstance(findings, list):
+        raise InputError(f"{report}: not a gitleaks JSON report")
+    root_real = Path(os.path.realpath(root))
+    entries = [e for e in read_allow_lock(lock) if e["role"] == role]
+    refused = accepted = 0
+    for finding in findings:
+        if not isinstance(finding, dict):
+            raise InputError(f"{report}: a finding is not an object")
+        rule, line = str(finding.get("RuleID", "?")), finding.get("StartLine")
+        file_real = Path(os.path.realpath(str(finding.get("File", ""))))
+        try:
+            rel = file_real.relative_to(root_real).as_posix()
+        except ValueError:
+            rel = None
+        entry = next((e for e in entries if rel is not None and (e["rule"], e["path"], e["line"])
+                      == (rule, rel, line)), None)
+        if entry is not None and file_sha256(root_real, rel) == entry["sha256"]:
+            entry["used"] = True
+            accepted += 1
+            continue
+        refused += 1
+        where = rel if rel is not None else "(a file outside the scanned filesystem)"
+        why = ("its file's SHA-256 is not the pinned one" if entry is not None
+               else "no entry in the allow list")
+        print(f"finding: {rule!r} {where!r}:{line} ({why})")
+    unused = [e for e in entries if not e["used"]]
+    for e in unused:
+        print(f"allow-list entry matched nothing: {e['rule']!r} {e['path']!r}:{e['line']}")
+    print(f"{role}: {len(findings)} finding(s), {accepted} accepted by the allow list, "
+          f"{refused} refused, {len(unused)} allow-list entr{'y' if len(unused) == 1 else 'ies'} "
+          "unused")
+    return 1 if refused or unused else 0
+
+
 COMMANDS = {"digests": cmd_digests, "state": cmd_state, "sha256": cmd_sha256,
             "sums": cmd_sums,
             "trivy-verdict": cmd_trivy_verdict, "sbom-check": cmd_sbom_check,
             "licences": cmd_licences, "junit-passed": cmd_junit_passed,
             "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login,
-            "roles": cmd_roles, "strip-devices": cmd_strip_devices}
+            "roles": cmd_roles, "strip-devices": cmd_strip_devices,
+            "gitleaks-allow": cmd_gitleaks_allow}
 
 
 def main(argv: list[str] | None = None) -> int:
