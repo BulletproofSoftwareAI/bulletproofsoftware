@@ -2412,3 +2412,142 @@ def test_an_unreadable_or_undecodable_lock_is_a_read_error(tmp_path, capsys):
         assert release_lib().main(["placeholder-lock", *args[4:]]) == 2
     finally:
         Path(args[5]).chmod(0o600)
+
+
+# --- no file git does not track under images/ or home/ (dry run of 2026-11-26) ------------------
+
+@pytest.mark.parametrize("rel", [
+    "images/workspace/rootfs/opt/bp/libexec/__pycache__/bp-login-shellcpython-314.pyc",
+    "images/init/rootfs/opt/bp/x.pyc",
+    "home/bphome/__pycache__/app.cpython-314.pyc",
+])
+def test_an_ignored_file_in_an_image_context_stops_preflight(world, rel):
+    """git ignores __pycache__ and *.pyc, so the clean-tree check passed while the workspace
+    image copied a host-compiled .pyc holding this machine's path."""
+    target = world.repo / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"\x2b\x0e\r\n compiled at /Users/someone/checkout\n")
+    assert git(world.repo, "status", "--porcelain") == ""   # the old check saw nothing
+    proc = run(world, "preflight")
+    assert proc.returncode == 1
+    assert f"not in git: {rel}" in proc.stderr
+    assert "images/ or home/ holds files that are not the commit's" in proc.stderr
+    target.unlink()
+    assert run(world, "preflight").returncode == 0
+
+
+def test_a_changed_tracked_file_stops_the_build_step_by_that_name(world):
+    """build alone (no check_tree first): an edited tracked file is "changed from the commit",
+    not "not in git" (review nostray-r2, LOW 2)."""
+    assert run(world, "preflight", "components").returncode == 0
+    tracked = git(world.repo, "ls-files", "--", "images").splitlines()[0]
+    with (world.repo / tracked).open("a") as fh:
+        fh.write("# edited\n")
+    proc = run(world, "build")
+    assert proc.returncode == 1
+    assert f"changed from the commit: {tracked}" in proc.stderr
+    assert "not in git" not in proc.stderr
+
+
+def test_an_ignored_file_elsewhere_does_not_stop_preflight(world):
+    """Only the folders copied into the images whole are checked: build/ is bind-mounted file
+    by file, and release.sh's own Python may leave build/__pycache__."""
+    target = world.repo / "build" / "__pycache__" / "check_images_lock.cpython-314.pyc"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"x")
+    assert run(world, "preflight").returncode == 0
+
+
+def conftest_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("bp_root_conftest", ROOT / "tests" / "conftest.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_the_session_fails_when_a_test_leaves_a_file_in_an_image_folder(tmp_path, capsys):
+    """tests/conftest.py (review nostray-r1, finding 3): a file a test (or its child) leaves
+    under images/ or home/ fails the session, by name; one that was there before does not."""
+    repo = tmp_path / "repo"
+    (repo / "images" / "x").mkdir(parents=True)
+    (repo / "images" / "x" / "kept").write_text("tracked\n")
+    (repo / ".gitignore").write_text("__pycache__/\n")
+    git(repo, "init", "-q")
+    git(repo, "add", "--all")
+    git(repo, "commit", "-q", "-m", "fixture")
+    (repo / "home").mkdir()
+    (repo / "home" / "old.txt").write_text("there before the session\n")
+    mod = conftest_module()
+    mod.ROOT = repo
+    session = SimpleNamespace(config=SimpleNamespace(), exitstatus=0)
+    mod.pytest_sessionstart(session)
+    mod.pytest_sessionfinish(session, 0)
+    assert session.exitstatus == 0
+    cache = repo / "images" / "x" / "__pycache__"
+    cache.mkdir()
+    (cache / "kept.cpython-314.pyc").write_bytes(b"x")
+    mod.pytest_sessionfinish(session, 0)
+    assert session.exitstatus == 1
+    err = capsys.readouterr().err
+    assert "!! images/x/__pycache__/" in err and "old.txt" not in err
+
+
+def test_the_terminal_driver_writes_no_bytecode_beside_the_login_shell():
+    """The driver that wrote the dry run's .pyc runs with -B (review nostray-r1, finding 2)."""
+    text = (ROOT / "tests" / "unit" / "test_workspace_terminal.py").read_text(encoding="utf-8")
+    assert '[sys.executable, "-I", "-B", str(drive)]' in text
+
+
+def test_release_py_writes_no_bytecode():
+    """py() runs with -B: -I alone ignores PYTHONDONTWRITEBYTECODE (review nostray-r1, LOW 4)."""
+    assert 'py() { python3 -I -B "$root/build/release_lib.py" "$@"; }' in SCRIPT.read_text(
+        encoding="utf-8")
+
+
+def test_a_skip_worktree_file_in_an_image_context_stops_preflight(world):
+    """git status hides the edits of a file marked skip-worktree; they would ship unseen."""
+    tracked = git(world.repo, "ls-files", "--", "images").splitlines()[0]
+    git(world.repo, "update-index", "--skip-worktree", tracked)
+    proc = run(world, "preflight")
+    assert proc.returncode == 1
+    assert f"hidden from git status: {tracked}" in proc.stderr
+    git(world.repo, "update-index", "--no-skip-worktree", tracked)
+    assert run(world, "preflight").returncode == 0
+
+
+def test_an_ignored_file_stops_the_build_step_alone(world):
+    """build can run without preflight; it checks the folders itself, before the build."""
+    assert run(world, "preflight", "components").returncode == 0
+    stray = world.repo / "home" / "__pycache__" / "x.pyc"
+    stray.parent.mkdir(parents=True, exist_ok=True)
+    stray.write_bytes(b"x")
+    proc = run(world, "build")
+    assert proc.returncode == 1 and "not in git: home/__pycache__/x.pyc" in proc.stderr
+    # Refused by the check before the build, so no image was built from that tree.
+    assert "remove them, then build again" in proc.stderr
+    assert "the images just built" not in proc.stderr
+    assert "buildx bake" not in (world.stub / "calls.log").read_text()
+    assert not (world.work / "build" / "digests").exists()
+
+
+def test_a_file_that_appears_during_the_build_voids_it(world):
+    """A file written while bake reads the folders may be in an image: the build step stops
+    before it records any digest, so no later step can use those images (finding 1)."""
+    assert run(world, "preflight", "components").returncode == 0
+    docker = world.bin / "docker"
+    real = world.bin / "docker.real"
+    docker.rename(real)
+    stray = world.repo / "images" / "init" / "rootfs" / "late.pyc"
+    docker.write_text(f'#!/bin/sh\ncase "$*" in *"buildx bake"*) : >"{stray}" ;; esac\n'
+                      f'exec "{real}" "$@"\n')
+    docker.chmod(0o755)
+    proc = run(world, "build")
+    assert proc.returncode == 1
+    assert "not in git: images/init/rootfs/late.pyc" in proc.stderr
+    assert "the images just built may hold them" in proc.stderr
+    assert not (world.work / "build" / "digests").exists()
+
+
+def test_the_container_suite_runs_without_writing_bytecode():
+    assert 'PYTHONDONTWRITEBYTECODE=1 "$@"' in SCRIPT.read_text(encoding="utf-8")
