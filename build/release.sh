@@ -946,8 +946,13 @@ step_tests() {
     rm -rf "$work/tests"
     mkdir -p "$work/tests"
     pin_tags "before the tests"
-    note "the full tests/container suite on linux/$_native (native)"
-    with_images "$_python" -m pytest -q -m container tests/container -p no:cacheprovider \
+    note "the tests/container suite, all but the signin tests, on linux/$_native (native)"
+    # Not `signin`: those tests need Claude Code signed in inside the test stack, which no
+    # automated run has (pytest.ini); they fail by design, and docs/release-checklist.md row 4.1
+    # covers their claim by hand. The merge trains' suites leave them out the same way. The
+    # 1.0.0 dry run of 2026-11-26 failed test_dispatch_refuses_unverified_install on this.
+    with_images "$_python" -m pytest -q -m "container and not signin" tests/container \
+        -p no:cacheprovider \
         "--junitxml=$work/tests/container.xml" ||
         die "The container suite failed on linux/$_native; nothing was published."
     note "the smoke test (start, setup, lights green) on linux/$_other (emulated)"
@@ -959,7 +964,7 @@ step_tests() {
     for _role in $ROLES; do
         tag_is_checked "$_role" "any more: it moved while the tests ran, so they did not test it"
     done
-    printf '%s\n' "- Container suite (tests/container, all of it): linux/$_native (native)" \
+    printf '%s\n' "- Container suite (tests/container, all but the signin tests, which docs/release-checklist.md row 4.1 covers by hand): linux/$_native (native)" \
         "- Smoke test (start, setup, lights green): linux/$_other (emulated)" >"$work/tests/platforms"
     pass_check tests
 }

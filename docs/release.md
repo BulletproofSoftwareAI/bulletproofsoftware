@@ -62,7 +62,7 @@ starting `release.sh:` and a non-zero exit status; the steps after it do not run
 | personal | `==> Personal-data scan (patterns from outside this repository)` | Your patterns against file contents and path names. Prints counts only, never a pattern or a match. | yes |
 | sbom | `==> SBOM per image and platform (syft, SPDX)` | Ten SPDX files, each named `bulletproofsoftware-<role>` with paths relative to the image (`--source-name`, `--base-path`), never after the folder it was scanned in; fails on one with no package. | yes |
 | licences | `==> Licence inventory from the SBOMs` | Writes `licences.md`; the first table is everything not known to be permissive, for you to read. It lists, it does not judge: a non-permissive licence does not stop the run. | on an empty SBOM |
-| tests | `==> Container suite and smoke test, on this release's images` | All of `tests/container` on this machine's architecture, then the smoke test (start, setup, lights green) on the other architecture under emulation. | yes |
+| tests | `==> Container suite and smoke test, on this release's images` | `tests/container` (all but the `signin` tests, which docs/release-checklist.md row 4.1 covers by hand) on this machine's architecture, then the smoke test (start, setup, lights green) on the other architecture under emulation. | yes |
 | guard | `==> Release guard: the login tests exist, ran and passed` | `test_login_requires_totp` and `test_all_paths_redirect_to_setup_before_complete` exist, ran in that suite and passed (plan Revision 4). | yes |
 | manifest | `==> Release files: images.lock, compose.yaml and its checksum, SBOMs, notes` | Writes `.build/release/<version>/release/`: `images.lock` (digests only, checked by `build/check_images_lock.py`), `compose.yaml`, `compose.yaml.sha256`, the SBOMs, `licences.md`, `notes.md`, `SHA256SUMS`. Then it reads every one of those files and stops if one holds a path of this machine (the checkout, the work folder, your home folder) or a match of your personal-data patterns; it prints only the file's name. | yes |
 | publish | `==> Publish plan ...` or `==> Publishing v1.0.0 ...` | Last. Dry run by default. With both switches: stop if GitHub already has a release `v1.0.0` (a draft an earlier run left half-made included; delete it there first), then push the five images by version tag, read each digest back from the registry and compare it with `images.lock`, sign each image by digest, verify each signature, create a **draft** GitHub release with the release files. | yes |
@@ -162,7 +162,7 @@ option that changes that.
 
 1. Do not press "Publish release" yet if `notes.md` says the container suite ran on arm64 only.
    From this Mac, amd64, the platform of most servers, got only the emulated smoke test; run the
-   full `tests/container` suite once on an amd64 machine against the images just pushed, named
+   `tests/container` suite (all but the `signin` tests) once on an amd64 machine against the images just pushed, named
    by their digests, first. On that machine (Linux amd64 with Docker and Compose, the test
    requirements installed, and `docker login ghcr.io` done with a key that can read packages),
    in a checkout of the release's commit (the `Commit:` line of `notes.md`), with the draft's
@@ -171,14 +171,20 @@ option that changes that.
    ```sh
    set -a; . ./images.lock; set +a
    export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"
+   export BP_VERSION=<version>
    docker compose --env-file images.lock pull
-   python -m pytest -q -m container tests/container -p no:cacheprovider
+   python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider
    ```
 
    The first line exports the five image variables, each `ghcr.io/...@sha256:<digest>`, which
    the container tests use instead of the `:dev` images. The second names the release's init
    image for the BusyBox scripts test, which otherwise looks for the `:dev` init image and fails
-   on a machine that has none. The third fetches the images and the stores. Read the run's last
+   on a machine that has none. The third names the release's version: replace `<version>` with
+   the version you are checking, without the `v` (for example `1.0.0`): the upgrade tests compare the data's recorded version with it,
+   and without it they expect `dev.env`'s `0.0.0-dev`. The fourth fetches the images and the
+   stores. The `signin` tests are left out, as in the script's own run: they need Claude Code
+   signed in inside the test stack, which no automated run has, and
+   `docs/release-checklist.md` row 4.1 covers them by hand. Read the run's last
    line: it must say how many passed and have no `failed` and no `error` in it. Its other words
    change with what ran (`skipped`, `warnings` and the time may or may not be there), so look for
    those two words rather than for a set form. On arm64 the suite took about 1 h 17 min; on amd64
