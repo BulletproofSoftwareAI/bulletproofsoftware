@@ -163,7 +163,14 @@ try:
     # IPv4 and IPv6 both: a listener on :: or ::1 shows only in tcp6.
     out["listen"] = [line.split()[1] for table in ("/proc/net/tcp", "/proc/net/tcp6")
                      for line in open(table).read().splitlines()[1:] if line.split()[3] == "0A"]
-    out["uids"] = sorted({os.stat(f"/proc/{p}").st_uid for p in os.listdir("/proc") if p.isdigit()})
+    uids = set()
+    for p in os.listdir("/proc"):
+        if p.isdigit():
+            try:
+                uids.add(os.stat(f"/proc/{p}").st_uid)
+            except FileNotFoundError:  # it exited after the listing
+                pass
+    out["uids"] = sorted(uids)
     s.close()
 finally:
     ttyd.terminate()

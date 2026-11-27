@@ -405,9 +405,12 @@ def test_docs_portal_runs_as_its_own_user_under_docker_init(stack):
     assert (proc.returncode, proc.stdout.strip()) == (0, UID), proc
     proc = stack.exec(SERVICE, ["sh", "-c",
                                 "for s in /proc/[0-9]*/stat; do read -r pid comm st ppid rest "
-                                "< \"$s\" 2>/dev/null || continue; u=$(awk '/^Uid:/ {print $2, "
-                                "$3, $4, $5}' \"${s%stat}status\"); g=$(awk '/^Groups:/ "
-                                "{$1 = \"\"; print}' \"${s%stat}status\" | tr ' ' ,); "
+                                "2>/dev/null < \"$s\" || continue; "
+                                "sf=$(cat \"${s%stat}status\" 2>/dev/null); "
+                                "u=$(printf '%s\\n' \"$sf\" | "
+                                "awk '/^Uid:/ {print $2, $3, $4, $5}'); [ -n \"$u\" ] || continue; "
+                                "g=$(printf '%s\\n' \"$sf\" | "
+                                "awk '/^Groups:/ {$1 = \"\"; print}' | tr ' ' ,); "
                                 "echo \"$pid $ppid $comm $u $g\"; done"])
     assert proc.returncode == 0, proc.stderr
     rows = {int(r.split()[0]): r.split() for r in proc.stdout.splitlines() if r.strip()}
