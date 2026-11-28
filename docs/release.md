@@ -5,8 +5,10 @@ For the owner. A release is cut from his Mac with one script, `build/release.sh`
 and 9.2 in order, stops at the first check that fails, and **publishes nothing unless it is told
 twice**. `.github/workflows/release.yml` calls the same script and cannot publish.
 
-No release has been cut yet. Nothing in this document has been run against a real build or a
-real registry; "Not yet proven" at the end lists exactly what that leaves open.
+Release one, v1.0.0, was cut with this script and published on 2026-11-28 (tag `v1.0.0`, commit
+`b3fc93e`). Its five images on ghcr.io are public and signed with the key-pair choice below, and the
+release carries `cosign.pub`. "Not yet proven", at the end, was written before that run and has
+not been updated from it.
 
 ## The two commands
 
@@ -117,7 +119,8 @@ something is missing; it never creates or asks for any of it.
    container registry accepts only classic keys; a fine-grained key does not work. The script
    checks only that Docker's config names a stored login for ghcr.io, never its content.
 4. **A GitHub CLI login**: `gh auth login`, for the draft release.
-5. **Read access to the private component repos**, as for a development build.
+5. **The component repos.** They are public since 2026-11-28, so the build reads them with no
+   key, as a development build does (`BP_GIT_TOKEN` stays optional).
 6. **The personal-data patterns**, in a file outside this repository: one extended regular
    expression per line, blank lines and `#` lines ignored. Pass it with `--patterns FILE` or name
    it in the environment variable BP_SCRUB_PATTERNS. There is no default path, and a file inside
@@ -153,7 +156,7 @@ digest and verify the signature before the release is drafted.
   The certificate carries the identity you signed in with (your e-mail address, for a personal
   sign-in), and both the certificate and the signing event go to public, permanent logs
   (Sigstore's Rekor transparency log and Fulcio's certificate log) that anyone can search.
-  Whether that entry also reveals the private repository's name is not confirmed.
+  The repository is public since 2026-11-28, so a name in that entry reveals nothing more.
 
 With either choice cosign writes to the public transparency log by default; the script passes no
 option that changes that.
@@ -186,7 +189,7 @@ option that changes that.
    before anything is pushed.
 
    By hand, on a machine of your own (Linux amd64 with Docker and Compose, the test
-   requirements installed, and `docker login ghcr.io` done with a key that can read packages),
+   requirements installed; the images are public, so no `docker login` is needed),
    in a checkout of the release's commit (the `Commit:` line of `notes.md`), with the draft's
    `images.lock` copied into the checkout's top folder:
 
@@ -214,10 +217,11 @@ option that changes that.
    after it pushed". None of this has been run yet against pushed images.
 2. Open the draft release on GitHub, read `notes.md` and `licences.md`, press "Publish release".
    That creates the tag `v<version>`; the script never creates or pushes a tag.
-3. On GitHub, Packages: confirm each of the five packages is private (GitHub's default for a
-   first publish) and that invited members can read it.
-4. Task 9.1's check, by hand, once: `docker pull` as an invited member whose key has only
-   `read:packages`.
+3. On GitHub, Packages: confirm each of the five packages is public. They are public since
+   v1.0.0 (2026-11-28); GitHub makes a package private on its first publish, so a new package
+   must be made public by hand.
+4. Task 9.1's check, by hand, once: `docker pull` with no login for ghcr.io (after
+   `docker logout ghcr.io`, or with `DOCKER_CONFIG` naming an empty folder).
 
 ## If a run fails after it pushed
 

@@ -3,7 +3,7 @@
 This page takes you from nothing to the setup page of a release (plan Task 10.1). Each step shows the command, then what you see. A line in angle brackets, such as `<version>`, is yours to fill in. The examples use version `1.0.0`; use the version you download.
 
 > [!warning] Not yet run end to end
-> No release has been published yet, and this page has not yet been followed on a clean machine. Plan Task 10.2 does that on a clean Apple Silicon Mac and a clean Linux amd64 machine, word for word, and records what each step really prints. Until then, a "What you see" line that was not recorded from a real run says so. One more thing is not shown yet: `compose.yaml` names folders of the source tree for its own builds (`build:` and `additional_contexts`), and no `pull` or `up` has been run from a folder that holds only the three release files. Pulling and starting should not need those folders, but that is expected, not shown.
+> Release one, v1.0.0, was published on 2026-11-28, but this page has not yet been followed on a clean machine. Plan Task 10.2 does that on a clean Apple Silicon Mac and a clean Linux amd64 machine, word for word, and records what each step really prints. Until then, a "What you see" line that was not recorded from a real run says so. One more thing is not shown yet: `compose.yaml` names folders of the source tree for its own builds (`build:` and `additional_contexts`), and no `pull` or `up` has been run from a folder that holds only the three release files. Pulling and starting should not need those folders, but that is expected, not shown.
 
 Release one installs as a Docker Compose stack, not one container (design Revision 2, [design.md](design.md)). The plan's single `docker run` line was written for one container that also held codehardener's scanner. The scanner is not in release one (Milestone 7 is release two). So there is no `docker run` line, and nothing for you to set: `docker compose` creates the named volumes, publishes the one port, `127.0.0.1:8080`, and applies the process limits that `compose.yaml` sets. `workspace`, where the agent runs, can have at most 2048 tasks (processes and their threads together), and `claude-install` at most 512 (`pids_limit`). The other services have none.
 
@@ -13,25 +13,12 @@ Release one installs as a Docker Compose stack, not one container (design Revisi
 - **Docker with Compose**, given **8 GB of memory** (design Decision 3). On a Mac that is Docker Desktop's Settings, Resources, Memory. `bp doctor` (below) warns when Docker offers less than 7.2 GiB, because a Docker set to 8 GB reports a little under 8 GiB. The measurements ran on Docker Desktop with Engine 29.9.3 and Compose 5.7.0 (arm64), and on Ubuntu with Engine 29.4.2 and Compose 5.1.3 (amd64). No minimum version has been established.
 - **Disk:** the images of the last stack measured took 1.6 GB unpacked. The full stack needs more, plus your data. The full figure is not measured yet ("Measured minimums", below).
 - **Five free Docker networks.** The stack makes five networks (edge, internal, work, install and agent) from Docker's default address pools. If Docker has none left, `up` stops with `all predefined address pools have been fully subnetted`.
-- **A GitHub account invited to the Bulletproof Software packages**, and a personal access token of that account that can read packages: a classic token (GitHub, Settings, Developer settings, Personal access tokens, Tokens (classic)) with the `read:packages` scope. GitHub's container registry accepts only classic tokens. A fine-grained token does not work ([release.md](release.md), "Before the first release", once that page is on main).
+- **No GitHub account and no registry login.** The release files and the five images on ghcr.io are public, so nothing on this page signs in to GitHub or to the registry.
+- **cosign**, only if you check the images' signatures (step 1). The check below was run with cosign 3.1.4.
 - **An authenticator app on your phone**, for the second step of setup.
 - **Ollama**, reachable from this computer, with the two models below. It can run on this machine or another.
 
-## 1. Sign in to the registry
-
-```sh
-docker login ghcr.io
-```
-
-Docker asks `Username:`. Type your GitHub user name and press Enter. Then it asks `Password:`. Paste the token and press Enter. What you type there does not show. The last line is:
-
-```
-Login Succeeded
-```
-
-Docker may print a warning first about where it stores the credential. That does not stop anything. A wrong token ends with an error, not `Login Succeeded`, and stores nothing. The exact error text from ghcr.io has not been recorded yet. You do this once per machine.
-
-## 2. Get the release files
+## 1. Get the release files
 
 Make an empty folder for the install and go into it. The folder name does not matter: the stack's name is `bulletproofsoftware`, set in `compose.yaml`.
 
@@ -39,7 +26,7 @@ Make an empty folder for the install and go into it. The folder name does not ma
 mkdir bulletproofsoftware && cd bulletproofsoftware
 ```
 
-This prints nothing. Then open the release on GitHub, under https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases. Under "Assets", download three files into the folder: `compose.yaml`, `images.lock` and `SHA256SUMS`. Then check the two you will run:
+This prints nothing. Then open the release on GitHub, under https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases. Under "Assets", download three files into the folder: `compose.yaml`, `images.lock` and `SHA256SUMS`. No sign-in is needed. Then check the two you will run:
 
 ```sh
 grep -E '  (compose\.yaml|images\.lock)$' SHA256SUMS | shasum -a 256 -c
@@ -56,13 +43,27 @@ On Linux without `shasum`, use `sha256sum -c` in its place. The output is the sa
 
 `images.lock` names each of the stack's own images by its digest (`ghcr.io/...@sha256:...`), so what runs is exactly what was released. A tag cannot be moved under you.
 
-## 3. Start the stack
+To check that those images are the ones the release signed, download `cosign.pub` from the same release into the folder too, and run:
+
+```sh
+for i in $(grep -o 'ghcr\.io/[^[:space:]]*' images.lock); do cosign verify --key cosign.pub "$i" > /dev/null 2>&1 && echo "${i%%@*}: verified" || echo "${i%%@*}: FAILED"; done
+```
+
+You see one line per image, for example:
+
+```
+ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init: verified
+```
+
+and the same for `python-services`, `node-services`, `workspace` and `front`. A line that ends in `FAILED` means that image's signature does not match the release's key (or cosign could not reach the registry); do not go on.
+
+## 2. Start the stack
 
 ```sh
 docker compose --env-file images.lock pull
 ```
 
-Compose shows each image as it downloads. When it returns, each image's line says `Pulled`. A line that says `denied` or `unauthorized` means the login of step 1 cannot read the packages. Check the token's scope and the invitation.
+Compose shows each image as it downloads. When it returns, each image's line says `Pulled`. The images are public, so `pull` needs no login. A line that says `denied` means Docker sent a stored login for ghcr.io that the registry refused (an expired or revoked token, for example): run `docker logout ghcr.io` and pull again.
 
 ```sh
 docker compose --env-file images.lock up -d
@@ -72,7 +73,7 @@ Compose prints a line for each network, volume and container it creates, for exa
 
 Always pass `--env-file images.lock`. Without it, compose stops with an error that ends `use --env-file images.lock for a release or --env-file dev.env for a local build`, and pulls nothing by a tag.
 
-## 4. Open the page
+## 3. Open the page
 
 Open http://localhost:8080 in a browser on this computer. Until setup is complete, every address there leads to `/setup`. While first start runs, the page is headed "Setting up BPS.ai" and reloads itself every 5 seconds. When first start is done, the page is headed "Set up BPS.ai" and shows the form. The README's [What you see at first start](../README.md#what-you-see-at-first-start), [Setting up](../README.md#setting-up) and [Signing in](../README.md#signing-in) describe every page and message.
 
@@ -87,7 +88,7 @@ Two settings are yours, not the release's:
 | `BP_FRONT_PORT` | The port of this computer that the page answers on | `8080` |
 | `BP_OLLAMA_URL` | The Ollama that memory reaches through its relay, `http://<host>:<port>` | Memory has no embeddings (README, [Known limitations](../README.md#known-limitations)) |
 
-Do not write them into `images.lock`. Step 2's check would fail, and every upgrade replaces the file. Set them in the shell that runs `docker compose` instead. Compose takes a variable of the shell before the one in the `--env-file` file.
+Do not write them into `images.lock`. Step 1's check would fail, and every upgrade replaces the file. Set them in the shell that runs `docker compose` instead. Compose takes a variable of the shell before the one in the `--env-file` file.
 
 1. Add the lines to the end of your shell's profile, so that every new terminal has them. That is `~/.zshrc` for zsh, the default shell on a Mac, and `~/.bashrc` for bash, the usual shell on Linux. Use the Ollama address you gave the setup form. Leave out the second line if 8080 is fine:
 
@@ -98,7 +99,7 @@ Do not write them into `images.lock`. Step 2's check would fail, and every upgra
 
 2. The terminal you are in has not read the profile. Run the same lines there as well, or open a new terminal and go back into the install's folder. Either way, nothing is printed. `echo "$BP_OLLAMA_URL"` then prints the address.
 
-3. Apply them. A container reads its settings only when it is created, so run a full `up`, the command of step 3:
+3. Apply them. A container reads its settings only when it is created, so run a full `up`, the command of step 2:
 
    ```sh
    docker compose --env-file images.lock up -d
@@ -106,7 +107,7 @@ Do not write them into `images.lock`. Step 2's check would fail, and every upgra
 
    Compose recreates only the containers whose settings changed (`front` for the port, `ollama-relay` for the address) and leaves the others running. The exact lines have not been recorded yet. With a new port, the page is then at `http://localhost:<port>`, and no longer on 8080.
 
-If you already know these values, you can set them before step 3, and its `up` applies them. If port 8080 is taken on this computer, step 3's `up` stops with an error that names the port. Set `BP_FRONT_PORT` as above, and run that `up` again.
+If you already know these values, you can set them before step 2, and its `up` applies them. If port 8080 is taken on this computer, step 2's `up` stops with an error that names the port. Set `BP_FRONT_PORT` as above, and run that `up` again.
 
 Every later `up` has to run with the same variables: the upgrade's `--profile upgrade up -d` and the `up -d` after a restore as well. An `up` run in a shell without them recreates the changed containers with the defaults. The page then moves back to port 8080, and memory loses its Ollama.
 
@@ -166,7 +167,7 @@ docker compose --env-file images.lock --profile tools run --rm -T archive get <a
 
 It prints `bp archive: sent <archive> (<n> bytes)`. The copy holds every secret of the install. Protect it as you would the install.
 
-**Restore** goes into an install whose volumes are all empty, with the release that wrote the archive. Restore only an archive you made yourself: whoever made it chooses everything the restored install holds. On a new machine, do steps 1 to 3 of this page, but not `up`. On the machine that made the backup, copy the archive out first (above), then remove every volume. The `backups` volume and its archives go too:
+**Restore** goes into an install whose volumes are all empty, with the release that wrote the archive. Restore only an archive you made yourself: whoever made it chooses everything the restored install holds. On a new machine, do steps 1 and 2 of this page, but not `up`. On the machine that made the backup, copy the archive out first (above), then remove every volume. The `backups` volume and its archives go too:
 
 ```sh
 docker compose --env-file images.lock --profile tools --profile upgrade down -v
@@ -189,7 +190,7 @@ docker compose --env-file images.lock up -d
 docker compose --env-file images.lock down
 ```
 
-Then delete the three old files, `compose.yaml`, `images.lock` and `SHA256SUMS`, from the folder. A browser that saves into a folder that already holds a file of that name gives the new one another name, such as `compose (1).yaml`; the check of step 2 would then pass on the old files, and the old release would start again. Download the new release's three files as in step 2, check them, and:
+Then delete the three old files, `compose.yaml`, `images.lock` and `SHA256SUMS`, from the folder. A browser that saves into a folder that already holds a file of that name gives the new one another name, such as `compose (1).yaml`; the check of step 1 would then pass on the old files, and the old release would start again. Download the new release's three files as in step 1, check them, and:
 
 ```sh
 docker compose --env-file images.lock pull
