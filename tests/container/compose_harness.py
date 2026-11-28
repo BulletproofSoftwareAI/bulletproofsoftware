@@ -177,6 +177,23 @@ def healthz_answer(lights: int, down: tuple[str, ...] = ()) -> tuple[int, str]:
                  f"{', '.join(names)}\n")
 
 
+def host_port_bindings(inspect: dict) -> list[str]:
+    """Every host binding of a container, from its `docker inspect` object, as
+    "<container port> -> <host ip>:<host port>". Both places Docker keeps them are read: the
+    requested ones (HostConfig.PortBindings) and the ones in effect (NetworkSettings.Ports).
+    An exposed port without a binding maps to null or an empty list there, and counts as none.
+    Replaces reading `docker compose port`, whose text for an unpublished port changed between
+    Compose releases (":0" before, "invalid IP:0" in Compose 5.1.3, the hosted amd64 run
+    46154179492)."""
+    found = []
+    for where in ((inspect.get("HostConfig") or {}).get("PortBindings"),
+                  (inspect.get("NetworkSettings") or {}).get("Ports")):
+        for port, bindings in sorted((where or {}).items()):
+            for b in bindings or []:
+                found.append(f"{port} -> {b.get('HostIp', '')}:{b.get('HostPort', '')}")
+    return found
+
+
 def healthz_problem(config: dict, status: int, body: str) -> str | None:
     """None when /healthz's answer is that of a whole, healthy test stack of CONFIG: 200 "ok"
     when no light is amber by design, else exactly N-1 of N with the terminal named alone."""

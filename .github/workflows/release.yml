@@ -30,6 +30,10 @@
 #   empty one clones anonymously.
 # - BP_SCRUB_PATTERNS: the owner's personal-data patterns, which are kept outside this
 #   repository. Without it the personal-data scan refuses to run and the job fails.
+#   It is deliberately NOT stored on GitHub (the owner's ruling of 2026-11-28, "Keep it off
+#   GitHub"): the patterns stay only on his Mac. So a hosted re-check stops at the
+#   personal-data step, after the build, trivy, gitleaks and the placeholder scan have run;
+#   the full check, signing and publishing are the run of build/release.sh on the Mac.
 name: Release
 on:
   push: { tags: ['v*'] }
