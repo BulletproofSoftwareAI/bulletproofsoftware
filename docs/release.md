@@ -328,8 +328,11 @@ The plan is silent or contradicts itself on these; each choice is the one that p
    inside a JSON or YAML list (`["changeme"]`, `- changeme`); as a positional argument
    (`createuser bp changeme`); after a header or keyword not named above (`X-Api-Key: memory`
    is caught by its key, `Digest changeme` is not); after a space-separated key that is not one
-   of the whole words above (`api_key changeme`, `credential admin`); and a short placeholder in a binary file
-   unless one of these shapes appears in it. The long placeholders are caught anywhere.
+   of the whole words above (`api_key changeme`, `credential admin`); and any placeholder,
+   long or short, in a binary file (one with a NUL byte), which the scan skips (`grep -I`, the
+   owner's ruling of 2026-11-28: GNU grep reads a NUL byte as a line end and matched strings
+   inside libc.so.6 and other binaries that the Mac's grep did not). The long placeholders are
+   caught anywhere else.
 7. **image-risk scans the exported filesystem** (`trivy rootfs`), not `trivy image`, so each
    platform is scanned for certain and the scan needs no daemon.
 8. **The licence inventory lists, it does not block.**
