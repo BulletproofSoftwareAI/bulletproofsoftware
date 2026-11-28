@@ -13,12 +13,13 @@ starts the whole stack.
 
 from __future__ import annotations
 
+import json
 import subprocess
 import time
 
 import pytest
 
-from compose_harness import HarnessError
+from compose_harness import HarnessError, host_port_bindings
 
 pytestmark = pytest.mark.container
 
@@ -160,10 +161,13 @@ def test_stores_not_reachable_from_host(stores_stack):
     for store in STORES:
         assert published(rows[store]) == [], store
         assert rows[store].get("Networks", "").split(",") == [internal], rows[store].get("Networks")
-        port = stack.compose("port", store, {"postgres": "5432", "qdrant": "6333",
-                                             "valkey": "6379"}[store])
-        # compose prints ":0" (exit 0) for a container port with no host binding.
-        assert port.returncode != 0 or port.stdout.strip() in ("", ":0"), (store, port.stdout)
+        # No host binding, read from Docker itself rather than from `docker compose port`,
+        # whose text for an unpublished port differs between Compose releases.
+        cid = stack.compose("ps", "-q", store, check=True).stdout.strip()
+        assert cid, store
+        proc = subprocess.run(["docker", "inspect", cid], capture_output=True, text=True,
+                              check=True)
+        assert host_port_bindings(json.loads(proc.stdout)[0]) == [], store
 
 
 def test_stores_survive_restart(stores_stack):

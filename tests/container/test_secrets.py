@@ -134,6 +134,11 @@ def test_bind_mount_warns(stack_factory, tmp_path):
     override, sources = bind_override(config, tmp_path / "binds")
     for source in sources.values():
         source.mkdir(parents=True)
+        # pre-init and init run as 7000:7000. On Linux a bind mount keeps the host folder's
+        # owner and mode (here this user's, 0755), so they could not write it: pre-init
+        # stopped with exit 5 in the hosted amd64 run 46154179492. Docker Desktop's file
+        # sharing on a Mac lets any container user write, so this changes nothing there.
+        source.chmod(0o777)
     override_file = tmp_path / "bind-override.json"
     override_file.write_text(json.dumps(override, indent=2))
 

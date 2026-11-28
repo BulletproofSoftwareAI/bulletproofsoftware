@@ -270,6 +270,31 @@ def test_release_mode_checks_the_lock_before_it_is_read_as_assignments():
     assert 'export BP_VERSION="$VERSION"' in script
 
 
+def test_the_browser_tests_image_is_pulled_by_the_test_s_own_digest_before_the_suite(tmp_path):
+    """test_browser.py runs its Playwright image with --pull never; the hosted run 46154179492
+    failed its three tests with "No such image". The step reads the pin from that file."""
+    name = "Pull the browser tests' Playwright image, by its digest"
+    step = named(name)
+    assert condition(step) is None, "both modes run the browser tests"
+    names = [re.search(r"name: (.+)", s).group(1) if re.search(r"name: (.+)", s) else ""
+             for s in steps(text())]
+    assert names.index(name) < names.index("Container suite (all but the signin tests), natively")
+    script = run_scripts(step).splitlines()
+    assert script[1:] == ['test -n "$image"', 'docker pull "$image"']
+    browser = (REPO_ROOT / "tests" / "container" / "test_browser.py").read_text(encoding="utf-8")
+    pin = re.search(r'^PLAYWRIGHT_IMAGE = "([^"]+)"$', browser, re.M).group(1)
+    got = subprocess.run(["sh", "-c", script[0] + '\nprintf "%s" "$image"'], cwd=REPO_ROOT,
+                         capture_output=True, text=True, check=True).stdout
+    assert got == pin and re.search(r"@sha256:[0-9a-f]{64}$", got)
+    # A pin that is not by digest is not pulled: the step stops at `test -n`.
+    fake = tmp_path / "tests" / "container"
+    fake.mkdir(parents=True)
+    (fake / "test_browser.py").write_text(browser.replace(pin, pin.split("@")[0]), encoding="utf-8")
+    got = subprocess.run(["sh", "-c", script[0] + '\nprintf "%s" "$image"'], cwd=tmp_path,
+                         capture_output=True, text=True, check=True).stdout
+    assert got == ""
+
+
 def test_the_suite_is_the_release_script_s_and_its_result_is_the_job_s():
     script = run_scripts(named("Container suite (all but the signin tests), natively"))
     release = (REPO_ROOT / "build" / "release.sh").read_text(encoding="utf-8")

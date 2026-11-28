@@ -440,9 +440,26 @@ def snapshot(stack, skip=()) -> dict[str, dict | None]:
     present = subprocess.run(["docker", "volume", "ls", "-q", "--filter",
                               f"label={PROJECT_LABEL}={stack.project}"],
                              capture_output=True, text=True, timeout=60, check=True).stdout.split()
-    return {volume: (json.loads(stack.read_volume(volume, user, HASH_VOLUME))
+    return {volume: (without_empty_root_mtime(json.loads(stack.read_volume(volume, user,
+                                                                           HASH_VOLUME)))
                      if f"{stack.project}_{volume}" in present else None)
             for volume, user in volume_owners().items() if volume not in skip}
+
+
+# Docker copies an image's directory onto an EMPTY named volume each time a container mounts
+# the volume where that image has the directory, its modification time included: on Docker
+# 29 a probe volume's root took the time of python:3.14-slim's /srv when mounted there, and
+# kept its own time when mounted where the image has nothing. So the root time of a volume
+# that holds nothing says which image mounted it last, not what this build did to the data
+# (the hosted amd64 run 46154179492: only the empty 'settings' and 'step-up' roots differed).
+# Only that one field is dropped, and only for an empty volume; its mode and owner, and every
+# entry of a volume that holds anything, are still compared to the nanosecond.
+def without_empty_root_mtime(entries: dict) -> dict:
+    if set(entries) == {"."}:
+        root = list(entries["."])
+        root[3] = "mtime of an empty volume root: not compared"
+        return {".": root}
+    return entries
 
 
 def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):

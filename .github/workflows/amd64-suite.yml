@@ -169,6 +169,14 @@ jobs:
           LOCK: ${{ steps.lock.outputs.lock }}
         run: |
           docker compose --env-file "$LOCK" pull
+      - name: Pull the browser tests' Playwright image, by its digest
+        # tests/container/test_browser.py runs it with --pull never, and a new runner has none
+        # (the hosted run 46154179492: "No such image"). The reference is read from that file,
+        # so the test's one pin is the one pulled.
+        run: |
+          image=$(sed -n 's|^PLAYWRIGHT_IMAGE = "\(mcr\.microsoft\.com/playwright/python:[^"@]*@sha256:[0-9a-f]\{64\}\)"$|\1|p' tests/container/test_browser.py)
+          test -n "$image"
+          docker pull "$image"
       - name: Container suite (all but the signin tests), natively
         # No emulator is registered yet, so an image or a binary that is not amd64 fails here
         # with "exec format error" instead of running under qemu. The one test that needs the
