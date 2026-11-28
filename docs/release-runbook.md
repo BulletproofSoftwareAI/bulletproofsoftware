@@ -51,15 +51,10 @@ How long it takes is not measured yet. The first run sets the number.
 
    You will see the same two 64-character values from both commands. A difference stops the
    run. Write `images.lock`'s value in the record's header.
-5. **Sign in to the registry.** The packages are private until the release is published:
-
-   ```sh
-   docker login ghcr.io
-   ```
-
-   It asks for `Username:` (your GitHub user name), then `Password:`. Paste a GitHub key that
-   can read packages. The key does not appear as you paste; press Enter once. It ends with
-   `Login Succeeded`.
+5. **No registry sign-in.** The five packages on ghcr.io are public since v1.0.0 (2026-11-28),
+   so `pull` needs no `docker login`. If Docker has a stored ghcr.io login that the registry
+   refuses (an expired key, for example), `pull` stops with `denied`; `docker logout ghcr.io`
+   removes it.
 6. **Start the stack:**
 
    ```sh

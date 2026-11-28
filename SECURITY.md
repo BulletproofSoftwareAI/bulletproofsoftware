@@ -1,6 +1,6 @@
 # Security
 
-`bulletproofsoftware` is under construction and has no release yet. This file records what the stack's sign-in and setup do not protect against, so that nobody has to find it by reading the code. The design is in [docs/design.md](docs/design.md); the test rules of Milestone 3 are in [docs/m3-test-rules.md](docs/m3-test-rules.md).
+Release one of `bulletproofsoftware`, v1.0.0, was published on 2026-11-28. This file records what the stack's sign-in and setup do not protect against, so that nobody has to find it by reading the code. The design is in [docs/design.md](docs/design.md); the test rules of Milestone 3 are in [docs/m3-test-rules.md](docs/m3-test-rules.md).
 
 ## Known limitations (Milestone 3)
 

@@ -1,6 +1,6 @@
 # bulletproofsoftware
 
-> **Release one is in progress and has no tag yet.** From this checkout, `docker compose --env-file dev.env build` and then `docker compose --env-file dev.env up -d` build and start the whole stack (Development, below). [docs/install.md](docs/install.md) describes installing a release; it applies from the first release on.
+> **Release one, [v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0), was published on 2026-11-28.** Its five images on ghcr.io are public and signed with cosign (the release carries `cosign.pub`), and [docs/install.md](docs/install.md) installs it with no registry sign-in. From this checkout, `docker compose --env-file dev.env build` and then `docker compose --env-file dev.env up -d` build and start the whole stack (Development, below).
 
 `bulletproofsoftware` installs the whole Bulletproof Software toolset from one `compose.yaml`. That covers the memory, compliance, governance, event-router, metrics, a2a-gateway, runtime-security and docs services, plus Claude Code with the Bulletproof plugins. The services run as a private Docker Compose stack whose containers are named `bulletproofsoftware-*`, and only the front door is published, on `127.0.0.1:8080`. A three-input setup page takes a user from `docker compose up -d` to using everything. In release two, codehardener ships as its own `codehardener-*` stack, which works alone and joins this one when both run. The design is in [docs/design.md](docs/design.md) and the build plan in [docs/plan.md](docs/plan.md). `components.lock` pins the exact release and commit of every component that goes into the images.
 
@@ -17,7 +17,7 @@
 - Next: a PRD tool and a Design tool. They are menu entries now; until each tool ships, its page is a preview with fictional sample data, labelled "Preview · sample data".
 - Release two: Code hardener and Economics (until then each page is a labelled preview with sample data, as are their panels and the Activity panel on the Overview, and the System page's cards for runtime-security, metrics-engine, event-router and a2a-gateway), markdown-for-agents, and the scheduler, so memory's scheduled maintenance runs only from release two.
 
-To install a release: [docs/install.md](docs/install.md). It covers signing in to the registry, the release files, Ollama, an SSH tunnel for a server, upgrade, backup and restore, and the measured minimums.
+To install a release: [docs/install.md](docs/install.md). It covers the release files and their checks (checksums and image signatures), Ollama, an SSH tunnel for a server, upgrade, backup and restore, and the measured minimums.
 
 ## Known limitations
 

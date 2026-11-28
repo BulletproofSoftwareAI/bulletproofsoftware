@@ -128,7 +128,7 @@ The owner, 2026-11-14: "Can you embed the Ghostty library that was just OSS'd as
 
 # Look and feel
 
-The standard is that an invited customer opens it and wants it. The mockup is the reference.
+The standard is that a customer opens it and wants it. The mockup is the reference.
 
 - **Brand:** BulletproofSoftware.ai in camelCase, the shield with code brackets, light ground `#f8fafc`, blue `#3b82f6`, ink `#0f1b2d`. Light is the default; dark follows the system setting and a switch.
 - **One bold element:** the current-project band, dark navy, with the milestone track. Everything around it stays quiet.
