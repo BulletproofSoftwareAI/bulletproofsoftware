@@ -938,6 +938,23 @@ step_licences() {
     pass_check licences
 }
 
+# fetch_vendor_images ARCH: compose.yaml's vendor images (pgvector, qdrant, valkey), each by its
+# digest, for linux/ARCH. The suite never pulls (tests/container/compose_harness.py), and with
+# the containerd image store an image held for one platform is "found but does not provide" the
+# other: the 1.0.0 dry run of 2026-11-27 failed its amd64 smoke test on qdrant that way. A pull
+# by digest adds that platform's content and moves no tag.
+fetch_vendor_images() {
+    _vendor=$(py vendor-images compose.yaml) ||
+        die "The vendor images could not be read from compose.yaml; nothing was published."
+    _count=0
+    for _ref in $_vendor; do
+        docker pull --quiet --platform "linux/$1" "$_ref" >/dev/null ||
+            die "The vendor image $_ref could not be fetched for linux/$1; nothing was published."
+        _count=$((_count + 1))
+    done
+    note "$_count vendor image(s) fetched by digest for linux/$1"
+}
+
 step_tests() {
     begin_check tests "Container suite and smoke test, on this release's images"
     _native=$(native_arch)
@@ -946,6 +963,8 @@ step_tests() {
     rm -rf "$work/tests"
     mkdir -p "$work/tests"
     pin_tags "before the tests"
+    fetch_vendor_images "$_native"
+    fetch_vendor_images "$_other"
     note "the tests/container suite, all but the signin tests, on linux/$_native (native)"
     # Not `signin`: those tests need Claude Code signed in inside the test stack, which no
     # automated run has (pytest.ini); they fail by design, and docs/release-checklist.md row 4.1

@@ -62,7 +62,7 @@ starting `release.sh:` and a non-zero exit status; the steps after it do not run
 | personal | `==> Personal-data scan (patterns from outside this repository)` | Your patterns against file contents and path names. Prints counts only, never a pattern or a match. | yes |
 | sbom | `==> SBOM per image and platform (syft, SPDX)` | Ten SPDX files, each named `bulletproofsoftware-<role>` with paths relative to the image (`--source-name`, `--base-path`), never after the folder it was scanned in; fails on one with no package. | yes |
 | licences | `==> Licence inventory from the SBOMs` | Writes `licences.md`; the first table is everything not known to be permissive, for you to read. It lists, it does not judge: a non-permissive licence does not stop the run. | on an empty SBOM |
-| tests | `==> Container suite and smoke test, on this release's images` | `tests/container` (all but the `signin` tests, which docs/release-checklist.md row 4.1 covers by hand) on this machine's architecture, then the smoke test (start, setup, lights green) on the other architecture under emulation. | yes |
+| tests | `==> Container suite and smoke test, on this release's images` | `tests/container` (all but the `signin` tests, which docs/release-checklist.md row 4.1 covers by hand) on this machine's architecture, then the smoke test (start, setup, lights green) on the other architecture under emulation. Before either runs, each vendor image of `compose.yaml` (pgvector, qdrant, valkey, each pinned by digest) is fetched for both architectures: the suite never pulls, and an image held for one architecture does not run as the other. | yes |
 | guard | `==> Release guard: the login tests exist, ran and passed` | `test_login_requires_totp` and `test_all_paths_redirect_to_setup_before_complete` exist, ran in that suite and passed (plan Revision 4). | yes |
 | manifest | `==> Release files: images.lock, compose.yaml and its checksum, SBOMs, notes` | Writes `.build/release/<version>/release/`: `images.lock` (digests only, checked by `build/check_images_lock.py`), `compose.yaml`, `compose.yaml.sha256`, the SBOMs, `licences.md`, `notes.md`, `SHA256SUMS`. Then it reads every one of those files and stops if one holds a path of this machine (the checkout, the work folder, your home folder) or a match of your personal-data patterns; it prints only the file's name. | yes |
 | publish | `==> Publish plan ...` or `==> Publishing v1.0.0 ...` | Last. Dry run by default. With both switches: stop if GitHub already has a release `v1.0.0` (a draft an earlier run left half-made included; delete it there first), then push the five images by version tag, read each digest back from the registry and compare it with `images.lock`, sign each image by digest, verify each signature, create a **draft** GitHub release with the release files. | yes |
@@ -376,7 +376,11 @@ built and no registry was reached. Open until the first real run:
 - the draft lookup: that `gh api --paginate repos/<repo>/releases --jq '.[].tag_name'` lists
   unpublished drafts, with the tag name they will get, for the owner's key, so that a draft an
   earlier run left behind stops the next run. It has only run against a stand-in;
-- the container suite and the smoke test with `DOCKER_DEFAULT_PLATFORM` set to the emulated
-  platform;
+- the tests step's vendor-image fetch inside a real run. The 1.0.0 dry run of 2026-11-27 (main
+  2828eea, before the fetch existed) passed the native arm64 suite (392 passed) and failed the
+  emulated amd64 smoke test: qdrant's digest was in the local store for arm64 only. With the
+  three vendor images then fetched by hand for linux/amd64, the same smoke test, run as the
+  step runs it, passed on that run's images. The script's own fetch has run only against a
+  stand-in;
 - `release.yml` on a real runner: hosted jobs are refused today, and a hosted runner needs
   pinned installs of trivy, gitleaks, syft and cosign added before preflight can pass there.
