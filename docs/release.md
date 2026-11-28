@@ -413,8 +413,15 @@ built and no registry was reached. Open until the first real run:
   stand-in;
 - `release.yml` on a real runner, end to end. Its first hosted run (the v1.0.0 tag, run
   46144773025) stopped at preflight because the runner had no trivy; the workflow now installs
-  trivy, gitleaks, syft and cosign itself. It also needs the repository secret
-  BP_SCRUB_PATTERNS, which does not exist yet; without it the personal-data step stops the run.
+  trivy, gitleaks, syft and cosign itself. The re-check of v1.0.0 with it (run 46154177310)
+  passed preflight, the two-platform build (19 minutes), export, trivy and gitleaks, and stopped
+  at the placeholder scan: GNU grep reads a NUL byte in a binary file as a line end, so the
+  whole-line patterns for `memory` and `password` match strings inside `libc.so.6`,
+  `libpython3.14.so`, `pydantic_core` and other binaries (118 hits in all 10 images), which the
+  Mac's grep does not match and the allow list does not hold. GNU grep with `-a` does not match
+  them either. Until the script's scans give the same result on Linux, no hosted run can pass that step.
+  It also needs the repository secret BP_SCRUB_PATTERNS, which does not exist yet; without it
+  the personal-data step stops the run.
 - `amd64-suite.yml` on a real runner with `images=release`: that `gh workflow run -f` keeps the
   lock's line breaks, and that the anonymous clone and pull work without its two optional
   secrets; and, in both modes, that the hosted runner lets
