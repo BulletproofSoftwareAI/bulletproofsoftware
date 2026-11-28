@@ -12,20 +12,24 @@
 #   images.lock, whole, as `images_lock`, from the command line, since the Actions page's input
 #   box keeps one line only:
 #   `gh workflow run amd64-suite.yml -f images=release -f images_lock="$(cat images.lock)"`.
-#   Its first line names the version
-#   and the commit; the job checks out that commit (it must be a commit of main), checks the
-#   lock with build/check_images_lock.py, signs in to ghcr.io read-only and pulls the images.
-# - build: images built here from main, as a developer builds them (the components staged at
-#   their components.lock commits, then `docker compose --env-file dev.env build`). Nothing
-#   is pushed; this finds amd64-only failures before a release pushes anything.
+#   Its first line names the version and the commit; the job checks out that commit, checks
+#   the lock with build/check_images_lock.py, signs in to ghcr.io read-only and pulls the
+#   images.
+# - build: images built here, as a developer builds them (`docker compose --env-file dev.env
+#   build`), from the commit the run was started on. Nothing is pushed; this finds amd64-only
+#   failures before a release pushes anything.
+# In both modes the commit tested must be a commit of main, and the components are staged at
+# their components.lock commits, as build/release.sh stages them before its tests step: the
+# suite's test_build_refuses_unknown_arch builds each role with them. That test also builds
+# for arm64, so the arm64 emulator is registered first (tonistiigi/binfmt, pinned by digest).
 #
 # This workflow cannot publish: the job's token may only read the repository, nothing is
 # pushed, tagged, signed or released, and the registry sign-in is read-only and is removed at
 # the end. tests/build/test_amd64_suite_workflow.py pins all of it.
 #
 # Secrets, each reaching one step as an environment variable and never a command line:
-# - BP_COMPONENT_READ_TOKEN (build only): the read-only token for the private component repos,
-#   as in measure.yml.
+# - BP_COMPONENT_READ_TOKEN: the read-only token for the private component repos, as in
+#   measure.yml.
 # - BP_PACKAGES_READ_TOKEN (release only): a GitHub key of the account that owns the packages,
 #   bulletproofsoftware-ai, with the one scope read:packages. Without it the job stops with one
 #   line before any pull.
@@ -60,6 +64,13 @@ jobs:
           LOCK_TEXT: ${{ inputs.images_lock }}
         run: |
           lock="$RUNNER_TEMP/images.lock"
+          # Only printable ASCII and line breaks: Python's splitlines() (in check_images_lock.py)
+          # also breaks lines at characters such as \x1c, where the shell that reads the lock
+          # does not, so anything else is refused before either reads it.
+          if printf '%s\n' "$LOCK_TEXT" | LC_ALL=C grep -q '[^ -~]'; then
+            echo "::error::images_lock may hold only printable ASCII characters and line breaks."
+            exit 1
+          fi
           case "$IMAGES" in
             build)
               if [ -n "$LOCK_TEXT" ]; then
@@ -98,10 +109,9 @@ jobs:
           persist-credentials: false
           # release: the lock's commit; build: the commit the run was started on.
           ref: ${{ steps.lock.outputs.commit }}
-          # The release commit must be a commit of origin/main.
+          # The commit tested must be a commit of origin/main.
           fetch-depth: 0
-      - name: The release commit is a commit of main
-        if: steps.lock.outputs.mode == 'release'
+      - name: The commit tested is a commit of main
         run: |
           git merge-base --is-ancestor HEAD origin/main
           git log -1 --format='testing commit %H'
@@ -125,8 +135,11 @@ jobs:
           nproc
           docker version
           docker compose version
+      - name: Register the arm64 emulator (test_build_refuses_unknown_arch builds for arm64)
+        # tonistiigi/binfmt qemu-v10.2.3 (2026-06-08), by its index digest.
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
       - name: Stage the components at their locked commits
-        if: steps.lock.outputs.mode == 'build'
         env:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
         run: |
@@ -179,7 +192,7 @@ jobs:
           rc=0
           python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider \
             > "$RUNNER_TEMP/suite.out" 2>&1 || rc=$?
-          tail -n 60 "$RUNNER_TEMP/suite.out"
+          cat "$RUNNER_TEMP/suite.out"
           {
             echo "### amd64 container suite ($MODE)"
             echo

@@ -34,7 +34,10 @@ USES_RE = re.compile(r"^\s*(?:-\s+)?uses:\s*(\S+?)@(\S+)(?:\s+#.*)?$", re.M)
 SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 STEP_INDENT = "      - "
 COMMIT = "2828eeab6d6cac5a59af48414e81b9041b93be01"
-HEADER = f"# images.lock of bulletproofsoftware v1.0.0 (commit {COMMIT})."
+# build/release.sh write_lock's first line, with this version and commit put in: if that line
+# changes, test_the_header_is_release_sh_s fails here instead of every real lock failing.
+WRITE_LOCK_HEADER = '"# images.lock of bulletproofsoftware v$version (commit $commit)."'
+HEADER = WRITE_LOCK_HEADER.strip('"').replace("$version", "1.0.0").replace("$commit", COMMIT)
 
 
 def text() -> str:
@@ -144,8 +147,9 @@ def test_checkout_keeps_no_credential_and_takes_only_the_checked_commit():
     assert re.findall(r"^\s+ref: (.+)$", checkout, re.M) == ["${{ steps.lock.outputs.commit }}"]
     order = [i for i, s in enumerate(steps(text())) if "id: lock" in s or "actions/checkout@" in s]
     assert len(order) == 2 and "id: lock" in steps(text())[order[0]]
-    ancestor = named("The release commit is a commit of main")
+    ancestor = named("The commit tested is a commit of main")
     assert "git merge-base --is-ancestor HEAD origin/main" in run_scripts(ancestor)
+    assert condition(ancestor) is None, "both modes test a commit of main"
 
 
 def test_it_cannot_publish():
@@ -170,7 +174,7 @@ def test_each_secret_reaches_only_its_one_step_as_an_environment_variable():
     assert set(re.findall(r"secrets\.([A-Za-z0-9_]+)", text())) == {
         "BP_COMPONENT_READ_TOKEN", "BP_PACKAGES_READ_TOKEN"}
     want = {"BP_COMPONENT_READ_TOKEN": ("Stage the components at their locked commits", "BP_GIT_TOKEN",
-                                        "steps.lock.outputs.mode == 'build'"),
+                                        None),
             "BP_PACKAGES_READ_TOKEN": ("Sign in to ghcr.io, read-only", "BP_PACKAGES_READ_TOKEN",
                                        "steps.lock.outputs.mode == 'release'")}
     for secret, (name, var, when) in want.items():
@@ -209,7 +213,10 @@ def test_empty_secrets_fail_with_one_clear_line():
         assert lines[2].strip() == "exit 1" and lines[3] == "fi"
 
 
-def test_build_mode_stages_every_listed_component_then_builds_once():
+def test_both_modes_stage_every_listed_component_and_build_mode_builds_once():
+    """Both modes stage, as build/release.sh does before its tests step: the suite's
+    test_build_refuses_unknown_arch builds every role with the staged components."""
+    assert condition(named("Stage the components at their locked commits")) is None
     stage = run_scripts(named("Stage the components at their locked commits"))
     assert "for f in build/components/*.files; do" in stage
     assert 'python -I build/stage_component.py "$name"' in stage
@@ -245,6 +252,7 @@ def test_the_suite_is_the_release_script_s_and_its_result_is_the_job_s():
     assert 'python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider' in script
     assert "rc=0" in script and "|| rc=$?" in script and script.rstrip().endswith('exit "$rc"')
     assert ">> \"$GITHUB_STEP_SUMMARY\"" in script
+    assert 'cat "$RUNNER_TEMP/suite.out"' in script.splitlines() and "tail -n 6" not in script
     assert "PYTHONDONTWRITEBYTECODE: '1'" in named("Container suite (all but the signin tests)")
 
 
@@ -291,6 +299,12 @@ def test_lock_step_build_mode_takes_no_lock(tmp_path):
     HEADER.replace(COMMIT, COMMIT[:-1] + "'"),
     HEADER.replace(COMMIT, "main" + COMMIT[4:]),
     "\n" + HEADER,
+    HEADER + "\nBP_INIT_IMAGE=x\x1c#;id",
+    HEADER + "\nBP_INIT_IMAGE=x\x85",
+    HEADER + "\r\nBP_INIT_IMAGE=x",
+    HEADER + "\nBP_INIT_IMAGE=x\t",
+    HEADER + "\nBP_INIT_IMAGE=\u00e9",
+    HEADER + "\nBP_INIT_IMAGE=x\x0b",
 ])
 def test_lock_step_refuses_anything_but_the_release_header(tmp_path, lock_text):
     rc, out, got = lock_step(tmp_path, "release", lock_text)
@@ -301,3 +315,32 @@ def test_lock_step_refuses_anything_but_the_release_header(tmp_path, lock_text):
 def test_lock_step_refuses_an_unknown_mode(tmp_path):
     rc, out, got = lock_step(tmp_path, "publish", HEADER)
     assert rc == 1 and "images must be release or build" in out and got == {}
+
+
+def test_the_header_is_release_sh_s():
+    release = (REPO_ROOT / "build" / "release.sh").read_text(encoding="utf-8")
+    assert f'printf \'%s\\n\' {WRITE_LOCK_HEADER} \\' in release
+
+
+def test_every_run_is_a_block():
+    """A one-line `run:` would escape the checks above, which read `run: |` blocks only."""
+    runs = re.findall(r"^\s+run:(.*)$", text(), re.M)
+    assert runs and all(r == " |" for r in runs), runs
+
+
+def test_the_arm64_emulator_is_pinned_and_registered_in_both_modes_before_the_suite():
+    step = named("Register the arm64 emulator (test_build_refuses_unknown_arch builds for arm64)")
+    assert condition(step) is None
+    assert run_scripts(step).strip() == (
+        "docker run --privileged --rm tonistiigi/binfmt@sha256:"
+        "400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64")
+    order = [i for i, s in enumerate(steps(text()))
+             if s == step or "name: Container suite (all but the signin tests)" in s]
+    assert len(order) == 2 and steps(text())[order[0]] == step
+
+
+def test_lock_step_refuses_a_lock_character_the_shell_and_python_split_differently(tmp_path):
+    """Review amd64-r1 finding 1: \\x1c is a line break to Python's splitlines() (the lock
+    checker) and an ordinary byte to the shell that reads the lock."""
+    rc, out, got = lock_step(tmp_path, "release", HEADER + "\nBP_INIT_IMAGE=x\x1c#;id")
+    assert rc == 1 and "only printable ASCII" in out and got == {}

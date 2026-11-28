@@ -176,7 +176,9 @@ option that changes that.
    ```
 
    It takes the version and the commit from the lock's first line, checks that the commit is on
-   main and that the lock names every image by digest, and then runs the commands below. Its
+   main and that the lock names every image by digest, stages the components (one test builds
+   each role with them, for arm64 too, so it also registers the arm64 emulator), and then runs
+   the commands below. Its
    summary shows the suite's last line. With `-f images=build` instead (and no lock) it builds
    the images on the runner from main and runs the same suite, which finds amd64-only failures
    before anything is pushed.
@@ -400,5 +402,7 @@ built and no registry was reached. Open until the first real run:
   pinned installs of trivy, gitleaks, syft and cosign added before preflight can pass there.
 - `amd64-suite.yml` on a real runner with `images=release`: that `gh workflow run -f` keeps the
   lock's line breaks, and that a `read:packages` key of `bulletproofsoftware-ai` lets
-  `docker login ghcr.io` and the pull through. Its lock step and its pins are tested offline
+  `docker login ghcr.io` and the pull through; and, in both modes, that the hosted runner lets
+  the pinned `tonistiigi/binfmt` register the arm64 emulator. Its lock step and its pins are
+  tested offline
   (`tests/build/test_amd64_suite_workflow.py`).
