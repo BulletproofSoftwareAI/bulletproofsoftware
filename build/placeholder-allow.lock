@@ -17,9 +17,13 @@
 # taken with its 4-byte source-mtime field (bytes 8-11) set to zero, because pip stamps the
 # install time into it (release_lib.py placeholder_sha256).
 # Read 2026-11-26 on the 1.0.0 dry-run exports of main 9958cb9, with the Mac's BSD grep
-# (2.6.0-FreeBSD). Another grep may match a binary or a case-insensitive pattern differently;
-# that refuses a hit (the run stops), it never accepts one. A bump of any pinned package or
-# binary named here also stops the run until its hits are read again.
+# (2.6.0-FreeBSD). Another grep may match a case-insensitive pattern differently; that
+# refuses a hit (the run stops), it never accepts one. A bump of any pinned package named here
+# also stops the run until its hits are read again.
+# Since 2026-11-28 the scan skips binary files (grep -I, the owner's ruling "Make the scan skip
+# binary files"): GNU grep read NUL bytes in binaries as line ends and matched strings in
+# libc.so.6 and others that BSD grep did not. The 22 entries for binaries (node, caddy, ttyd)
+# and .pyc files were removed then, since the scan no longer reads those files.
 
 list sha256=6716c71feb7eade8a5530632eaebd210a68577119f276d02910a59ac7ba66084
 patterns sha256=e3afeacb3244c20a69b71dc1f5015ab6a6b5d77f817738d53895ad0dd0e36dd9
@@ -34,16 +38,6 @@ workspace any iE:10 opt/bp/claude-seed/marketplace/plugins/governance/guards/cre
 workspace any iE:10 opt/bp/claude-seed/marketplace/plugins/governance/guards/tests/test_credential_write_guard.py sha256=0bfac56aa99328cffb949793379d2f916846cfdf3bcc9d2078fac0cc00129bef
 workspace any iE:10 opt/bp/guards/credential_write_guard.py sha256=518f014cec94149ba14d7ce36398899eaf3905594a3e9e59d0f1586176990038
 
-# Upstream binaries from pinned packages (build/wolfi-node.lock, the front image's caddy, the
-# workspace image's ttyd). Different bytes on each platform, so one line each. node: a WebIDL
-# converter entry `key: 'memory'`; caddy: the error text "challenge password: password is
-# not valid"; ttyd: its usage text "invalid credential, format: username:password".
-front amd64 iE:17 usr/bin/caddy sha256=ce81ba82290005831dc91df600d2d7c4aa59eef5022e9f4fef017b38a210b679
-front arm64 iE:17 usr/bin/caddy sha256=09a39a2ab524ec4ec1bf5617d2f78b9087fba869176321a8fd09f5cd2c359296
-node-services amd64 iE:4 usr/bin/node sha256=34f6528efac7f7f4d80bb7ae7bd6a049e1f7e26ec9d33090faa1fdd18b51c522
-node-services arm64 iE:4 usr/bin/node sha256=3bc261117b6087134801dfd2581d4eeba22dfd70b7fc21e7719b9c7f3718524d
-workspace amd64 E:11 opt/bp/libexec/ttyd sha256=8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55
-
 # Python's own http/server.py (the image's python3.14), line 171 `self.password = password`.
 front any iE:17 usr/lib/python3.14/http/server.py sha256=ace1320105a1f21b09b4c50179af8d4cdbda95cd4f82cb5f4527de4cd5ab8551
 init any iE:17 usr/lib/python3.14/http/server.py sha256=ace1320105a1f21b09b4c50179af8d4cdbda95cd4f82cb5f4527de4cd5ab8551
@@ -55,56 +49,39 @@ workspace any iE:17 usr/lib/python3.14/http/server.py sha256=ace1320105a1f21b09b
 # that assign a variable called password (`self.password = password`, pg8000, requests,
 # fastapi's OAuth2 form, pydantic v1, argon2, cryptography), docstrings ("password: HTTP
 # Basic Auth password.", websockets), the URL example "https://username:password@host.com"
-# (urllib3) and asyncpg's example `password='password'`. A .pyc holds the same text as its .py.
+# (urllib3) and asyncpg's example `password='password'`.
 init any iE:17 opt/bp/venv/lib/python3.14/site-packages/pg8000/core.py sha256=f36c81f75635f427edc0cb1f873481571449fb8371d0573d2220458e32a92fe2
-python-services any iE:17 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/fastapi/security/__pycache__/oauth2.cpython-314.pyc sha256=6617c246056c4e5eefb07a7ef7f0eb35c9bad80d7b70204890d93c84b57881e6
 python-services any iE:17 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=4398f05b909baa6519c67cf03c17d7db3930f314432ba96ffd76634dd20a0171
 python-services any iE:17 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
-python-services any iE:15 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/websockets/legacy/__pycache__/auth.cpython-314.pyc sha256=e8c16bc1f4b6ddf5e5b01d6a85254e5359f27e65c4a78b7e27a9c7bc3873253c
 python-services any iE:15 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/websockets/legacy/auth.py sha256=0dc41c09279578ff7725c1fcbc5584d072092fe5fe7f6dcb6740ec2696afd52a
-python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/argon2/__pycache__/_password_hasher.cpython-314.pyc sha256=dc9191f3c8a5c489994aedb93c4f9ab053cd91feda52351efc1fc90e57352502
 python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/argon2/_password_hasher.py sha256=a498126a9e02d9ecbbe0850389f6db47f11eabe19e5ef9779d165cd50cefde32
-python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/fastapi/security/__pycache__/oauth2.cpython-314.pyc sha256=7b4d120effae728c874c326dd774ed8ad1efe11d6c3fdaf7636a76971571fd14
 python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/pg8000/core.py sha256=f36c81f75635f427edc0cb1f873481571449fb8371d0573d2220458e32a92fe2
 python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
 python-services any iE:17 opt/bp/compliance/venv/lib/python3.14/site-packages/cryptography/hazmat/primitives/_serialization.py sha256=862d3125b941019f29999c769566be96bba9871befbc6de0f4334ad06f0e75fb
-python-services any iE:17 opt/bp/compliance/venv/lib/python3.14/site-packages/fastapi/security/__pycache__/oauth2.cpython-314.pyc sha256=f8bdbe84df8aa889b3dee480345deb38f2dc2ebb33da9d50e687f0d0b830816b
 python-services any iE:17 opt/bp/compliance/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/compliance/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
 python-services any iE:17 opt/bp/compliance/venv/lib/python3.14/site-packages/requests/auth.py sha256=e93951a552d4c3c5fd9b84a5e1d49b03caaba4723c4ff112da6053600ec85a65
-python-services any E:10 opt/bp/compliance/venv/lib/python3.14/site-packages/urllib3/util/__pycache__/url.cpython-314.pyc sha256=06f0f568e6dfac1d5d935dcee03426b936fafe9b6cf71c7c214375b726ee0dfa
 python-services any E:10 opt/bp/compliance/venv/lib/python3.14/site-packages/urllib3/util/url.py sha256=6a2814d91987dd9728278d413a154ee5277b15cb262d9945425377f2a693311f
-python-services any iE:17 opt/bp/docs-portal/venv/lib/python3.14/site-packages/fastapi/security/__pycache__/oauth2.cpython-314.pyc sha256=48fcb4d9154dc2fe45ca2204f3d793fad763b53f9132b4cff2899d3bdb3a649c
 python-services any iE:17 opt/bp/docs-portal/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/docs-portal/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
-python-services any iE:15 opt/bp/docs-portal/venv/lib/python3.14/site-packages/websockets/legacy/__pycache__/auth.cpython-314.pyc sha256=aef26e7d35e6929f2da88dfb3c2d3bc4f3a55f96b5204f43516b9255318d1c20
 python-services any iE:15 opt/bp/docs-portal/venv/lib/python3.14/site-packages/websockets/legacy/auth.py sha256=0dc41c09279578ff7725c1fcbc5584d072092fe5fe7f6dcb6740ec2696afd52a
-python-services any iE:17 opt/bp/event-router/venv/lib/python3.14/site-packages/fastapi/security/__pycache__/oauth2.cpython-314.pyc sha256=a2dc3ee6dbe5353d887997145d6439bb97994ab895594c290c0df7e539a3a256
 python-services any iE:17 opt/bp/event-router/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/event-router/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
-python-services any iE:15 opt/bp/event-router/venv/lib/python3.14/site-packages/websockets/legacy/__pycache__/auth.cpython-314.pyc sha256=d2837035ce9aec36ec22731b1da290e8cf89dc9d7c7b9dcba03e44978f6d042b
 python-services any iE:15 opt/bp/event-router/venv/lib/python3.14/site-packages/websockets/legacy/auth.py sha256=0dc41c09279578ff7725c1fcbc5584d072092fe5fe7f6dcb6740ec2696afd52a
 python-services any iE:16 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/asyncpg-0.32.0.dist-info/METADATA sha256=10c1e84f762a55c69630704e8a429793dcab1ce5edba7deadb35f40476d502c9
-python-services any E:10 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/asyncpg/__pycache__/connection.cpython-314.pyc sha256=da85d2b5b262729dfdf4343b70e7762a6db4c44c857028c97c3de0801d387b8a
 python-services any E:10 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/asyncpg/connection.py sha256=155747e55e0fdfc69ee749f231f77825ac25eb71b57f086a5704ac9c0508b0d6
 python-services any iE:16 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/asyncpg/protocol/coreproto.pyx sha256=e341fb8b6dd07f87f943dba94c75a78e1c117cf18193ffe669535ce3523540c4
-python-services any iE:17 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/fastapi/security/__pycache__/oauth2.cpython-314.pyc sha256=58cd110fe9b73e6b00ec7e67a8687579d703d5404d5537f3f0da7cc8a4b3cace
 python-services any iE:17 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
-python-services any iE:17 opt/bp/metrics-engine/venv/lib/python3.14/site-packages/fastapi/security/__pycache__/oauth2.cpython-314.pyc sha256=1e4b176e34dbd4aa72a4a02ff8eaa0fbcca9bdec79d0174200c7f31bcdda3948
 python-services any iE:17 opt/bp/metrics-engine/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/metrics-engine/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
-python-services any iE:15 opt/bp/metrics-engine/venv/lib/python3.14/site-packages/websockets/legacy/__pycache__/auth.cpython-314.pyc sha256=cf1b61ede4487eb13fd0b16e2d353fafe8a3f48e274e70f10bd46ec4e1566986
 python-services any iE:15 opt/bp/metrics-engine/venv/lib/python3.14/site-packages/websockets/legacy/auth.py sha256=0dc41c09279578ff7725c1fcbc5584d072092fe5fe7f6dcb6740ec2696afd52a
 python-services any iE:17 opt/bp/runtime-security/venv/lib/python3.14/site-packages/cryptography/hazmat/primitives/_serialization.py sha256=862d3125b941019f29999c769566be96bba9871befbc6de0f4334ad06f0e75fb
-python-services any iE:17 opt/bp/runtime-security/venv/lib/python3.14/site-packages/fastapi/security/__pycache__/oauth2.cpython-314.pyc sha256=02339f6333b576f45d9cfb6fb8b2c2c070bedf33a83cce40ed106f404a77e3a3
 python-services any iE:17 opt/bp/runtime-security/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/runtime-security/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
-python-services any iE:15 opt/bp/runtime-security/venv/lib/python3.14/site-packages/websockets/legacy/__pycache__/auth.cpython-314.pyc sha256=7fb16ed2a31d1708fd4a6992b565c7d33cdfdaaada946b9ec98cbbfe42573834
 python-services any iE:15 opt/bp/runtime-security/venv/lib/python3.14/site-packages/websockets/legacy/auth.py sha256=0dc41c09279578ff7725c1fcbc5584d072092fe5fe7f6dcb6740ec2696afd52a
 workspace any iE:17 opt/bp/governance/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
-workspace any E:10 opt/bp/governance/venv/lib/python3.14/site-packages/urllib3/util/__pycache__/url.cpython-314.pyc sha256=5a637895a0d98fbbc6b1c37a1d860363d8d196c02de40b7725718162ecb406a0
 workspace any E:10 opt/bp/governance/venv/lib/python3.14/site-packages/urllib3/util/url.py sha256=6a2814d91987dd9728278d413a154ee5277b15cb262d9945425377f2a693311f
 
 # Third-party npm packages under memory's node_modules (memory's package-lock.json): zod's

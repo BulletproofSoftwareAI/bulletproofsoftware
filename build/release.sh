@@ -479,8 +479,8 @@ for_each_rootfs() {
     done
 }
 
-# files_matching -F|-E|-iE PATTERNS DIR: the regular files under DIR with a line matching one
-# of PATTERNS, one per line. Links are not followed. Fails when the listing or any grep fails;
+# files_matching -F|-E|-iE|-IF|-IE|-IiE PATTERNS DIR: the regular files under DIR with a line
+# matching one of PATTERNS, one per line (with -I..., binary files are skipped). Links are not followed. Fails when the listing or any grep fails;
 # a grep stopped by a signal is named as such. The greps run SCAN_JOBS at a time, each writing
 # its own file, so no two outputs interleave (the -iE pass over an exported filesystem took up
 # to 5 minutes alone). Each inner script reads grep's status as `|| rc=$?`: where /bin/sh is
@@ -693,6 +693,11 @@ step_gitleaks() {
 # placeholder_patterns MODE ROLE ARCH DIR: for each file under DIR that a MODE pattern matches
 # (but the installed list itself, when it is the list), one line "MODE<tab>N<tab>FILE" per
 # pattern N (the line of that mode's pattern file) the file matches, in $tmpdir/attributed.
+# Binary files are skipped (grep -I; the owner's ruling of 2026-11-28, "Make the scan skip
+# binary files"): GNU grep reads a NUL byte in a binary file as a line end, so the whole-line
+# patterns matched strings inside libc.so.6, libpython and other binaries (118 hits in the
+# hosted re-check of v1.0.0, run 46154177310) that the Mac's grep does not match; with -I both
+# greps give the same answer. A placeholder inside a binary file is not looked for.
 placeholder_patterns() {
     case $1 in
         -F) _set=fixed ;;
@@ -701,7 +706,7 @@ placeholder_patterns() {
         *) die "No placeholder pattern set for grep mode $1." ;;
     esac
     [ -s "$tmpdir/placeholders.$_set" ] || return 0
-    files_matching "$1" "$tmpdir/placeholders.$_set" "$4" >"$tmpdir/hits" ||
+    files_matching "-I${1#-}" "$tmpdir/placeholders.$_set" "$4" >"$tmpdir/hits" ||
         die "The placeholder scan could not read $2 ($3); nothing was published."
     : >"$tmpdir/hits.kept"
     while IFS= read -r _hit; do
@@ -721,7 +726,7 @@ placeholder_patterns() {
         n=1; found=0
         while [ "$n" -le "$count" ]; do
             rc=0
-            grep "$mode" -q -f "$split.$n" -- "$file" || rc=$?
+            grep "$mode" -q -I -f "$split.$n" -- "$file" || rc=$?
             if [ "$rc" -eq 0 ]; then
                 printf "%s\t%s\t%s\n" "${mode#-}" "$n" "$file" >>"$out"
                 found=$((found + 1))
