@@ -166,7 +166,8 @@ option that changes that.
    by their digests, first.
 
    The workflow `amd64 suite` (`.github/workflows/amd64-suite.yml`) does this on a
-   GitHub-hosted amd64 runner. It needs the repository secret BP_PACKAGES_READ_TOKEN, a key of
+   GitHub-hosted amd64 runner. It needs two repository secrets: BP_COMPONENT_READ_TOKEN (the
+   component read token `measure.yml` uses) and BP_PACKAGES_READ_TOKEN, a key of
    `bulletproofsoftware-ai` with only `read:packages`. Start it from the command line with the
    draft's `images.lock` (the Actions page's input box keeps one line only):
 
@@ -177,8 +178,9 @@ option that changes that.
 
    It takes the version and the commit from the lock's first line, checks that the commit is on
    main and that the lock names every image by digest, stages the components (one test builds
-   each role with them, for arm64 too, so it also registers the arm64 emulator), and then runs
-   the commands below. Its
+   each role with them, for arm64 too), and then runs the commands below, natively. Only then
+   does it register the arm64 emulator and run that one build test, so qemu cannot hide an
+   image or a binary that is not amd64. Its
    summary shows the suite's last line. With `-f images=build` instead (and no lock) it builds
    the images on the runner from main and runs the same suite, which finds amd64-only failures
    before anything is pushed.

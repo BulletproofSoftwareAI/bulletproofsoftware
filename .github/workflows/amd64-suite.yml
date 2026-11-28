@@ -21,7 +21,9 @@
 # In both modes the commit tested must be a commit of main, and the components are staged at
 # their components.lock commits, as build/release.sh stages them before its tests step: the
 # suite's test_build_refuses_unknown_arch builds each role with them. That test also builds
-# for arm64, so the arm64 emulator is registered first (tonistiigi/binfmt, pinned by digest).
+# for arm64, so it runs last, on its own, after the arm64 emulator is registered
+# (tonistiigi/binfmt, pinned by digest); the rest of the suite runs before that, natively, so
+# qemu cannot hide an image or a binary that is not amd64.
 #
 # This workflow cannot publish: the job's token may only read the repository, nothing is
 # pushed, tagged, signed or released, and the registry sign-in is read-only and is removed at
@@ -30,7 +32,7 @@
 # Secrets, each reaching one step as an environment variable and never a command line:
 # - BP_COMPONENT_READ_TOKEN: the read-only token for the private component repos, as in
 #   measure.yml.
-# - BP_PACKAGES_READ_TOKEN (release only): a GitHub key of the account that owns the packages,
+# - BP_PACKAGES_READ_TOKEN (release only, besides BP_COMPONENT_READ_TOKEN): a GitHub key of the account that owns the packages,
 #   bulletproofsoftware-ai, with the one scope read:packages. Without it the job stops with one
 #   line before any pull.
 name: amd64 suite
@@ -67,7 +69,8 @@ jobs:
           # Only printable ASCII and line breaks: Python's splitlines() (in check_images_lock.py)
           # also breaks lines at characters such as \x1c, where the shell that reads the lock
           # does not, so anything else is refused before either reads it.
-          if printf '%s\n' "$LOCK_TEXT" | LC_ALL=C grep -q '[^ -~]'; then
+          printf '%s\n' "$LOCK_TEXT" > "$lock"
+          if LC_ALL=C grep -q '[^ -~]' "$lock"; then
             echo "::error::images_lock may hold only printable ASCII characters and line breaks."
             exit 1
           fi
@@ -85,7 +88,6 @@ jobs:
                 echo "::error::images is release, so paste the draft release's images.lock into images_lock."
                 exit 1
               fi
-              printf '%s\n' "$LOCK_TEXT" > "$lock"
               head=$(head -n 1 "$lock")
               re='^# images\.lock of bulletproofsoftware v([0-9]+\.[0-9]+\.[0-9]+) \(commit ([0-9a-f]{40})\)\.$'
               if ! printf '%s\n' "$head" | grep -Eq "$re"; then
@@ -135,10 +137,6 @@ jobs:
           nproc
           docker version
           docker compose version
-      - name: Register the arm64 emulator (test_build_refuses_unknown_arch builds for arm64)
-        # tonistiigi/binfmt qemu-v10.2.3 (2026-06-08), by its index digest.
-        run: |
-          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
       - name: Stage the components at their locked commits
         env:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
@@ -172,7 +170,10 @@ jobs:
           LOCK: ${{ steps.lock.outputs.lock }}
         run: |
           docker compose --env-file "$LOCK" pull
-      - name: Container suite (all but the signin tests)
+      - name: Container suite (all but the signin tests), natively
+        # No emulator is registered yet, so an image or a binary that is not amd64 fails here
+        # with "exec format error" instead of running under qemu. The one test that needs the
+        # emulator runs in the last step, after it is registered.
         env:
           MODE: ${{ steps.lock.outputs.mode }}
           LOCK: ${{ steps.lock.outputs.lock }}
@@ -189,8 +190,13 @@ jobs:
             export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"
             export BP_VERSION="$VERSION"
           fi
+          if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
+            echo "::error::An arm64 emulator is already registered on this runner, so the suite would not run natively."
+            exit 1
+          fi
           rc=0
           python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider \
+            --deselect tests/container/test_images.py::test_build_refuses_unknown_arch \
             > "$RUNNER_TEMP/suite.out" 2>&1 || rc=$?
           cat "$RUNNER_TEMP/suite.out"
           {
@@ -201,6 +207,29 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
           exit "$rc"
+      - name: Register the arm64 emulator (test_build_refuses_unknown_arch builds for arm64)
+        # tonistiigi/binfmt qemu-v10.2.3 (2026-06-08), by its index digest.
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+      - name: The arm64 build test, under the emulator
+        env:
+          MODE: ${{ steps.lock.outputs.mode }}
+          LOCK: ${{ steps.lock.outputs.lock }}
+          VERSION: ${{ steps.lock.outputs.version }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          if [ "$MODE" = release ]; then
+            # The lock passed build/check_images_lock.py above: only NAME=reference lines, no
+            # quoting and no expansion, so reading it as shell assignments runs nothing else.
+            set -a
+            # shellcheck source=/dev/null
+            . "$LOCK"
+            set +a
+            export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"
+            export BP_VERSION="$VERSION"
+          fi
+          python -m pytest -q -m "container and not signin" -p no:cacheprovider \
+            tests/container/test_images.py::test_build_refuses_unknown_arch
       - name: Sign out of ghcr.io
         if: always() && steps.lock.outputs.mode == 'release'
         run: |

@@ -83,7 +83,7 @@ def run_scripts(step: str) -> str:
     """The shell text of a step's ``run: |`` block (comment lines are already gone)."""
     lines = step.splitlines()
     for i, line in enumerate(lines):
-        if line.strip() == "run: |":
+        if line.strip() in ("run: |", "- run: |"):
             indent = len(line) - len(line.lstrip()) + 2
             body = []
             for nxt in lines[i + 1:]:
@@ -232,7 +232,7 @@ def test_release_mode_checks_the_lock_before_it_is_read_as_assignments():
              for s in steps(text())]
     check = names.index("The images.lock names every own image by digest")
     pull = names.index("Pull the release images and the stores")
-    suite = names.index("Container suite (all but the signin tests)")
+    suite = names.index("Container suite (all but the signin tests), natively")
     assert check < pull < suite
     assert run_scripts(steps(text())[check]).strip() == 'python3 -I build/check_images_lock.py "$LOCK"'
     assert run_scripts(steps(text())[pull]).strip() == 'docker compose --env-file "$LOCK" pull'
@@ -246,14 +246,16 @@ def test_release_mode_checks_the_lock_before_it_is_read_as_assignments():
 
 
 def test_the_suite_is_the_release_script_s_and_its_result_is_the_job_s():
-    script = run_scripts(named("Container suite (all but the signin tests)"))
+    script = run_scripts(named("Container suite (all but the signin tests), natively"))
     release = (REPO_ROOT / "build" / "release.sh").read_text(encoding="utf-8")
     assert '-m "container and not signin"' in release
-    assert 'python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider' in script
+    assert ('python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider \\\n'
+            '  --deselect tests/container/test_images.py::test_build_refuses_unknown_arch \\\n'
+            '  > "$RUNNER_TEMP/suite.out" 2>&1 || rc=$?') in script
     assert "rc=0" in script and "|| rc=$?" in script and script.rstrip().endswith('exit "$rc"')
     assert ">> \"$GITHUB_STEP_SUMMARY\"" in script
     assert 'cat "$RUNNER_TEMP/suite.out"' in script.splitlines() and "tail -n 6" not in script
-    assert "PYTHONDONTWRITEBYTECODE: '1'" in named("Container suite (all but the signin tests)")
+    assert "PYTHONDONTWRITEBYTECODE: '1'" in named("Container suite (all but the signin tests), natively")
 
 
 def lock_step(tmp_path: Path, images: str, lock_text: str) -> tuple[int, str, dict[str, str]]:
@@ -324,19 +326,33 @@ def test_the_header_is_release_sh_s():
 
 def test_every_run_is_a_block():
     """A one-line `run:` would escape the checks above, which read `run: |` blocks only."""
-    runs = re.findall(r"^\s+run:(.*)$", text(), re.M)
+    runs = re.findall(r"^\s+(?:-\s+)?run:(.*)$", text(), re.M)
+    assert not re.search(r"^\s+-\s+run:", text(), re.M), "every step starts with its name"
     assert runs and all(r == " |" for r in runs), runs
 
 
-def test_the_arm64_emulator_is_pinned_and_registered_in_both_modes_before_the_suite():
+def test_the_arm64_emulator_is_registered_only_after_the_native_suite_for_one_test():
+    """Review amd64-r2narrow finding 1: with the emulator registered, any arm64 image or
+    binary would run under qemu, so the suite runs first, natively, and refuses a runner that
+    already has the emulator; only the arm64 build test runs after it is registered."""
     step = named("Register the arm64 emulator (test_build_refuses_unknown_arch builds for arm64)")
     assert condition(step) is None
     assert run_scripts(step).strip() == (
         "docker run --privileged --rm tonistiigi/binfmt@sha256:"
         "400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64")
-    order = [i for i, s in enumerate(steps(text()))
-             if s == step or "name: Container suite (all but the signin tests)" in s]
-    assert len(order) == 2 and steps(text())[order[0]] == step
+    names = [re.search(r"name: (.+)", s).group(1) if re.search(r"name: (.+)", s) else ""
+             for s in steps(text())]
+    native = names.index("Container suite (all but the signin tests), natively")
+    emulator = names.index("Register the arm64 emulator (test_build_refuses_unknown_arch builds for arm64)")
+    arm64 = names.index("The arm64 build test, under the emulator")
+    assert native + 1 == emulator and emulator + 1 == arm64 and names[arm64 + 1] == "Sign out of ghcr.io"
+    assert text().count("tonistiigi/binfmt@") == 1 and text().count("--privileged") == 1
+    guard = run_scripts(steps(text())[native])
+    assert guard.index("if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then") < guard.index("python -m pytest")
+    last = run_scripts(steps(text())[arm64])
+    assert last.rstrip().endswith('python -m pytest -q -m "container and not signin" -p no:cacheprovider \\\n'
+                                  '  tests/container/test_images.py::test_build_refuses_unknown_arch')
+    assert condition(steps(text())[arm64]) is None
 
 
 def test_lock_step_refuses_a_lock_character_the_shell_and_python_split_differently(tmp_path):
