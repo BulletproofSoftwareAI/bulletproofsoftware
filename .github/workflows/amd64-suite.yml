@@ -190,10 +190,16 @@ jobs:
             export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"
             export BP_VERSION="$VERSION"
           fi
-          if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then
-            echo "::error::An arm64 emulator is already registered on this runner, so the suite would not run natively."
-            exit 1
-          fi
+          # Any enabled handler for ELF programs (magic 7f454c46) runs another platform's code,
+          # whatever its name; with one registered the suite would not be native.
+          for h in /proc/sys/fs/binfmt_misc/*; do
+            case "${h##*/}" in register | status) continue ;; esac
+            [ -f "$h" ] || continue
+            if head -n 1 "$h" | grep -qx enabled && grep -q '^magic 7f454c46' "$h"; then
+              echo "::error::The binfmt handler ${h##*/} runs other platforms' programs on this runner, so the suite would not run natively."
+              exit 1
+            fi
+          done
           rc=0
           python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider \
             --deselect tests/container/test_images.py::test_build_refuses_unknown_arch \

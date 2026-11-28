@@ -83,7 +83,7 @@ def run_scripts(step: str) -> str:
     """The shell text of a step's ``run: |`` block (comment lines are already gone)."""
     lines = step.splitlines()
     for i, line in enumerate(lines):
-        if line.strip() in ("run: |", "- run: |"):
+        if line.strip() == "run: |":
             indent = len(line) - len(line.lstrip()) + 2
             body = []
             for nxt in lines[i + 1:]:
@@ -348,7 +348,7 @@ def test_the_arm64_emulator_is_registered_only_after_the_native_suite_for_one_te
     assert native + 1 == emulator and emulator + 1 == arm64 and names[arm64 + 1] == "Sign out of ghcr.io"
     assert text().count("tonistiigi/binfmt@") == 1 and text().count("--privileged") == 1
     guard = run_scripts(steps(text())[native])
-    assert guard.index("if [ -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]; then") < guard.index("python -m pytest")
+    assert guard.index("for h in /proc/sys/fs/binfmt_misc/*; do") < guard.index("python -m pytest")
     last = run_scripts(steps(text())[arm64])
     assert last.rstrip().endswith('python -m pytest -q -m "container and not signin" -p no:cacheprovider \\\n'
                                   '  tests/container/test_images.py::test_build_refuses_unknown_arch')
@@ -360,3 +360,38 @@ def test_lock_step_refuses_a_lock_character_the_shell_and_python_split_different
     checker) and an ordinary byte to the shell that reads the lock."""
     rc, out, got = lock_step(tmp_path, "release", HEADER + "\nBP_INIT_IMAGE=x\x1c#;id")
     assert rc == 1 and "only printable ASCII" in out and got == {}
+
+
+def binfmt_guard(tmp_path: Path, entries: dict[str, str]) -> subprocess.CompletedProcess:
+    """Run the native step's binfmt loop in sh against a fake binfmt_misc folder."""
+    script = run_scripts(named("Container suite (all but the signin tests), natively"))
+    start = script.index("for h in /proc/sys/fs/binfmt_misc/*; do")
+    loop = script[start:script.index("done", start) + len("done")]
+    fake = tmp_path / "binfmt_misc"
+    fake.mkdir()
+    for name, body in entries.items():
+        (fake / name).write_text(body, encoding="utf-8")
+    loop = loop.replace("/proc/sys/fs/binfmt_misc/*", f"{fake}/*")
+    return subprocess.run(["sh", "-eu", "-c", loop], capture_output=True, text=True, check=False,
+                          env={"PATH": os.environ.get("PATH", "/usr/bin:/bin")})
+
+
+ELF_HANDLER = "enabled\ninterpreter /usr/bin/qemu-x\nflags: F\noffset 0\nmagic 7f454c460201010000\n"
+
+
+@pytest.mark.parametrize("entries", [
+    {},
+    {"register": "", "status": "enabled\n"},
+    {"python3.12": "enabled\ninterpreter /usr/bin/python3.12\nflags:\noffset 0\nmagic cb0d0d0a\n"},
+    {"qemu-aarch64": ELF_HANDLER.replace("enabled", "disabled", 1)},
+])
+def test_binfmt_guard_lets_a_native_runner_through(tmp_path, entries):
+    proc = binfmt_guard(tmp_path, entries)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("name", ["qemu-aarch64", "qemu-riscv64", "box64", "custom"])
+def test_binfmt_guard_refuses_any_enabled_elf_handler(tmp_path, name):
+    proc = binfmt_guard(tmp_path, {"status": "enabled\n", name: ELF_HANDLER})
+    assert proc.returncode == 1
+    assert f"The binfmt handler {name} runs other platforms' programs" in proc.stdout
