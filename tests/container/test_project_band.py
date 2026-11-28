@@ -386,8 +386,9 @@ def test_home_cannot_read_work(stack):
     assert not [n for n in names if "STATE" in n or "PROXY" in n.upper()], names
 
 
-# Runs in project-state (sh -c): "<uid> <command line>" of every process but this shell and
-# its own children, from /proc (the image has no ps).
+# Runs in project-state (sh -c): "<uid> <command line>" of every process but this shell, its
+# own children and any process whose command line is empty (one that exited mid-scan, or a
+# zombie), from /proc (the image has no ps).
 PROCESSES = r'''
 for d in /proc/[0-9]*; do
   pid=${d#/proc/}
@@ -395,8 +396,9 @@ for d in /proc/[0-9]*; do
   ppid=$(sed 's/.*) [A-Za-z] \([0-9]*\) .*/\1/' "$d/stat" 2>/dev/null) || continue
   [ "$ppid" = "$$" ] && continue
   uid=$(stat -c %u "$d" 2>/dev/null) || continue
-  cmd=$(tr '\0' ' ' < "$d/cmdline" 2>/dev/null | sed 's/ *$//')
-  [ -n "$cmd" ] && printf '%s %s\n' "$uid" "$cmd"
+  cmd=$(tr '\0' ' ' 2>/dev/null < "$d/cmdline" | sed 's/ *$//')
+  [ -n "$cmd" ] || continue
+  printf '%s %s\n' "$uid" "$cmd"
 done
 '''
 

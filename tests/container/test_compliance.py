@@ -298,7 +298,8 @@ def test_compliance_runs_as_its_own_user_with_only_its_own_secrets(stack):
     proc = stack.exec(SERVICE, ["id", "-u"])
     assert (proc.returncode, proc.stdout.strip()) == (0, UID), proc
     proc = stack.exec(SERVICE, ["sh", "-c", "for s in /proc/[0-9]*/status; do "
-                                "awk '/^Uid:/ {print $2, $3, $4, $5}' \"$s\"; done"])
+                                "awk '/^Uid:/ {print $2, $3, $4, $5}' \"$s\" 2>/dev/null "
+                                "|| continue; done"])
     assert proc.returncode == 0 and {tuple(r.split()) for r in proc.stdout.splitlines()} == \
         {(UID,) * 4}, proc.stdout
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])

@@ -206,8 +206,9 @@ def front_health(stack) -> dict:
 
 # Per process: pid, parent, command name and the four uids (real, effective, saved, fs).
 PROCESSES = ("for s in /proc/[0-9]*/stat; do read -r pid comm st ppid rest "
-             "< \"$s\" 2>/dev/null || continue; u=$(awk '/^Uid:/ {print $2, "
-             "$3, $4, $5}' \"${s%stat}status\"); echo \"$pid $ppid $comm $u\"; "
+             "2>/dev/null < \"$s\" || continue; u=$(awk '/^Uid:/ {print $2, "
+             "$3, $4, $5}' \"${s%stat}status\" 2>/dev/null); "
+             "[ -n \"$u\" ] || continue; echo \"$pid $ppid $comm $u\"; "
              "done")
 # LISTEN sockets (state 0A) as ADDRESS:PORT in hex, from /proc/net/tcp and tcp6.
 LISTENERS = "awk 'NR > 1 && $4 == \"0A\" {print $2}' /proc/net/tcp /proc/net/tcp6"

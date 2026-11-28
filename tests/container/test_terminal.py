@@ -422,17 +422,26 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
     """PID 1 is Docker's init, then stack-gateway, whose one child is the run script's exec,
     ttyd; every process is bp's; the light is amber, Claude Code not installed (a test stack)."""
     stack.wait_healthy()
-    proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do echo \"${p#/proc/} "
-                                "$(stat -c %u $p) $(awk '/^PPid/{print $2}' $p/status) "
-                                "$(tr '\\0' ' ' < $p/cmdline)\"; done"], user="7400")
+    # A process can exit between the glob and the reads (the 2026-11-26 dry run on ecac89b:
+    # a row ['57', '', '', '']): one whose uid or parent cannot be read is skipped. A zombie
+    # still has both, so its uid is checked; its command line is empty.
+    proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do "
+                                "u=$(stat -c %u $p 2>/dev/null) && "
+                                "pp=$(awk '/^PPid/{print $2}' $p/status 2>/dev/null) && "
+                                "[ -n \"$pp\" ] || continue; "
+                                "c=$(tr '\\0' ' ' 2>/dev/null < $p/cmdline); "
+                                "echo \"${p#/proc/} $u $pp $c\"; done"], user="7400")
     rows = [line.split(" ", 3) for line in proc.stdout.splitlines() if line.strip()]
     assert {uid for _, uid, _, _ in rows} == {"7400"}, rows
-    # The gateway itself, not docker-init, whose command line names it too.
-    gateway = [r for r in rows if r[3].startswith("/usr/bin/python3 -I /opt/bp/libexec/stack-gateway")]
+    # The gateway itself: not docker-init, whose command line names it too, and not the health
+    # check's /opt/bp/libexec/stack-gateway-check, which the same prefix would match.
+    gateway = [r for r in rows
+               if r[3].split()[:3] == ["/usr/bin/python3", "-I", "/opt/bp/libexec/stack-gateway"]]
     assert len(gateway) == 1, rows
     # No tmux since the owner's ruling W2: nothing a session starts detaches from ttyd, so the
     # gateway's children are ttyd and, at times, data/check.
-    children = [r for r in rows if r[2] == gateway[0][0] and "data/check" not in r[3]]
+    children = [r for r in rows
+                if r[2] == gateway[0][0] and r[3].strip() and "data/check" not in r[3]]
     assert [c[3].strip() for c in children] == [TTYD_LINE], rows
     entry = verdict(stack)
     assert entry["state"] == "amber" and entry["reason"].startswith(EXPECTED_AMBER[SERVICE]), entry
