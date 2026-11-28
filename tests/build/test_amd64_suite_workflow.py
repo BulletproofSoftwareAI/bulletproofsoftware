@@ -9,7 +9,8 @@ measure.yml (the test venv has no YAML parser):
 - it cannot publish: nothing is pushed, tagged, signed or released, and the one registry
   sign-in reads a read-only key from stdin and is undone at the end;
 - each secret reaches only the step that needs it, as an environment variable, and no input
-  or expression is expanded into shell text;
+  or expression is expanded into shell text; both secrets are optional (the component repos
+  and the images are public), and without one its step says so and goes on anonymously;
 - the lock step accepts only the release script's own images.lock header and gives the
   checkout a 40-hex commit (it is run here, in sh, on good and bad input);
 - the release images are the lock's, checked by build/check_images_lock.py before anything
@@ -203,14 +204,38 @@ def test_no_expression_is_expanded_into_shell_text_and_no_secret_is_echoed():
     assert "          LOCK_TEXT: ${{ inputs.images_lock }}" in lock.splitlines()
 
 
-def test_empty_secrets_fail_with_one_clear_line():
-    for name, secret in (("Stage the components at their locked commits", "BP_COMPONENT_READ_TOKEN"),
-                         ("Sign in to ghcr.io, read-only", "BP_PACKAGES_READ_TOKEN")):
-        lines = run_scripts(named(name)).splitlines()
-        errors = [line for line in lines if "::error::" in line]
-        assert len(errors) == 1 and secret in errors[0]
-        assert lines[0].startswith("if [ -z ") and lines[1] == errors[0]
-        assert lines[2].strip() == "exit 1" and lines[3] == "fi"
+def test_both_secrets_are_optional_and_their_absence_is_said_in_one_line():
+    """The component repos and the ghcr.io images are public (2026-11-28): without the
+    component token the components are cloned anonymously (an empty BP_GIT_TOKEN is no token
+    to build/stage_component.py), and without the packages key there is no sign-in."""
+    stage = run_scripts(named("Stage the components at their locked commits")).splitlines()
+    assert stage[0] == 'if [ -z "${BP_GIT_TOKEN}" ]; then'
+    assert "::notice::" in stage[1] and "BP_COMPONENT_READ_TOKEN" in stage[1]
+    assert stage[2] == "fi" and "exit" not in "\n".join(stage)
+    login = run_scripts(named("Sign in to ghcr.io, read-only")).splitlines()
+    assert login[0] == 'if [ -z "${BP_PACKAGES_READ_TOKEN}" ]; then'
+    assert "::notice::" in login[1] and "BP_PACKAGES_READ_TOKEN" in login[1]
+    assert login[2].strip() == "exit 0" and login[3] == "fi" and len(login) == 5
+    assert "::error::" not in "\n".join(stage + login)
+
+
+@pytest.mark.parametrize("token, logged_in", [("", False), ("k3y", True)])
+def test_the_sign_in_step_skips_docker_login_without_a_key(tmp_path, token, logged_in):
+    """Run the sign-in step's shell text in sh with a stand-in docker that records its call."""
+    fake = tmp_path / "bin"
+    fake.mkdir()
+    calls = tmp_path / "calls"
+    (fake / "docker").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\ncat >/dev/null\n')
+    (fake / "docker").chmod(0o755)
+    env = {"PATH": f"{fake}:{os.environ.get('PATH', '/usr/bin:/bin')}",
+           "BP_PACKAGES_READ_TOKEN": token}
+    proc = subprocess.run(["sh", "-eu", "-c", run_scripts(named("Sign in to ghcr.io, read-only"))],
+                          env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    recorded = calls.read_text(encoding="utf-8") if calls.exists() else ""
+    assert recorded == ("login ghcr.io -u bulletproofsoftware-ai --password-stdin\n" if logged_in
+                        else "")
+    assert ("::notice::" in proc.stdout) is not logged_in
 
 
 def test_both_modes_stage_every_listed_component_and_build_mode_builds_once():

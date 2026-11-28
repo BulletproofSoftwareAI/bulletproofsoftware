@@ -26,15 +26,15 @@
 # qemu cannot hide an image or a binary that is not amd64.
 #
 # This workflow cannot publish: the job's token may only read the repository, nothing is
-# pushed, tagged, signed or released, and the registry sign-in is read-only and is removed at
-# the end. tests/build/test_amd64_suite_workflow.py pins all of it.
+# pushed, tagged, signed or released, and the registry sign-in, when there is one, is read-only
+# and is removed at the end. tests/build/test_amd64_suite_workflow.py pins all of it.
 #
-# Secrets, each reaching one step as an environment variable and never a command line:
-# - BP_COMPONENT_READ_TOKEN: the read-only token for the private component repos, as in
-#   measure.yml.
-# - BP_PACKAGES_READ_TOKEN (release only, besides BP_COMPONENT_READ_TOKEN): a GitHub key of the account that owns the packages,
-#   bulletproofsoftware-ai, with the one scope read:packages. Without it the job stops with one
-#   line before any pull.
+# Secrets, both optional, each reaching one step as an environment variable and never a
+# command line. The component repos and the five ghcr.io images are public (2026-11-28), so
+# without them the components are cloned and the images pulled anonymously:
+# - BP_COMPONENT_READ_TOKEN: a read-only token for the component repos, as in measure.yml.
+# - BP_PACKAGES_READ_TOKEN (release only): a GitHub key of the account that owns the packages,
+#   bulletproofsoftware-ai, with the one scope read:packages. Without it there is no sign-in.
 name: amd64 suite
 on:
   workflow_dispatch:
@@ -142,8 +142,7 @@ jobs:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
         run: |
           if [ -z "${BP_GIT_TOKEN}" ]; then
-            echo "::error::The repository secret BP_COMPONENT_READ_TOKEN is missing or empty; create a read-only token for the BulletproofSoftwareAI component repos and save it under that name."
-            exit 1
+            echo "::notice::No BP_COMPONENT_READ_TOKEN; the component repos are public, so they are cloned anonymously."
           fi
           for f in build/components/*.files; do
             name=$(basename "$f" .files)
@@ -160,8 +159,8 @@ jobs:
           BP_PACKAGES_READ_TOKEN: ${{ secrets.BP_PACKAGES_READ_TOKEN }}
         run: |
           if [ -z "${BP_PACKAGES_READ_TOKEN}" ]; then
-            echo "::error::The repository secret BP_PACKAGES_READ_TOKEN is missing or empty; create a key of bulletproofsoftware-ai with only read:packages and save it under that name."
-            exit 1
+            echo "::notice::No BP_PACKAGES_READ_TOKEN; the release images are public, so they are pulled anonymously."
+            exit 0
           fi
           printf '%s' "${BP_PACKAGES_READ_TOKEN}" | docker login ghcr.io -u bulletproofsoftware-ai --password-stdin
       - name: Pull the release images and the stores

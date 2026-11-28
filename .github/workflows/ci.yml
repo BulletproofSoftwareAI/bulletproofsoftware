@@ -22,7 +22,9 @@ jobs:
     # code never reaches his machine. The job has no condition key, so the required check is never
     # skipped. tests/build/test_ci_workflow.py pins this line and evaluates it.
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-latest' }}
-    timeout-minutes: 15
+    # The offline suite took 14.7 minutes on the self-hosted runner (2026-11-28) and was still
+    # at 79% when a GitHub-hosted runner reached 15 minutes, so 15 was too tight for either.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

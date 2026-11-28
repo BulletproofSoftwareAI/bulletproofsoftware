@@ -6,41 +6,85 @@
 # published from his Mac (docs/release.md); here the script is called without `--publish` and
 # without `--confirm-publish`, so its last step is the dry run that prints what would be pushed
 # and where. The job's token may only read the repository, no step signs any tool in to a
-# registry, and no signing material is named. tests/build/test_release_workflow.py pins all of it.
+# registry, and no signing material is named: cosign is installed because the script's preflight
+# asks for it, and only its version is ever run. tests/build/test_release_workflow.py pins all of it.
 #
 # The tag `v<version>` appears when the owner publishes the draft release the script made; this
-# workflow then rebuilds and re-checks that commit as an independent second run.
+# workflow then rebuilds and re-checks that commit as an independent second run. It can also be
+# started by hand, `gh workflow run release.yml -f ref=v1.0.0`, to re-check a tag with this
+# workflow as it is now (a re-run of a tag's run uses the workflow file of that tag). The input
+# must be a tag v<X.Y.Z> whose commit is on main; the checkout is that tag, so the script and
+# everything it builds are the tag's.
 #
-# It runs GitHub-hosted only, never on the owner's self-hosted runner (which offers no Docker
-# inside jobs), and its first step fails anywhere but in this repository, so a tag pushed to a
-# fork builds nothing. Hosted jobs are refused for the organisation today (billing), and a hosted
-# runner does not carry trivy, gitleaks, syft or cosign: until both are solved the run stops at
-# the script's preflight. docs/release.md, "Not yet proven", lists what is left.
+# It runs GitHub-hosted only (the repository is public, so hosted minutes are free), never on
+# the owner's self-hosted runner (which offers no Docker inside jobs), and its first step fails
+# anywhere but in this repository, so a tag pushed to a fork builds nothing. The hosted image
+# carries Docker, buildx, gh and Python at the script's minimums but not trivy, gitleaks, syft or
+# cosign; those are installed from their GitHub releases at exact versions, each checked against
+# a SHA-256 pinned here. The arm64 half of the build runs under qemu, registered by
+# docker/setup-qemu-action with tonistiigi/binfmt pinned by digest (amd64-suite.yml's pin).
 #
 # Secrets, each reaching one step as an environment variable and never a command line:
-# - BP_COMPONENT_READ_TOKEN: the read-only token for the private component repos (as in
-#   measure.yml). The script hands it to the component fetch alone.
+# - BP_COMPONENT_READ_TOKEN: the read-only token for the component repos (as in measure.yml).
+#   The script hands it to the component fetch alone; the component repos are public, so an
+#   empty one clones anonymously.
 # - BP_SCRUB_PATTERNS: the owner's personal-data patterns, which are kept outside this
-#   repository. Not created by this change; without it the personal-data scan refuses to run and
-#   the job fails.
+#   repository. Without it the personal-data scan refuses to run and the job fails.
 name: Release
 on:
   push: { tags: ['v*'] }
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "The release tag to re-check: v<X.Y.Z>, a tag whose commit is on main."
+        type: string
+        default: v1.0.0
 permissions:
   contents: read
 jobs:
   release:
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    # A GitHub-hosted job may run 360 minutes at most.
+    timeout-minutes: 355
     steps:
       - name: Refuse to run outside this repository
         run: |
           test "$GITHUB_REPOSITORY" = "BulletproofSoftwareAI/bulletproofsoftware"
+      - name: The tag to check
+        id: tag
+        env:
+          EVENT: ${{ github.event_name }}
+          INPUT_REF: ${{ inputs.ref }}
+        run: |
+          case "$EVENT" in
+            push) tag="$GITHUB_REF_NAME" ;;
+            workflow_dispatch) tag="$INPUT_REF" ;;
+            *) printf '::error::This workflow runs on a tag push or by hand only.\n'; exit 1 ;;
+          esac
+          # One line of v, digits and dots only, then exactly vX.Y.Z without leading zeros.
+          case "$tag" in
+            '' | *[!v0-9.]*) printf '::error::ref must be a release tag v<X.Y.Z>.\n'; exit 1 ;;
+          esac
+          if ! printf '%s\n' "$tag" | grep -Eqx 'v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)'; then
+            printf '::error::ref must be a release tag v<X.Y.Z>.\n'
+            exit 1
+          fi
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'version=%s\n' "${tag#v}" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          # The tag, never a branch of the same name.
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
           # The script checks that the tagged commit is a commit of origin/main.
           fetch-depth: 0
+      - name: The tag's commit is a commit of main
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-parse --verify "refs/tags/$TAG^{commit}")"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          git log -1 --format='checking %H'
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           # The one Python the images ship (build/wolfi-python.lock).
@@ -49,15 +93,75 @@ jobs:
         # Exact pins, each past the 14-day cooldown; the container suite runs under them.
         run: |
           python -m pip install -r requirements-dev.txt
+      - name: Install trivy, gitleaks, syft and cosign, each checked by SHA-256
+        # Exact releases, each past the 14-day cooldown and at or above the script's minimums
+        # (docs/release.md, "Before the first release"); the SHA-256 of each file was checked
+        # against its release's own checksums file when it was pinned here (2026-11-28).
+        run: |
+          bin="$RUNNER_TEMP/release-tools/bin"
+          dl="$RUNNER_TEMP/release-tools/download"
+          mkdir -p "$bin" "$dl"
+          fetch() {
+            curl -fsSL --retry 3 --proto '=https' --tlsv1.2 -o "$dl/$1" "$2"
+            printf '%s  %s\n' "$3" "$dl/$1" | sha256sum --check --strict -
+          }
+          fetch trivy.tar.gz https://github.com/aquasecurity/trivy/releases/download/v0.76.2/trivy_0.76.2_Linux-64bit.tar.gz bc0fc726e017b8927a62b2d3531d7a84ee01769daf5c99ed866dced54089fdbf
+          fetch gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          fetch syft.tar.gz https://github.com/anchore/syft/releases/download/v1.57.1/syft_1.57.1_linux_amd64.tar.gz bf52519eb57f675d47c07d43213cb6dff6449f3d6d1147ff6701ed91f44eef0c
+          fetch cosign https://github.com/sigstore/cosign/releases/download/v3.1.4/cosign-linux-amd64 424e2c97d0b45fd7a6b608a87f090f35633f4c23ece5f092d48bba11aaf4bbfa
+          tar -xzf "$dl/trivy.tar.gz" -C "$bin" trivy
+          tar -xzf "$dl/gitleaks.tar.gz" -C "$bin" gitleaks
+          tar -xzf "$dl/syft.tar.gz" -C "$bin" syft
+          install -m 0755 "$dl/cosign" "$bin/cosign"
+          rm -rf "$dl"
+          printf '%s\n' "$bin" >> "$GITHUB_PATH"
+          "$bin/trivy" --version
+          "$bin/gitleaks" version
+          "$bin/syft" --version
+          "$bin/cosign" version
+      - name: Docker's containerd image store, which a two-platform image needs
+        # Docker 29 turns it on for a new install; this turns it on where the runner image did
+        # not, and fails if it is still off.
+        run: |
+          store=$(docker info --format '{{.DriverStatus}}')
+          case "$store" in
+            *io.containerd.snapshotter*) ;;
+            *)
+              sudo python3 -I -c 'import json, os
+          p = "/etc/docker/daemon.json"
+          d = json.load(open(p)) if os.path.exists(p) and os.path.getsize(p) else {}
+          d.setdefault("features", {})["containerd-snapshotter"] = True
+          json.dump(d, open(p, "w"), indent=2)'
+              sudo systemctl restart docker
+              store=$(docker info --format '{{.DriverStatus}}')
+              ;;
+          esac
+          case "$store" in
+            *io.containerd.snapshotter*) printf 'containerd image store: on\n' ;;
+            *) printf '::error::Docker is not using the containerd image store.\n'; exit 1 ;;
+          esac
+          docker version
+          docker buildx version
+      - name: Register the arm64 emulator, for the arm64 half of the build
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+        with:
+          # tonistiigi/binfmt qemu-v10.2.3 (2026-06-08), by its index digest, as amd64-suite.yml.
+          image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
+          platforms: arm64
+          cache-image: 'false'
       - name: Personal-data patterns, to a file outside the checkout
         env:
           PATTERNS_TEXT: ${{ secrets.BP_SCRUB_PATTERNS }}
         run: |
           umask 077
           printf '%s\n' "$PATTERNS_TEXT" > "$RUNNER_TEMP/personal-data-patterns"
+          if [ -z "$PATTERNS_TEXT" ]; then
+            printf '::warning::The repository secret BP_SCRUB_PATTERNS is missing or empty, so the personal-data step will refuse to run and the job will fail there.\n'
+          fi
       - name: Build, check, and print what would be published (a dry run)
         env:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
           BP_SCRUB_PATTERNS: ${{ runner.temp }}/personal-data-patterns
+          VERSION: ${{ steps.tag.outputs.version }}
         run: |
-          sh build/release.sh --version "${GITHUB_REF_NAME#v}" all
+          sh build/release.sh --version "$VERSION" all

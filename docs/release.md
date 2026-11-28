@@ -169,10 +169,12 @@ option that changes that.
    by their digests, first.
 
    The workflow `amd64 suite` (`.github/workflows/amd64-suite.yml`) does this on a
-   GitHub-hosted amd64 runner. It needs two repository secrets: BP_COMPONENT_READ_TOKEN (the
-   component read token `measure.yml` uses) and BP_PACKAGES_READ_TOKEN, a key of
-   `bulletproofsoftware-ai` with only `read:packages`. Start it from the command line with the
-   draft's `images.lock` (the Actions page's input box keeps one line only):
+   GitHub-hosted amd64 runner. It needs no secret: the component repos and the ghcr.io images
+   are public, so it clones and pulls anonymously. Two repository secrets are used when they
+   are set: BP_COMPONENT_READ_TOKEN (the component read token `measure.yml` uses) and
+   BP_PACKAGES_READ_TOKEN, a key of `bulletproofsoftware-ai` with only `read:packages`. Start it
+   from the command line with the draft's `images.lock` (the Actions page's input box keeps one
+   line only):
 
    ```sh
    gh workflow run amd64-suite.yml --repo BulletproofSoftwareAI/bulletproofsoftware \
@@ -292,7 +294,12 @@ The plan is silent or contradicts itself on these; each choice is the one that p
 3. **A draft release, not a tag.** The script stops at a draft; publishing it, which creates the
    tag, stays your act.
 4. **`release.yml` verifies, it does not publish.** It fires on a tag `v*` as Task 9.1 says, so
-   it runs after you publish a draft; it has no way to push.
+   it runs after you publish a draft; it has no way to push. It runs GitHub-hosted (free for
+   this public repository), installs trivy, gitleaks, syft and cosign at exact versions checked
+   by SHA-256, and registers the arm64 emulator from a pinned image. To re-check a tag with the
+   workflow as it is now (a re-run of a tag's run uses that tag's own workflow file), start it
+   by hand: `gh workflow run release.yml --repo BulletproofSoftwareAI/bulletproofsoftware -f
+   ref=v1.0.0`; `ref` must be a tag `vX.Y.Z` whose commit is on main.
 5. **Hosted personal-data patterns**: `release.yml` reads them from a repository secret named
    BP_SCRUB_PATTERNS, which this change does not create. Without it that job fails.
 6. **Placeholder matching**: a value of 12 characters or more is searched for anywhere. The
@@ -408,11 +415,20 @@ built and no registry was reached. Open until the first real run:
   three vendor images then fetched by hand for linux/amd64, the same smoke test, run as the
   step runs it, passed on that run's images. The script's own fetch has run only against a
   stand-in;
-- `release.yml` on a real runner: hosted jobs are refused today, and a hosted runner needs
-  pinned installs of trivy, gitleaks, syft and cosign added before preflight can pass there.
+- `release.yml` on a real runner, end to end. Its first hosted run (the v1.0.0 tag, run
+  46144773025) stopped at preflight because the runner had no trivy; the workflow now installs
+  trivy, gitleaks, syft and cosign itself. The re-check of v1.0.0 with it (run 46154177310)
+  passed preflight, the two-platform build (19 minutes), export, trivy and gitleaks, and stopped
+  at the placeholder scan: GNU grep reads a NUL byte in a binary file as a line end, so the
+  whole-line patterns for `memory` and `password` match strings inside `libc.so.6`,
+  `libpython3.14.so`, `pydantic_core` and other binaries (118 hits in all 10 images), which the
+  Mac's grep does not match and the allow list does not hold. GNU grep with `-a` does not match
+  them either. Until the script's scans give the same result on Linux, no hosted run can pass that step.
+  It also needs the repository secret BP_SCRUB_PATTERNS, which does not exist yet; without it
+  the personal-data step stops the run.
 - `amd64-suite.yml` on a real runner with `images=release`: that `gh workflow run -f` keeps the
-  lock's line breaks, and that a `read:packages` key of `bulletproofsoftware-ai` lets
-  `docker login ghcr.io` and the pull through; and, in both modes, that the hosted runner lets
+  lock's line breaks, and that the anonymous clone and pull work without its two optional
+  secrets; and, in both modes, that the hosted runner lets
   the pinned `tonistiigi/binfmt` register the arm64 emulator. Its lock step and its pins are
   tested offline
   (`tests/build/test_amd64_suite_workflow.py`).
