@@ -139,4 +139,7 @@ def test_a_push_to_main_runs_the_tests_only(name):
 
 
 def test_no_other_workflow_exists():
-    assert sorted(p.name for p in WORKFLOWS.iterdir()) == ["ci.yml", "measure.yml", "release.yml"]
+    """amd64-suite.yml signs in to ghcr.io read-only, so it is not in the list above; its own
+    pins, tests/build/test_amd64_suite_workflow.py, show it cannot publish."""
+    assert sorted(p.name for p in WORKFLOWS.iterdir()) == [
+        "amd64-suite.yml", "ci.yml", "measure.yml", "release.yml"]
