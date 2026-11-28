@@ -44,6 +44,9 @@ Usage:
                                                    roles and variables of check_images_lock.py,
                                                    each with the one compose service that builds
                                                    images/ROLE
+  release_lib.py vendor-images COMPOSE             print, once each, every image of COMPOSE that
+                                                   is not an own image (any `image:` line); each
+                                                   must be pinned by digest (NAME:TAG@sha256:...)
 
 Nothing here prints a credential: `docker-login` reads only the names of the registries in
 docker's config file and prints nothing. Exit codes: 0 yes; 1 no; 2 usage or unreadable input.
@@ -356,6 +359,51 @@ def cmd_roles(args: list[str]) -> int:
     return 0
 
 
+IMAGE_LINE = re.compile(r"^\s+image:\s*(.*?)\s*$")
+OWN_IMAGE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*):\?[^}]*\}$")
+PINNED = re.compile(r"^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$")
+
+
+def cmd_vendor_images(args: list[str]) -> int:
+    """The images the stack runs besides its own, which the container suite never pulls
+    (tests/container/compose_harness.py): release.sh fetches them for each platform it tests.
+    With the containerd image store, an image held for one platform is "found but does not
+    provide" another, so the 1.0.0 dry run of 2026-11-27 failed its amd64 smoke test on qdrant.
+    Every `image:` line of the file counts, in services and in x- blocks that services merge
+    alike. An own image is a role variable of check_images_lock.py; anything else, unpinned or
+    unknown, is refused rather than skipped."""
+    if len(args) != 1:
+        raise InputError("vendor-images needs COMPOSE")
+    try:
+        lines = Path(args[0]).read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise InputError(f"cannot read {args[0]}: {exc}") from None
+    roles = release_roles()
+    found: list[str] = []
+    problems: list[str] = []
+    for number, line in enumerate(lines, 1):
+        match = IMAGE_LINE.match(line)
+        if not match:
+            continue
+        value = match.group(1)
+        own = OWN_IMAGE.match(value)
+        if own:
+            if own.group(1) not in roles:
+                problems.append(f"line {number}: {own.group(1)} is not an own-image variable")
+        elif PINNED.match(value):
+            if value not in found:
+                found.append(value)
+        else:
+            problems.append(f"line {number}: {value!r} is not pinned as NAME:TAG@sha256:<64 hex>")
+    if problems or not found:
+        for problem in problems or [f"{args[0]} names no vendor image"]:
+            print(f"error: {problem}", file=sys.stderr)
+        return 1
+    for value in found:
+        print(value)
+    return 0
+
+
 def cmd_strip_devices(args: list[str]) -> int:
     """docker export adds the container runtime's character devices (dev/null, dev/random,
     dev/urandom, dev/zero), which only root may create, so a non-root `tar -xf` of the export
@@ -624,7 +672,8 @@ COMMANDS = {"digests": cmd_digests, "state": cmd_state, "sha256": cmd_sha256,
             "trivy-verdict": cmd_trivy_verdict, "sbom-check": cmd_sbom_check,
             "licences": cmd_licences, "junit-passed": cmd_junit_passed,
             "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login,
-            "roles": cmd_roles, "strip-devices": cmd_strip_devices,
+            "roles": cmd_roles, "vendor-images": cmd_vendor_images,
+            "strip-devices": cmd_strip_devices,
             "gitleaks-allow": cmd_gitleaks_allow, "placeholder-allow": cmd_placeholder_allow,
             "placeholder-lock": cmd_placeholder_lock}
 

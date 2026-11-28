@@ -133,6 +133,10 @@ for t, v in json.load(open(sys.argv[1])).items():
       read -r r d < "$STUB/push-moves-a-tag"; printf '%s\n' "$d" > "$STUB/tags/$r"
       rm "$STUB/push-moves-a-tag"
     fi;;
+  # A vendor image fetched by digest; $STUB/pull-fails-on names a text whose pull fails.
+  pull) if [ -s "$STUB/pull-fails-on" ]; then
+      case "$*" in *"$(cat "$STUB/pull-fails-on")"*) echo "pull refused" >&2; exit 1;; esac
+    fi;;
   rm|login) :;;
   *) exit 64;;
 esac
@@ -633,6 +637,104 @@ def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(worl
         assert re.findall(r"^BP_VERSION=(.*)$", env_log.read_text(), re.M) == [VERSION]
     notes = (world.work / "release" / "notes.md").read_text()
     assert f"linux/{native} (native)" in notes and f"linux/{other} (emulated)" in notes
+
+
+def native_and_other() -> tuple[str, str]:
+    native = {"arm64": "arm64", "aarch64": "arm64", "x86_64": "amd64"}[
+        subprocess.run(["uname", "-m"], capture_output=True, text=True).stdout.strip()]
+    return native, "amd64" if native == "arm64" else "arm64"
+
+
+def vendor_refs() -> list[str]:
+    proc = lib("vendor-images", str(ROOT / "compose.yaml"))
+    assert proc.returncode == 0, proc.stderr
+    return proc.stdout.split()
+
+
+def test_the_tests_step_fetches_the_vendor_images_for_both_platforms_first(world):
+    # The 1.0.0 dry run of 2026-11-27: the amd64 smoke test found qdrant's digest in the local
+    # store, for arm64 only, and the harness never pulls. Each vendor image is fetched by digest
+    # for each platform the step tests, before either pytest run starts.
+    assert run(world, "all").returncode == 0
+    world_calls = calls(world)
+    native, other = native_and_other()
+    pulls = [a for t, a in world_calls if t == "docker" and a.startswith("pull ")]
+    refs = vendor_refs()
+    assert pulls == [f"pull --quiet --platform linux/{arch} {ref}"
+                     for arch in (native, other) for ref in refs]
+    order = [t if t == "pytest" else a.split()[0] for t, a in world_calls
+             if t == "pytest" or (t == "docker" and a.startswith("pull "))]
+    assert order == ["pull"] * (2 * len(refs)) + ["pytest", "pytest"]
+
+
+@pytest.mark.parametrize("which", ["native", "other"])
+def test_a_vendor_image_that_cannot_be_fetched_stops_the_tests(world, which):
+    native, other = native_and_other()
+    arch = native if which == "native" else other
+    (world.stub / "pull-fails-on").write_text(f"linux/{arch} qdrant/")
+    proc = run(world, "all")
+    assert proc.returncode == 1
+    assert re.search(rf"The vendor image qdrant/\S+ could not be fetched for linux/{arch}; "
+                     r"nothing was published\.", proc.stderr)
+    assert [a for t, a in calls(world) if t == "pytest"] == []
+    assert not (world.work / "passed" / "tests").exists() and published(world) == []
+
+
+def test_the_vendor_images_are_compose_yamls_three_stores_each_by_digest():
+    refs = vendor_refs()
+    assert [r.split(":", 1)[0] for r in refs] == ["pgvector/pgvector", "qdrant/qdrant",
+                                                  "valkey/valkey"]
+    assert all(re.fullmatch(r"[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}", r) for r in refs)
+
+
+@pytest.mark.parametrize("line, why", [
+    ("    image: qdrant/qdrant:v1.20.0", "is not pinned"),
+    ("    image: qdrant/qdrant@sha256:" + "a" * 64, "is not pinned"),
+    ("    image: qdrant/qdrant:v1.20.0@sha256:" + "a" * 63, "is not pinned"),
+    ("    image: ${BP_OTHER_IMAGE:?set it}", "BP_OTHER_IMAGE is not an own-image variable"),
+    ("    image: ${BP_INIT_IMAGE:-busybox}", "is not pinned"),
+    ("    image: \"qdrant/qdrant:v1.20.0@sha256:" + "a" * 64 + "\"", "is not pinned"),
+    ("    image: qdrant/qdrant:v1.20.0@sha256:" + "a" * 64 + " # a comment", "is not pinned"),
+])
+def test_vendor_images_refuses_an_unpinned_or_unknown_image(tmp_path, line, why):
+    # Refused, never skipped: a skipped image would go untested on the emulated platform.
+    compose = tmp_path / "compose.yaml"
+    text = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    compose.write_text(text + f"  extra:\n{line}\n", encoding="utf-8")
+    proc = lib("vendor-images", str(compose))
+    assert proc.returncode == 1 and why in proc.stderr and proc.stdout == ""
+
+
+def test_vendor_images_reads_x_blocks_too_and_lists_each_once(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    merged = "busybox/busybox:1.37@sha256:" + "b" * 64
+    twice = "valkey/valkey:8@sha256:" + "c" * 64
+    compose.write_text(f"x-base: &base\n  image: {merged}\nservices:\n  a:\n    <<: *base\n"
+                       f"  b:\n    image: {twice}\n  d:\n    image: {twice}\n"
+                       f"  c:\n    image: ${{BP_INIT_IMAGE:?x}}\n", encoding="utf-8")
+    proc = lib("vendor-images", str(compose))
+    assert proc.returncode == 0 and proc.stdout.split() == [merged, twice]
+
+
+def test_an_unpinned_vendor_image_stops_the_tests_before_any_pull(world):
+    compose = world.repo / "compose.yaml"
+    compose.write_text(compose.read_text(encoding="utf-8") + "  extra:\n    image: qdrant/qdrant:v1\n",
+                       encoding="utf-8")
+    git(world.repo, "commit", "-q", "-am", "an unpinned vendor image")
+    git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    proc = run(world, "all")
+    assert proc.returncode == 1
+    assert "The vendor images could not be read from compose.yaml; nothing was published." in proc.stderr
+    assert "is not pinned" in proc.stderr
+    assert [a for t, a in calls(world) if t == "pytest" or a.startswith("pull ")] == []
+    assert not (world.work / "passed" / "tests").exists() and published(world) == []
+
+
+def test_vendor_images_refuses_a_file_with_none(tmp_path):
+    compose = tmp_path / "compose.yaml"
+    compose.write_text("services:\n  c:\n    image: ${BP_INIT_IMAGE:?x}\n", encoding="utf-8")
+    proc = lib("vendor-images", str(compose))
+    assert proc.returncode == 1 and "names no vendor image" in proc.stderr
 
 
 # --- preflight --------------------------------------------------------------------------------
