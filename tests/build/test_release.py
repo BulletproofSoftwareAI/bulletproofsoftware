@@ -838,6 +838,27 @@ def plant_in_export(world, text: str) -> None:
     target.write_text(text)
 
 
+@pytest.mark.parametrize("blob", [
+    # libc.so.6's own bytes around the string that GNU grep matched in the hosted re-check of
+    # v1.0.0 (run 46154177310): a NUL-separated "password", which GNU grep reads as a whole
+    # line and so as the E:9 pattern. The Mac's grep reads it as one binary line and does not.
+    b"\x7fELF\x02\x01\x01\x00" + b"\x00" * 24 + b"\x00password\x00getpwnam\x00",
+    b"\x00memory\x00",
+    b"\x00\x00changeme\x00\x00",
+    b"\x00" + b"changeme-governance-key" + b"\x00",
+])
+def test_the_placeholder_scan_skips_binary_files(checked, blob):
+    """The owner's ruling of 2026-11-28 ("Make the scan skip binary files"): a file with a NUL
+    byte is not scanned for placeholders, with any grep. Before grep -I this failed under GNU
+    grep (Linux) and passed under the Mac's grep."""
+    target = checked.work / "rootfs" / "front" / "amd64" / "srv" / "app" / "settings.bin"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(blob)
+    proc = run(checked, "placeholders")
+    assert proc.returncode == 0, proc.stderr
+    assert "settings.bin" not in proc.stderr
+
+
 # Review round 1, finding 5: a short placeholder set as a value, where the value does not end
 # the line. Each of these is a configuration that ships the placeholder as a secret.
 @pytest.mark.parametrize("line", [
@@ -2397,7 +2418,7 @@ def fake_grep(world, body: str) -> None:
 
 
 def test_a_grep_stopped_by_a_signal_is_named(checked):
-    fake_grep(checked, 'if [ "$1" = -iE ]; then kill -9 $$; fi')
+    fake_grep(checked, 'if [ "$1" = -IiE ]; then kill -9 $$; fi')
     proc = run(checked, "placeholders")
     assert proc.returncode == 1
     assert "grep was stopped by signal 9 while scanning" in proc.stderr
@@ -2408,7 +2429,7 @@ def test_a_grep_stopped_by_a_signal_is_named(checked):
 
 
 def test_a_grep_that_fails_stops_the_scan(checked):
-    fake_grep(checked, 'if [ "$1" = -E ]; then echo "grep: broken" >&2; exit 2; fi')
+    fake_grep(checked, 'if [ "$1" = -IE ]; then echo "grep: broken" >&2; exit 2; fi')
     proc = run(checked, "placeholders")
     assert proc.returncode == 1 and "The placeholder scan could not read" in proc.stderr
     assert "signal" not in proc.stderr
