@@ -4,8 +4,9 @@ Some things can only be shown with a real subscription sign-in, so no automated 
 them. No test may need a sign-in or an Anthropic API key. Instead, one person runs this
 procedure once per release, on a clean machine, from the release's `images.lock`, and records the
 result here. Under open call 2 (option c, the conductor's choice), the release workflow (Task
-9.1) will refuse to publish a release whose commit has no complete record. The procedure is
-section 5 of the Milestone 4 spec (`_handoff/2026-11-17/installer/spec-m4-claude-code-inside.md`);
+9.1) is to refuse to publish a release whose commit has no complete record; that gate is not
+built yet ([release.md](release.md), "Decided by the builder", item 11). The procedure is
+section 5 of the Milestone 4 spec, which is kept outside this repository;
 [release-runbook.md](release-runbook.md) gives each row's commands, the text to expect and when
 it passes.
 

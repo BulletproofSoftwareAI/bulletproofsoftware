@@ -7,7 +7,8 @@ docs-portal.
 
 - **docs-portal has front-door trust:** option 1, built (pull request 62; its links under the
   prefix, docs-portal v0.2.7, pull request 67).
-- **bpcd's portal and the memory dashboard are not routed** in release one, by the owner's
+- **Superseded by W12 (2026-11-23, next section): both are routed now.** As first written:
+  **bpcd's portal and the memory dashboard are not routed** in release one, by the owner's
   ruling of 2026-11-20 (below), so release one has no second sign-in to remove for either.
 - **The memory dashboard's trusted-header mode is locked and off:** `components.lock` pins
   memory v1.1.22, and the stack never turns its mode on (pull request 64).
