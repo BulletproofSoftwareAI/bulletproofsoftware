@@ -213,6 +213,50 @@ def test_stage_exports_only_the_listed_files_at_the_commit(staged_remote, tmp_pa
     assert sc.stage("event-router", lock, out, str(base), env) == final
 
 
+def _env_without_git_credentials(**extra: str) -> dict[str, str]:
+    env = {k: v for k, v in sc.os.environ.items()
+           if k != "BP_GIT_TOKEN" and not k.startswith("GIT_CONFIG_")}
+    env.update(extra)
+    return env
+
+
+@pytest.mark.parametrize("token", ["", None])
+def test_stage_without_a_token_clones_anonymously(staged_remote, tmp_path, token):
+    """The component repos are public: amd64-suite.yml stages with an empty BP_GIT_TOKEN when
+    its optional secret is absent, and the stage must still succeed."""
+    base, lock, commit = staged_remote
+    env = _env_without_git_credentials(BP_COMPONENT_BASE=str(base), BP_FETCH_RETRIES="1")
+    if token is not None:
+        env["BP_GIT_TOKEN"] = token
+    out = tmp_path / "out"
+    proc = subprocess.run([sys.executable, "-I", str(BUILD / "stage_component.py"),
+                           "event-router", "--lock", str(lock), "--out", str(out)],
+                          env=env, capture_output=True, text=True, check=False)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (out / "event-router" / "COMMIT").read_text() == commit + "\n"
+
+
+@pytest.mark.parametrize("token, header", [("", False), ("t0ken", True)])
+def test_stage_sends_an_authorization_header_only_with_a_token(monkeypatch, tmp_path, token,
+                                                               header):
+    """An empty BP_GIT_TOKEN is no token: git gets no Authorization header, so a public repo is
+    cloned anonymously instead of with an empty credential GitHub would refuse."""
+    seen: dict[str, str] = {}
+
+    def fake_stage(name, lock, out, base, env):
+        seen.update(env)
+        (out / name).mkdir(parents=True)
+        (out / name / "COMMIT").write_text("0" * 40 + "\n")
+        return out / name
+
+    monkeypatch.setattr(sc.os, "environ", _env_without_git_credentials(BP_GIT_TOKEN=token))
+    monkeypatch.setattr(sc, "stage", fake_stage)
+    assert sc.main(["event-router", "--out", str(tmp_path / "out")]) == 0
+    headers = [v for k, v in seen.items() if k.startswith("GIT_CONFIG_VALUE_")]
+    assert bool(headers) is header, headers
+    assert all(v.startswith("Authorization: Basic ") for v in headers)
+
+
 def test_stage_refuses_a_wrong_commit_and_keeps_the_old_tree(staged_remote, tmp_path):
     base, lock, commit = staged_remote
     env = fc.git_env({"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"}, None)
