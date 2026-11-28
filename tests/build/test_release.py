@@ -694,6 +694,7 @@ def test_the_vendor_images_are_compose_yamls_three_stores_each_by_digest():
     ("    image: ${BP_OTHER_IMAGE:?set it}", "BP_OTHER_IMAGE is not an own-image variable"),
     ("    image: ${BP_INIT_IMAGE:-busybox}", "is not pinned"),
     ("    image: \"qdrant/qdrant:v1.20.0@sha256:" + "a" * 64 + "\"", "is not pinned"),
+    ("    image: qdrant/qdrant:v1.20.0@sha256:" + "a" * 64 + " # a comment", "is not pinned"),
 ])
 def test_vendor_images_refuses_an_unpinned_or_unknown_image(tmp_path, line, why):
     # Refused, never skipped: a skipped image would go untested on the emulated platform.

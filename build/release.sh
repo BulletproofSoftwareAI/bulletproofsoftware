@@ -942,7 +942,9 @@ step_licences() {
 # digest, for linux/ARCH. The suite never pulls (tests/container/compose_harness.py), and with
 # the containerd image store an image held for one platform is "found but does not provide" the
 # other: the 1.0.0 dry run of 2026-11-27 failed its amd64 smoke test on qdrant that way. A pull
-# by digest adds that platform's content and moves no tag.
+# by digest adds that platform's content and removes none; no own image or tag is touched
+# (pin_tags and tag_is_checked still prove the own tags). The Playwright image of
+# tests/container/test_browser.py is not in compose.yaml: it must already be local (docs/release.md).
 fetch_vendor_images() {
     _vendor=$(py vendor-images compose.yaml) ||
         die "The vendor images could not be read from compose.yaml; nothing was published."
