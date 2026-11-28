@@ -16,7 +16,7 @@ Release one installs as a Docker Compose stack, not one container (design Revisi
 - **No GitHub account and no registry login.** The release files and the five images on ghcr.io are public, so nothing on this page signs in to GitHub or to the registry.
 - **cosign**, only if you check the images' signatures (step 1). The check below was run with cosign 3.1.4.
 - **An authenticator app on your phone**, for the second step of setup.
-- **Ollama**, reachable from this computer, with the two models below. It can run on this machine or another.
+- **Ollama**, reachable from this computer, with the model below, and any model you want validation-gate's judge to use. It can run on this machine or another.
 
 ## 1. Get the release files
 
@@ -113,22 +113,20 @@ Every later `up` has to run with the same variables: the upgrade's `--profile up
 
 ## Ollama
 
-The stack does not include Ollama. It uses yours, at the address you give the setup form. This release needs two models:
+The stack does not include Ollama. It uses yours, at the address you give the setup form. This release needs one model:
 
 | Model | Used by |
 |---|---|
 | `nomic-embed-text` | memory, for its embeddings |
-| `gemma4:26b` | validation-gate, as its judge |
 
-These are `REQUIRED_MODELS` in `home/bphome/models.py`. On the machine that runs Ollama:
+This is `REQUIRED_MODELS` in `home/bphome/models.py`. validation-gate's judge needs no particular model: at setup you choose one of your Ollama's own models for it, or "None: the judge uses claude -p" ([README](../README.md#setting-up)). On the machine that runs Ollama:
 
 ```sh
 ollama pull nomic-embed-text
-ollama pull gemma4:26b
 ollama list
 ```
 
-Each `pull` ends with `success`. `ollama list` then shows both names. A missing model does not stop setup: the setup page and the Ollama light name each missing model with its `ollama pull` line.
+`pull` ends with `success`. `ollama list` then shows the name. A missing model does not stop setup: the setup page and the Ollama light name each missing model with its `ollama pull` line.
 
 The address for the setup form:
 
@@ -151,7 +149,7 @@ If port 8080 of your computer is taken, ssh says `Address already in use`. Use a
 
 ## Upgrade, backup and restore
 
-These commands come with pull requests that are not on main yet: backup, restore, `bp status` and `bp doctor` with Task 8.2, upgrades with Task 8.1. [backup.md](backup.md) has each command in full once those are merged: every line you see, and what each refusal means.
+[backup.md](backup.md) has each command in full: every line you see, and what each refusal means.
 
 **Back up.** The archive goes into the `backups` volume:
 
@@ -222,4 +220,4 @@ From [measurements.md](measurements.md). These are measured numbers, but **not y
 
 Against the 8 GB target, read as 8 x 10^9 bytes (7629.4 MiB), the step A median is 6.6 %.
 
-Not measured yet: the full stack's idle and peak memory, the size of every image together, the time of a first start on the 16 GB target laptop, and Ollama's own needs. `gemma4:26b` is a large model, and its memory is the Ollama machine's, not Docker's.
+Not measured yet: the full stack's idle and peak memory, the size of every image together, the time of a first start on the 16 GB target laptop, and Ollama's own needs. A judge model you choose can be large; its memory is the Ollama machine's, not Docker's.

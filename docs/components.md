@@ -57,12 +57,13 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   with `memory-setup` from the same image and `memory-dashboard` from `python-services`).
   Each has a build script `build/components/<name>.sh` (memory's dashboard has
   `build/components/memory-dashboard.sh`) and a service directory under
-  `images/<image>/rootfs/opt/bp/services/`. The front door routes paths under
-  `/api/<component>/` for a2a-gateway, event-router, runtime-security, metrics-engine,
-  docs-portal and compliance (`images/front/rootfs/etc/caddy/Caddyfile`), but not every
-  path: a2a-gateway only its keyed routes, docs-portal only `/`, `/healthz` and `/p/*`, and
-  compliance only `readyz` and `v1/summary`. Which of those routes need the admin's session
-  is in [docs/trust.md](trust.md).
+  `images/<image>/rootfs/opt/bp/services/`. The front door
+  (`images/front/rootfs/etc/caddy/Caddyfile`) routes paths under `/api/<component>/` for
+  a2a-gateway (its keyed routes only), event-router, runtime-security, metrics-engine and
+  compliance (`readyz` and `v1/summary` only), and, since the owner's ruling W12, three full
+  views inside the frame: the memory dashboard at `/memory/*`, compliance's portal at
+  `/compliance/*` and docs-portal at `/docs/*` (`/docs/`, `/docs/healthz` and `/docs/p/*`).
+  Which of those routes need the admin's session is in [docs/trust.md](trust.md).
 - **Claude Code plugins in the workspace image.** conductor-kernel, conductor-dev,
   context-guard, governance, orchestrator and validation-gate are plugins of the
   `bulletproof` marketplace (the marketplace component). `build/stage_component.py` exports
