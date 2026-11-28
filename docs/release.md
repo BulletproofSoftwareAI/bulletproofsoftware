@@ -163,7 +163,29 @@ option that changes that.
 1. Do not press "Publish release" yet if `notes.md` says the container suite ran on arm64 only.
    From this Mac, amd64, the platform of most servers, got only the emulated smoke test; run the
    `tests/container` suite (all but the `signin` tests) once on an amd64 machine against the images just pushed, named
-   by their digests, first. On that machine (Linux amd64 with Docker and Compose, the test
+   by their digests, first.
+
+   The workflow `amd64 suite` (`.github/workflows/amd64-suite.yml`) does this on a
+   GitHub-hosted amd64 runner. It needs two repository secrets: BP_COMPONENT_READ_TOKEN (the
+   component read token `measure.yml` uses) and BP_PACKAGES_READ_TOKEN, a key of
+   `bulletproofsoftware-ai` with only `read:packages`. Start it from the command line with the
+   draft's `images.lock` (the Actions page's input box keeps one line only):
+
+   ```sh
+   gh workflow run amd64-suite.yml --repo BulletproofSoftwareAI/bulletproofsoftware \
+     -f images=release -f images_lock="$(cat images.lock)"
+   ```
+
+   It takes the version and the commit from the lock's first line, checks that the commit is on
+   main and that the lock names every image by digest, stages the components (one test builds
+   each role with them, for arm64 too), and then runs the commands below, natively. Only then
+   does it register the arm64 emulator and run that one build test, so qemu cannot hide an
+   image or a binary that is not amd64. Its
+   summary shows the suite's last line. With `-f images=build` instead (and no lock) it builds
+   the images on the runner from main and runs the same suite, which finds amd64-only failures
+   before anything is pushed.
+
+   By hand, on a machine of your own (Linux amd64 with Docker and Compose, the test
    requirements installed, and `docker login ghcr.io` done with a key that can read packages),
    in a checkout of the release's commit (the `Commit:` line of `notes.md`), with the draft's
    `images.lock` copied into the checkout's top folder:
@@ -380,3 +402,9 @@ built and no registry was reached. Open until the first real run:
   platform;
 - `release.yml` on a real runner: hosted jobs are refused today, and a hosted runner needs
   pinned installs of trivy, gitleaks, syft and cosign added before preflight can pass there.
+- `amd64-suite.yml` on a real runner with `images=release`: that `gh workflow run -f` keeps the
+  lock's line breaks, and that a `read:packages` key of `bulletproofsoftware-ai` lets
+  `docker login ghcr.io` and the pull through; and, in both modes, that the hosted runner lets
+  the pinned `tonistiigi/binfmt` register the arm64 emulator. Its lock step and its pins are
+  tested offline
+  (`tests/build/test_amd64_suite_workflow.py`).

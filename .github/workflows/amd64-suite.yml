@@ -1,0 +1,242 @@
+# The container suite (tests/container, all but the signin tests) natively on amd64. Run by
+# hand only: Actions > amd64 suite > Run workflow, or `gh workflow run amd64-suite.yml`.
+#
+# Why: from the owner's Mac the release script runs the suite on arm64 only, and amd64, the
+# platform of most servers, gets only an emulated smoke test. docs/release.md ("After the
+# script", step 1) says not to press "Publish release" until the suite has passed on amd64
+# against the images just pushed. The owner chose a GitHub-hosted runner for that run
+# (2026-11-27), so no machine of his is used.
+#
+# Two ways to run it, chosen by the input `images` (release when not given):
+# - release: the images a release pushed, named by digest. Pass the draft release's
+#   images.lock, whole, as `images_lock`, from the command line, since the Actions page's input
+#   box keeps one line only:
+#   `gh workflow run amd64-suite.yml -f images=release -f images_lock="$(cat images.lock)"`.
+#   Its first line names the version and the commit; the job checks out that commit, checks
+#   the lock with build/check_images_lock.py, signs in to ghcr.io read-only and pulls the
+#   images.
+# - build: images built here, as a developer builds them (`docker compose --env-file dev.env
+#   build`), from the commit the run was started on. Nothing is pushed; this finds amd64-only
+#   failures before a release pushes anything.
+# In both modes the commit tested must be a commit of main, and the components are staged at
+# their components.lock commits, as build/release.sh stages them before its tests step: the
+# suite's test_build_refuses_unknown_arch builds each role with them. That test also builds
+# for arm64, so it runs last, on its own, after the arm64 emulator is registered
+# (tonistiigi/binfmt, pinned by digest); the rest of the suite runs before that, natively, so
+# qemu cannot hide an image or a binary that is not amd64.
+#
+# This workflow cannot publish: the job's token may only read the repository, nothing is
+# pushed, tagged, signed or released, and the registry sign-in is read-only and is removed at
+# the end. tests/build/test_amd64_suite_workflow.py pins all of it.
+#
+# Secrets, each reaching one step as an environment variable and never a command line:
+# - BP_COMPONENT_READ_TOKEN: the read-only token for the private component repos, as in
+#   measure.yml.
+# - BP_PACKAGES_READ_TOKEN (release only, besides BP_COMPONENT_READ_TOKEN): a GitHub key of the account that owns the packages,
+#   bulletproofsoftware-ai, with the one scope read:packages. Without it the job stops with one
+#   line before any pull.
+name: amd64 suite
+on:
+  workflow_dispatch:
+    inputs:
+      images:
+        description: "release: the images of images_lock, by digest. build: build them here from main."
+        type: choice
+        options: [release, build]
+        default: release
+      images_lock:
+        description: "release only: the draft release's images.lock, whole (from the command line). Leave empty for build."
+        type: string
+        default: ''
+permissions:
+  contents: read
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    steps:
+      - name: Refuse to run outside this repository or off amd64
+        run: |
+          test "$GITHUB_REPOSITORY" = "BulletproofSoftwareAI/bulletproofsoftware"
+          test "$(uname -m)" = x86_64
+      - name: Read the images to test
+        id: lock
+        env:
+          IMAGES: ${{ inputs.images }}
+          LOCK_TEXT: ${{ inputs.images_lock }}
+        run: |
+          lock="$RUNNER_TEMP/images.lock"
+          # Only printable ASCII and line breaks: Python's splitlines() (in check_images_lock.py)
+          # also breaks lines at characters such as \x1c, where the shell that reads the lock
+          # does not, so anything else is refused before either reads it.
+          printf '%s\n' "$LOCK_TEXT" > "$lock"
+          if LC_ALL=C grep -q '[^ -~]' "$lock"; then
+            echo "::error::images_lock may hold only printable ASCII characters and line breaks."
+            exit 1
+          fi
+          case "$IMAGES" in
+            build)
+              if [ -n "$LOCK_TEXT" ]; then
+                echo "::error::images is build, so images_lock must be empty."
+                exit 1
+              fi
+              echo "mode=build" >> "$GITHUB_OUTPUT"
+              echo "commit=" >> "$GITHUB_OUTPUT"
+              ;;
+            release)
+              if [ -z "$LOCK_TEXT" ]; then
+                echo "::error::images is release, so paste the draft release's images.lock into images_lock."
+                exit 1
+              fi
+              head=$(head -n 1 "$lock")
+              re='^# images\.lock of bulletproofsoftware v([0-9]+\.[0-9]+\.[0-9]+) \(commit ([0-9a-f]{40})\)\.$'
+              if ! printf '%s\n' "$head" | grep -Eq "$re"; then
+                echo "::error::The first line of images_lock is not the release script's header (# images.lock of bulletproofsoftware v<version> (commit <40 hex>).)."
+                exit 1
+              fi
+              version=$(printf '%s\n' "$head" | sed -E "s/$re/\\1/")
+              commit=$(printf '%s\n' "$head" | sed -E "s/$re/\\2/")
+              echo "mode=release" >> "$GITHUB_OUTPUT"
+              echo "version=$version" >> "$GITHUB_OUTPUT"
+              echo "commit=$commit" >> "$GITHUB_OUTPUT"
+              echo "lock=$lock" >> "$GITHUB_OUTPUT"
+              ;;
+            *)
+              echo "::error::images must be release or build."
+              exit 1
+              ;;
+          esac
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          # release: the lock's commit; build: the commit the run was started on.
+          ref: ${{ steps.lock.outputs.commit }}
+          # The commit tested must be a commit of origin/main.
+          fetch-depth: 0
+      - name: The commit tested is a commit of main
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          git log -1 --format='testing commit %H'
+      - name: The images.lock names every own image by digest
+        if: steps.lock.outputs.mode == 'release'
+        env:
+          LOCK: ${{ steps.lock.outputs.lock }}
+        run: |
+          python3 -I build/check_images_lock.py "$LOCK"
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          # The one Python the images ship (build/wolfi-python.lock).
+          python-version: '3.14'
+      - name: Install dependencies
+        # Exact pins, each past the 14-day cooldown; the container suite runs under them.
+        run: |
+          python -m pip install -r requirements-dev.txt
+      - name: Tool versions
+        run: |
+          uname -m
+          nproc
+          docker version
+          docker compose version
+      - name: Stage the components at their locked commits
+        env:
+          BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
+        run: |
+          if [ -z "${BP_GIT_TOKEN}" ]; then
+            echo "::error::The repository secret BP_COMPONENT_READ_TOKEN is missing or empty; create a read-only token for the BulletproofSoftwareAI component repos and save it under that name."
+            exit 1
+          fi
+          for f in build/components/*.files; do
+            name=$(basename "$f" .files)
+            python -I build/stage_component.py "$name"
+          done
+      - name: Build the stack
+        if: steps.lock.outputs.mode == 'build'
+        run: |
+          docker compose --env-file dev.env pull postgres qdrant valkey
+          docker compose --env-file dev.env build
+      - name: Sign in to ghcr.io, read-only
+        if: steps.lock.outputs.mode == 'release'
+        env:
+          BP_PACKAGES_READ_TOKEN: ${{ secrets.BP_PACKAGES_READ_TOKEN }}
+        run: |
+          if [ -z "${BP_PACKAGES_READ_TOKEN}" ]; then
+            echo "::error::The repository secret BP_PACKAGES_READ_TOKEN is missing or empty; create a key of bulletproofsoftware-ai with only read:packages and save it under that name."
+            exit 1
+          fi
+          printf '%s' "${BP_PACKAGES_READ_TOKEN}" | docker login ghcr.io -u bulletproofsoftware-ai --password-stdin
+      - name: Pull the release images and the stores
+        if: steps.lock.outputs.mode == 'release'
+        env:
+          LOCK: ${{ steps.lock.outputs.lock }}
+        run: |
+          docker compose --env-file "$LOCK" pull
+      - name: Container suite (all but the signin tests), natively
+        # No emulator is registered yet, so an image or a binary that is not amd64 fails here
+        # with "exec format error" instead of running under qemu. The one test that needs the
+        # emulator runs in the last step, after it is registered.
+        env:
+          MODE: ${{ steps.lock.outputs.mode }}
+          LOCK: ${{ steps.lock.outputs.lock }}
+          VERSION: ${{ steps.lock.outputs.version }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          if [ "$MODE" = release ]; then
+            # The lock passed build/check_images_lock.py above: only NAME=reference lines, no
+            # quoting and no expansion, so reading it as shell assignments runs nothing else.
+            set -a
+            # shellcheck source=/dev/null
+            . "$LOCK"
+            set +a
+            export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"
+            export BP_VERSION="$VERSION"
+          fi
+          # Any enabled handler for ELF programs (magic 7f454c46) runs another platform's code,
+          # whatever its name; with one registered the suite would not be native.
+          for h in /proc/sys/fs/binfmt_misc/*; do
+            case "${h##*/}" in register | status) continue ;; esac
+            [ -f "$h" ] || continue
+            if head -n 1 "$h" | grep -qx enabled && grep -q '^magic 7f454c46' "$h"; then
+              echo "::error::The binfmt handler ${h##*/} runs other platforms' programs on this runner, so the suite would not run natively."
+              exit 1
+            fi
+          done
+          rc=0
+          python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider \
+            --deselect tests/container/test_images.py::test_build_refuses_unknown_arch \
+            > "$RUNNER_TEMP/suite.out" 2>&1 || rc=$?
+          cat "$RUNNER_TEMP/suite.out"
+          {
+            echo "### amd64 container suite ($MODE)"
+            echo
+            echo '```'
+            tail -n 1 "$RUNNER_TEMP/suite.out"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$rc"
+      - name: Register the arm64 emulator (test_build_refuses_unknown_arch builds for arm64)
+        # tonistiigi/binfmt qemu-v10.2.3 (2026-06-08), by its index digest.
+        run: |
+          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
+      - name: The arm64 build test, under the emulator
+        env:
+          MODE: ${{ steps.lock.outputs.mode }}
+          LOCK: ${{ steps.lock.outputs.lock }}
+          VERSION: ${{ steps.lock.outputs.version }}
+          PYTHONDONTWRITEBYTECODE: '1'
+        run: |
+          if [ "$MODE" = release ]; then
+            # The lock passed build/check_images_lock.py above: only NAME=reference lines, no
+            # quoting and no expansion, so reading it as shell assignments runs nothing else.
+            set -a
+            # shellcheck source=/dev/null
+            . "$LOCK"
+            set +a
+            export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"
+            export BP_VERSION="$VERSION"
+          fi
+          python -m pytest -q -m "container and not signin" -p no:cacheprovider \
+            tests/container/test_images.py::test_build_refuses_unknown_arch
+      - name: Sign out of ghcr.io
+        if: always() && steps.lock.outputs.mode == 'release'
+        run: |
+          docker logout ghcr.io
