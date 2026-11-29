@@ -27,6 +27,8 @@
 # agent-economics v1.1.7, compliance v0.1.0.dev15, docs-portal v0.2.10, event-router v1.1.4,
 # governance--v0.3.15, markdown-for-agents v1.1.6, memory v1.1.28, metrics-engine v1.3.1,
 # process-knowledge-mcp v1.0.7, runtime-security v2.0.10, and marketplace main).
+# Four refs again on 2026-11-29 (the memory-prefix fix releases: conductor-kernel--v0.2.11,
+# conductor-dev--v1.2.11, governance--v0.3.16, and marketplace main).
 
 [components.a2a-gateway]
 # 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
@@ -72,17 +74,19 @@ containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
 [components.conductor-dev]
-# main is at the tag commit
+# 2026-11-29: conductor-dev--v1.2.11 (each memory tool its agents use also granted as
+# mcp__bulletproof-memory__*); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-dev"
-tag = "conductor-dev--v1.2.10"
-commit = "df1b2fa157129a0c7db7f86ace20acf3d949289e"
+tag = "conductor-dev--v1.2.11"
+commit = "d2fd80897088d1e1a7a2aa5c85ab19e4087b6d51"
 containers = ["workspace"]
 
 [components.conductor-kernel]
-# main is at the tag commit
+# 2026-11-29: conductor-kernel--v0.2.11 (each memory tool its agents use also granted as
+# mcp__bulletproof-memory__*); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.2.10"
-commit = "17dcc0bf16285188593f3335bdeb4ec9091073e0"
+tag = "conductor-kernel--v0.2.11"
+commit = "b9a8eb5a601b6f66159307f38bc0ca2eec6bb42d"
 containers = ["workspace"]
 
 [components.context-guard]
@@ -121,11 +125,12 @@ containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
-# 2026-11-28: governance--v0.3.15 (one install name governance@bulletproof; tripwire knows the
-# catalog ids); main 28a51018fdb5 is ahead of the tag (git ls-remote).
+# 2026-11-29: governance--v0.3.16 (the memory guards, tool tiers and change-impact classifier
+# accept mcp__bulletproof-memory__* as well as mcp__claude-memory__*; requirements.txt
+# unchanged); main 07af12890081 is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.3.15"
-commit = "1660f92bfaeea6b6ffed0f0176e675297b445797"
+tag = "governance--v0.3.16"
+commit = "9984cee5d207ef484fb19b910f20070ccd432a0c"
 containers = ["workspace"]
 build = "build/components/governance.sh"
 
@@ -138,6 +143,8 @@ commit = "9781142159095a960563aaae0429ecb613a5e316"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-11-29: main after the catalog pin merge (marketplace #17, a9facc9: conductor-kernel--v0.2.11,
+# conductor-dev--v1.2.11, governance--v0.3.16); still no release tag.
 # 2026-11-28: main after the catalog pin merge (marketplace #15: governance--v0.3.15, compliance
 # v0.1.0.dev15), the README merge (#14) and a CI-only commit (#16, f104e6b, 2026-11-29); still
 # no release tag.
@@ -145,7 +152,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "f104e6b3e2558b5355028d84e762933c5ffc9bd3"
+commit = "a9facc9de762cbb9d2b6b0924cd01dea641ea872"
 containers = ["workspace"]
 
 [components.memory]

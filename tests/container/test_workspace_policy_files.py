@@ -411,15 +411,15 @@ def test_the_governance_venv_keeps_portalocker_3_2_0(image):
 
 
 # The governance release the policy directory and the #35 wrappers need (components.lock tag
-# governance--v0.3.15, and the marketplace commit whose catalogue pins it; 9e 2026-11-23,
+# governance--v0.3.16, and the marketplace commit whose catalogue pins it; 9e 2026-11-23,
 # 2026-11-24 for 0.3.14: git's global options, release checklist row G2; 2026-11-28 for 0.3.15,
-# its guards unchanged).
-GOVERNANCE_VERSION = "0.3.15"
+# its guards unchanged; 2026-11-29 for 0.3.16, both memory prefixes).
+GOVERNANCE_VERSION = "0.3.16"
 CATALOGUE = "/opt/bp/claude-seed/marketplace/.claude-plugin/marketplace.json"
 
 
 def test_the_workspace_loads_the_locked_governance_release(image):
-    """The plugin Claude Code loads from the seed catalogue is governance 0.3.15: the lock's tag,
+    """The plugin Claude Code loads from the seed catalogue is governance 0.3.16: the lock's tag,
     the catalogue's entry and both plugin.json files the shipped plugin carries agree."""
     import tomllib
     lock = tomllib.loads((REPO_ROOT / "components.lock").read_text())

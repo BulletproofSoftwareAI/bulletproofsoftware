@@ -30,13 +30,13 @@ patterns sha256=e3afeacb3244c20a69b71dc1f5015ab6a6b5d77f817738d53895ad0dd0e36dd9
 
 # Our own code. Each line names a placeholder in order to catch it, not to use it:
 # memory's secret-env.js:173 and memory-dashboard's secret_files.py:209 are comments on the
-# /change[-_ ]?me/ detector; credential_write_guard.py:91 is a comment and
+# /change[-_ ]?me/ detector; credential_write_guard.py:94 is a comment and
 # test_credential_write_guard.py:160 a test input for the guard's `password = "changeme"` case.
 node-services any F:1 opt/bp/memory/dist/secret-env.js sha256=6c068c0d7d8aec26e0d9f7a033c2753a305c4202cac25fc6eb811b49e0a1e18b
 python-services any F:1 opt/bp/memory-dashboard/app/secret_files.py sha256=7436213c83a3479e54c8a2a1c9103382a3d464e348d7cc5f8324450d98d213e7
-workspace any iE:10 opt/bp/claude-seed/marketplace/plugins/governance/guards/credential_write_guard.py sha256=518f014cec94149ba14d7ce36398899eaf3905594a3e9e59d0f1586176990038
-workspace any iE:10 opt/bp/claude-seed/marketplace/plugins/governance/guards/tests/test_credential_write_guard.py sha256=0bfac56aa99328cffb949793379d2f916846cfdf3bcc9d2078fac0cc00129bef
-workspace any iE:10 opt/bp/guards/credential_write_guard.py sha256=518f014cec94149ba14d7ce36398899eaf3905594a3e9e59d0f1586176990038
+workspace any iE:10 opt/bp/claude-seed/marketplace/plugins/governance/guards/credential_write_guard.py sha256=281ff6f84508645193940baf7643325bf7469b4b77abd510edea99ff0409b1d7
+workspace any iE:10 opt/bp/claude-seed/marketplace/plugins/governance/guards/tests/test_credential_write_guard.py sha256=f831b5154d19e044acc143f16ec8e8da23503430baeb99ea795d1a63f10ed66a
+workspace any iE:10 opt/bp/guards/credential_write_guard.py sha256=281ff6f84508645193940baf7643325bf7469b4b77abd510edea99ff0409b1d7
 
 # Python's own http/server.py (the image's python3.14), line 171 `self.password = password`.
 front any iE:17 usr/lib/python3.14/http/server.py sha256=ace1320105a1f21b09b4c50179af8d4cdbda95cd4f82cb5f4527de4cd5ab8551
