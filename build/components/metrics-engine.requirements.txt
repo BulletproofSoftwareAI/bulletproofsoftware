@@ -4,7 +4,7 @@
 # pip --require-hashes --only-binary=:all: --no-deps in the builder stage only.
 #
 # Generated 2026-11-15 from the component's requirements.txt at the components.lock commit
-# (v1.3.0, a29de4d), with the two pins in build/components/metrics-engine.overrides relaxed:
+# (v1.3.0, a29de4d; v1.3.1, a91aded, has the same file), with the two pins in build/components/metrics-engine.overrides relaxed:
 #   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \
 #     --exclude-newer 2026-10-26T00:00:00Z --only-binary :all: requirements.in
 #   python3 build/lock_pypi.py resolved.txt --cutoff 2026-10-25

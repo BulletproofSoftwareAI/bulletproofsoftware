@@ -23,23 +23,31 @@
 # process-knowledge-mcp's and docs-portal's again on 2026-11-23 (v0.1.0.dev13, v1.1.23,
 # v1.0.6, v0.2.8: the Code Hardener fix releases); compliance's, memory's and docs-portal's
 # once more on 2026-11-23 (v0.1.0.dev14, v1.1.25, v0.2.9: the pages inside the frame, W12).
+# Twelve refs again on 2026-11-28 (the standalone-install releases: a2a-gateway v1.2.16,
+# agent-economics v1.1.7, compliance v0.1.0.dev15, docs-portal v0.2.10, event-router v1.1.4,
+# governance--v0.3.15, markdown-for-agents v1.1.6, memory v1.1.28, metrics-engine v1.3.1,
+# process-knowledge-mcp v1.0.7, runtime-security v2.0.10, and marketplace main).
 
 [components.a2a-gateway]
-# main 75ad8b1f6a19 is ahead of the tag
+# 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
+# main 99d1b60dd4a0 is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-a2a-gateway"
-tag = "v1.2.15"
-commit = "d61014a6d4f68fe5256da330be51f950ff72dd60"
+tag = "v1.2.16"
+commit = "a56f46cef3820916ed05bedf4ad744ada4315c08"
 containers = ["python-services"]
 build = "build/components/a2a-gateway.sh"
 
 [components.agent-economics]
-# main is at the tag commit
+# 2026-11-28: v1.1.7 (standalone compose; no runtime dependency change); main 8ca47e6371c1
+# is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-agent-economics"
-tag = "v1.1.6"
-commit = "cc5bf48d30d2f02c0a071bc29fffb60d010dae96"
+tag = "v1.1.7"
+commit = "d9a2ecdfe95d6ea2968c27bb81fdbe8952b80ca7"
 containers = ["node-services"]
 
 [components.compliance]
+# 2026-11-28: v0.1.0.dev15 (one-machine compose, setup pinned to dev14; no code change); main
+# 6ebdf327607a is ahead of the tag (git ls-remote).
 # main is at the tag commit (2026-11-23). Its only tags are .dev pre-releases; v0.1.0.dev14 is
 # the latest. v0.1.0.dev14 (the owner's ruling W12 of 2026-11-23, "make 4 pages real"; W12c,
 # "One shared secret"): `bpcd serve --base-path`, `--frame-ancestors self`, the identity mode
@@ -58,8 +66,8 @@ containers = ["node-services"]
 # refs/tags/v0.1.0.dev14^{} is this commit (74d6417; dev13 was 2e5ef70).
 # bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.1.0.dev14"
-commit = "74d6417de2d900cbad55edcc4acf11c4d0b127ae"
+tag = "v0.1.0.dev15"
+commit = "3f0af924345a06d4e4b67f2c8dd2485c41af6969"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
@@ -85,6 +93,8 @@ commit = "fa35b396431844e7c664478f5ed9632f93fb36d5"
 containers = ["workspace"]
 
 [components.docs-portal]
+# 2026-11-28: v0.2.10 (documented port 8094, Dockerfile + compose; no app change); main
+# 614400c8d68e is ahead of the tag (git ls-remote).
 # main is at the tag commit (2026-11-23). v0.2.9 (W12): its pages and "View Raw" send
 # frame-ancestors 'self' and X-Frame-Options SAMEORIGIN, so the home app on the same origin
 # can frame them; downloads, JSON and the API pages stay 'none' and DENY. requirements.txt is
@@ -96,43 +106,51 @@ containers = ["workspace"]
 # docs-portal-serve sets to /api/docs-portal). Read with git ls-remote on 2026-11-23:
 # refs/tags/v0.2.8^{} is this commit.
 repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
-tag = "v0.2.9"
-commit = "29f55cea7ba6dfc54e8aa51239d79bd1e7752ae5"
+tag = "v0.2.10"
+commit = "93858ba5c27344b68b823e56e65a3549fbdcc0f2"
 containers = ["python-services"]
 build = "build/components/docs-portal.sh"
 
 [components.event-router]
-# main is at the tag commit
+# 2026-11-28: v1.1.4 (example config routes without n8n, compose quick start); main
+# 12a2889043fd is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-event-router"
-tag = "v1.1.3"
-commit = "e6a6e87f35a46d4a0592426b479f49194d8e709a"
+tag = "v1.1.4"
+commit = "c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d"
 containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
-# main is at the tag commit
+# 2026-11-28: governance--v0.3.15 (one install name governance@bulletproof; tripwire knows the
+# catalog ids); main 28a51018fdb5 is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.3.14"
-commit = "4b54cf8b484bcbf911e60fdb87daa699e611ad0e"
+tag = "governance--v0.3.15"
+commit = "1660f92bfaeea6b6ffed0f0176e675297b445797"
 containers = ["workspace"]
 build = "build/components/governance.sh"
 
 [components.markdown-for-agents]
-# main is at the tag commit
+# 2026-11-28: v1.1.6 (json-file logging by default, soupsieve 4.1 for CVE-2026-126190); main
+# ca01e3e39ffd is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-markdown-for-agents"
-tag = "v1.1.5"
-commit = "9cd4c7306d50d87e28c80f47ba4c14b632deea35"
+tag = "v1.1.6"
+commit = "9781142159095a960563aaae0429ecb613a5e316"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-11-28: main after the catalog pin merge (marketplace #15: governance--v0.3.15, compliance
+# v0.1.0.dev15), the README merge (#14) and a CI-only commit (#16, f104e6b, 2026-11-29); still
+# no release tag.
 # No release tag exists on this repo (checked 2026-11-14), so it is locked to main's commit;
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "021c5fc4d33876a73b84a82f692b87ea57509b00"
+commit = "f104e6b3e2558b5355028d84e762933c5ffc9bd3"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-11-28: v1.1.28 (A2A_GATEWAY_URL default :8100, images pinned by digest); main
+# eeed314f41c5 is ahead of the tag (git ls-remote).
 # main is at the tag commit (2026-11-24). v1.1.27 (the owner's ruling W24, 2026-11-24: "No
 # dark background on memory pages"): v1.1.26 made the dashboard light; v1.1.27 hides a
 # service its install does not use (n8n reads "disabled" when N8N_HEALTH_URL is unset, not
@@ -156,16 +174,16 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.27"
-commit = "b091451ae03d304f98a3367f85de322362f6ac5f"
+tag = "v1.1.28"
+commit = "42698f2fb49a97a359868b7748959fda1686f795"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
 [components.metrics-engine]
-# main 6fece42085d0 is ahead of the tag
+# 2026-11-28: v1.3.1 (standalone compose); main a5ac524b377d is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-metrics-engine"
-tag = "v1.3.0"
-commit = "a29de4df08d8a060b84b420ddcfdba56b9165db1"
+tag = "v1.3.1"
+commit = "a91adeda3a105ee33f15d68281a3727917f777f2"
 containers = ["python-services"]
 build = "build/components/metrics-engine.sh"
 
@@ -177,18 +195,21 @@ commit = "f78d64e33841a6ced7803d39d30ea42073c9e98e"
 containers = ["workspace"]
 
 [components.process-knowledge-mcp]
+# 2026-11-28: v1.0.7 (standalone compose with its own Qdrant); main 9616f38df0f9 is ahead of
+# the tag (git ls-remote).
 # main is at the tag commit (2026-11-23). v1.0.6: a lost audit event and a skipped duplicate
 # check are logged, not silent (Code Hardener findings of v1.0.5); ingest.py is unchanged.
 repo = "BulletproofSoftwareAI/bulletproof-process-knowledge-mcp"
-tag = "v1.0.6"
-commit = "c8407443353f1d9ac470b9f4fc332f385fcbfc80"
+tag = "v1.0.7"
+commit = "0baeea18885a0a5517c33a60bc64e14f62c31061"
 containers = ["workspace"]
 
 [components.runtime-security]
-# main is at the tag commit
+# 2026-11-28: v2.0.10 (standalone compose, base image by digest); main ec1b1012fce5 is ahead
+# of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-runtime-security"
-tag = "v2.0.9"
-commit = "afe807854d8e34e25d43c0369c89c2ca960ef9c8"
+tag = "v2.0.10"
+commit = "d8cd7af6611e3898905f890f9e9f0bcaa826d150"
 containers = ["python-services"]
 build = "build/components/runtime-security.sh"
 

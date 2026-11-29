@@ -1,9 +1,10 @@
 # The components of release one
 
 Release one, [v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0),
-was published on 2026-11-28. This page lists what `components.lock` pins at its tag `v1.0.0`
-(`b3fc93e`) and where each component goes in the stack's images, so that each component's
-own README can point here. `components.lock` stays the source: when it changes, this page is
+was published on 2026-11-28. This page lists what `components.lock` pins on `main` (moved on
+2026-11-28, after the tag `v1.0.0`, `b3fc93e`, to the components' standalone-install releases)
+and where each component goes in the stack's images, so that each component's own README can
+point here. `components.lock` stays the source: when it changes, this page is
 out of date until it is changed too.
 
 Check the pins themselves with:
@@ -18,33 +19,30 @@ It reads every pinned commit from its remote with `git ls-remote` and prints
 ## Pins
 
 "Role images" is the lock's `containers` list. "Default branch" says whether the
-component's default branch (`main` for all of them) was at the pinned commit when this page
-was written (2026-11-22), from the GitHub compare of the pinned commit with the default
-branch. A component whose default branch is ahead still goes into the images at its pin.
-The compliance, memory, process-knowledge-mcp and docs-portal rows were read again on 2026-11-23 with
-git ls-remote, when each default branch was at its new pin. The compliance, docs-portal and
-memory rows were read once more on 2026-11-28, from `components.lock` at `v1.0.0` and each
-repository's default branch; for those three the last column is that day's.
+component's default branch (`main` for all of them) was at the pinned commit on 2026-11-28,
+when the pins moved, from git ls-remote and the GitHub compare of the pinned commit with the
+default branch. A component whose default branch is ahead still goes into the images at its
+pin.
 
-| Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-22 |
+| Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-28 |
 |---|---|---|---|---|---|
-| a2a-gateway | bulletproof-a2a-gateway | `v1.2.15` | `d61014a` | python-services | 1 commit ahead |
-| agent-economics | bulletproof-agent-economics | `v1.1.6` | `cc5bf48` | node-services | 2 commits ahead |
-| compliance | bulletproof-compliance | `v0.1.0.dev14` | `74d6417` | python-services, workspace | 1 commit ahead |
-| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.10` | `df1b2fa` | workspace | at the pin |
-| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.10` | `17dcc0b` | workspace | at the pin |
-| context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | at the pin |
-| docs-portal | bulletproof-docs-portal | `v0.2.9` | `29f55ce` | python-services | 1 commit ahead |
-| event-router | bulletproof-event-router | `v1.1.3` | `e6a6e87` | python-services | at the pin |
-| governance | bulletproof-governance-plugin | `governance--v0.3.14` | `4b54cf8` | workspace | at the pin |
-| markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.5` | `9cd4c73` | browser | 2 commits ahead |
-| marketplace | bulletproof-marketplace | no tag; `main` | `021c5fc` | workspace | at the pin |
-| memory | bulletproof-memory | `v1.1.27` | `b091451` | workspace, node-services, python-services | at the pin |
-| metrics-engine | bulletproof-metrics-engine | `v1.3.0` | `a29de4d` | python-services | 1 commit ahead |
-| orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.2.13` | `f78d64e` | workspace | at the pin |
-| process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.6` | `c840744` | workspace | at the pin |
-| runtime-security | bulletproof-runtime-security | `v2.0.9` | `afe8078` | python-services | at the pin |
-| validation-gate | bulletproof-validation-gate | `validation-gate--v0.3.12` | `b2a0d39` | workspace | at the pin |
+| a2a-gateway | bulletproof-a2a-gateway | `v1.2.16` | `a56f46c` | python-services | 2 commits ahead |
+| agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
+| compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
+| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.10` | `df1b2fa` | workspace | 7 commits ahead |
+| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.10` | `17dcc0b` | workspace | 4 commits ahead |
+| context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | 8 commits ahead |
+| docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
+| event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
+| governance | bulletproof-governance-plugin | `governance--v0.3.15` | `1660f92` | workspace | 6 commits ahead |
+| markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.6` | `9781142` | browser | 5 commits ahead |
+| marketplace | bulletproof-marketplace | no tag; `main` | `f104e6b` | workspace | at the pin |
+| memory | bulletproof-memory | `v1.1.28` | `42698f2` | workspace, node-services, python-services | 4 commits ahead |
+| metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
+| orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.2.13` | `f78d64e` | workspace | 4 commits ahead |
+| process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.7` | `0baeea1` | workspace | 2 commits ahead |
+| runtime-security | bulletproof-runtime-security | `v2.0.10` | `d8cd7af` | python-services | 2 commits ahead |
+| validation-gate | bulletproof-validation-gate | `validation-gate--v0.3.12` | `b2a0d39` | workspace | 8 commits ahead |
 
 All repositories are under the `BulletproofSoftwareAI` organisation. codehardener is not in
 this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
@@ -65,8 +63,11 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   `/compliance/*` and docs-portal at `/docs/*` (`/docs/`, `/docs/healthz` and `/docs/p/*`).
   Which of those routes need the admin's session is in [docs/trust.md](trust.md).
 - **Claude Code plugins in the workspace image.** conductor-kernel, conductor-dev,
-  context-guard, governance, orchestrator and validation-gate are plugins of the
-  `bulletproof` marketplace (the marketplace component). `build/stage_component.py` exports
+  context-guard, governance, orchestrator, validation-gate and bulletproof-compliance are the
+  seven plugins of the `bulletproof` marketplace (the marketplace component). The marketplace
+  lists bulletproof-compliance as a `git-subdir` source: the `plugin/` directory of the
+  compliance component, at compliance's own release tag (`v0.1.0.dev15`; plugin.json spells
+  the version `0.1.0-dev.15`). `build/stage_component.py` exports
   the paths listed in `build/components/<name>.files`, and `build/seed_marketplace.py`
   writes `/opt/bp/claude-seed` from them; it refuses a staged commit, plugin manifest or
   catalogue that disagrees with `components.lock`, through `build/components/claude-seed.json`,
@@ -78,8 +79,11 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   `images/init/rootfs/opt/bp/lib/firststart-stores/90-process-knowledge-collection.sh`.
 - **Workspace roles not built yet.** The lock gives compliance (its `bpc` command and MCP
   server) and memory (its MCP server) the `workspace` role as well. At `main` the workspace
-  image stages only the marketplace and the six plugins above (`images/workspace/Dockerfile`),
-  so neither part is in it yet.
+  image stages only the marketplace and the seven plugins above (`images/workspace/Dockerfile`),
+  so neither part is in it yet. Until `bpc` is, the bulletproof-compliance plugin is installed
+  and enabled but records nothing: its hook script exits 0 when no `bpc` is on `PATH`, and its
+  MCP server (`bpc mcp`) is blocked by the empty `allowedMcpServers` of the managed settings,
+  as context-guard's is.
 - **agent-economics and markdown-for-agents.** Locked, with no compose service, build script
   or service directory at `main`. The lock's `browser` role image (markdown-for-agents) has
   no `images/browser/` directory at `main`.

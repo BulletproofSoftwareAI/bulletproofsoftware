@@ -1,6 +1,6 @@
 """The compliance (bpcd) build inputs (Task 2.3), offline.
 
-- components.lock pins bulletproof-compliance v0.1.0.dev14 (dev12's Code Hardener fixes of
+- components.lock pins bulletproof-compliance v0.1.0.dev15 (dev12's Code Hardener fixes of
   v0.1.0.dev11, the release made for this task: unattended init from files, /readyz, the
   read-only summary credential; and dev13's sign-in log with no typed identifier), and the
   Dockerfile's COMPLIANCE_COMMIT equals it; the lock names the build script;
@@ -9,7 +9,7 @@
   component declares in its pyproject.toml (it has no requirements.txt of exact pins, unlike
   the other components), accepts what is in range and refuses a version out of range, a
   missing package and anything it cannot read exactly; and the real lock meets every range
-  v0.1.0.dev14 declares;
+  v0.1.0.dev15 declares;
 - the file list, the install script, and the image's render-and-seal check.
 The image build itself proves the rest: the range check against the staged pyproject.toml,
 the hash-checked install, and a PDF rendered and sealed (build/components/compliance.sh and
@@ -37,9 +37,10 @@ REQS = BUILD / "components" / "compliance.requirements.txt"
 SCRIPT = BUILD / "components" / "compliance.sh"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 CHECK = BUILD / "check_component_ranges.py"
-# The release locked (verified with git ls-remote on 2026-11-23: the tag v0.1.0.dev14
-# peels to this commit; it replaces v0.1.0.dev11, ff7c5f3, the release made for Task 2.3).
-TAG, COMMIT = "v0.1.0.dev14", "74d6417de2d900cbad55edcc4acf11c4d0b127ae"
+# The release locked (verified on 2026-11-28: the tag v0.1.0.dev15 peels to this commit; it
+# replaces v0.1.0.dev14, 74d6417, whose pyproject.toml differs only in its version, and
+# v0.1.0.dev11, ff7c5f3, the release made for Task 2.3).
+TAG, COMMIT = "v0.1.0.dev15", "3f0af924345a06d4e4b67f2c8dd2485c41af6969"
 # What pyproject.toml declares at that commit: [build-system] requires, [project]
 # dependencies and the "server" extra the image installs. Unchanged since v0.1.0.dev10.
 DECLARED = {
@@ -117,7 +118,7 @@ def pyproject(groups: dict[str, list[str]]) -> str:
 
 def test_the_lock_meets_every_range_the_release_declares(tmp_path):
     """The build runs the same check against the staged pyproject.toml; this pins that the
-    shipped lock passes it for what v0.1.0.dev14 declares (and that a "dev" range, which the
+    shipped lock passes it for what v0.1.0.dev15 declares (and that a "dev" range, which the
     image does not install, is not asked for)."""
     declared = {**DECLARED, "dev": ["pytest>=8.3,<10"]}
     (tmp_path / "pyproject.toml").write_text(pyproject(declared))
@@ -226,8 +227,10 @@ def test_range_check_refuses_a_lock_pin_without_a_sha256_hash(tmp_path):
 
 
 def test_the_shipped_file_list():
+    """The package and what its build reads, and the Claude Code plugin directory for the
+    workspace's seed (build/seed_marketplace.py; setuptools finds packages under src only)."""
     assert sc.read_file_list(BUILD / "components" / "compliance.files") == [
-        "src/bpc", "pyproject.toml", "README.md", "LICENSE", "NOTICE"]
+        "src/bpc", "pyproject.toml", "README.md", "LICENSE", "NOTICE", "plugin"]
 
 
 def test_install_script_is_posix_sh_and_clean_under_shellcheck():

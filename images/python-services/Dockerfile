@@ -48,7 +48,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 
 # event-router at the components.lock commit (tests/build/test_event_router_build.py
 # ties this pin to the lock; event-router.sh refuses any other staged commit).
-ARG EVENT_ROUTER_COMMIT=e6a6e87f35a46d4a0592426b479f49194d8e709a
+ARG EVENT_ROUTER_COMMIT=c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d
 RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/event-router \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/event-router.sh /tmp/bp-src/event-router /opt/bp/event-router \
@@ -56,7 +56,7 @@ RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/e
 
 # a2a-gateway at the components.lock commit (tests/build/test_a2a_gateway_build.py ties
 # this pin to the lock; a2a-gateway.sh refuses any other staged commit).
-ARG A2A_GATEWAY_COMMIT=d61014a6d4f68fe5256da330be51f950ff72dd60
+ARG A2A_GATEWAY_COMMIT=a56f46cef3820916ed05bedf4ad744ada4315c08
 RUN --mount=type=bind,from=bpcomponents,source=a2a-gateway,target=/tmp/bp-src/a2a-gateway \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/a2a-gateway.sh /tmp/bp-src/a2a-gateway /opt/bp/a2a-gateway \
@@ -64,7 +64,7 @@ RUN --mount=type=bind,from=bpcomponents,source=a2a-gateway,target=/tmp/bp-src/a2
 
 # runtime-security at the components.lock commit (tests/build/test_runtime_security_build.py
 # ties this pin to the lock; runtime-security.sh refuses any other staged commit).
-ARG RUNTIME_SECURITY_COMMIT=afe807854d8e34e25d43c0369c89c2ca960ef9c8
+ARG RUNTIME_SECURITY_COMMIT=d8cd7af6611e3898905f890f9e9f0bcaa826d150
 RUN --mount=type=bind,from=bpcomponents,source=runtime-security,target=/tmp/bp-src/runtime-security \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/runtime-security.sh /tmp/bp-src/runtime-security /opt/bp/runtime-security \
@@ -72,7 +72,7 @@ RUN --mount=type=bind,from=bpcomponents,source=runtime-security,target=/tmp/bp-s
 
 # metrics-engine at the components.lock commit (tests/build/test_metrics_engine_build.py
 # ties this pin to the lock; metrics-engine.sh refuses any other staged commit).
-ARG METRICS_ENGINE_COMMIT=a29de4df08d8a060b84b420ddcfdba56b9165db1
+ARG METRICS_ENGINE_COMMIT=a91adeda3a105ee33f15d68281a3727917f777f2
 RUN --mount=type=bind,from=bpcomponents,source=metrics-engine,target=/tmp/bp-src/metrics-engine \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/metrics-engine.sh /tmp/bp-src/metrics-engine /opt/bp/metrics-engine \
@@ -81,7 +81,7 @@ RUN --mount=type=bind,from=bpcomponents,source=metrics-engine,target=/tmp/bp-src
 # docs-portal at the components.lock commit (tests/build/test_docs_portal_build.py ties
 # this pin to the lock; docs-portal.sh refuses any other staged commit, and renders a
 # PDF with the libraries installed above before the stage ends).
-ARG DOCS_PORTAL_COMMIT=29f55cea7ba6dfc54e8aa51239d79bd1e7752ae5
+ARG DOCS_PORTAL_COMMIT=93858ba5c27344b68b823e56e65a3549fbdcc0f2
 RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/docs-portal \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal \
@@ -90,7 +90,7 @@ RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/do
 # (tests/build/test_memory_dashboard_build.py ties this pin to the lock; memory-dashboard.sh
 # refuses any other staged commit). Its venv is hash-pinned in
 # build/components/memory-dashboard.requirements.txt.
-ARG MEMORY_COMMIT=b091451ae03d304f98a3367f85de322362f6ac5f
+ARG MEMORY_COMMIT=42698f2fb49a97a359868b7748959fda1686f795
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory-dashboard.sh /tmp/bp-src/memory /opt/bp/memory-dashboard \
@@ -99,7 +99,7 @@ RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory 
 # compliance's bpcd at the components.lock commit (tests/build/test_compliance_build.py
 # ties this pin to the lock; compliance.sh refuses any other staged commit). The component
 # declares version ranges, so compliance.sh checks the venv lock against them first.
-ARG COMPLIANCE_COMMIT=74d6417de2d900cbad55edcc4acf11c4d0b127ae
+ARG COMPLIANCE_COMMIT=3f0af924345a06d4e4b67f2c8dd2485c41af6969
 RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/compliance \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/compliance.sh /tmp/bp-src/compliance /opt/bp/compliance \

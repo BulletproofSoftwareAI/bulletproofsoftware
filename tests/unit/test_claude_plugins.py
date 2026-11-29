@@ -40,7 +40,9 @@ from test_seed_marketplace import plan, stage  # noqa: E402
 # 2026-11-18, docs/m4-test-rules.md), byte for byte.
 CAPTURED = Path(__file__).resolve().parent / "fixtures" / "claude-2.1.317"
 NAMES = ["conductor-kernel", "conductor-dev", "context-guard", "governance",
-         "bulletproof-orchestrator", "validation-gate"]
+         "bulletproof-orchestrator", "validation-gate", "bulletproof-compliance"]
+# The plugins of the captured `plugin list` (2026-11-18, before the seed carried compliance's).
+CAPTURED_NAMES = NAMES[:6]
 CLAUDE_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8", "HOME": "/home/bp",
               "CLAUDE_CONFIG_DIR": "/data/claude", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
 
@@ -216,7 +218,7 @@ def test_it_runs_exactly_the_documented_commands_with_a_constant_environment(mod
     for n in NAMES:
         assert f"installed {n}@bulletproof" in out.out
         assert f"{n}@bulletproof" in out.out and "loads in place from" in out.out
-    assert lines[-1] == "bp-claude-plugins: 6 plugins installed at their locked versions, offline"
+    assert lines[-1] == "bp-claude-plugins: 7 plugins installed at their locked versions, offline"
     assert out.err == ""
 
 
@@ -431,7 +433,7 @@ def test_the_captured_answers_are_one_json_document_each(mod):
                       "path": "/opt/bp/claude-seed/marketplace",
                       "installLocation": "/opt/bp/claude-seed/marketplace"}
     plugins = mod.json_output(captured("plugin-list.stdout"))
-    assert sorted(e["id"] for e in plugins) == sorted(f"{n}@bulletproof" for n in NAMES)
+    assert sorted(e["id"] for e in plugins) == sorted(f"{n}@bulletproof" for n in CAPTURED_NAMES)
     assert all(e["scope"] == "user" and e["enabled"] is True and e["readFromFolder"]
                .startswith("/opt/bp/claude-seed/marketplace/plugins/") for e in plugins)
     for name in ("marketplace-list.stdout", "plugin-list.stdout"):
@@ -453,7 +455,7 @@ def test_a_run_on_the_captured_answers_succeeds(mod, world, capsys, again):
     assert mod.run(settings(mod, world)) == 0, capsys.readouterr()
     assert world.argvs() == expected_argvs(world)
     assert capsys.readouterr().out.splitlines()[-1] == (
-        "bp-claude-plugins: 6 plugins installed at their locked versions, offline")
+        "bp-claude-plugins: 7 plugins installed at their locked versions, offline")
 
 
 def test_a_captured_failure_is_reported_in_claude_code_s_words(mod, world, capsys):
@@ -487,7 +489,8 @@ ODD_SHAPES = {
     "list-an-object": ("marketplace list", "{}\n", 2, "printed no JSON list"),
     "list-of-strings": ("marketplace list", '["bulletproof"]\n', 2, "printed no JSON list"),
     "list-cut-short": ("marketplace list", "[\n  {\n", 2, "printed no JSON list"),
-    "plugins-two-documents": ("plugin list", "[]\n[]\n", 9, "printed no JSON list"),
+    # The runs: marketplace add and list, one install per plugin, then plugin list.
+    "plugins-two-documents": ("plugin list", "[]\n[]\n", 3 + len(NAMES), "printed no JSON list"),
 }
 
 

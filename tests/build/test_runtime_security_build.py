@@ -37,8 +37,8 @@ ROUTER_REQS = BUILD / "components" / "event-router.requirements.txt"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 
 # bulletproof-runtime-security requirements.txt at the components.lock commit
-# (afe807854d8e, tag v2.0.9), byte for byte, read with build/fetch_components.py on
-# 2026-11-15. A lock bump that changes it fails test_component_pins_match_the_lock
+# (d8cd7af6611e, tag v2.0.10), byte for byte, read with build/fetch_components.py on
+# 2026-11-15 at v2.0.9 (afe807854d8e) and again on 2026-11-28 at v2.0.10 (the same file). A lock bump that changes it fails test_component_pins_match_the_lock
 # until this copy and the overrides are reviewed.
 COMPONENT_REQUIREMENTS = """\
 fastapi==0.140.7
@@ -54,12 +54,12 @@ numpy==2.2.1
 PyJWT==2.15.0
 cryptography==50.0.0
 """
-LOCK_COMMIT = "afe807854d8e34e25d43c0369c89c2ca960ef9c8"
+LOCK_COMMIT = "d8cd7af6611e3898905f890f9e9f0bcaa826d150"
 
 
 def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)[NAME]
-    assert comp.commit == LOCK_COMMIT and comp.tag == "v2.0.9"
+    assert comp.commit == LOCK_COMMIT and comp.tag == "v2.0.10"
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG RUNTIME_SECURITY_COMMIT=([0-9a-f]{40})$", text, re.M)
     assert pins == [comp.commit]

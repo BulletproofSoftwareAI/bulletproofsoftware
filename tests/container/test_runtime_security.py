@@ -1,6 +1,6 @@
 """Task 2.8, plan Revision 8: runtime-security in its own container, behind -front.
 
-runtime-security v2.0.9 runs non-root on 127.0.0.1:8093 inside -runtime-security, a
+runtime-security v2.0.10 runs non-root on 127.0.0.1:8093 inside -runtime-security, a
 container of the -python-services image, as its own user 7102 (the image's services table).
 Its gateway, stack-gateway, is the entrypoint: it starts runtime-security as its one child
 (Docker's own init is PID 1), restarts it with backoff, and is the container's only listener

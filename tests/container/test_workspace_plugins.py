@@ -2,11 +2,11 @@
 installed offline as bp.
 
 The image carries /opt/bp/claude-seed (build/seed_marketplace.py: the marketplace "bulletproof"
-with the six release-one plugins at their components.lock tags, root's, read-only) and
+with its seven plugins at their components.lock tags, root's, read-only) and
 governance's venv at /opt/bp/governance/venv (linked from /usr/local/governance-venv).
 /opt/bp/libexec/bp-claude-plugins, as bp (uid 7400), runs `claude plugin marketplace add
 /opt/bp/claude-seed/marketplace` and `claude plugin install <name>@bulletproof` for each of the
-six, then checks `claude plugin list --json`. The terminal's start (slice S9) will run it; here
+seven, then checks `claude plugin list --json`. The terminal's start (slice S9) will run it; here
 the tests run it themselves, in throwaway containers of the image as the terminal will run:
 uid 7400 with group 7401 (to read the claude-code volume, mounted read-only), a read-only root,
 CLAUDE_CONFIG_DIR=/data/claude and HOME=/home/bp on tmpfs owned by 7400, and NO network
@@ -61,7 +61,7 @@ ROOTFS_SEED_DIR = REPO_ROOT / "images" / "workspace" / "rootfs" / SEED.lstrip("/
 
 
 def locked() -> dict:
-    """name -> version for the six, from components.lock itself."""
+    """name -> version for the seed's plugins, from components.lock itself."""
     return {p["name"]: p["version"] for p in sm.plan_from_lock(REPO_ROOT / "components.lock")["plugins"]}
 
 
@@ -162,7 +162,7 @@ def test_seed_in_the_image_is_roots_read_only_and_the_lock(tmp_path):
     and replace all fail; every file has the manifest's sha256 but the two rootfs seeds
     (slice S7's settings.json and Task 4.3's validation-gate-config.json, root's like the rest),
     which have the repository's bytes, and nothing else is there but the manifest itself; the
-    manifest names the six at the lock's versions."""
+    manifest names the seven at the lock's versions."""
     image = workspace_image()
     proc = python_in(image, SEED_PROBE)
     assert proc.returncode == 0, proc.stderr
@@ -285,7 +285,7 @@ def whole_json(stdout: str):
 @pytest.mark.live
 def test_plugin_install_offline(offline_install):
     """With no network but loopback and no sign-in, bp-claude-plugins exits 0: the
-    marketplace add and each of the six installs exited 0 (it stops at the first that does not),
+    marketplace add and each of the seven installs exited 0 (it stops at the first that does not),
     the marketplace named bulletproof is the seed's directory, and a second run (the next
     terminal start) exits 0 too.
 
@@ -307,14 +307,15 @@ def test_plugin_install_offline(offline_install):
     assert f"bp-claude-plugins: marketplace bulletproof is the seed at {SEED}/marketplace" in lines
     for name in locked():
         assert f"bp-claude-plugins: installed {name}@bulletproof" in lines, (name, lines)
-    assert lines[-1] == "bp-claude-plugins: 6 plugins installed at their locked versions, offline"
+    assert lines[-1] == (f"bp-claude-plugins: {len(locked())} plugins installed at their locked "
+                         "versions, offline")
     rc, out, err = found["again"]
     assert rc == 0, out + err
 
 
 @pytest.mark.live
 def test_six_plugins_installed(offline_install):
-    """`claude plugin list --json` shows exactly the six at user scope, at the lock's versions,
+    """`claude plugin list --json` shows exactly the seven at user scope, at the lock's versions,
     enabled, with no load error; each loads from the seed (in place, readFromFolder, or a copy
     that bp-claude-plugins found equal to the seed manifest file for file)."""
     found = offline_install
@@ -323,13 +324,13 @@ def test_six_plugins_installed(offline_install):
     entries = whole_json(out)
     mine = {e["id"]: e for e in entries if e["id"].endswith("@bulletproof")}
     assert set(mine) == {f"{n}@bulletproof" for n in locked()}, sorted(mine)
-    assert len(entries) == 6, [e["id"] for e in entries]
+    assert len(entries) == len(locked()) == 7, [e["id"] for e in entries]
     for name, version in locked().items():
         e = mine[f"{name}@bulletproof"]
         assert (e["version"], e["scope"], e["enabled"]) == (version, "user", True), e
         assert not e.get("errors"), e
     loads = [line for line in found["first"][1].splitlines() if " loads " in line]
-    assert len(loads) == 6, loads
+    assert len(loads) == len(locked()), loads
     assert all(" loads in place from /opt/bp/claude-seed/marketplace/plugins/" in line
                or " loads from a copy at " in line for line in loads), loads
     print("\n".join(loads))

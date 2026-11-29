@@ -11,8 +11,8 @@ commit ``components.lock`` pins. Read on 2026-11-17; memory's row again on 2026-
 the lock's v1.1.20 commit, whose staged tree has no example file (the merge of Milestone 2),
 on 2026-11-20 at v1.1.22's (Task 3.4): the same name, at the same line; and on 2026-11-23
 at v1.1.23's: the same name, now at line 432 (the time limits added above it); and again
-on 2026-11-23 at v1.1.24's and v1.1.25's, and on 2026-11-24 at v1.1.27's (W24): the
-same name at the same line.
+on 2026-11-23 at v1.1.24's and v1.1.25's, on 2026-11-24 at v1.1.27's (W24), and on
+2026-11-28 at v1.1.28's: the same name at the same line.
 tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
 the name has been read again at the new commit.
 
@@ -37,7 +37,7 @@ __all__ = ["REQUIRED_MODELS", "missing"]
 REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
     # memory's embedding model.
     ("memory", "nomic-embed-text",
-     "bulletproof-memory@b091451ae03d304f98a3367f85de322362f6ac5f:"
+     "bulletproof-memory@42698f2fb49a97a359868b7748959fda1686f795:"
      "packages/mcp-server/src/index.ts:432 "
      "(EMBED_MODEL)"),
 )

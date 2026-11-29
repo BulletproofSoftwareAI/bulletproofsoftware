@@ -805,7 +805,7 @@ services:
       context: images/workspace
       # build/check_arch.sh and the Python install, as for every role image. bpgateway:
       # stack-gateway's files, the -python-services role's own (one source; Task 4.1).
-      # bpcomponents: the marketplace and the six plugins staged at their components.lock
+      # bpcomponents: the marketplace and the seven plugins staged at their components.lock
       # commits, for the plugin seed and governance's venv (Task 4.2; git-ignored).
       additional_contexts:
         bpbuild: ./build

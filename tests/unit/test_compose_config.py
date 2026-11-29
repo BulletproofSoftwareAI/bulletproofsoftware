@@ -2789,7 +2789,7 @@ def test_the_workspace_image_takes_the_gateway_from_python_services():
     images/python-services/rootfs through the named build context bpgateway, as the Node image
     does, so there is one source. Since Task 4.2 (M4 slice S5) it also takes bpcomponents, the
     components build/stage_component.py staged at their components.lock commits, as
-    -python-services does: the marketplace and the six plugins for the seed, and governance for
+    -python-services does: the marketplace and the seven plugins for the seed, and governance for
     its venv (docs/m4-test-rules.md). No other context."""
     for cfg in (base(), config("compose.yaml", env_file=None, **own_digest_env())):
         contexts = services(cfg)["project-state"]["build"]["additional_contexts"]

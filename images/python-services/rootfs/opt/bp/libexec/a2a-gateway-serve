@@ -14,7 +14,7 @@ The values are handed to the app in this process only: never in an argv, never i
 the environment the process was started with (so not in /proc/<pid>/environ). They
 stay in os.environ for the life of the process, because the component reads
 API_KEYS on every request and the token on every audit event (src/auth.py,
-src/audit.py at v1.2.15). Child processes cannot inherit them: the gateway's only
+src/audit.py at v1.2.15 and v1.2.16). Child processes cannot inherit them: the gateway's only
 children are agent processes, and its invoker removes both names, and
 ELEVATED_API_KEYS, from their environment (src/invoker.py GATEWAY_SECRET_ENV).
 
