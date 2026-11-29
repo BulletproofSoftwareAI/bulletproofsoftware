@@ -1,7 +1,7 @@
 """The front image's Caddy, built from source (Task 1.5 follow-up, decision D2), offline.
 
 - build/caddy/go.mod pins Caddy 2.11.7 with the fixed golang.org/x/net, go-jose,
-  chi and otel sdk/trace, on the Go toolchain build/third-party.lock pins, with no
+  chi and otel sdk/trace/sdk-log, on the Go toolchain build/third-party.lock pins, with no
   replace;
 - go.sum holds the module and go.mod hash of every required module;
 - build/caddy/modules.published (written by build/check_go_cooldown.py) starts
@@ -46,6 +46,8 @@ def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
     assert semver(mods["github.com/go-chi/chi/v5"]) >= (5, 4, 0)  # GHSA-j6qf-3m9c-vwj3
     assert semver(mods["go.opentelemetry.io/otel/sdk"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
     assert semver(mods["go.opentelemetry.io/otel/trace"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
+    # Dependabot alert 6, 2026-11-29: the v0 to v1 move (docs/base-images.md, decision D2).
+    assert semver(mods["go.opentelemetry.io/otel/sdk/log"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
     # The Code Hardener scan of main 158194e, 2026-11-23 (docs/base-images.md).
     assert semver(mods["github.com/klauspost/compress"]) >= (1, 20, 2)  # CVE-2026-116591
     go = re.search(r"^go (\S+)$", text, re.M)[1]

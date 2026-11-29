@@ -416,8 +416,9 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 - `build/caddy/main.go` is Caddy's own `cmd/caddy` program (the command plus the standard
   modules). `build/caddy/go.mod` requires `github.com/caddyserver/caddy/v2 v2.11.7`, raised
   only where the fixes are: `golang.org/x/net v0.62.0` and `github.com/go-jose/go-jose/v4 v4.1.6`
-  (and, since 2026-11-21, `github.com/go-chi/chi/v5 v5.4.0` and otel v1.47.0, and since
-  2026-11-23 `github.com/klauspost/compress v1.20.2`, below).
+  (and, since 2026-11-21, `github.com/go-chi/chi/v5 v5.4.0` and otel v1.47.0, since
+  2026-11-23 `github.com/klauspost/compress v1.20.2`, and since 2026-11-29
+  `go.opentelemetry.io/otel/sdk/log v1.47.0`, below).
   x/net 0.62.0's own `go.mod` requires x/crypto v0.58.0, x/sys v0.49.0, x/term v0.47.0 and
   x/text v0.43.0, and x/text v0.43.0 requires x/sync v0.24.0, so those five moved with it
   (published 2026-09-23 to 2026-10-09) and nothing else did.
@@ -436,6 +437,13 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   v0.92.0, does not compile with `smallstep/certificates` v0.30.2, its newest) and
   `otel/sdk/log` v0.22.0 (the fix is v1.47.0, a v0 to v1 move); SECURITY.md, "Known
   limitations (Go modules of the front image's Caddy)".
+  On 2026-11-29 `go.opentelemetry.io/otel/sdk/log` moved from v0.22.0 to v1.47.0
+  (GHSA-q7gw-24fr-5p69, Dependabot alert 6; published 2026-10-02T08:10:46Z, so inside the
+  cutoff). It is the v0 to v1 move outside the patch-or-minor rule, so it is merged only on
+  the owner's ruling. Made the same way (`go get`, then `go mod tidy`, under the locked Go
+  1.26.10 with `GOTOOLCHAIN=local`; `go mod verify` passed and the build compiled): only the
+  `sdk/log` lines of `go.mod` and `go.sum` changed, and `modules.published` was re-run with
+  the same cutoff. `go-jose/v3` v3.0.5 is still open.
   On 2026-11-23 the Code Hardener scan of main 158194e gave grype HIGH CVE-2026-116591 in
   `github.com/klauspost/compress` v1.20.1 (indirect). It moved to v1.20.2, the fixed release
   (published 2026-10-12), the same way (`go get`, then `go mod tidy`, under Go 1.27.0 with
@@ -445,7 +453,7 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   compiles 160 of them) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,
   `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-31`, 14 days
-  before re-pinning on 2026-11-14, kept on 2026-11-21). The newest are x/net v0.62.0
+  before re-pinning on 2026-11-14, kept on 2026-11-21 and 2026-11-29). The newest are x/net v0.62.0
   (2026-10-27T19:00:16Z), go-jose v4.1.6 (2026-10-14T22:46:21Z) and chi v5.4.0
   (2026-10-12T11:22:20Z).
   `tests/build/test_caddy_build.py` fails if the record and `go.mod` differ or a date is past
