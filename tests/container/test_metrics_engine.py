@@ -48,7 +48,7 @@ GID = "7012"
 API = "/api/metrics-engine"
 JSON = {"Content-Type": "application/json"}
 CADDY_404 = (404, "Not found")
-OK = re.compile(r"metrics-engine: ok: version 1\.3\.0, token enforced, outcomes readable "
+OK = re.compile(r"metrics-engine: ok: version 1\.3\.1, token enforced, outcomes readable "
                 r"\(\d+ tasks? finished in 24 h\), pulling from event-router")
 LIGHT = re.compile(r'<li class="light" data-light="metrics-engine" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
@@ -171,7 +171,7 @@ def test_metrics_engine_health_and_token_gate(stack):
     assert status == 200, f"/health: {status} {body[:200]}"
     health = json.loads(body)
     assert (health["service"], health["status"], health["version"]) == (
-        "metrics-engine", "ok", "1.3.0"), health  # components.lock tag v1.3.0
+        "metrics-engine", "ok", "1.3.1"), health  # components.lock tag v1.3.1
 
     for headers in ({}, bearer(secrets.token_urlsafe(32))):
         status, body = stack.request("GET", f"{API}/api/outcomes?period=24h", headers)
@@ -538,12 +538,12 @@ def test_home_shows_metrics_engine(stack):
     reason and a fix line naming its container while event-router stays green; it turns
     green again once it runs again."""
     stack.wait_healthy()
-    body = wait_light(stack, "green", "metrics-engine: ok: version 1.3.0")
+    body = wait_light(stack, "green", "metrics-engine: ok: version 1.3.1")
     assert '<span class="name">Metrics engine</span>' in body, body
 
     assert signal_service(stack, "event-router", "STOP")
     try:
-        body = wait_light(stack, "amber", "metrics-engine: degraded: version 1.3.0 serves its "
+        body = wait_light(stack, "amber", "metrics-engine: degraded: version 1.3.1 serves its "
                                           "outcomes but cannot pull events")
         _, html = stack.http("/system")
         assert re.search(r'data-light="event-router" data-state="red"', html), "event-router"

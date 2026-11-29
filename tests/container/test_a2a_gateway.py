@@ -54,7 +54,7 @@ LIGHT = re.compile(r'<li class="light" data-light="a2a-gateway" data-state="([a-
 # Caddy's own answers (images/front/rootfs/etc/caddy/Caddyfile): no gateway data in them.
 CADDY_404 = (404, "Not found")
 CADDY_401 = (401, "missing X-API-Key")
-OK = "a2a-gateway: ok: version 1.2.15, API key enforced, 0 agents registered"
+OK = "a2a-gateway: ok: version 1.2.16, API key enforced, 0 agents registered"
 
 
 def read_secret(stack, service: str, name: str) -> str:
