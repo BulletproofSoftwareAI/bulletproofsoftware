@@ -1,8 +1,9 @@
 """The plugin seed's and governance venv's build inputs (Task 4.2, M4 slice S5), offline.
 
-- each of the seven components (the marketplace and the six plugins) has a file list that
+- each of the eight components (the marketplace and the seven plugins) has a file list that
   build/stage_component.py reads, holding the plugin as Claude Code loads it and none of the
-  repository's tests, media, CI or development files;
+  repository's tests, media, CI or development files (compliance's holds its plugin directory
+  beside the package bpcd is built from);
 - images/workspace/Dockerfile builds the seed and the venv in a builder stage ("plugins") from
   the staged components, pins governance's commit to components.lock and to the seed plan,
   copies only the finished trees into the final stage and checks them there (owner, modes,
@@ -37,7 +38,7 @@ OVERRIDES = BUILD / "components" / "governance.overrides"
 SCRIPT = BUILD / "components" / "governance.sh"
 PLAN = BUILD / "components" / "claude-seed.json"
 SEED_COMPONENTS = ("marketplace", "conductor-kernel", "conductor-dev", "context-guard",
-                   "governance", "orchestrator", "validation-gate")
+                   "governance", "orchestrator", "validation-gate", "compliance")
 # governance's requirements.txt at governance--v0.3.15 (1660f92b; v0.3.14's and v0.3.13's, unchanged: v0.3.6's but portalocker 4.4.2),
 # pip-compile's hash-pinned
 # output: these are its 21 pins (httpx with the http2 extra).
@@ -86,6 +87,9 @@ def test_every_seed_component_has_a_file_list_of_runtime_paths_only():
         if name == "marketplace":
             # The catalogue and the licence: not the README's GitHub install instructions.
             assert paths == [".claude-plugin/marketplace.json", "LICENSE"]
+        elif name in sm.SUBDIR_PLUGINS:
+            # The plugin's directory, whole (as a git-subdir source installs it), and the licence.
+            assert sm.SUBDIR_PLUGINS[name][1] in paths and "LICENSE" in paths, name
         else:
             assert ".claude-plugin" in paths and "LICENSE" in paths, name
     assert "requirements.txt" in sc.read_file_list(BUILD / "components" / "governance.files")

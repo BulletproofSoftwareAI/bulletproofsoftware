@@ -63,8 +63,11 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   `/compliance/*` and docs-portal at `/docs/*` (`/docs/`, `/docs/healthz` and `/docs/p/*`).
   Which of those routes need the admin's session is in [docs/trust.md](trust.md).
 - **Claude Code plugins in the workspace image.** conductor-kernel, conductor-dev,
-  context-guard, governance, orchestrator and validation-gate are plugins of the
-  `bulletproof` marketplace (the marketplace component). `build/stage_component.py` exports
+  context-guard, governance, orchestrator, validation-gate and bulletproof-compliance are the
+  seven plugins of the `bulletproof` marketplace (the marketplace component). The marketplace
+  lists bulletproof-compliance as a `git-subdir` source: the `plugin/` directory of the
+  compliance component, at compliance's own release tag (`v0.1.0.dev15`; plugin.json spells
+  the version `0.1.0-dev.15`). `build/stage_component.py` exports
   the paths listed in `build/components/<name>.files`, and `build/seed_marketplace.py`
   writes `/opt/bp/claude-seed` from them; it refuses a staged commit, plugin manifest or
   catalogue that disagrees with `components.lock`, through `build/components/claude-seed.json`,
@@ -76,8 +79,11 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   `images/init/rootfs/opt/bp/lib/firststart-stores/90-process-knowledge-collection.sh`.
 - **Workspace roles not built yet.** The lock gives compliance (its `bpc` command and MCP
   server) and memory (its MCP server) the `workspace` role as well. At `main` the workspace
-  image stages only the marketplace and the six plugins above (`images/workspace/Dockerfile`),
-  so neither part is in it yet.
+  image stages only the marketplace and the seven plugins above (`images/workspace/Dockerfile`),
+  so neither part is in it yet. Until `bpc` is, the bulletproof-compliance plugin is installed
+  and enabled but records nothing: its hook script exits 0 when no `bpc` is on `PATH`, and its
+  MCP server (`bpc mcp`) is blocked by the empty `allowedMcpServers` of the managed settings,
+  as context-guard's is.
 - **agent-economics and markdown-for-agents.** Locked, with no compose service, build script
   or service directory at `main`. The lock's `browser` role image (markdown-for-agents) has
   no `images/browser/` directory at `main`.

@@ -4,8 +4,11 @@
 Usage:
   seed_marketplace.py plan [--lock FILE]
       Print the seed plan derived from components.lock: the marketplace's commit and, for each
-      of the six release-one plugins, its plugin name and version (from its release tag
-      "<name>--v<X.Y.Z>"), repository, tag and commit. The committed copy is
+      plugin of PLUGIN_COMPONENTS, its plugin name and version (from its release tag
+      "<name>--v<X.Y.Z>"; for a plugin of SUBDIR_PLUGINS, which lives in a directory of its
+      product's repository, the name is the table's, the version the product's tag
+      "v<X.Y.Z>[.devN]" in plugin.json's spelling "<X.Y.Z>[-dev.N]", and "subdir" names the
+      directory), repository, tag and commit. The committed copy is
       build/components/claude-seed.json; tests/unit/test_seed_marketplace.py keeps it equal to
       this output. Regenerate it after a lock change:
         python3 build/seed_marketplace.py plan > build/components/claude-seed.json
@@ -14,16 +17,21 @@ Usage:
       In the image's builder stage. SRC holds the components build/stage_component.py staged
       (SRC/<component>/COMMIT and the paths of build/components/<component>.files). Refuses
       unless every staged COMMIT is the plan's; every plugin's .claude-plugin/plugin.json (and
-      its root plugin.json, where one exists) names the plan's plugin and version; and the
+      its root plugin.json, where one exists; both under the plan's "subdir", where it names
+      one) names the plan's plugin and version; and the
       marketplace's own catalogue (.claude-plugin/marketplace.json at its locked commit) is
-      named "bulletproof" and lists exactly the six plugins, each as a github source whose repo,
-      ref and sha are the lock's. A catalogue that disagrees with the lock is refused, never
-      rewritten. Then it writes DEST (absent before):
+      named "bulletproof" and lists exactly the plan's plugins, each as a github source whose
+      repo, ref and sha are the lock's (a plugin with a "subdir": a git-subdir source whose url
+      is the lock's repository, whose path is the subdir and whose ref and sha are the lock's).
+      A catalogue that disagrees with the lock is refused, never rewritten. Then it writes DEST
+      (absent before):
         DEST/marketplace/.claude-plugin/marketplace.json  the seed catalogue: the same names and
             descriptions, each source the relative path "./plugins/<name>" and each version the
             plan's (Anthropic's marketplace reference: a relative source must start with "./"
             and resolves from the marketplace root, so the plugins live inside it);
-        DEST/marketplace/plugins/<name>/                  each plugin's staged files;
+        DEST/marketplace/plugins/<name>/                  each plugin's staged files (for a
+            plugin with a "subdir", the files under it, as Claude Code loads a git-subdir
+            source);
         DEST/marketplace/LICENSE                          the marketplace's other staged files;
         DEST/manifest.json                                what the seed holds: the plan's
             entries and every file's SHA-256 and mode.
@@ -35,7 +43,7 @@ Usage:
       exactly what build writes for PLAN: every entry a directory (0755) or a regular file
       (0644 or 0755) with one link, owned by UID, none writable by group or others, no symbolic
       link or special file, the files exactly the manifest's with its SHA-256 and mode, the seed
-      catalogue naming exactly the plan's six plugins at their versions, and each plugin's
+      catalogue naming exactly the plan's plugins at their versions, and each plugin's
       manifest at its version. So nothing in the seed is writable by the terminal's user (bp,
       uid 7400), and nothing in it points outside it.
 
@@ -63,12 +71,25 @@ PLAN_SCHEMA = "bp-claude-seed-plan/1"
 SEED_SCHEMA = "bp-claude-seed/1"
 MARKETPLACE_COMPONENT = "marketplace"
 MARKETPLACE_NAME = "bulletproof"
-# The release-one plugins (docs/plan.md, Task 4.2), in install order: conductor-dev depends on
-# conductor-kernel (its plugin.json "dependencies"), so the kernel comes first.
+# The plugins the seed carries: the six release-one plugins (docs/plan.md, Task 4.2), then
+# compliance's (the owner's ruling of 2026-11-29, "Teach seed builder": the seed carries every
+# plugin the locked marketplace catalogue lists, and marketplace f104e6b lists seven). In
+# install order: conductor-dev depends on conductor-kernel (its plugin.json "dependencies"), so
+# the kernel comes first; compliance's plugin declares no dependency. The marketplace's own
+# catalogue must list exactly these (check_upstream_catalogue), so a plugin added there and not
+# here, or the reverse, is refused, never guessed.
 PLUGIN_COMPONENTS = ("conductor-kernel", "conductor-dev", "context-guard", "governance",
-                     "orchestrator", "validation-gate")
+                     "orchestrator", "validation-gate", "compliance")
+# Plugins that live in a directory of their product's repository and are released with the
+# product's own tag, "v<X.Y.Z>" or "v<X.Y.Z>.dev<N>" (PEP 440), not "<plugin>--v<X.Y.Z>". The
+# marketplace lists them as git-subdir sources (bulletproof-marketplace scripts/check-release.py
+# accepts that tag and plugin.json's semver spelling of it, "<X.Y.Z>-dev.<N>"). Component:
+# (plugin name, directory in the repository).
+SUBDIR_PLUGINS = {"compliance": ("bulletproof-compliance", "plugin")}
 TAG_RE = re.compile(r"^(?P<name>[a-z0-9][a-z0-9-]*)--v(?P<version>(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
                     r"\.(0|[1-9][0-9]*))$")
+REPO_TAG_RE = re.compile(r"^v(?P<release>(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*))"
+                         r"(\.dev(?P<dev>0|[1-9][0-9]*))?$")
 NAME_RE = re.compile(r"^[a-z0-9][a-z0-9-]*$")
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 # Keys a catalogue entry may carry. Anything else (hooks, mcpServers, strict, commands, ...)
@@ -94,8 +115,22 @@ class SeedError(Exception):
 # --- the plan ------------------------------------------------------------------------------
 
 
+def plugin_identity(component: str, tag: object) -> tuple[str, str] | None:
+    """The plugin name and version a release tag stands for, or None when the tag is not a
+    plugin release tag: "<name>--v<X.Y.Z>", or for a plugin of SUBDIR_PLUGINS its product's
+    "v<X.Y.Z>[.dev<N>]", whose version plugin.json spells "<X.Y.Z>[-dev.<N>]"."""
+    if component in SUBDIR_PLUGINS:
+        m = REPO_TAG_RE.match(tag) if isinstance(tag, str) else None
+        if not m:
+            return None
+        version = m["release"] + (f"-dev.{m['dev']}" if m["dev"] is not None else "")
+        return SUBDIR_PLUGINS[component][0], version
+    m = TAG_RE.match(tag) if isinstance(tag, str) else None
+    return (m["name"], m["version"]) if m else None
+
+
 def plan_from_lock(lock: Path) -> dict:
-    """The seed plan: what components.lock pins for the marketplace and the six plugins."""
+    """The seed plan: what components.lock pins for the marketplace and the plugins."""
     try:
         comps = fc.load_lock(lock, lock.resolve().parent)
     except fc.LockError as exc:
@@ -109,12 +144,16 @@ def plan_from_lock(lock: Path) -> dict:
     plugins = []
     for name in PLUGIN_COMPONENTS:
         comp = comps[name]
-        m = TAG_RE.match(comp.tag or "")
-        if not m:
-            raise UsageError(f"{name}: the plugin is not locked to a release tag "
-                             f"'<plugin>--v<X.Y.Z>' (got {comp.label})")
-        plugins.append({"component": name, "name": m["name"], "version": m["version"],
-                        "repo": comp.repo, "tag": comp.tag, "commit": comp.commit})
+        ident = plugin_identity(name, comp.tag)
+        if not ident:
+            form = "'v<X.Y.Z>[.dev<N>]'" if name in SUBDIR_PLUGINS else "'<plugin>--v<X.Y.Z>'"
+            raise UsageError(f"{name}: the plugin is not locked to a release tag {form} "
+                             f"(got {comp.label})")
+        entry = {"component": name, "name": ident[0], "version": ident[1], "repo": comp.repo,
+                 "tag": comp.tag, "commit": comp.commit}
+        if name in SUBDIR_PLUGINS:
+            entry["subdir"] = SUBDIR_PLUGINS[name][1]
+        plugins.append(entry)
     if len({p["name"] for p in plugins}) != len(plugins):
         raise UsageError("two plugins have the same name")
     entry = {"component": MARKETPLACE_COMPONENT, "name": MARKETPLACE_NAME, "repo": market.repo,
@@ -168,12 +207,16 @@ def check_plan(plan: object) -> None:
     if not isinstance(plugins, list) or [p.get("component") if isinstance(p, dict) else None
                                          for p in plugins] != list(PLUGIN_COMPONENTS):
         raise ValueError(f"the plugins must be exactly {', '.join(PLUGIN_COMPONENTS)}, in order")
-    keys = {"component", "name", "version", "repo", "tag", "commit"}
+    base = {"component", "name", "version", "repo", "tag", "commit"}
     for p in plugins:
+        subdir = p["component"] in SUBDIR_PLUGINS
+        keys = base | {"subdir"} if subdir else base
         if set(p) != keys:
             raise ValueError(f"{p.get('component')}: keys must be {sorted(keys)}")
-        m = TAG_RE.match(str(p["tag"]))
-        if not m or (m["name"], m["version"]) != (p["name"], p["version"]):
+        if subdir and p["subdir"] != SUBDIR_PLUGINS[p["component"]][1]:
+            raise ValueError(f"{p['component']}: subdir must be "
+                             f"{SUBDIR_PLUGINS[p['component']][1]!r}")
+        if plugin_identity(p["component"], p["tag"]) != (p["name"], p["version"]):
             raise ValueError(f"{p['component']}: name and version must be the tag's")
         if not COMMIT_RE.match(str(p["commit"])):
             raise ValueError(f"{p['component']}: commit must be 40 lowercase hex characters")
@@ -202,6 +245,17 @@ def check_plugin_manifest(root: Path, plugin: dict, where: str) -> None:
                         f"version {plugin['version']}")
 
 
+def upstream_source(plugin: dict) -> dict:
+    """The source the marketplace's catalogue must give the plugin: the lock's repository, tag
+    and commit, as a github source, or for a plugin with a "subdir" as a git-subdir source of
+    that directory of the repository."""
+    if "subdir" in plugin:
+        return {"source": "git-subdir", "url": f"https://github.com/{plugin['repo']}.git",
+                "path": plugin["subdir"], "ref": plugin["tag"], "sha": plugin["commit"]}
+    return {"source": "github", "repo": plugin["repo"], "ref": plugin["tag"],
+            "sha": plugin["commit"]}
+
+
 def check_upstream_catalogue(catalogue: object, plan: dict) -> None:
     """The marketplace's own catalogue at its locked commit names exactly the plan's plugins,
     each pinned to the lock's repository, tag and commit."""
@@ -228,7 +282,7 @@ def check_upstream_catalogue(catalogue: object, plan: dict) -> None:
             raise SeedError(f"the marketplace catalogue's {p['name']} entry has keys the seed "
                             f"does not allow: {sorted(set(e) - ENTRY_KEYS)}")
         src = e.get("source")
-        want_src = {"source": "github", "repo": p["repo"], "ref": p["tag"], "sha": p["commit"]}
+        want_src = upstream_source(p)
         if not isinstance(src, dict) or src != want_src:
             raise SeedError(f"the marketplace catalogue pins {p['name']} to {src!r}; "
                             f"components.lock pins {want_src!r}")
@@ -318,6 +372,21 @@ def staged_root(src: Path, entry: dict) -> Path:
     return root
 
 
+def plugin_root(staged: Path, plugin: dict) -> Path:
+    """The plugin's own tree in its staged component: the component's root, or the plan's
+    "subdir" of it, which must be a real directory (no link anywhere on the way)."""
+    if "subdir" not in plugin:
+        return staged
+    root = staged
+    for part in Path(plugin["subdir"]).parts:
+        root = root / part
+        if os.path.islink(root) or not root.is_dir():
+            raise SeedError(f"{plugin['component']}: {plugin['subdir']} is not a directory of "
+                            f"the staged component (build/components/{plugin['component']}.files "
+                            f"must list it)")
+    return root
+
+
 def copy_tree(src: Path, dest: Path, files: list[Path], skip: set[Path]) -> None:
     for rel in files:
         if rel in skip:
@@ -343,8 +412,9 @@ def build(src: Path, dest: Path, plan: dict) -> dict:
     market_files = staged_files(market_root, "the marketplace")
     plugin_files = {}
     for p in plan["plugins"]:
-        root = staged_root(src, p)
-        plugin_files[p["name"]] = (root, staged_files(root, p["component"]))
+        root = plugin_root(staged_root(src, p), p)
+        where = f"{p['component']}/{p['subdir']}" if "subdir" in p else p["component"]
+        plugin_files[p["name"]] = (root, staged_files(root, where))
         check_plugin_manifest(root, p, "staged")
 
     tmp = dest.parent / f".{dest.name}.tmp"

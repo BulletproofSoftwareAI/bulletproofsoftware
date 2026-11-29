@@ -227,8 +227,10 @@ def test_range_check_refuses_a_lock_pin_without_a_sha256_hash(tmp_path):
 
 
 def test_the_shipped_file_list():
+    """The package and what its build reads, and the Claude Code plugin directory for the
+    workspace's seed (build/seed_marketplace.py; setuptools finds packages under src only)."""
     assert sc.read_file_list(BUILD / "components" / "compliance.files") == [
-        "src/bpc", "pyproject.toml", "README.md", "LICENSE", "NOTICE"]
+        "src/bpc", "pyproject.toml", "README.md", "LICENSE", "NOTICE", "plugin"]
 
 
 def test_install_script_is_posix_sh_and_clean_under_shellcheck():

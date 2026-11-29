@@ -14,10 +14,12 @@ the plugin's own hooks are advisory, N8 (a) governance's Qdrant threat detection
 git host: the plugins come from the image, never from GitHub at run time.
 
 What it adds: a builder stage `plugins` in `images/workspace/Dockerfile` that runs
-`build/seed_marketplace.py build` on the seven components `build/stage_component.py` staged at
-their `components.lock` commits (the named context `bpcomponents`, as for -python-services) and
+`build/seed_marketplace.py build` on the components `build/stage_component.py` staged at
+their `components.lock` commits (the named context `bpcomponents`, as for -python-services;
+eight since 2026-11-29, when the owner's ruling "Teach seed builder" added compliance, whose
+`plugin/` directory is the seventh plugin) and
 `build/components/governance.sh`; in the final stage `/opt/bp/claude-seed` (the marketplace
-`bulletproof` with the six plugins under `marketplace/plugins/<name>/`, each listed by the
+`bulletproof` with its plugins under `marketplace/plugins/<name>/`, each listed by the
 relative source `./plugins/<name>`, and `manifest.json` with every file's SHA-256 and mode),
 checked by `seed_marketplace.py verify` (root's, nothing writable by group or others, no link,
 the files exactly the manifest, the catalogue and every plugin manifest at the lock's versions);
@@ -78,7 +80,8 @@ source must start with `./` inside the marketplace root, which is why the plugin
   imports offline from `/usr/local/governance-venv`, and the installer stops cleanly with no
   `claude`; `live` (they need the real binary, which only the claude-install one-shot downloads):
   `test_plugin_install_offline` (no network interface but loopback, no sign-in: exit 0 for the
-  add and all six installs, and again on a second run), `test_six_plugins_installed` (exactly six,
+  add and every install, and again on a second run), `test_six_plugins_installed` (exactly the
+  lock's plugins, seven since 2026-11-29 though the test keeps its name,
   user scope, lock versions, enabled, no load error, loading from the seed) and
   `test_plugin_tamper_and_reinstall_experiment` (S0 claim 5, NOT DOCUMENTED: reports, as a pytest
   warning, where the plugin loads from, whether bp could change it, and if so whether a
@@ -625,8 +628,8 @@ the command makes it allow.
 ### Decisions the owner may want to overrule
 
 - **`allowManagedHooksOnly` is not set.** The facts file confirms the key. But under it only
-  managed hooks, and hooks of plugins that managed settings force-enable, run. The six plugins
-  are installed by bp at user scope, and the facts file does not confirm `enabledPlugins`
+  managed hooks, and hooks of plugins that managed settings force-enable, run. The plugins
+  (six then; seven since 2026-11-29) are installed by bp at user scope, and the facts file does not confirm `enabledPlugins`
   force-enabling. So the plugins' own hooks (context-guard, conductor, validation-gate,
   governance) would stop, and the status line would narrow to managed settings. The cost: bp can
   add its own hooks. It cannot remove the managed ones (claim 2), and a deny wins over an allow.

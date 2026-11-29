@@ -54,6 +54,15 @@
       "repo": "BulletproofSoftwareAI/bulletproof-validation-gate",
       "tag": "validation-gate--v0.3.12",
       "version": "0.3.12"
+    },
+    {
+      "commit": "3f0af924345a06d4e4b67f2c8dd2485c41af6969",
+      "component": "compliance",
+      "name": "bulletproof-compliance",
+      "repo": "BulletproofSoftwareAI/bulletproof-compliance",
+      "subdir": "plugin",
+      "tag": "v0.1.0.dev15",
+      "version": "0.1.0-dev.15"
     }
   ],
   "schema": "bp-claude-seed-plan/1"

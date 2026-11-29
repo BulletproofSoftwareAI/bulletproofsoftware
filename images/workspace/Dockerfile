@@ -37,7 +37,7 @@
 # --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv, built here --------------
 # Stage the components first (git-ignored .build/components, the named context "bpcomponents"):
 #   for c in marketplace conductor-kernel conductor-dev context-guard governance orchestrator \
-#     validation-gate; do python3 build/stage_component.py "$c"; done
+#     validation-gate compliance; do python3 build/stage_component.py "$c"; done
 # build/seed_marketplace.py refuses a staged commit, a plugin manifest or a marketplace
 # catalogue that disagrees with components.lock (through build/components/claude-seed.json,
 # its plan, which tests/unit/test_seed_marketplace.py keeps equal to the lock) and writes
@@ -143,12 +143,13 @@ COPY --from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck
 
 # --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv ---------------------------
 # /opt/bp/claude-seed: the Bulletproof marketplace (marketplace/, catalogue name "bulletproof")
-# with the six release-one plugins at their locked tags under marketplace/plugins/<name>/, each
+# with its seven plugins (the six release-one plugins and compliance's, from its plugin/
+# directory) at their locked tags under marketplace/plugins/<name>/, each
 # listed by the relative source ./plugins/<name>, which Claude Code loads in place from a
 # marketplace added from a local directory; and manifest.json, every file's SHA-256 and mode.
 # The check below proves it is exactly that, root's, with nothing writable by group or others
 # and no link (the ownership check further down covers the terminal's uid 7400 too).
-# /opt/bp/libexec/bp-claude-plugins (rootfs) adds the marketplace and installs the six as bp,
+# /opt/bp/libexec/bp-claude-plugins (rootfs) adds the marketplace and installs the seven as bp,
 # offline; the terminal's start (slice S9) runs it. /opt/bp/governance/venv: governance's
 # Python packages, hash-pinned; /usr/local/governance-venv, the path governance's hooks try
 # without any variable, is a link to it.

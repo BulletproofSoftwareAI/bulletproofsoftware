@@ -3,13 +3,14 @@
 M4 slice S5).
 
 The terminal's start (services/workspace/run, slice S9, Task 4.4) runs this as bp, uid 7400,
-before it starts the terminal server; nothing runs it before then. It installs the six
-release-one plugins from the marketplace the image carries at SEED (build/seed_marketplace.py:
+before it starts the terminal server; nothing runs it before then. It installs the plugins
+the seed manifest lists (seven: the six release-one plugins and bulletproof-compliance) from
+the marketplace the image carries at SEED (build/seed_marketplace.py:
 root's, read-only, every file in SEED/manifest.json) into bp's Claude Code configuration, with
 no network:
 
   1. read the seed manifest: a regular file, root's, not writable by group or others, naming
-     the marketplace "bulletproof" and the six plugins with their versions (exit 2 otherwise);
+     the marketplace "bulletproof" and its plugins with their versions (exit 2 otherwise);
   2. CLAUDE plugin marketplace add SEED/marketplace --scope user --json
      (a repeat add of the same directory exits 0: "already on disk");
   3. CLAUDE plugin marketplace list --json: the marketplace named "bulletproof" must be the
@@ -18,7 +19,7 @@ no network:
   4. CLAUDE plugin install <name>@bulletproof --scope user --json, for each plugin in the
      manifest's order (conductor-kernel first: conductor-dev depends on it; a repeat install
      exits 0: "already installed");
-  5. CLAUDE plugin list --json: each of the six is installed at user scope, enabled, at the
+  5. CLAUDE plugin list --json: each of them is installed at user scope, enabled, at the
      manifest's version, with no load error, and loads from the seed: either in place from
      its seed directory (readFromFolder; Anthropic's docs: a relative-path plugin of a
      marketplace added from a local directory loads in place), or from a copy whose every
@@ -42,7 +43,7 @@ never through a shell. No credential is involved: plugin commands need no sign-i
 tests/container/test_workspace_plugins.py checks, with no network at all).
 
 Output: one line per stage on stdout, failures on stderr, each starting "bp-claude-plugins: ".
-Exit codes: 0 the six are installed from the seed; 1 Claude Code is missing, a command failed or
+Exit codes: 0 they are installed from the seed; 1 Claude Code is missing, a command failed or
 a plugin is not the seed's; 2 an argument, the wrong user, or a damaged seed manifest.
 """
 
