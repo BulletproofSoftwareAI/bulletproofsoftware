@@ -140,3 +140,31 @@ real Safari and real Firefox: record each row once per browser, with the browser
 | B8 | `claude` in `/work/smoke`, type `hello`, clear it, then `/exit`. | Claude Code's screen draws cleanly with the status line; `hello` in its prompt box; a readable shell prompt after. |
 | B9 | Leave the tab 10 minutes, then `echo B9-OK`. | `B9-OK`; the page never said it was not connected. |
 | B10 | Sign out, then open `/terminal`. | "Sign in to BPS.ai" both times; no terminal. |
+
+## Record: v1.0.0
+
+Recorded 2026-11-28 from GitHub, after the release. No earlier record exists, so this section
+is short and does not use the template. It records the release facts and the suite runs only.
+The signed-in run (steps 1 to 7 above) is not recorded here: none of its rows has a result yet.
+
+- Release: [v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0),
+  published 2026-11-28T12:27:43Z (created 2026-11-28T05:16:52Z), not a draft, not a prerelease.
+- Release commit: `b3fc93e4e9b819e068dd9815a2aa7ffb2a2989f9` (the release's target commit; tag
+  `v1.0.0` points at the same commit).
+- Assets: 17. `compose.yaml`, `compose.yaml.sha256`, `cosign.pub`, `images.lock`, `licences.md`,
+  `notes.md`, `SHA256SUMS`, and ten SBOMs (`sbom-<role>-<amd64|arm64>.spdx.json` for init,
+  python-services, node-services, workspace and front). `SHA256SUMS` lists 15 of them: every
+  asset except `cosign.pub` and itself.
+- Signing: the five images named in `notes.md` (by digest) verify with
+  `cosign verify --key cosign.pub <image>@<digest>` against the release's `cosign.pub`
+  ("The signatures were verified against the specified public key", 2026-11-28). The release
+  has no signature file for its other assets, and GitHub's attestations API returns no
+  attestation for any asset or image digest (HTTP 404).
+- Container suite, Mac arm64, on v1.0.0: 392 tests, 0 failures (recorded in the release
+  session; the run is not on GitHub).
+- Container suite, GitHub-hosted amd64 (`ubuntu-latest`, image ubuntu-26.04):
+  [run 46176569303](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/actions/runs/46176569303)
+  ("amd64 suite", workflow_dispatch on `main`) at `fbf4a2b6b115b407f8d55ba04b633c6e28025f4a`,
+  11 commits after the release commit. Conclusion `success`: "391 passed, 2 deselected,
+  2 warnings in 10535.74s" (all but the signin tests), and the arm64 build test under the
+  emulator "1 passed".
