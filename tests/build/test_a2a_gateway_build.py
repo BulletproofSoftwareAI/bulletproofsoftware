@@ -3,8 +3,8 @@
 - the Dockerfile's A2A_GATEWAY_COMMIT equals the components.lock commit, and the
   lock names the build script;
 - the venv lock pins every package by version and SHA-256, the overrides file
-  changes one pin, opentelemetry-api 1.45.1 -> 1.45.2 for GHSA-mf5v-w3w3-f6cg (every
-  other pin of the component is past the cooldown on the stack's Python and kept),
+  changes no pin (v1.2.16 pins opentelemetry-api 1.45.2, the GHSA-mf5v-w3w3-f6cg fix the
+  stack's override carried for v1.2.15; every pin is past the cooldown on the stack's Python),
   and build/check_component_pins.py reads the component's own requirements.txt,
   which is uv's hash-pinned format;
 - build/stage_component.py stages only the listed files (not the component's
@@ -38,14 +38,14 @@ OVERRIDES = BUILD / "components" / "a2a-gateway.overrides"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 REGISTRY = BUILD / "components" / "a2a-gateway.registry.yaml"
 
-# The component's requirements.txt at the lock commit (v1.2.15), as uv writes it: every
+# The component's requirements.txt at the lock commit (v1.2.16), as uv writes it: every
 # pin is followed by its hashes on continuation lines and "# via" comments, and one pin
 # carries an environment marker. These are the 23 pins it holds.
 COMPONENT_PINS = {
     "annotated-doc": "0.0.5", "annotated-types": "0.8.0", "anyio": "4.15.1",
     "certifi": "2026.10.23", "click": "8.5.0", "fastapi": "0.162.0", "h11": "0.16.0",
     "httpcore": "1.0.9", "httptools": "0.9.0", "httpx": "0.28.1", "idna": "3.20",
-    "opentelemetry-api": "1.45.1", "pydantic": "2.14.1", "pydantic-core": "2.50.1",
+    "opentelemetry-api": "1.45.2", "pydantic": "2.14.1", "pydantic-core": "2.50.1",
     "python-dotenv": "1.2.4", "pyyaml": "6.0.3", "starlette": "1.10.0",
     "typing-extensions": "4.16.0", "typing-inspection": "0.4.4", "uvicorn": "0.54.0",
     "uvloop": "0.23.0", "watchfiles": "1.3.0", "websockets": "17.3",
@@ -57,7 +57,7 @@ def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG A2A_GATEWAY_COMMIT=([0-9a-f]{40})$", text, re.M)
     assert pins == [comp.commit]
-    assert comp.tag == "v1.2.15"
+    assert comp.tag == "v1.2.16"
     assert comp.build == "build/components/a2a-gateway.sh"
     assert comp.containers == ("python-services",)
     assert "sh /tmp/bp-build/components/a2a-gateway.sh" in text
@@ -76,21 +76,22 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
         assert re.search(rf"^# {name}: aarch64 \S+\.whl; x86_64 \S+\.whl$", text, re.M), name
 
 
-# The one pin the stack changes (a2a-gateway.overrides): opentelemetry-api 1.45.1 is
-# affected by GHSA-mf5v-w3w3-f6cg; 1.45.2 is its patch release.
-OVERRIDDEN = {"opentelemetry-api": ("1.45.1", "1.45.2")}
+# The stack changes no pin (a2a-gateway.overrides has no line): v1.2.16 pins
+# opentelemetry-api 1.45.2 (GHSA-mf5v-w3w3-f6cg's patch release), which the stack's
+# override gave v1.2.15.
+OVERRIDDEN: dict[str, tuple[str, str]] = {}
 
 
-def test_the_lock_is_the_component_pins_with_the_one_reviewed_override():
-    """Every pin of v1.2.15 has CPython 3.14 wheels for both architectures, so the stack
-    installs the component's own set but for one security patch (the cooldown is checked
-    from the wheel record)."""
+def test_the_lock_is_the_component_pins_with_no_override():
+    """Every pin of v1.2.16 has CPython 3.14 wheels for both architectures, so the stack
+    installs the component's own set (the cooldown is checked from the wheel record)."""
     assert ccp.overrides(OVERRIDES) == OVERRIDDEN
     want = dict(COMPONENT_PINS, **{name: now for name, (_, now) in OVERRIDDEN.items()})
     assert ccp.locked_pins(REQS) == want
     assert ccp.problems(COMPONENT_PINS, ccp.locked_pins(REQS), ccp.overrides(OVERRIDES)) == []
-    # Without the override the component's own pin no longer matches the lock.
-    assert ccp.problems(COMPONENT_PINS, ccp.locked_pins(REQS), {}) == [
+    # v1.2.15's pin of opentelemetry-api would no longer match the lock without an override.
+    assert ccp.problems(dict(COMPONENT_PINS, **{"opentelemetry-api": "1.45.1"}),
+                        ccp.locked_pins(REQS), {}) == [
         "opentelemetry-api: the component pins 1.45.1, the lock has 1.45.2"]
 
 

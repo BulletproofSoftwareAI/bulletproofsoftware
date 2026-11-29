@@ -225,7 +225,7 @@ front image carries no Go toolchain. (Until Milestone 3, slice S1 it also checke
 **event-router's venv** (in `-python-services`) is built in a builder stage from the same Wolfi
 digest and locked Python. pip exists only there, from the venv's own `ensurepip`. The component
 source is fetched with `build/fetch_components.py` at its `components.lock` commit
-(`e6a6e87f35a46d4a0592426b479f49194d8e709a`, tag v1.1.3). `build/stage_component.py` exports only
+(`c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d`, tag v1.1.4). `build/stage_component.py` exports only
 the files in `build/components/event-router.files`. `build/components/event-router.requirements.txt`
 pins 24 packages by version and wheel SHA-256 for aarch64 and x86_64, all uploaded on or before
 the cutoff, and pip installs them with `--require-hashes --only-binary=:all: --no-deps`. pip is
@@ -236,9 +236,9 @@ component pin moves or an override goes stale.
 
 **governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
 builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
-its `components.lock` commit (`4b54cf8b484bcbf911e60fdb87daa699e611ad0e`, tag governance--v0.3.14; its
+its `components.lock` commit (`1660f92bfaeea6b6ffed0f0176e675297b445797`, tag governance--v0.3.15; its
 requirements.in is governance--v0.3.6's, from which the lock was made, and its requirements.txt
-differs from v0.3.6's only in portalocker, 4.4.2 since v0.3.13 and unchanged in v0.3.14, which the stack does not take).
+differs from v0.3.6's only in portalocker, 4.4.2 since v0.3.13 and unchanged in v0.3.14 and v0.3.15, which the stack does not take).
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
 httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
 x86_64, unchanged apart from portalocker, kept at 3.2.0 (`governance.overrides`: v0.3.13's 4.4.2 is a

@@ -1,6 +1,6 @@
 """First-start step 90: the process_knowledge Qdrant collection (Task 2.10), offline.
 
-process-knowledge-mcp (v1.0.6) reads the collection `process_knowledge`; its own
+process-knowledge-mcp (v1.0.7) reads the collection `process_knowledge`; its own
 writer, ingest.py, creates it as 384-dim Cosine vectors (the default model
 all-MiniLM-L6-v2) with keyword payload indexes on `id` and `domain`, and reuses a
 collection that already exists. Step 90 makes exactly that collection at first start,
@@ -435,8 +435,10 @@ def test_the_wrappers_name_their_interpreter_and_script_as_constants(script, tmp
 # `process_knowledge`, the default model's 384 dimensions, Cosine, keyword indexes on `id`
 # and `domain`. A components.lock bump fails here until the new release's ingest.py has been
 # read again and this pair moved with it. Read again at v1.0.6 (2026-11-23): ingest.py is
-# v1.0.5's byte for byte, and server.py changes only its version and two log lines.
-CHECKED_AGAINST = ("v1.0.6", "c8407443353f1d9ac470b9f4fc332f385fcbfc80")
+# v1.0.5's byte for byte, and server.py changes only its version and two log lines. Read again
+# at v1.0.7 (2026-11-28): ingest.py is v1.0.6's byte for byte, and server.py changes only its
+# version.
+CHECKED_AGAINST = ("v1.0.7", "0baeea18885a0a5517c33a60bc64e14f62c31061")
 
 
 def test_the_collection_was_checked_against_the_locked_release():

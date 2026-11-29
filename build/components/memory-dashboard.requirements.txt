@@ -6,7 +6,8 @@
 #
 # v1.1.23, v1.1.24 and v1.1.25 (all locked 2026-11-23) have the same requirements.txt: check_component_pins.py on it
 # reports "8 component pins match the lock (0 reviewed overrides, 22 locked packages)".
-# v1.1.27 (locked 2026-11-24, W24) has the same packages/dashboard/app/requirements.txt as v1.1.25
+# v1.1.27 (locked 2026-11-24, W24) and v1.1.28 (2026-11-28) have the same
+# packages/dashboard/app/requirements.txt as v1.1.25
 # (diffed file by file); its npm manifests differ from v1.1.25 only in the version field.
 # Generated 2026-11-20 from memory v1.1.22's packages/dashboard/app/requirements.txt (eight
 # version-only pins, none overridden; memory-dashboard.overrides is empty; v1.1.22 moved

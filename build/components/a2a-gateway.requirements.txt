@@ -16,7 +16,9 @@
 # that change were resolved on their own (same uv command with pins.txt in place of
 # requirements.in -c pins.txt; both architectures give exactly those 23 versions), then
 #   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-01 \
-#     --record build/components/a2a-gateway.wheels.json --locked-on 2026-11-21 Every wheel was uploaded on or before 2026-11-01 (the 14-day cooldown;
+#     --record build/components/a2a-gateway.wheels.json --locked-on 2026-11-21
+# v1.2.16 (components.lock, 2026-11-28) pins those same 23 versions itself, opentelemetry-api
+# 1.45.2 included, so a2a-gateway.overrides is empty again and this file is unchanged. Every wheel was uploaded on or before 2026-11-01 (the 14-day cooldown;
 # lock_pypi.py refuses a younger one). a2a-gateway.wheels.json records each allowed wheel's
 # file name, SHA-256 and PyPI upload time; `lock_pypi.py --verify` checks this file against
 # it offline (tests/build/test_a2a_gateway_build.py and a2a-gateway.sh).

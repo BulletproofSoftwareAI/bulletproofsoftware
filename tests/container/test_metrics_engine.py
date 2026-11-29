@@ -1,6 +1,6 @@
 """Task 2.5, plan Revision 8: metrics-engine in its own container, behind -front.
 
-metrics-engine v1.3.0 runs non-root on 127.0.0.1:8086 inside -metrics-engine, a container
+metrics-engine v1.3.1 runs non-root on 127.0.0.1:8086 inside -metrics-engine, a container
 of the -python-services image, as its own user 7103. Its gateway, stack-gateway, is the
 entrypoint: it starts metrics-engine as its one child (Docker's own init is PID 1),
 restarts it with backoff, and is the container's only listener (relay :8180, health

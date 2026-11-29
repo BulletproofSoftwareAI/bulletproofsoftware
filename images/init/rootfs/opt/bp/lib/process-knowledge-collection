@@ -5,7 +5,7 @@ Run by first-start step 90 (/opt/bp/lib/firststart-stores/90-process-knowledge-
 collection.sh, mode "ensure") and by its .check (mode "check") in the firststart
 one-shot, which joins the stores' internal network.
 
-process-knowledge-mcp v1.0.6 (components.lock) reads the collection
+process-knowledge-mcp v1.0.7 (components.lock) reads the collection
 `process_knowledge`. Its writer, ingest.py, creates it with the vector size its
 embedding model gives (384 for the default sentence-transformers/all-MiniLM-L6-v2,
 docs/ADMINISTRATOR.md), Cosine distance, and keyword payload indexes on `id` and

@@ -7,7 +7,7 @@ build/components/claude-seed.json, is derived from components.lock (`seed_market
 
 These tests build seeds from small staged trees made here (each component: COMMIT, a plugin
 manifest, a script, a README; the marketplace: the real catalogue of the locked commit,
-tests/unit/fixtures/claude-seed/marketplace-021c5fc.json, a byte copy of git blob 39860daeb272),
+tests/unit/fixtures/claude-seed/marketplace-f104e6b.json, a byte copy of git blob 9a59deceaf52),
 then break them one way at a time: a wrong version, an extra or a missing plugin, a catalogue
 that pins another tag, commit or repository, a file writable by the terminal's user, a file
 owned by someone else, a symbolic link escaping the seed, special files and hard links. Every
@@ -33,10 +33,11 @@ BUILD = REPO_ROOT / "build"
 SCRIPT = BUILD / "seed_marketplace.py"
 PLAN_FILE = BUILD / "components" / "claude-seed.json"
 LOCK = REPO_ROOT / "components.lock"
-UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-021c5fc.json"
-# `git ls-tree 021c5fc .claude-plugin/marketplace.json` in bulletproof-marketplace (governance
-# 0.3.14; eab752a's, the catalogue before it, differed only in governance's pin).
-UPSTREAM_BLOB = "39860daeb2724e12e2466862b8562ff4d0cd4004"
+UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-f104e6b.json"
+# `git ls-tree f104e6b .claude-plugin/marketplace.json` in bulletproof-marketplace (governance
+# 0.3.15, compliance v0.1.0.dev15; 021c5fc's, the catalogue locked before it, pinned governance
+# 0.3.14 and had no bulletproof-compliance entry).
+UPSTREAM_BLOB = "9a59deceaf52ea41ef19386695881d0773923a1a"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(BUILD))
 import fetch_components as fc  # noqa: E402
@@ -134,7 +135,7 @@ def test_seed_marketplace_pins_equal_components_lock():
         assert "workspace" in comp.containers
     assert {p["name"]: p["version"] for p in the_plan["plugins"]} == {
         "conductor-kernel": "0.2.10", "conductor-dev": "1.2.10", "context-guard": "3.8.3",
-        "governance": "0.3.14", "bulletproof-orchestrator": "0.2.13", "validation-gate": "0.3.12"}
+        "governance": "0.3.15", "bulletproof-orchestrator": "0.2.13", "validation-gate": "0.3.12"}
 
 
 def test_the_plan_file_is_the_plan_command_output():
@@ -145,7 +146,7 @@ def test_the_plan_file_is_the_plan_command_output():
 
 
 def test_the_locked_marketplace_names_exactly_the_locked_tags():
-    """The marketplace's own catalogue at its locked commit (021c5fc; the spec left it UNREAD
+    """The marketplace's own catalogue at its locked commit (f104e6b; the spec left it UNREAD
     whether it pins the lock's tags) lists exactly the six plugins, each pinned to the lock's
     repository, tag and commit. The fixture is a byte copy of that commit's file."""
     data = UPSTREAM.read_bytes()
@@ -154,7 +155,7 @@ def test_the_locked_marketplace_names_exactly_the_locked_tags():
 
 
 def test_a_lock_whose_plugin_is_not_on_a_release_tag_is_refused(tmp_path):
-    text = LOCK.read_text().replace('tag = "governance--v0.3.14"', 'branch = "main"')
+    text = LOCK.read_text().replace('tag = "governance--v0.3.15"', 'branch = "main"')
     lock = tmp_path / "components.lock"
     lock.write_text(text)
     shutil.copytree(BUILD, tmp_path / "build")
@@ -295,7 +296,7 @@ def _unstaged(src: Path) -> None:
 
 STAGED_BREAKS = {
     "wrong-version": (lambda s: _plugin_json(s, "governance", version="0.3.5"),
-                      "plugin.json has version '0.3.5', the lock's tag governance--v0.3.14"),
+                      "plugin.json has version '0.3.5', the lock's tag governance--v0.3.15"),
     "wrong-name": (lambda s: _plugin_json(s, "orchestrator", name="orchestrator"),
                    "names 'orchestrator'"),
     "no-version": (lambda s: _plugin_json(s, "context-guard", version=None), "has version None"),

@@ -1,6 +1,6 @@
 {
   "name": "bulletproof",
-  "description": "Bulletproof Software plugins for Claude Code: governance guards, a two-tier delivery conductor, an adversarial completion gate, a context-window monitor and an orchestrator posture.",
+  "description": "Bulletproof Software plugins for Claude Code: governance guards, a two-tier delivery conductor, an adversarial completion gate, a context-window monitor, an orchestrator posture and a compliance evidence client.",
   "owner": {
     "name": "bulletproofsoftware-ai",
     "url": "https://github.com/BulletproofSoftwareAI"
@@ -42,8 +42,8 @@
       "source": {
         "source": "github",
         "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
-        "ref": "governance--v0.3.14",
-        "sha": "4b54cf8b484bcbf911e60fdb87daa699e611ad0e"
+        "ref": "governance--v0.3.15",
+        "sha": "1660f92bfaeea6b6ffed0f0176e675297b445797"
       }
     },
     {
@@ -64,6 +64,17 @@
         "repo": "BulletproofSoftwareAI/bulletproof-validation-gate",
         "ref": "validation-gate--v0.3.12",
         "sha": "b2a0d3902461c820dc8ab0605061b89bb29f61a2"
+      }
+    },
+    {
+      "name": "bulletproof-compliance",
+      "description": "Compliance evidence: records Claude Code sessions and tool use in your team's bulletproof-compliance server, plus MCP tools for audit logs, evidence and approval gates (needs the bpc client on PATH).",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/BulletproofSoftwareAI/bulletproof-compliance.git",
+        "path": "plugin",
+        "ref": "v0.1.0.dev15",
+        "sha": "3f0af924345a06d4e4b67f2c8dd2485c41af6969"
       }
     }
   ]
