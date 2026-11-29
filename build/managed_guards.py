@@ -60,7 +60,9 @@ import stat
 import sys
 from pathlib import Path
 
-# governance--v0.3.15 guards/ (v0.3.14's, unchanged): the four guards the managed settings arm, the secret-output
+# governance--v0.3.16 guards/ (v0.3.15's but credential_write_guard.py, which also guards
+# mcp__bulletproof-memory__memory_store, and a comment in destructive_action_guard.py): the
+# four guards the managed settings arm, the secret-output
 # guard's redactor (it falls open without it), the masking module the destructive-action
 # guard imports, and the web approver the install gate loads from its own directory
 # (importlib on a file path beside it; Task 4.9).
