@@ -12,7 +12,8 @@ Since Task 4.4 ("Terminal tools pinned", docs/m4-test-rules.md) it adds the term
 tools, bash, git and jq, and the 16 packages they need that the runtime does not already pin:
 EXTRA below names each with the reason it is there. tmux and libevent, which only tmux needed,
 left with the owner's ruling W2 (2026-11-21: ttyd runs the shell directly), and UNWANTED keeps
-them out. ttyd is not an apk package (Wolfi has none): it is build/third-party.lock's.
+them out. curl and the openssl CLI followed on 2026-11-30 for the conductor's hardening step,
+with no new dependency. ttyd is not an apk package (Wolfi has none): it is build/third-party.lock's.
 """
 
 from __future__ import annotations
@@ -27,9 +28,10 @@ from test_wolfi_python_lock import fake  # noqa: F401  (the fixture)
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LOCK = REPO_ROOT / "build" / "wolfi-workspace.lock"
 # The packages the workspace pins beyond the Python runtime, each with the reason it is there
-# (all added by Task 4.4, "Terminal tools pinned"; measured against the signed aarch64 APKINDEX
-# and the x86_64 one on 2026-11-18, docs/base-images.md "The terminal's apk packages").
-TOOLS = ("bash", "git", "jq")
+# (added by Task 4.4, "Terminal tools pinned", but curl and openssl-4.0, added on 2026-11-30;
+# measured against the signed aarch64 APKINDEX and the x86_64 one on 2026-11-18 and 2026-11-30,
+# docs/base-images.md "The terminal's apk packages").
+TOOLS = ("bash", "git", "jq", "curl", "openssl-4.0")
 EXTRA: dict[str, str] = {
     "bash": "the terminal's shell (Task 4.4); governance's secret-output guard rewrites a command "
             "with PIPESTATUS, which needs bash",
@@ -55,12 +57,17 @@ EXTRA: dict[str, str] = {
     "cyrus-sasl-mit-libs": "libldap needs libsasl2.so.3. The MIT Kerberos build, which uses the "
                            "krb5-libs libcurl already needs; apk's default, the Heimdal build, "
                            "would add heimdal-libs and lmdb",
+    "curl": "conductor-dev's hardening step runs scripts/codehardener-curl.sh, which needs curl "
+            "(added 2026-11-30). The same build as libcurl-openssl4, so no second libcurl",
+    "openssl-4.0": "the openssl CLI: conductor-dev's commands/conduct.md makes a nonce with "
+                   "`openssl rand -hex 16` (added 2026-11-30). The 4.0 CLI, which links the OpenSSL 4 "
+                   "the runtime already pins; Wolfi's package named openssl is the 3.6 CLI",
 }
-# What must not arrive with them: a second OpenSSL or Kerberos, git's optional subpackages
-# (none is needed for local repositories), an ssh client, a second curl build, or tmux and its
-# libevent (the terminal has no tmux since the owner's ruling W2).
-UNWANTED = re.compile(r"^(?:openssl-3|libcrypto3|libssl3|heimdal|cyrus-sasl-heimdal|lmdb|libldap-2\.6"
-                      r"|git-.+|openssh|libcurl-rustls|curl|perl|less|ttyd|tmux|libevent)")
+# What must not arrive with them: a second OpenSSL or Kerberos (the openssl package is the 3.6
+# CLI), git's optional subpackages (none is needed for local repositories), an ssh client, a second
+# curl build, or tmux and its libevent (the terminal has no tmux since the owner's ruling W2).
+UNWANTED = re.compile(r"^(?:openssl-3|openssl$|libcrypto3|libssl3|heimdal|cyrus-sasl-heimdal|lmdb"
+                      r"|libldap-2\.6|git-.+|openssh|libcurl-rustls|curl-.+|perl|less|ttyd|tmux|libevent)")
 
 
 def rows(text: str) -> dict[str, re.Match]:
@@ -99,15 +106,16 @@ def test_the_real_workspace_lock_passes_the_installer(fake):  # noqa: F811
 
 
 def test_the_terminal_tools_are_pinned_cooled_with_their_reasons():
-    """Task 4.4: bash, git and jq, each a cooled pin (no security exception is used for
-    them), and every package beyond the Python runtime says why it is there."""
+    """Task 4.4: bash, git and jq, and since 2026-11-30 curl and the openssl CLI, each a cooled
+    pin (no security exception is used for them), and every package beyond the Python runtime
+    says why it is there."""
     mine = rows(LOCK.read_text())
     for tool in TOOLS:
         assert tool in mine and tool in EXTRA, tool
     for name, why in EXTRA.items():
         assert mine[name]["rule"] == "cooled", name
         assert len(why) > 20, name
-    assert len(EXTRA) == 19 and len(mine) == 55
+    assert len(EXTRA) == 21 and len(mine) == 57
 
 
 def test_nothing_unwanted_came_with_the_tools():
@@ -117,7 +125,9 @@ def test_nothing_unwanted_came_with_the_tools():
     mine = rows(LOCK.read_text())
     assert [n for n in mine if UNWANTED.match(n)] == []
     assert sorted(n for n in mine if n.startswith("openssl-")) == [
-        "openssl-4.0-libcrypto", "openssl-4.0-libssl", "openssl-provider-legacy-allowed"]
+        "openssl-4.0", "openssl-4.0-libcrypto", "openssl-4.0-libssl", "openssl-provider-legacy-allowed"]
     assert UNWANTED.match("git-daemon") and UNWANTED.match("openssl-3.6-libcrypto")
     assert UNWANTED.match("tmux") and UNWANTED.match("libevent")
     assert not UNWANTED.match("git") and not UNWANTED.match("libcurl-openssl4")
+    assert UNWANTED.match("openssl") and UNWANTED.match("curl-rustls")
+    assert not UNWANTED.match("curl") and not UNWANTED.match("openssl-4.0")

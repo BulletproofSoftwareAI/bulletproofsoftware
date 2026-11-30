@@ -8,8 +8,9 @@
 # so a re-pin of that lock is a re-pin of this one. The Claude Code binary (installed at first
 # start, never in the image) links only glibc's libraries, which glibc-2.44 below provides
 # (what it needs is measured by tests/container/test_workspace_claude_install.py, not
-# assumed). Task 4.4 added the terminal's tools, the block at the end of this file; ttyd is
-# not an apk package (Wolfi has none) and is pinned in build/third-party.lock.
+# assumed). Task 4.4 added the terminal's tools, the block after the runtime's pins, and curl
+# and the openssl CLI followed (2026-11-30, the last block); ttyd is not an apk package (Wolfi
+# has none) and is pinned in build/third-party.lock.
 # build/install_wolfi_python.sh installs exactly these versions and fails the build unless
 # `apk info -v` then lists exactly this set (base packages included). apk checks each package
 # against the signed index (wolfi-keys), so a pinned version is also a pinned checksum.
@@ -121,3 +122,21 @@ libverto=0.3.2-r11 cooled built=2026-10-26
 nghttp3=1.19.0-r0 cooled built=2026-11-02
 ngtcp2=1.26.0-r0 cooled built=2026-11-02
 oniguruma=6.9.10-r7 cooled built=2026-10-26
+#
+# curl and the openssl CLI (added 2026-11-30): conductor-dev 1.2.12's hardening step runs
+# scripts/codehardener-curl.sh, which needs curl, and its commands/conduct.md makes a nonce with
+# `openssl rand -hex 16`, which needs the openssl CLI. Two packages, no new dependency: both are
+# cooled under the same cutoff, each the newest build dated on or before 2026-11-02 in the signed
+# aarch64 APKINDEX (read on 2026-11-30 in a container of the base above); the x86_64 APKINDEX
+# lists the same versions with the same build dates; and apk, given this whole lock in that
+# container on linux/arm64 and linux/amd64, installed exactly these 57 packages, and the
+# workspace image built that day on linux/arm64, whose build/install_wolfi_python.sh reported
+# the 57 installed as locked. No security pin and no change to a pin above. The image keeps one OpenSSL and one libcurl: curl 8.23.0-r3 is
+# the same build as the libcurl-openssl4 above (it depends on libcurl-abi=8.23.0, libcurl.so.4
+# and libz.so.1, all pinned), and the CLI is openssl-4.0, the same build as the OpenSSL 4.0 libs
+# above (it provides cmd:openssl and depends only on libcrypto.so.4, libssl.so.4 and glibc).
+# Wolfi's package named `openssl` is the OpenSSL 3.6 CLI (it links libcrypto.so.3 and pulls
+# libcrypto3 3.6), so it is left out. Newer builds exist and wait for the next re-pin
+# (curl 8.23.0-r4, built 2026-11-19; openssl-4.0 none).
+curl=8.23.0-r3 cooled built=2026-10-31
+openssl-4.0=4.0.3-r8 cooled built=2026-10-19

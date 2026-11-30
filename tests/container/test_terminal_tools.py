@@ -224,9 +224,10 @@ def test_the_terminal_tools_run_as_bp_at_the_locked_versions():
 
 def test_no_optional_git_helper_package_and_one_tls_library():
     """What the lock leaves out is not in the image either: apk's database lists exactly the
-    lock (the build checks that); here, the files that would betray another source."""
+    lock (the build checks that); here, the files that would betray another source. curl is a
+    terminal tool since 2026-11-30, so it is no longer among the commands that must be absent."""
     proc = run_image(workspace(), BP, ["-c", "ls /usr/lib/libssl.so.* /usr/lib/libcrypto.so.* | sort; "
-                                              "command -v ssh curl perl ttyd || true; "
+                                              "command -v ssh perl ttyd || true; "
                                               "ls /usr/libexec/git-core/git-daemon 2>/dev/null || true"])
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.split() == ["/usr/lib/libcrypto.so.4", "/usr/lib/libssl.so.4"], proc.stdout
