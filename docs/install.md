@@ -79,6 +79,40 @@ Open http://localhost:8080 in a browser on this computer. Until setup is complet
 
 Only this computer can open it: the stack publishes its one port on `127.0.0.1` and nowhere else. To use another port, set `BP_FRONT_PORT` ("Your own settings", next).
 
+## 4. Code Hardener (optional)
+
+Code Hardener scans code for security and quality problems. It runs beside the stack, as its own Docker Compose project. The conductor's hardening step and the dashboard's Code Hardener page use it once it is connected. Without it, the conductor's hardening step stops with a message that Code Hardener is not reachable, and the Code Hardener page says it is not connected.
+
+From the same release, download two more files into the install folder: `codehardener-setup.sh` and `codehardener.bps.yaml`. Check them as in step 1:
+
+```sh
+grep -E '  (codehardener-setup\.sh|codehardener\.bps\.yaml)$' SHA256SUMS | shasum -a 256 -c
+```
+
+You see `codehardener-setup.sh: OK` and `codehardener.bps.yaml: OK`. Then, with the stack running:
+
+```sh
+sh codehardener-setup.sh
+```
+
+It downloads Code Hardener 0.2.2's source release from GitHub and checks it against the digest written in the script. It writes Code Hardener's own settings file, `codehardener-0.2.2/.env`, with random passwords (mode 0600, never printed). It starts Code Hardener, applies its database migrations, and connects it to the stack. The first run pulls Code Hardener's scanner image, about 12 GB. Each step prints one `codehardener-setup:` line, and the last ones read:
+
+```
+codehardener-pair: made workspace/codehardener-api-key (projects:read, projects:write, scans:read, scans:write, findings:read, reports:read, reports:write)
+codehardener-pair: made bphome/codehardener-read-key (projects:read, scans:read, findings:read, reports:read, dashboard:read)
+codehardener-pair: paired: the terminal and the BPS Code Hardener page can reach http://codehardener:4000
+codehardener-setup: done: open a new Terminal session; the conductor's hardening step and the Code Hardener page use it
+```
+
+On a later run, the two `made` lines read `kept ... (it still works)`. What it sets up:
+
+- **Nothing listens on your machine.** Code Hardener publishes no port. The stack reaches it inside Docker as `http://codehardener:4000`.
+- **It reads your projects, read-only.** Code Hardener sees the Terminal's `/work` folder, so a project at `/work/<name>` is scanned as `file:///host-code/<name>`.
+- **Two keys.** The Terminal gets a key that can create projects and scans and read findings and reports. The dashboard gets a read-only key. Neither key can create other keys.
+- **Your code is not sent to an AI model.** The conductor creates its projects with Code Hardener's LLM consent set to `denied`. Code Hardener's own scanners still run.
+
+Code Hardener keeps running with the stack: its containers restart with Docker. To stop it: `cd codehardener-0.2.2 && docker compose -p bulletproofsoftware-codehardener stop`.
+
 ## In the Terminal
 
 The Terminal page runs Claude Code in the `workspace` container. Sign in once with `/login` and your own Claude subscription. What you get there with no step of your own:

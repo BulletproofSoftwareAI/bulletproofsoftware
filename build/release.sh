@@ -1034,6 +1034,12 @@ step_manifest() {
         die "compose.yaml could not be read from commit $commit."
     _sum=$(py sha256 "$_out/compose.yaml")
     printf '%s  compose.yaml\n' "$_sum" >"$_out/compose.yaml.sha256"
+    # Code Hardener beside the stack (F2): the setup script and the override it puts on Code
+    # Hardener's own compose file, from the same commit (docs/install.md, step 4).
+    for _ch in codehardener-setup.sh codehardener.bps.yaml; do
+        git show "$commit:codehardener/$_ch" >"$_out/$_ch" ||
+            die "codehardener/$_ch could not be read from commit $commit."
+    done
     cp "$work/sbom"/sbom-*.spdx.json "$_out/"
     cp "$work/licences/licences.md" "$_out/licences.md"
     {
@@ -1050,6 +1056,7 @@ step_manifest() {
         printf '%s\n' "" "## Files" "" \
             "- compose.yaml and compose.yaml.sha256: the stack and its checksum." \
             "- images.lock: the images above, as the env file compose reads." \
+            "- codehardener-setup.sh and codehardener.bps.yaml: Code Hardener beside the stack (optional; docs/install.md, step 4)." \
             "- sbom-<role>-<platform>.spdx.json: one SBOM per image and platform." \
             "- licences.md: the licence inventory made from the SBOMs." \
             "- SHA256SUMS: the checksum of every file above."

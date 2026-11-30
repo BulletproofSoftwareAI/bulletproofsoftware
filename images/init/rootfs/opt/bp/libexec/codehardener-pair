@@ -1,0 +1,192 @@
+#!/usr/bin/python3 -I
+"""codehardener-pair: connect Code Hardener to the BPS stack (F2; owner ruling 2026-11-30,
+"Own stack, auto-joined").
+
+Run once by codehardener-setup.sh, as the `pair` one-shot of Code Hardener's own compose project
+(codehardener/codehardener.bps.yaml), on BPS's init image, as root, with two mounts:
+  /data/pair   Code Hardener's own volume pair-state: the service account (account.json, 0600)
+  /secrets     BPS's secrets volume, written only through /opt/bp/lib/secret --put
+
+Code Hardener 0.2.2 makes no account at install and an API key cannot make keys, so:
+  1. wait for http://backend:4000/ready (its database answers) for at most READY_S;
+  2. sign in as the service account, or register it the first time (POST /api/v1/auth/register
+     is open on a fresh Code Hardener); its password is random and never leaves pair-state;
+  3. for each of the two keys in KEYS, keep the one BPS already holds when it still works (a
+     probe with `Authorization: ApiKey`), or make a new one (POST /api/v1/api-keys, with the
+     session) and store it with `secret --put`, which writes <service>/<name> with the
+     service's group and mode 0440, as init does for everything it writes. The two files are
+     workspace/codehardener-api-key (the conductor's hardening step, CONDUCTOR_PERMISSIONS)
+     and bphome/codehardener-read-key (the BPS Code Hardener page, READER_PERMISSIONS).
+No key, password or token is printed, logged, or put in an argv or an environment: values go
+to the helper on stdin. One line per step on stdout.
+
+Exit codes: 0 paired (keys kept or made); 1 Code Hardener did not answer or refused; 2 the
+helper could not store a key.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import secrets
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.request
+
+API = "http://backend:4000"
+READY_S = 300.0
+STATE = "/data/pair/account.json"
+HELPER = "/opt/bp/lib/secret"
+HELPER_ENV = {"PATH": "/usr/bin:/bin", "BP_SECRETS_DIR": "/secrets"}
+# .invalid (RFC 2606) can never be a real mailbox: the account is a service identity only.
+EMAIL = "bps-conductor@bps.invalid"
+NAME = "BPS (conductor and dashboard)"
+CONDUCTOR_PERMISSIONS = ["projects:read", "projects:write", "scans:read", "scans:write",
+                         "findings:read", "reports:read", "reports:write"]
+READER_PERMISSIONS = ["projects:read", "scans:read", "findings:read", "reports:read",
+                      "dashboard:read"]
+# (BPS service, file name, key name in Code Hardener, permissions, a GET the key must pass)
+KEYS = (("workspace", "codehardener-api-key", "BPS conductor", CONDUCTOR_PERMISSIONS,
+         "/api/v1/projects"),
+        ("bphome", "codehardener-read-key", "BPS dashboard", READER_PERMISSIONS,
+         "/api/v1/dashboard/summary"))
+
+
+def say(msg: str) -> None:
+    print(f"codehardener-pair: {msg}", flush=True)
+
+
+class Refused(Exception):
+    pass
+
+
+def call(method: str, path: str, body: dict | None = None, auth: str | None = None,
+         timeout: float = 15.0) -> tuple[int, dict]:
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(API + path, data=data, method=method)
+    req.add_header("Accept", "application/json")
+    if data is not None:
+        req.add_header("Content-Type", "application/json")
+    if auth is not None:
+        req.add_header("Authorization", auth)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            status, raw = resp.status, resp.read()
+    except urllib.error.HTTPError as exc:
+        status, raw = exc.code, exc.read()
+    try:
+        doc = json.loads(raw or b"{}")
+    except ValueError:
+        doc = {}
+    return status, doc if isinstance(doc, dict) else {}
+
+
+def wait_ready() -> None:
+    deadline = time.monotonic() + READY_S
+    while True:
+        try:
+            if call("GET", "/ready", timeout=5)[0] == 200:
+                return
+        except OSError:
+            pass
+        if time.monotonic() > deadline:
+            raise Refused(f"{API}/ready did not answer 200 within {int(READY_S)} s")
+        time.sleep(2)
+
+
+def load_account() -> dict | None:
+    try:
+        with open(STATE, encoding="utf-8") as fh:
+            doc = json.load(fh)
+    except FileNotFoundError:
+        return None
+    if not (isinstance(doc, dict) and doc.get("email") and doc.get("password")):
+        raise Refused(f"{STATE} is not an account record")
+    return doc
+
+
+def save_account(doc: dict) -> None:
+    os.makedirs(os.path.dirname(STATE), mode=0o700, exist_ok=True)
+    fd = os.open(STATE + ".new", os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        json.dump(doc, fh)
+    os.replace(STATE + ".new", STATE)
+
+
+def session() -> str:
+    """A bearer token for the service account, registering it the first time."""
+    account = load_account()
+    if account is None:
+        account = {"email": EMAIL, "password": secrets.token_urlsafe(32)}
+        status, doc = call("POST", "/api/v1/auth/register",
+                           {"email": account["email"], "password": account["password"],
+                            "name": NAME})
+        if status not in (200, 201):
+            raise Refused(f"registering the service account was refused (HTTP {status}): "
+                          f"{str((doc.get('error') or doc.get('message') or ''))[:200]}")
+        save_account(account)
+        say("registered the service account")
+    else:
+        status, doc = call("POST", "/api/v1/auth/login",
+                           {"email": account["email"], "password": account["password"]})
+        if status != 200:
+            raise Refused(f"signing in as the service account was refused (HTTP {status})")
+        say("signed in as the service account")
+    token = ((doc.get("data") or {}).get("tokens") or {}).get("accessToken")
+    if not isinstance(token, str) or not token:
+        raise Refused("Code Hardener answered without an access token")
+    return token
+
+
+def held(service: str, name: str) -> str | None:
+    proc = subprocess.run([HELPER, service, name], capture_output=True, text=True,
+                          stdin=subprocess.DEVNULL, env=HELPER_ENV, timeout=15)
+    return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
+
+
+def store(service: str, name: str, value: str) -> None:
+    proc = subprocess.run([HELPER, "--put", service, name], input=value + "\n",
+                          capture_output=True, text=True, env=HELPER_ENV, timeout=15)
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit {proc.returncode}"])[0]
+        raise OSError(f"could not store {service}/{name}: {reason}")
+
+
+def pair() -> int:
+    wait_ready()
+    bearer = None
+    for service, name, label, permissions, probe in KEYS:
+        current = held(service, name)
+        if current is not None and call("GET", probe, auth=f"ApiKey {current}")[0] == 200:
+            say(f"kept {service}/{name} (it still works)")
+            continue
+        if bearer is None:
+            bearer = "Bearer " + session()
+        status, doc = call("POST", "/api/v1/api-keys",
+                           {"name": label, "permissions": permissions}, auth=bearer)
+        key = (doc.get("data") or {}).get("key")
+        if status not in (200, 201) or not isinstance(key, str) or not key:
+            raise Refused(f"making the {label} key was refused (HTTP {status})")
+        if call("GET", probe, auth=f"ApiKey {key}")[0] != 200:
+            raise Refused(f"the new {label} key does not pass GET {probe}")
+        store(service, name, key)
+        say(f"made {service}/{name} ({', '.join(permissions)})")
+    say("paired: the terminal and the BPS Code Hardener page can reach http://codehardener:4000")
+    return 0
+
+
+def main() -> int:
+    try:
+        return pair()
+    except Refused as exc:
+        say(f"failed: {exc}")
+        return 1
+    except OSError as exc:
+        say(f"failed: {exc}")
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
