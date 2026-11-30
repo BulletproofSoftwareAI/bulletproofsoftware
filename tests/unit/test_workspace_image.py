@@ -167,6 +167,11 @@ def test_ttyd_is_fetched_verified_in_its_own_builder_stage():
     text = dockerfile()
     assert len(re.findall(r"fetch_verified\.py /tmp/bp-build/third-party\.lock", text)) == 1
     code = "\n".join(rest for _, rest in instructions())
+    # curl is a terminal tool since 2026-11-30 (the conductor's hardening step): the tool check
+    # names it and prints its version, and no other instruction may use it.
+    for tool_use in ("for tool in bash git jq curl openssl; do", "$(curl --version | head -n 1)"):
+        assert code.count(tool_use) == 1, tool_use
+        code = code.replace(tool_use, "")
     assert not re.search(r"\b(?:curl|wget)\b|https?://|tsl0922", code), "a second way to fetch"
     assert set(third_party()["ttyd"]["files"]) == {"amd64", "arm64"}
 
@@ -201,9 +206,9 @@ def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
     for needle in ('l=/opt/bp/libexec/bp-login-shell; chown 0:0 "$l"; chmod 0755 "$l";',
                    '[ -f "$l" ] && [ ! -L "$l" ]', "\"$(stat -c '%u:%g:%a' \"$l\")\" = \"0:0:755\""):
         assert needle in check, needle
-    # The three apk tools must be there too, or the build stops (no tmux since the owner's
-    # ruling W2: ttyd runs the shell directly).
-    assert "for tool in bash git jq; do" in check and 'command -v "$tool"' in check
+    # The five apk tools must be there too, or the build stops (no tmux since the owner's
+    # ruling W2: ttyd runs the shell directly; curl and openssl since 2026-11-30).
+    assert "for tool in bash git jq curl openssl; do" in check and 'command -v "$tool"' in check
     assert "tmux" not in check
     # The version in the Dockerfile is the lock's and no other.
     assert set(re.findall(r"ttyd version ([0-9][0-9.]*)", dockerfile())) == {version}

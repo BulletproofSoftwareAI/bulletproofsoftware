@@ -763,6 +763,8 @@ commit and a local `git clone` worked, `jq` parsed, tmux started a session, and 
 | libnghttp2-14, nghttp3, ngtcp2 | 1.71.0-r0, 1.19.0-r0, 1.26.0-r0 | 2026-11-02 | libcurl |
 | libldap-2.7 | 2.7.2-r0 | 2026-10-22 | libcurl |
 | cyrus-sasl-mit-libs | 2.1.28-r5 | 2026-10-01 | libldap |
+| curl | 8.23.0-r3 | 2026-10-31 | the conductor's hardening step, `codehardener-curl.sh` (added 2026-11-30, below; 8.23.0-r4 was built 2026-11-19) |
+| openssl-4.0 | 4.0.3-r8 | 2026-10-19 | the openssl CLI, for the conductor's `openssl rand -hex 16` nonce (added 2026-11-30, below) |
 
 **git and libcurl.** Wolfi's `git` package itself links `libcurl.so.4` (every build in the index
 does), so the transport libraries come with it although the workspace reaches no git host in
@@ -785,6 +787,24 @@ ld-linux, ncurses and libevent, and no other package of the lock depends on tmux
 ncurses belongs to the Python runtime and stays. The image's tool check now asks for bash, git
 and jq. **Not run:** an install of the 55 with `install_wolfi_python.sh` and an image build
 (no container was used for this change).
+
+**curl and the openssl CLI added (2026-11-30).** conductor-dev 1.2.12's hardening step runs
+`scripts/codehardener-curl.sh`, which needs `curl`, and its `commands/conduct.md` makes a nonce
+with `openssl rand -hex 16`, which needs the `openssl` CLI; the image had neither. Two packages,
+21 beyond the runtime, 57 in all, under the unchanged cutoff 2026-11-02 and with no existing pin
+changed: `curl` 8.23.0-r3 and `openssl-4.0` 4.0.3-r8, each the newest build dated on or before
+the cutoff in the signed aarch64 APKINDEX (read 2026-11-30 in a container of the pinned base); the
+x86_64 APKINDEX gives the same versions and build dates. Neither adds a dependency, and the image
+keeps one OpenSSL and one libcurl: `curl` 8.23.0-r3 is the same build as the pinned
+`libcurl-openssl4` and depends only on `libcurl-abi=8.23.0`, `libcurl.so.4`, `libz.so.1` and
+glibc; `openssl-4.0` is the same build as the pinned OpenSSL 4.0 libraries, provides
+`cmd:openssl` and depends only on `libcrypto.so.4`, `libssl.so.4` and glibc. Wolfi's package
+named `openssl` is the OpenSSL 3.6 CLI (it links `libcrypto.so.3` and pulls `libcrypto3`), so it
+is left out. Given the whole lock, apk installed exactly these 57 packages on linux/arm64 and
+linux/amd64, and an image build on linux/arm64 that day installed them with
+`install_wolfi_python.sh` ("57 packages installed as locked"). The image's tool check now
+asks for bash, git, jq, curl and openssl; it printed `curl 8.23.0-DEV ... libcurl/8.23.0-DEV
+OpenSSL/4.0.3` and `OpenSSL 4.0.3 29 Sep 2026`. **Not run:** an image build on linux/amd64.
 
 ## xterm.js for the Terminal page
 

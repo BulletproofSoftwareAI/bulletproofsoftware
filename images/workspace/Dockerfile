@@ -31,8 +31,8 @@
 # Base and Python: the same steps as images/init (one Wolfi base digest and one Python runtime
 # for every role image; docs/base-images.md), from the workspace's own apk lock,
 # build/wolfi-workspace.lock, which pins that runtime and, since Task 4.4, the terminal's
-# tools (bash, git, jq; tmux went with the owner's ruling W2). The exporter, its health check
-# and the installer use the standard library only.
+# tools (bash, git, jq, and since 2026-11-30 curl and openssl; tmux went with the owner's ruling
+# W2). The exporter, its health check and the installer use the standard library only.
 
 # --- Task 4.2 (M4 slice S5): the plugin seed and governance's venv, built here --------------
 # Stage the components first (git-ignored .build/components, the named context "bpcomponents"):
@@ -510,7 +510,8 @@ print("claude seed judge:", ", ".join(sorted(j)))' \
 # on 127.0.0.1:7681 (the measured options and protocol: docs/base-images.md, "ttyd (Task 4.4)").
 # Its command, /opt/bp/libexec/bp-login-shell (rootfs, checked root 0755 below), sets SIGPIPE
 # back to its default, which ttyd ignores, and execs the login bash.
-# bash, git and jq come from the apk lock.
+# bash, git, jq, curl and openssl come from the apk lock (curl and openssl since 2026-11-30, for
+# the conductor's hardening step: codehardener-curl.sh and the `openssl rand -hex 16` nonce).
 COPY --from=ttyd /opt/bp/libexec/ttyd /opt/bp/libexec/ttyd
 RUN set -eu; t=/opt/bp/libexec/ttyd; \
     [ -f "$t" ] && [ ! -L "$t" ] && [ "$(stat -c '%u:%g:%a' "$t")" = "0:0:755" ] \
@@ -523,10 +524,11 @@ RUN set -eu; t=/opt/bp/libexec/ttyd; \
       "ttyd version 1.7.7-"*) ;; \
       *) echo "unexpected ttyd: $v" >&2; exit 1 ;; \
     esac; \
-    for tool in bash git jq; do \
+    for tool in bash git jq curl openssl; do \
       command -v "$tool" >/dev/null || { echo "$tool is not in the image" >&2; exit 1; }; \
     done; \
-    echo "terminal tools: $v; $(bash --version | head -n 1); $(git --version); $(jq --version)"
+    echo "terminal tools: $v; $(bash --version | head -n 1); $(git --version); $(jq --version);" \
+      "$(curl --version | head -n 1); $(openssl version)"
 # --- end of Task 4.4's block ------------------------------------------------------------------
 
 # No Claude Code in the image: no regular file named claude anywhere, and the one entry of
