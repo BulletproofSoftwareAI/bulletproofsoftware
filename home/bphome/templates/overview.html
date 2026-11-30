@@ -6,6 +6,8 @@
 {% for key, heading, word, line, span in panels %}
 {% if key == "memory" and mem %}
 {% include "memory.html" %}
+{% elif key == "codehardener" %}
+{% include "codehardener_panel.html" %}
 {% elif key in previews %}
 {# W24: a panel mocked up with sample data, under the preview label. #}
 {% include previews[key] %}

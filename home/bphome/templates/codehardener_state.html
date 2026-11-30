@@ -1,0 +1,11 @@
+{# Code hardener's state when there is no live summary to show (codehardener.py, panel_view): not
+   connected, with the one command that installs it; not reachable or refused, with the reason
+   (the request and its status or the kind of error), the last good time and a fix; stale; or
+   checking. Shared by the view and the overview's panel. #}
+{% if ch.state == "absent" %}
+<div class="live" data-state="{{ ch.dot }}"><p><span class="word" data-state="{{ ch.dot }}">{{ ch.word }}</span></p><p>{{ ch.line }}</p><p>{{ ch.install }}</p><p><code>{{ ch.command }}</code></p></div>
+{% elif ch.state in ("down", "stale") %}
+<div class="live" data-state="{{ ch.dot }}"><p><span class="word" data-state="{{ ch.dot }}">{{ ch.word }}</span> <span class="reason">{{ ch.line }}</span></p><p class="last-good">Last good: {{ ch.last_good }}</p><p class="fix">Fix: {{ ch.fix }}</p></div>
+{% else %}
+<div class="live" data-state="{{ ch.dot }}"><p><span class="word" data-state="{{ ch.dot }}">{{ ch.word }}</span> <span class="reason">Asking Code hardener for its summary.</span></p></div>
+{% endif %}
