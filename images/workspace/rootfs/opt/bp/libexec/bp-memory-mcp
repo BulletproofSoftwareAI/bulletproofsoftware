@@ -69,7 +69,8 @@ def write_all(fd: int, data: bytes) -> None:
 
 def pump(conn: socket.socket, stdin: int, stdout: int) -> int:
     """Copy stdin to conn and conn to stdout until conn closes. 0, or 1 when the first
-    answer is memory-mcp's refusal."""
+    answer is memory-mcp's refusal. A connection that fails (a reset, a half-close the peer
+    no longer accepts) raises OSError, which main turns into exit 1: it is never a clean end."""
     sel = selectors.DefaultSelector()
     sel.register(conn, selectors.EVENT_READ, "conn")
     sel.register(stdin, selectors.EVENT_READ, "stdin")
@@ -80,10 +81,7 @@ def pump(conn: socket.socket, stdin: int, stdout: int) -> int:
                 data = os.read(stdin, CHUNK)
                 if not data:
                     sel.unregister(stdin)
-                    try:
-                        conn.shutdown(socket.SHUT_WR)
-                    except OSError:
-                        return 0
+                    conn.shutdown(socket.SHUT_WR)
                     continue
                 conn.sendall(data)
             else:

@@ -277,14 +277,51 @@ def test_the_client_exits_1_on_memory_mcp_s_refusal(tmp_path):
     serve_mod = load(SERVE, "memory_mcp_serve_refusal")
 
     def refuse(conn, received):
+        # As memory-mcp's launcher refuses: the fixed answer, a half-close, then a drain, so
+        # the refusal is never lost to a reset (serve_mod.refuse, the launcher's own).
         received.extend(conn.recv(4096))
-        conn.sendall(serve_mod.REFUSED)
+        serve_mod.refuse(conn, "a stand-in's refusal")
 
     port, _ = stand_in_relay(refuse)
     proc = subprocess.run([sys.executable, str(client_with(tmp_path, port))], input=b"x\n",
                           capture_output=True, timeout=20)
     assert proc.returncode == 1
     assert b"refused" in proc.stderr and proc.stdout == b""
+
+
+def test_a_connection_that_fails_at_the_half_close_is_an_error_not_a_clean_end(tmp_path):
+    """Once the peer has reset the connection, shutdown(SHUT_WR) fails (ENOTCONN on Linux).
+    That is a failed session: pump raises and main exits 1, never 0 (offline CI, PR #132:
+    the client once returned 0 here and hid memory-mcp's refusal)."""
+    import errno
+    m = load(CLIENT, "bp_memory_mcp_reset")
+    a, b = socket.socketpair()
+
+    class Reset:
+        def fileno(self):
+            return a.fileno()
+
+        def recv(self, n):
+            return a.recv(n)
+
+        def sendall(self, data):
+            a.sendall(data)
+
+        def shutdown(self, how):
+            raise OSError(errno.ENOTCONN, "Transport endpoint is not connected")
+
+    stdin_r, stdin_w = os.pipe()
+    os.close(stdin_w)
+    out = tmp_path / "out"
+    with open(out, "wb") as stdout:
+        try:
+            with pytest.raises(OSError):
+                m.pump(Reset(), stdin_r, stdout.fileno())
+        finally:
+            os.close(stdin_r)
+            a.close()
+            b.close()
+    assert out.read_bytes() == b""
 
 
 def test_the_client_refuses_a_token_file_others_can_read(tmp_path):
