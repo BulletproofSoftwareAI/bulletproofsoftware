@@ -8,9 +8,10 @@
 #   2. data/check --start: the Claude Code the terminal runs is the release
 #      /opt/bp/etc/claude-code.lock pins (current link, size, SHA-256); a wrong one stops the
 #      terminal; none at all (a test stack, which scales claude-install to 0) does not;
-#   3. bp-claude-seed, then bp-claude-plugins (skipped without Claude Code); a failure of
-#      either is the light's amber reason, with the program's stderr line, and the terminal
-#      still starts: the user can see and repair it from there;
+#   3. bp-claude-seed, then bp-claude-plugins and bp-claude-mcp (both skipped without
+#      Claude Code; bp-claude-mcp registers memory's MCP server, F3); a failure of any is the
+#      light's amber reason, with the program's stderr line, and the terminal still starts:
+#      the user can see and repair it from there;
 #   4. exec ttyd with a constant argv and a fixed environment (env -i): its command is
 #      bp-login-shell, which sets SIGPIPE back to its default (ttyd ignores it, and the shell
 #      would inherit that) and execs a login bash (no tmux since the owner's ruling W2: each
@@ -31,6 +32,7 @@ STATE=/tmp/bp-workspace
 CHECK=/opt/bp/services/workspace/data/check
 SEED=/opt/bp/libexec/bp-claude-seed
 PLUGINS=/opt/bp/libexec/bp-claude-plugins
+MCP=/opt/bp/libexec/bp-claude-mcp
 TTYD=/opt/bp/libexec/ttyd
 LOGIN=/opt/bp/libexec/bp-login-shell
 WORK=/work
@@ -80,8 +82,10 @@ esac
 step seed "$SEED"
 if [ "$claude" -eq 0 ]; then
 	step plugins "$PLUGINS"
+	step mcp "$MCP"
 else
 	printf 'skipped: Claude Code is not installed\n' >"$STATE/plugins"
+	printf 'skipped: Claude Code is not installed\n' >"$STATE/mcp"
 fi
 
 cd "$WORK" || hold "cannot enter $WORK"

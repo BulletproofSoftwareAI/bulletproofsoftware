@@ -43,8 +43,8 @@ SECRET = "/opt/bp/lib/secret"
 # HEALTHY_LIGHTS are the ones that must read Healthy in a whole stack.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
                "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
-               "docs-portal", "memory", "memory-dashboard", "ollama-relay", "bphome", "front",
-               "workspace"]
+               "docs-portal", "memory", "memory-mcp", "memory-dashboard", "ollama-relay", "bphome",
+               "front", "workspace"]
 TERMINAL_LIGHT = "workspace"
 HEALTHY_LIGHTS = [name for name in LIGHT_NAMES if name not in EXPECTED_AMBER]
 # Lights whose own check uses a store (Task 2.2, M7: memory runs the initialiser's --check for
@@ -457,7 +457,8 @@ def test_panel_isolated_when_source_down(stack):
               "runtime-security": ["runtime-security"],
               "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
               "docs-portal": ["docs-portal"],
-              "memory": ["memory"], "memory-dashboard": ["memory-dashboard"]}
+              "memory": ["memory"], "memory-dashboard": ["memory-dashboard"],
+              "memory-mcp": ["memory-mcp"]}
     for service, names in covers.items():
         stack.compose("stop", service, check=True, timeout_s=120)
         try:

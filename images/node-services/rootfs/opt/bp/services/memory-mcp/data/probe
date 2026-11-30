@@ -1,0 +1,10 @@
+# The relay probe of memory-mcp (read by /opt/bp/libexec/stack-gateway).
+# The gateway's verdict, behind /healthz, /healthz/child, /healthz/services and Docker's
+# health check, sends GET <path> through its own relay (BP_GATEWAY_FORWARD) and is green
+# only when the answer has one of these statuses and its body holds the marker, a text
+# only this service's answer carries. memory-mcp-serve answers any connection that does not
+# open with its token with one fixed 401 and this body; the probe carries no credential.
+# Keys: path (one, starting with /), status (one or more 3-digit codes), contains (text).
+path /
+status 401
+contains bp-memory-mcp: refused

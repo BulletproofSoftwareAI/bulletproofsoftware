@@ -129,6 +129,7 @@ def fake_sources() -> dict[str, Fake]:
             "compliance": Fake(("compliance",)),
             "docs-portal": Fake(("docs-portal",)), "memory": Fake(("memory",)),
             "memory-dashboard": Fake(("memory-dashboard",)),
+            "memory-mcp": Fake(("memory-mcp",)),
             "ollama-relay": Fake(("ollama-relay",)),
             "bphome": Fake(("bphome",)),
             "front": Fake(("front",)), "workspace": Fake(("workspace",)),
@@ -321,7 +322,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 19 healthy" in page
+    assert "0 of 20 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -341,7 +342,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 19 healthy" in page
+    assert "0 of 20 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -440,7 +441,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "18 of 19 healthy" in page
+    assert "19 of 20 healthy" in page
 
 
 # --- /healthz and /healthz/home (call 9; Milestone 3, slice S1) ---------------------------
@@ -455,14 +456,14 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 18 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 19 services healthy; not healthy: " + \
         ", ".join(STACK_LIGHTS)
     collector.round_started_at = clock.t
     assert client.get("/healthz/home").status_code == 200
     assert client.get("/healthz/front").status_code == 404
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 18 of 18 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 19 of 19 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
@@ -477,7 +478,7 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     assert r.status_code == 503
     # One line, names only (Milestone 3 spec, open call 10): the route is open, so the
     # reasons stay on the System page.
-    assert r.text == "healthz: 16 of 18 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == "healthz: 17 of 19 services healthy; not healthy: valkey, event-router\n"
     assert "PING did not answer PONG" in htmllib.unescape(client.get("/system").text)
     # The home app's own check does not follow the other services...
     own = client.get("/healthz/home")
@@ -502,7 +503,7 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 17 of 18 services healthy; not healthy: first-start\n"
+    assert r.text == "healthz: 18 of 19 services healthy; not healthy: first-start\n"
     light = lights_of(client.get("/system").text)["first-start"]
     assert (light["state"], light["word"]) == ("red", "Down"), light
     assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
@@ -519,7 +520,7 @@ def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 17 of 18 services healthy; not healthy: memory\n"
+    assert r.text == "healthz: 18 of 19 services healthy; not healthy: memory\n"
     assert reason not in r.text
     light = lights_of(client.get("/system").text)["memory"]
     assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light
@@ -1389,7 +1390,7 @@ def test_default_sources_cover_every_light(secrets_dir):
                                         "event-router", "a2a-gateway", "egress", "project-state",
                                         BAND_ENTRY, "runtime-security", "metrics-engine",
                                         "compliance", "docs-portal", "memory", "memory-dashboard",
-                                        "ollama-relay", "bphome", "front", "workspace",
+                                        "memory-mcp", "ollama-relay", "bphome", "front", "workspace",
                                         "ollama", "metrics-outcomes"}
     band = next(s for s in sources if s.key == BAND_ENTRY)
     assert band.lights == (BAND_ENTRY,)
@@ -1479,7 +1480,7 @@ def test_home_shows_runtime_security(home):
     assert lights["event-router"]["word"] == "Healthy"
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == ("healthz: 17 of 18 services healthy; not healthy: "
+    assert r.text.splitlines()[0] == ("healthz: 18 of 19 services healthy; not healthy: "
                                       "runtime-security")
     # One line, names only since Milestone 3 (open call 10): the reason is on System.
     assert "the admin token is not set" not in r.text

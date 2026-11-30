@@ -22,7 +22,8 @@ Two modes:
                           the first READY_GRACE_S seconds after the start handed over to it);
                     amber Claude Code was not installed when the terminal started (test stacks
                           scale claude-install to 0; the shipped stack waits for it);
-                    amber bp-claude-seed or bp-claude-plugins failed at the start (its line);
+                    amber bp-claude-seed, bp-claude-plugins or bp-claude-mcp failed at the
+                          start (its line);
                     amber Claude Code is not signed in: no CREDENTIALS file. A stat, never a
                           read: this check never opens the credentials (S0 facts: the
                           subscription sign-in is $CLAUDE_CONFIG_DIR/.credentials.json);
@@ -302,7 +303,8 @@ def verdict(settings: Settings) -> str:
     if record["state"] == "absent":
         raise Amber(record.get("reason", "Claude Code is not installed"))
     for name, what in (("seed", "the seed settings were not merged"),
-                       ("plugins", "the Bulletproof plugins are not installed")):
+                       ("plugins", "the Bulletproof plugins are not installed"),
+                       ("mcp", "memory's MCP server is not registered")):
         result = first_line(read_small(state, name) or "")
         if result.startswith("failed"):
             raise Amber(f"{what}: {result.removeprefix('failed').lstrip(': ') or 'no reason given'}")

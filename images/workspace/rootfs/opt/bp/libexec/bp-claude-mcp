@@ -1,0 +1,172 @@
+#!/usr/bin/python3 -I
+"""bp-claude-mcp: register memory's MCP server in bp's Claude Code, offline (F3; plan Task 4.3).
+
+The terminal's start (services/workspace/run) runs this as bp, uid 7400, after
+bp-claude-plugins and before the terminal server, so the user gets memory in Claude Code
+without adding anything. It makes sure bp's user-scope MCP configuration (CLAUDE_CONFIG_DIR's
+.claude.json, Claude Code's own file) holds exactly one server named SERVER, a stdio server
+whose command is COMMAND with no argument and no environment:
+
+  1. read CONFIG; when it already has that entry, nothing is run;
+  2. otherwise, when it has an entry of that name (a user's edit, or an older form),
+     CLAUDE mcp remove SERVER --scope user;
+  3. CLAUDE mcp add --scope user SERVER -- COMMAND;
+  4. read CONFIG again: the entry must now be that one.
+The managed settings are the control, not this program: `allowedMcpServers` holds COMMAND
+alone (by `serverCommand`) and `allowManagedMcpServersOnly` is on, so an entry with any other
+command, under any name, is refused by Claude Code whatever this file holds. The server's
+name is the one the conductor's agents and governance's guards use (mcp__bulletproof-memory__*).
+
+Constants, not settings: the program, the server and the environment of every command are
+this file's (CLAUDE_ENV, as bp-claude-plugins: no proxy, nonessential traffic off). No
+argument is accepted and no environment variable is read; stdin is closed; each command has
+a time limit and never runs through a shell. No credential is involved: the command reads
+its token itself when Claude Code starts it, and `claude mcp add` needs no sign-in.
+
+Output: one line on stdout, failures on stderr, each starting "bp-claude-mcp: ".
+Exit codes: 0 the server is registered; 1 Claude Code is missing or a command failed;
+2 an argument or the wrong user.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import json
+import os
+import subprocess
+import sys
+
+PROG = "bp-claude-mcp"
+CLAUDE = "/usr/local/bin/claude"
+CONFIG = "/data/claude/.claude.json"
+SERVER = "bulletproof-memory"
+COMMAND = "/opt/bp/libexec/bp-memory-mcp"
+BP_UID = 7400
+CLAUDE_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "LANG": "C.UTF-8",
+    "HOME": "/home/bp",
+    "CLAUDE_CONFIG_DIR": "/data/claude",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+}
+STEP_TIMEOUT_S = 120.0
+MAX_CONFIG_BYTES = 64 * 1024 * 1024
+MAX_OUTPUT_CHARS = 300
+
+
+class UsageError(Exception):
+    """Exit 2."""
+
+
+class McpError(Exception):
+    """Exit 1."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """What the program uses. main() always uses the defaults; tests construct others."""
+    claude: str = CLAUDE
+    config: str = CONFIG
+    uid: int = BP_UID
+    env: tuple = tuple(sorted(CLAUDE_ENV.items()))
+    timeout: float = STEP_TIMEOUT_S
+
+
+def printable(text: str) -> str:
+    flat = " ".join("".join(c if c.isprintable() else " " for c in text).split())
+    return flat if len(flat) <= MAX_OUTPUT_CHARS else flat[:MAX_OUTPUT_CHARS] + "..."
+
+
+def entry(settings: Settings) -> object:
+    """CONFIG's user-scope entry for SERVER, None when there is none (or no CONFIG yet)."""
+    try:
+        fd = os.open(settings.config, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise McpError(f"cannot open {settings.config}: {exc.strerror}") from None
+    with os.fdopen(fd, "rb") as f:
+        raw = f.read(MAX_CONFIG_BYTES + 1)
+    if len(raw) > MAX_CONFIG_BYTES:
+        raise McpError(f"{settings.config} is too large")
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise McpError(f"{settings.config} is not JSON") from None
+    servers = data.get("mcpServers") if isinstance(data, dict) else None
+    if servers is None:
+        return None
+    if not isinstance(servers, dict):
+        raise McpError(f"{settings.config} has an mcpServers that is not an object")
+    return servers.get(SERVER)
+
+
+def wanted(value: object) -> bool:
+    return (isinstance(value, dict) and value.get("command") == COMMAND
+            and value.get("type", "stdio") == "stdio"
+            and not value.get("args") and not value.get("env")
+            and set(value) <= {"type", "command", "args", "env"})
+
+
+def run_claude(settings: Settings, args: list) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run([settings.claude, *args], env=dict(settings.env),
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              errors="replace", timeout=settings.timeout, cwd="/", shell=False)
+    except subprocess.TimeoutExpired:
+        raise McpError(f"`claude {' '.join(args[:2])}` did not finish in "
+                       f"{settings.timeout:.0f} s") from None
+    except OSError as exc:
+        raise McpError(f"cannot run {settings.claude}: {exc.strerror}") from None
+
+
+def why(proc: subprocess.CompletedProcess) -> str:
+    tail = [ln for ln in (proc.stderr or proc.stdout or "").splitlines() if ln.strip()]
+    return printable(tail[-1]) if tail else f"exit {proc.returncode}"
+
+
+def register(settings: Settings) -> int:
+    if os.getuid() != settings.uid:
+        raise UsageError(f"runs as uid {settings.uid} only, not {os.getuid()}")
+    if not os.path.isfile(settings.claude) or not os.access(settings.claude, os.X_OK):
+        raise McpError(f"Claude Code is not installed: {settings.claude} is not an executable "
+                       "file (the claude-install one-shot has not run)")
+    current = entry(settings)
+    if wanted(current):
+        print(f"{PROG}: {SERVER} is registered: {COMMAND}", flush=True)
+        return 0
+    if current is not None:
+        proc = run_claude(settings, ["mcp", "remove", SERVER, "--scope", "user"])
+        if proc.returncode != 0:
+            raise McpError(f"removing the old {SERVER} entry failed: {why(proc)}")
+    proc = run_claude(settings, ["mcp", "add", "--scope", "user", SERVER, "--", COMMAND])
+    if proc.returncode != 0:
+        raise McpError(f"adding {SERVER} failed: {why(proc)}")
+    if not wanted(entry(settings)):
+        raise McpError(f"after `claude mcp add`, {settings.config} does not hold {SERVER} "
+                       f"as the stdio server {COMMAND}")
+    print(f"{PROG}: {SERVER} is registered: {COMMAND}", flush=True)
+    return 0
+
+
+def run(settings: Settings) -> int:
+    try:
+        return register(settings)
+    except UsageError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr, flush=True)
+        return 2
+    except McpError as exc:
+        print(f"{PROG}: {exc}", file=sys.stderr, flush=True)
+        return 1
+
+
+def main(argv: list) -> int:
+    if argv:
+        print(f"{PROG}: takes no argument: everything it uses is a constant of the image",
+              file=sys.stderr, flush=True)
+        return 2
+    return run(Settings())
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

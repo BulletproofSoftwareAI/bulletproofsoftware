@@ -332,8 +332,8 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
         # Call 15: the front door answers on the half-initialised stack, and stays closed. The
         # home app's own first collector round takes about 10 s, so /healthz is watched for a
         # minute: never 200, and by the end it names first-start, not an accident of some
-        # other light. memory and memory-dashboard wait for firststart (owner ruling
-        # 2026-11-18), so after the kill they were never started and their lights are not
+        # other light. memory, memory-mcp (F3) and memory-dashboard wait for firststart (owner
+        # ruling 2026-11-18), so after the kill they were never started and their lights are not
         # healthy either; every other light is (egress, Task 4.10, waits for nothing).
         statuses: list[int] = []
         bodies: list[str] = []
@@ -347,7 +347,8 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
                 stack._front = None
             time.sleep(2)
         assert statuses and 200 not in statuses, statuses
-        assert bodies[-1] == healthz_answer(18, ("first-start", "memory", "memory-dashboard"))[1], \
+        assert bodies[-1] == healthz_answer(19, ("first-start", "memory", "memory-mcp",
+                                                 "memory-dashboard"))[1], \
             bodies[-3:]
         assert_closed(stack, "firststart was killed")
         # The reason is the gate, not an accident of some other light. The kill lands inside step

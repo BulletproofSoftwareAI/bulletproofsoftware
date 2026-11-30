@@ -138,8 +138,8 @@ def test_the_callers_are_exactly_the_containers_that_call_ollama():
     memory-dashboard, which call Ollama, workspace, whose validation-gate judge calls it
     (Task 4.3, spec M4 open call N15 a), and bphome, which reads every gateway's health for
     its light (an allow list covers both of a gateway's listeners). Nobody else."""
-    assert relay_mod.ALLOW == ("memory", "memory-dashboard", "workspace")
-    assert relay_mod.callers() == "memory, memory-dashboard and workspace"
+    assert relay_mod.ALLOW == ("memory", "memory-dashboard", "memory-mcp", "workspace")
+    assert relay_mod.callers() == "memory, memory-dashboard, memory-mcp and workspace"
     assert relay_mod.LISTEN == ("127.0.0.1", 11434)
     env = services(base())["ollama-relay"]["environment"]
     assert env["BP_GATEWAY_FORWARD"] == f"8180:{relay_mod.LISTEN[1]}"
@@ -813,12 +813,12 @@ def test_on_it_listens_and_says_where_it_relays(tmp_path):
     try:
         line = wait_line(proc)
         assert line == (f"ollama-relay: on (BP_OLLAMA_URL): relaying https://ollama.example:11434 on :{port} for "
-                        "memory, memory-dashboard and workspace\n"), line
+                        "memory, memory-dashboard, memory-mcp and workspace\n"), line
         wait_listening(port)
         check = check_copy(tmp_path, port)
         assert (check.returncode, check.stdout) == (
-            0, "ollama-relay: ok: on (BP_OLLAMA_URL), relaying for memory, memory-dashboard and "
-            "workspace\n"), check
+            0, "ollama-relay: ok: on (BP_OLLAMA_URL), relaying for memory, memory-dashboard, "
+            "memory-mcp and workspace\n"), check
     finally:
         proc.terminate()
         proc.wait(10)
@@ -930,7 +930,8 @@ def test_compose_gives_the_setting_to_the_relay_only_empty_by_default_and_publis
         env = spec.get("environment") or {}
         if name == "ollama-relay":
             assert env == {"BP_SERVICE": "ollama-relay", "BP_GATEWAY_FORWARD": "8180:11434",
-                           "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard,workspace",
+                           "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard,memory-mcp,"
+                                               "workspace",
                            "BP_OLLAMA_URL": ""}, env
         else:
             assert "BP_OLLAMA_URL" not in env, name

@@ -450,7 +450,7 @@ def test_the_page_shows_the_fix_line_under_an_amber_ollama_light(home):
         assert (memory["state"], memory["word"]) == ("amber", "Degraded"), path
         assert (f'<span class="fix">Fix: {health.FIX_NOT_ANSWERING}</span>'
                 in htmllib.unescape(memory["body"])), path
-        assert "17 of 19 healthy" in page and '<span class="dot" data-state="amber"' in page
+        assert "18 of 20 healthy" in page and '<span class="dot" data-state="amber"' in page
         assert {n: v["word"] for n, v in lights_of(page).items()
                 if n not in ("ollama", "memory")} == {
             name: "Healthy" for name in STACK_LIGHTS if name != "memory"}
@@ -526,7 +526,7 @@ def test_dependent_lights_turn_amber_with_the_ollama_fix_line(home, monkeypatch)
         assert shown["memory"]["word"] == "Degraded", path
         for name in set(STACK_LIGHTS) - {"valkey", "event-router", "memory"}:
             assert shown[name]["word"] == "Healthy", (path, name)
-        assert "15 of 19 healthy" in page
+        assert "16 of 20 healthy" in page
     # /healthz counts valkey by its own check, which is green: only event-router is down.
     r = client.get("/healthz")
     assert (r.status_code, r.text) == (

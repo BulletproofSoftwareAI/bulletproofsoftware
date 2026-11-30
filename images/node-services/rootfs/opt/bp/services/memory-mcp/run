@@ -1,0 +1,11 @@
+#!/bin/sh
+# memory-mcp: memory's MCP server for the terminal's Claude Code (F3, plan Task 4.3), started
+# (and restarted) by stack-gateway, the container's entrypoint (plan Revision 8, call 1).
+# /opt/bp/libexec/memory-mcp-serve listens on 127.0.0.1:5682, which the gateway relays from
+# :8180 for workspace (and bphome, for the light) only; each connection that opens with the
+# memory-mcp token gets its own memory server on stdio. Its credentials come from its own
+# directory, /secrets/memory-mcp, through /opt/bp/lib/secret, and reach memory only as *_FILE
+# paths; every setting memory reads is a constant of the launcher (nothing here is passed on).
+exec 2>&1
+cd /
+exec /opt/bp/libexec/memory-mcp-serve

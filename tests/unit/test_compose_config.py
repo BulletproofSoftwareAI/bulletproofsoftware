@@ -51,8 +51,9 @@ SERVICE_TREES = {"python-services": PY_SERVICES, "node-services": NODE_SERVICES}
 # wait for, so that init can wait for the backup before an upgrade.
 SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
             "a2a-gateway", "project-state", "runtime-security", "metrics-engine", "compliance",
-            "docs-portal", "memory", "memory-setup", "memory-dashboard", "ollama-relay", "bphome",
-            "front", "egress", "claude-install", "workspace", "judge-dir"}
+            "docs-portal", "memory", "memory-setup", "memory-dashboard", "memory-mcp",
+            "ollama-relay", "bphome", "front", "egress", "claude-install", "workspace",
+            "judge-dir"}
 ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup", "claude-install", "judge-dir"}
 # init and its twin pre-init (Task 8.1, review 1, finding 1): one block, two commands
 # (init_twin_violations); what a rule says of init's mounts and groups holds for both.
@@ -108,6 +109,9 @@ SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "memory-setup": "memory-setup",
                # Task 2.2, M8 and M9: the dashboard's own directory (group 7010).
                "memory-dashboard": "memory-dashboard",
+               # F3: memory's MCP server for the terminal (group 7016): its token and copies
+               # of memory's two store credentials, never the governance key.
+               "memory-mcp": "memory-mcp",
                # Task 4.5 (M4 slice S10; spec M4 open call N13, option a): the terminal's one
                # secret mount, /secrets/workspace, read-only. Empty in release one.
                "workspace": "workspace"}
@@ -467,6 +471,11 @@ def test_stores_only_on_internal_network():
             # Task 4.4: the terminal: egress, its one way out, and front and bphome, which
             # reach it (spec M4, section 2).
             assert nets == {"agent"}
+        elif name == "memory-mcp":
+            # F3: the stores and the Ollama relay on internal; agent, where the terminal
+            # reaches its gateway. Both internal; nothing published.
+            assert nets == {"internal", "agent"}
+            assert not spec.get("ports") and not spec.get("expose")
         elif name in INIT_TWINS:
             # init generates the secrets the stores read, so it runs before them, offline;
             # pre-init, its twin, before the stores (Task 8.1).
@@ -636,7 +645,8 @@ def test_stores_not_reachable_from_host_config():
 # so the relay gains no route out (JUDGE_ROUTE pins its allow list and networks).
 OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
 NETWORK_MEMBERS = {"install": {"egress", "claude-install"},
-                   "agent": {"egress", "workspace", "front", "bphome", "ollama-relay"}}
+                   "agent": {"egress", "workspace", "front", "bphome", "ollama-relay",
+                             "memory-mcp"}}
 
 
 def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
@@ -1393,11 +1403,11 @@ def test_no_tmpfs_is_exec():
 SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
                 "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105",
                 "memory": "7500", "memory-dashboard": "7106", "bphome": "7108",
-                "ollama-relay": "7109", "egress": "7110"}
+                "ollama-relay": "7109", "egress": "7110", "memory-mcp": "7501"}
 LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security": 8093,
                   "metrics-engine": 8086, "compliance": 8740, "docs-portal": 8094,
                   "memory": 5681, "memory-dashboard": 8092, "bphome": 8001,
-                  "ollama-relay": 11434, "egress": 3128}
+                  "ollama-relay": 11434, "egress": 3128, "memory-mcp": 5682}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. A component task adds its callers (Task 2.7 adds a2a-gateway to event-router,
 # Task 2.4 adds event-router to its targets).
@@ -1435,8 +1445,11 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
          "memory-dashboard": ["front", "bphome"], "bphome": ["front"],
-         "ollama-relay": ["bphome", "memory", "memory-dashboard", "workspace"],
-         "egress": ["bphome", "workspace", "claude-install"]}
+         "ollama-relay": ["bphome", "memory", "memory-dashboard", "memory-mcp", "workspace"],
+         "egress": ["bphome", "workspace", "claude-install"],
+         # F3: memory's MCP server for the terminal: workspace (bp-memory-mcp), and bphome,
+         # whose light reads the gateway's :8099, which the same list guards.
+         "memory-mcp": ["bphome", "workspace"]}
 # The networks of a service container when they are not internal alone: the home app also
 # asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge,
 # and since slice S9 the terminal's light on agent. The Ollama relay (M10) reaches the user's
@@ -1444,7 +1457,10 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
 # 4.3); egress is the workspace's way out (Task 4.10).
 SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
                     "ollama-relay": {"edge", "internal", "agent"},
-                    "egress": {"edge", "install", "agent"}}
+                    "egress": {"edge", "install", "agent"},
+                    # F3: internal for the stores and the Ollama relay, agent where the
+                    # terminal reaches its gateway; both internal, so no way out.
+                    "memory-mcp": {"internal", "agent"}}
 # The one service container that holds no secret and keeps no state (the merge of Milestone
 # 3): the Ollama relay reads no credential and sends none. It mounts nothing but, since W12
 # (2026-11-23), the settings volume, read-only: the setup page's Ollama address (SHARES).
@@ -2593,6 +2609,9 @@ DEPENDS = {
     # M8: the dashboard opens both pools and reads Qdrant at start, on what the setup made.
     "memory-dashboard": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "firststart": DONE,
                          "memory-setup": DONE},
+    # F3: each session starts memory's server, which calls both stores, on what the setup made.
+    "memory-mcp": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "firststart": DONE,
+                   "memory-setup": DONE},
     # The exporter needs nothing but its token; the home app does not wait for it (the band
     # says so while it is down).
     "project-state": {"init": DONE},
@@ -2637,7 +2656,7 @@ def test_dependencies():
     # (Task 2.2: memory-setup, memory and memory-dashboard). Task 3.1: not the home app, and
     # so not front.
     waiters = {n for n, s in services(cfg).items() if "firststart" in (s.get("depends_on") or {})}
-    assert waiters == {"memory-setup", "memory", "memory-dashboard"}
+    assert waiters == {"memory-setup", "memory", "memory-dashboard", "memory-mcp"}
     assert {n for n, s in services(cfg).items() if "bphome" in (s.get("depends_on") or {})} == {
         "front"}
     for name in long_running(cfg):
@@ -2779,7 +2798,8 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                                                                 "docs-portal", "memory-dashboard",
                                                                 "bphome", "ollama-relay",
                                                                 "egress"}
-    assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup"}
+    assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup",
+                                                             "memory-mcp"}
     assert set(role_containers(base())["workspace"]) == {"project-state", "claude-install",
                                                          "workspace"}
 
@@ -3316,7 +3336,7 @@ def test_the_approval_volumes_are_lane_5s_rows_and_mounts():
     assert "install -d -o 7400 -g 7400 -m 0750 /data/approvals/requests" in dockerfile
 
 
-def test_workspace_secret_directory_is_its_own_and_holds_only_the_canary():
+def test_workspace_secret_directory_is_its_own_and_holds_the_canary_and_memory_s_token():
     """Task 4.5 (spec M4 open call N13, option a; docs/m4-test-rules.md, slice S10): bp's tokens
     live in /secrets/workspace, read-only, the terminal's one secret mount, not in a copy under
     /home/bp. Its own secret group is the first free gid of the conductor's allocation, 7014
@@ -3324,14 +3344,18 @@ def test_workspace_secret_directory_is_its_own_and_holds_only_the_canary():
     no token ships there: the one file init generates there is the G4 canary (owner ruling
     2026-11-20, "Canary file"), a made-up value and no credential, and no table copies or
     derives a secret into it. A token added later must change this test, with its scope test
-    (tests/container/test_workspace_privilege.py, test_workspace_tokens_are_scoped)."""
+    (tests/container/test_workspace_privilege.py, test_workspace_tokens_are_scoped). F3 added
+    the first: a copy of memory-mcp's token (plan Task 4.5, "memory MCP"), which opens memory's
+    MCP server through memory-mcp's gateway and nothing else
+    (tests/container/test_workspace_memory_mcp.py)."""
     groups = dict(read_table("secret-groups"))
     assert groups["workspace"] == WORKSPACE_SECRET_GID
     assert WORKSPACE_SECRET_GID not in {"7009", "7010", "7011", "7012", "7013", "7015", "7017"}
     assert read_table("secret-dirs") == [["workspace"]]
     assert [r for r in read_table("secrets") if r[0] == "workspace"] == [
         ["workspace", "canary-token"]]
-    assert [r for r in read_table("shared-secrets") if r[2] == "workspace"] == []
+    assert [r for r in read_table("shared-secrets") if r[2] == "workspace"] == [
+        ["memory-mcp", "token", "workspace"]]
     assert [r for r in read_table("derived-secrets") if r[0] == "workspace"] == []
     for cfg in (base(), merged()):
         spec = services(cfg)["workspace"]
@@ -3355,7 +3379,7 @@ def test_workspace_secret_directory_is_its_own_and_holds_only_the_canary():
 # and get no answer. The relay joins exactly edge (its way out), internal (memory's and
 # memory-dashboard's) and agent (workspace's); agent and internal are internal networks, so
 # agent gives it no second way out, and egress's own list (EGRESS_ENV) does not name it.
-JUDGE_ROUTE_ALLOW = ["bphome", "memory", "memory-dashboard", "workspace"]
+JUDGE_ROUTE_ALLOW = ["bphome", "memory", "memory-dashboard", "memory-mcp", "workspace"]
 JUDGE_ROUTE_NETWORKS = {"edge", "internal", "agent"}
 JUDGE_SEED = (REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "claude-seed"
               / "validation-gate-config.json")
@@ -3392,14 +3416,16 @@ def judge_route_violations(cfg: dict, raw: dict | None = None) -> list[str]:
 
 
 def test_the_judge_reaches_the_relay_and_nothing_else_new():
-    """The relay's allow list is exactly bphome, memory, memory-dashboard and workspace, its
+    """The relay's allow list is exactly bphome, memory, memory-dashboard, memory-mcp (F3) and
+    workspace, its
     networks exactly edge, internal and agent; egress's list and networks are unchanged; and
     the URL the seed gives validation-gate is this relay's gateway (the compose service name
     and the port its gateway listens on), so the seed and compose cannot drift apart."""
     for cfg in (base(), merged()):
         assert judge_route_violations(cfg) == []
         relay = services(cfg)["ollama-relay"]
-        assert relay["environment"]["BP_GATEWAY_ALLOW"] == "bphome,memory,memory-dashboard,workspace"
+        assert relay["environment"]["BP_GATEWAY_ALLOW"] == \
+            "bphome,memory,memory-dashboard,memory-mcp,workspace"
         assert set(relay["networks"]) == {"edge", "internal", "agent"}
         assert services(cfg)["egress"]["environment"] == EGRESS_ENV
         assert set(services(cfg)["egress"]["networks"]) == {"edge", "install", "agent"}
@@ -4056,11 +4082,11 @@ MUTANTS = [
     # Task 4.3 (spec M4, N15 a): the judge's route is the relay, for workspace, and opens
     # nothing else: the relay lets in no other agent member, keeps its three networks, and
     # egress never lets the relay in.
-    ("relay-allows-egress", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
-     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace,egress"', "judge-route"),
-    ("relay-allows-front", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
-     'BP_GATEWAY_ALLOW: "front,bphome,memory,memory-dashboard,workspace"', "judge-route"),
-    ("relay-drops-workspace", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace"',
+    ("relay-allows-egress", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,memory-mcp,workspace"',
+     'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,memory-mcp,workspace,egress"', "judge-route"),
+    ("relay-allows-front", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,memory-mcp,workspace"',
+     'BP_GATEWAY_ALLOW: "front,bphome,memory,memory-dashboard,memory-mcp,workspace"', "judge-route"),
+    ("relay-drops-workspace", 'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,memory-mcp,workspace"',
      'BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard"', "judge-route"),
     ("relay-leaves-agent", "    networks: [edge, internal, agent]\n    extra_hosts",
      "    networks: [edge, internal]\n    extra_hosts", "judge-route"),

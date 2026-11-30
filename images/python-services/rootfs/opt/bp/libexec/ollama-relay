@@ -24,8 +24,8 @@ request 503 with a fixed body, dials nothing, and one line says why. The setup p
 Ollama address (bphome's ollama.json) is a separate setting this relay does not read.
 
 The callers. stack-gateway is the container's one listener on the network: it lets in only
-the containers its BP_GATEWAY_ALLOW names (memory, memory-dashboard and workspace, which
-call Ollama, and bphome, which reads every gateway's health for its light) and relays them to this
+the containers its BP_GATEWAY_ALLOW names (memory, memory-dashboard, memory-mcp and workspace,
+which call Ollama, and bphome, which reads every gateway's health for its light) and relays them to this
 loopback port. So a connection is served only when it comes from loopback (PEER_RULE): the
 gateway's relay or this container's own check; anyone else is closed with no answer and one
 log line.
@@ -79,7 +79,7 @@ SETTING = "BP_OLLAMA_URL"
 LISTEN = ("127.0.0.1", 11434)
 # Who calls Ollama through the relay: the gateway's BP_GATEWAY_ALLOW names them (with bphome,
 # for the light); compose.yaml and tests/unit/test_ollama_relay.py keep the two in step.
-ALLOW = ("memory", "memory-dashboard", "workspace")
+ALLOW = ("memory", "memory-dashboard", "memory-mcp", "workspace")
 PEER_RULE = "loopback only: the container's gateway and its own check"
 STATUS_PATH = "/relay/status"
 # W12 (2026-11-23): the "on" answer names its address's source.
@@ -91,6 +91,8 @@ STATUS_OFF = b"ollama-relay: off\n"
 STACK_NAMES = frozenset({"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
                          "a2a-gateway", "runtime-security", "metrics-engine", "compliance",
                          "docs-portal", "memory", "memory-setup", "memory-dashboard",
+                         # F3: memory's MCP server for the terminal.
+                         "memory-mcp",
                          "ollama-relay", "bphome", "workspace", "front",
                          # Milestone 4's (the merge of main 9c6f52f into the M4 head).
                          "egress", "claude-install",
@@ -140,7 +142,7 @@ RELOAD_S = 2.0
 
 
 def callers() -> str:
-    """ALLOW in words: "memory, memory-dashboard and workspace"."""
+    """ALLOW in words: "memory, memory-dashboard, memory-mcp and workspace"."""
     return ", ".join(ALLOW[:-1]) + " and " + ALLOW[-1]
 
 
