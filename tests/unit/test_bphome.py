@@ -77,10 +77,11 @@ UNWAITED_ONE_SHOTS: dict[str, str] = {}
 # every store step the init image ships has its marker on the state volume, so /healthz is
 # never 200 on a half-initialised stack, even when the front door is started by hand.
 NOT_A_CONTAINER = {"first-start"}
-# The one light that is not part of the stack at all (Task 3.5): the user's own Ollama, at
-# the address setup stored. It has a row on the page and is left out of /healthz, the
-# stack's own answer (tests/unit/test_bphome_health.py).
-OUTSIDE = {"ollama"}
+# The lights that are not part of the stack at all: the user's own Ollama, at the address
+# setup stored (Task 3.5), and Code Hardener, its own compose project (the owner's ruling,
+# 2026-11-30; tests/unit/test_bphome_codehardener.py). Each has a row on the page and is left
+# out of /healthz, the stack's own answer (tests/unit/test_bphome_health.py).
+OUTSIDE = {"ollama", "codehardener"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
 # The lights /healthz counts: the stack's own.
@@ -133,7 +134,7 @@ def fake_sources() -> dict[str, Fake]:
             "ollama-relay": Fake(("ollama-relay",)),
             "bphome": Fake(("bphome",)),
             "front": Fake(("front",)), "workspace": Fake(("workspace",)),
-            "ollama": Fake(("ollama",))}
+            "ollama": Fake(("ollama",)), "codehardener": Fake(("codehardener",))}
 
 
 @pytest.fixture
@@ -322,7 +323,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 20 healthy" in page
+    assert "0 of 21 healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -342,7 +343,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 20 healthy" in page
+    assert "0 of 21 healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -441,7 +442,7 @@ def test_amber_reads_degraded(home):
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "19 of 20 healthy" in page
+    assert "20 of 21 healthy" in page
 
 
 # --- /healthz and /healthz/home (call 9; Milestone 3, slice S1) ---------------------------
@@ -708,7 +709,9 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
 def test_every_other_panel_tells_the_truth(home):
     """Revision 6, call 18: no view says "not installed"; the band (Task 1.8) says no run is
     in /work; no sample data, but in the panels the owner's ruling W24 mocks up (Activity,
-    Code hardener, Economics), each under the preview label."""
+    Economics), each under the preview label. Code hardener is live (the owner's ruling,
+    2026-11-30; tests/unit/test_bphome_codehardener.py): before its summary is read it says
+    so."""
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/").text
@@ -721,10 +724,12 @@ def test_every_other_panel_tells_the_truth(home):
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
     # test_bphome_compliance.py); Needs you is live since Task 5.2. Memory is part of this
     # build: this app has no reader for it, and its panel says that, never "not installed"
-    # (test_bphome_memory.py). Activity, Code hardener and Economics are mocked up (W24).
+    # (test_bphome_memory.py). Activity and Economics are mocked up (W24).
     assert '<span class="word" data-state="none">Not read by this page</span>' \
         in panels["memory"]
-    previewed = ("activity", "codehardener", "economics")
+    assert '<span class="word" data-state="checking">Checking</span>' in panels["codehardener"]
+    assert home_app.PREVIEW not in panels["codehardener"]
+    previewed = ("activity", "economics")
     assert set(home_app.PANEL_PREVIEWS) == set(previewed)
     for name in previewed:
         assert f'<span class="sample">{home_app.PREVIEW}</span>' in panels[name], name
@@ -739,10 +744,11 @@ def test_every_other_panel_tells_the_truth(home):
     # tests/unit/test_workspace_terminal.py; Approvals, Task 5.2:
     # tests/unit/test_bphome_approvals.py), a component's own pages in the frame (W12), or a
     # mocked view of a tool still to come (the owner's ruling W24:
-    # tests/unit/test_bphome_previews.py). None is a placeholder; none says "not installed".
+    # tests/unit/test_bphome_previews.py), or Code hardener's own summary
+    # (tests/unit/test_bphome_codehardener.py). None is a placeholder; none says "not installed".
     assert {path for path, _ in home_app.NAV} == {
         "/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project", *home_app.FRAMES,
-        *home_app.PREVIEWS}
+        *home_app.PREVIEWS, home_app.CODEHARDENER_PATH}
     for path, label in home_app.NAV:
         view = client.get(path)
         assert view.status_code == 200, path
@@ -1140,7 +1146,7 @@ def test_every_service_light_reads_its_own_container():
     # M4 slice S8: the exporter's container is a service container like the others (it runs
     # under stack-gateway), so its light is its gateway's verdict, not a probe of the app's own.
     assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "front",
-                                      "ollama"}
+                                      "ollama", "codehardener"}
     assert probes.gateway_target("project-state") == ("project-state", 8099)
     spec = next(s for s in LIGHTS if s.name == "project-state")
     assert (spec.label, spec.source, spec.stack) == ("Project state", "project-state", True)
@@ -1170,9 +1176,9 @@ def test_home_shows_bphome(home):
         assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", ok), path
         assert '<span class="name">Dashboard</span>' in light["body"], path
         order = re.findall(r'data-light="([a-z0-9-]+)"', page)
-        # Task 3.5: the one light outside the stack, the user's Ollama, comes after them;
-        # M4 slice S9's Terminal light just before it.
-        assert order[-4:] == ["bphome", "front", "workspace", "ollama"], path
+        # Task 3.5: the lights outside the stack, the user's Ollama and (the owner's ruling,
+        # 2026-11-30) Code Hardener, come after them; M4 slice S9's Terminal light just before.
+        assert order[-5:] == ["bphome", "front", "workspace", "ollama", "codehardener"], path
     spec = lights_module.BY_NAME["bphome"]
     assert (spec.label, spec.source, spec.fix) == (
         "Dashboard", "bphome",
@@ -1391,7 +1397,7 @@ def test_default_sources_cover_every_light(secrets_dir):
                                         BAND_ENTRY, "runtime-security", "metrics-engine",
                                         "compliance", "docs-portal", "memory", "memory-dashboard",
                                         "memory-mcp", "ollama-relay", "bphome", "front", "workspace",
-                                        "ollama", "metrics-outcomes"}
+                                        "ollama", "codehardener", "metrics-outcomes"}
     band = next(s for s in sources if s.key == BAND_ENTRY)
     assert band.lights == (BAND_ENTRY,)
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
@@ -1507,14 +1513,16 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
 def test_prd_and_design_are_staged_in_the_navigation():
     """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
     navigation entries now, after Documentation, with honest pages; the tools come after the
-    four real pages. The PRD, Design, Code hardener and Economics views are mocked up (the
-    owner's ruling W24): tests/unit/test_bphome_previews.py."""
+    four real pages. The PRD, Design and Economics views are mocked up (the owner's ruling
+    W24): tests/unit/test_bphome_previews.py; Code hardener shows its own summary (the owner's
+    ruling, 2026-11-30): tests/unit/test_bphome_codehardener.py."""
     paths = [path for path, _ in home_app.NAV]
     assert paths.index("/prd") == paths.index("/docs") + 1
     assert paths.index("/design") == paths.index("/prd") + 1
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
-    for path in ("/prd", "/design", "/codehardener", "/economics"):
+    for path in ("/prd", "/design", "/economics"):
         assert path in home_app.PREVIEWS, path
+    assert home_app.CODEHARDENER_PATH == "/codehardener" not in home_app.PREVIEWS
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()
     home_line = next(line for line in caddy.splitlines() if "@home path" in line).split()
     assert "/prd" in home_line and "/design" in home_line

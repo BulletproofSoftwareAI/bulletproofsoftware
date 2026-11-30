@@ -23,14 +23,15 @@ CSS = (REPO_ROOT / "home" / "bphome" / "static" / "bphome.css").read_text()
 TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
 LABEL = "Preview · sample data"
 # Every template that draws a preview, named here so none is missed.
-PREVIEW_TEMPLATES = ("prd.html", "design.html", "codehardener.html", "economics.html",
-                     "preview_activity.html", "preview_codehardener.html",
-                     "preview_economics.html", "preview_services.html")
+# Code hardener is no preview since the owner's ruling of 2026-11-30: its view and panel show
+# Code Hardener's own summary (tests/unit/test_bphome_codehardener.py).
+PREVIEW_TEMPLATES = ("prd.html", "design.html", "economics.html",
+                     "preview_activity.html", "preview_economics.html", "preview_services.html")
 # The System view's service cards (one template, included by system.html), each under its
 # service's own anchor, the name of its light.
 SERVICE_CARDS = ("runtime-security", "metrics-engine", "event-router", "a2a-gateway")
-# The parts the previews share (the score, on the view and the overview's panel).
-PREVIEW_PARTS = ("preview_score.html", "preview_value.html", "preview_feed.html")
+# The parts the previews share (the value figure and the feed, on a view and its overview panel).
+PREVIEW_PARTS = ("preview_value.html", "preview_feed.html")
 BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
                     r'title="Preview">[^<]+</button>')
 # What the views said before W24; none of it may remain on a mocked view.
@@ -46,10 +47,6 @@ SAMPLES = {
     "/design": ("Card details", "3-D Secure", "Card declined", "Order paid",
                 "Review of “Card declined”", "Critic",
                 "The retry message should say the card was not charged", "Components"),
-    "/codehardener": ("Security score", "Quality score", "All 4 projects · up 5 since the last scan",
-                      "Critical", "Open findings", "High and medium · 6 of 11 shown",
-                      "Webhook handler accepts requests without checking the signature header",
-                      "harbor-checkout", "Recent scans", "Scan now"),
     "/economics": ("Value delivered this month", "$212", "notional API cost avoided this month",
                    "Local model", "By project", "Share of this month's value delivered",
                    "Notional API cost avoided, by agent", "4 agents · $212 avoided in all",
@@ -58,8 +55,7 @@ SAMPLES = {
 # (view, panel): the count its header states, which is the number of rows its first list has.
 COUNTS = {("/prd", "prd-documents"): 3, ("/prd", "prd-receipts"): 8,
           ("/design", "design-review"): 3, ("/design", "design-components"): 4,
-          ("/codehardener", "ch-findings"): 6, ("/codehardener", "ch-projects"): 4,
-          ("/codehardener", "ch-scans"): 4, ("/economics", "econ-agents"): 4,
+          ("/economics", "econ-agents"): 4,
           ("/system", "svc-runtime-security"): 5, ("/system", "svc-a2a-gateway"): 4}
 
 
@@ -172,22 +168,6 @@ def test_the_preview_styles_use_only_the_theme_tokens():
     assert "background:var(--blue-deep);border-color:var(--blue-deep);color:var(--paper)" in rules
 
 
-def test_the_code_hardener_figures_agree(home):
-    """The severities add up to the projects' open findings; high and medium are the findings
-    the list draws from; the score is the projects' mean."""
-    client, collector, _, _ = home
-    run_round(collector)
-    page = client.get("/codehardener").text
-    sev = dict((k, int(n)) for n, k in re.findall(r"<b>(\d+)</b><span>([A-Za-z]+)</span>", page))
-    assert sev == {"Critical": 0, "High": 2, "Medium": 9, "Low": 23}
-    projects = panel_of(page, "ch-projects")
-    opened = [int(n) for n in re.findall(r'<span class="meta">(\d+) open</span>', projects)]
-    scores = [int(n) for n in re.findall(r">Score (\d+)</span>", projects)]
-    assert sum(opened) == sum(sev.values()) and f"{sum(opened)} open findings" in projects
-    assert f"of {sev['High'] + sev['Medium']} shown" in panel_of(page, "ch-findings")
-    assert sum(scores) / len(scores) == 88 and '<div class="ring" data-score="88"' in page
-
-
 def test_every_grid_span_a_preview_uses_is_defined():
     """A panel's span (c4 ... c12) is a rule of the grid, wide and narrow; an undefined one
     would squeeze the panel into one column."""
@@ -227,7 +207,6 @@ PANEL_SAMPLES = {
     "activity": ("Will list what every part of BPS.ai did, latest first.",
                  "Scan of harbor-checkout: no new critical findings", "Payments, rev. 3 approved",
                  "Routed 22 tasks to the local model"),
-    "codehardener": ("Quality score", "All 4 projects · up 5 since the last scan", "Critical"),
     "economics": ("$212", "notional API cost avoided this month",
                   "68% of tasks ran on the local model · no anomalies"),
 }

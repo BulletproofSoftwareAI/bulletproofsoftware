@@ -8,7 +8,9 @@ reader (a byte-identical copy of images/init's lib/secretfile.py, step A review 
 a link anywhere on the path is never followed, anything but a regular file is refused, and so is a file
 whose mode has any bit for others or group write, all checked on the descriptor the
 value is read from. The value must also be non-empty ASCII. ``values`` lists every
-value, for redaction (sanitize.py).
+value, for redaction (sanitize.py). A file that is not there raises ``Absent``, a
+ProbeError with the same reason, so a caller can tell "not installed" from "refused"
+(codehardener.py).
 """
 
 from __future__ import annotations
@@ -20,6 +22,10 @@ from . import secretfile
 from .collector import ProbeError
 
 MAX_BYTES = 8192
+
+
+class Absent(ProbeError):
+    """The credential's file is not there (secretfile's ABSENT)."""
 
 
 class SecretStore:
@@ -34,7 +40,8 @@ class SecretStore:
         except secretfile.SecretFileError as exc:
             # The reader's reason reads "secret <name> is ..."; here: "...: <why>".
             why = exc.reason.removeprefix(f"secret {name} ").removeprefix("is ")
-            raise ProbeError(f"cannot read the credential {name}: {why}") from None
+            error = Absent if exc.code == secretfile.ABSENT else ProbeError
+            raise error(f"cannot read the credential {name}: {why}") from None
         try:
             value = data.decode("ascii").strip()
         except UnicodeDecodeError:

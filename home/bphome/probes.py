@@ -24,7 +24,8 @@ store steps' markers that firststart writes (/state/firststart/<name>.done, plan
 Revision 7 call 5) through bphome's read-only mount of that directory, and is green only
 when every store step this release ships is marked done (plan Revision 8, step A).
 The ollama light (Task 3.5) is not part of the stack: health.py runs the setup form's
-address check on the address setup stored, under a cap of its own.
+address check on the address setup stored, under a cap of its own. Nor is the codehardener
+light: codehardener.py asks Code Hardener's own API, and fills the Code hardener view's cache.
 Three sources fill no light: the band's (above), metrics-engine's outcomes for the System
 view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
 
@@ -218,7 +219,7 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
 
 # The lights whose probe is their own code above or in health.py; every other light is a
 # service container read through its gateway.
-OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "front", "ollama")
+OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "front", "ollama", "codehardener")
 GATEWAY_HEALTH_PORT = 8099
 # How the gateway's last exit begins when the kernel killed the service for memory (Task 2.11).
 OUT_OF_MEMORY = "out of memory"
@@ -364,21 +365,26 @@ def front_source(store, host: str = FRONT_HEALTH[0], port: int = FRONT_HEALTH[1]
     return Source("front", ("front",), probe)
 
 
-def default_sources(store, project, outcomes=None, memory=None) -> list[Source]:
+def default_sources(store, project, outcomes=None, memory=None,
+                    codehardener=None) -> list[Source]:
     """One source per light: the stores' and the front door's own probes, the Ollama check
-    on the stored address (health.py), and a gateway source for every other light, each
+    on the stored address (health.py), Code Hardener's own API (codehardener.py, which fills
+    ``codehardener``, a CodeHardenerCache), and a gateway source for every other light, each
     service container by its compose name (the app's own on loopback). Then the sources that
     are no light's: the band's summary request to the exporter (project.py), the System
     view's task-outcomes panel (outcomes.py) and, with ``memory`` (a MemoryCache), the Memory
     panel's source (Task 2.2, M11)."""
     from . import health
+    from .codehardener import CodeHardenerCache, codehardener_source
     from .outcomes import OutcomesCache, outcomes_source
     from .project import band_source
     outcomes = outcomes if outcomes is not None else OutcomesCache()
+    codehardener = codehardener if codehardener is not None else CodeHardenerCache()
     own = {"first-start": firststart_source(),
            "postgres": postgres_source(store), "qdrant": qdrant_source(store),
            "valkey": valkey_source(store),
-           "front": front_source(store), "ollama": health.ollama_source()}
+           "front": front_source(store), "ollama": health.ollama_source(),
+           "codehardener": codehardener_source(store, codehardener)}
     assert set(own) == set(OWN_PROBES)
     sources = []
     for spec in LIGHTS:

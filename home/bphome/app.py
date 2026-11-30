@@ -10,7 +10,9 @@ with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
 30 s rule (project.py), and so does the System view's task-outcomes panel from
 metrics-engine (outcomes.py, Task 2.5). The Documentation panel (Task 2.10) shows
-docs-portal's light from the same cache. The /memory, /compliance and /docs views frame
+docs-portal's light from the same cache. The Code hardener view and panel show Code
+Hardener's own summary, or that it is not connected or not reachable, from the same cache
+(codehardener.py; the owner's ruling, 2026-11-30). The /memory, /compliance and /docs views frame
 each component's own pages (W12, FRAMES and templates/frame.html). Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly /setup, /login and
@@ -98,6 +100,9 @@ from .approvals import Approvals, DecisionRefused
 from .audit import Audit
 from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
                    accept_sign_in, refuse_sign_in, sign_in)
+from .codehardener import LIGHT as CODEHARDENER_LIGHT
+from .codehardener import CodeHardenerCache
+from .codehardener import panel_view as codehardener_view
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
                    LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
@@ -173,12 +178,13 @@ FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/
 # also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
 # data and the PREVIEW label; static, it reads from no service and acts on nothing.
 PREVIEW = "Preview · sample data"
-PREVIEWS = {"/prd": "prd.html", "/design": "design.html",
-            "/codehardener": "codehardener.html", "/economics": "economics.html"}
+PREVIEWS = {"/prd": "prd.html", "/design": "design.html", "/economics": "economics.html"}
 # The overview's panels that are mocked up the same way, each its own template.
 PANEL_PREVIEWS = {"activity": "preview_activity.html",
-                  "codehardener": "preview_codehardener.html",
                   "economics": "preview_economics.html"}
+# The Code hardener view (the owner's ruling, 2026-11-30): Code Hardener's own summary, read by
+# codehardener.py; its overview panel is templates/codehardener_panel.html.
+CODEHARDENER_PATH = "/codehardener"
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout. A panel in PANEL_PREVIEWS shows its
@@ -207,8 +213,8 @@ PANELS = (
     ("memory", "Memory", MEMORY_UNREAD,
      "Totals, today's additions and recent decisions appear here once this page can read "
      "memory's dashboard.", "c4"),
-    ("codehardener", "Code hardener", PREVIEW,
-     "Will show the quality score and the open findings by severity.", "c4"),
+    ("codehardener", "Code hardener", None,
+     "The quality score and the open findings by severity, from Code hardener.", "c4"),
     ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
     ("docs", "Documentation", None, DOCS_GAP, "c6"),
     ("economics", "Economics", PREVIEW,
@@ -425,6 +431,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                start_collector: bool = True, project: ProjectCache | None = None,
                outcomes: OutcomesCache | None = None,
                memory: MemoryCache | None = None,
+               codehardener: CodeHardenerCache | None = None,
                gate: Gate | None = None, session_key: bytes | None = None,
                placeholders: Iterable[str] = (), hasher=None,
                audit_stream: TextIO | None = None,
@@ -444,8 +451,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     tests pass one that needs no network. ``approvals`` holds the two approvals
     directories (approvals.py); the default is the stack's. ``docs_portal_token`` reads
     docs-portal's token (serve() reads bphome's copy at every call, so a rotated value is
-    picked up); None, the default, and /auth/docs-portal never opens (503, Task 3.4)."""
+    picked up); None, the default, and /auth/docs-portal never opens (503, Task 3.4).
+    ``codehardener`` is the Code hardener view's cache, filled by its source with its light
+    (codehardener.py); None makes an empty one, so the view says "Checking"."""
     project = project if project is not None else ProjectCache()
+    codehardener = codehardener if codehardener is not None else CodeHardenerCache()
     approvals = approvals if approvals is not None else Approvals()
     approvals.sweep()
     outcomes = outcomes if outcomes is not None else OutcomesCache()
@@ -648,10 +658,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
                          BY_NAME["project-state"].fix)
         mem = memory_panel_view(memory, clock(), when) if memory is not None else None
+        ch = codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
+                               when)
         waiting = await asyncio.to_thread(approvals.pending)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
                     opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem,
-                    waiting=waiting, decide_token=None, previews=PANEL_PREVIEWS,
+                    ch=ch, waiting=waiting, decide_token=None, previews=PANEL_PREVIEWS,
                     sample=PREVIEW)
 
     async def approvals_page(request: Request, message: str | None = None,
@@ -771,6 +783,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             route(path)(frame_view(path, label))
         elif path in PREVIEWS:
             route(path)(preview_view(path, label))
+
+    @route(CODEHARDENER_PATH)
+    async def codehardener_page(request: Request) -> HTMLResponse:
+        ch = codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
+                               when)
+        return page("codehardener.html", CODEHARDENER_PATH, dict(NAV)[CODEHARDENER_PATH],
+                    request=request, ch=ch)
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
     # the same cache as the overview's band (the exporter's summary, never /work): the band
@@ -1207,9 +1226,12 @@ def serve() -> int:
     project = ProjectCache()
     outcomes = OutcomesCache()
     memory_cache = MemoryCache()
-    collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache),
+    codehardener = CodeHardenerCache()
+    collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache,
+                                          codehardener=codehardener),
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
+                     codehardener=codehardener,
                      session_key=key, placeholders=placeholders,
                      docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
                      compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE),
