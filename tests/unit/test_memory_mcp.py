@@ -113,7 +113,10 @@ def serve(tmp_path):
         m.MAX_SESSIONS = 2
         sys.exit(m.main())
         """))
-    proc = subprocess.Popen([sys.executable, str(runner)], stderr=subprocess.PIPE, text=True)
+    # -B, as every child Python of this file: loading the image's scripts writes no bytecode
+    # beside them (tests/conftest.py sets that for this process only; the offline guard fails
+    # a run that leaves untracked files in images/).
+    proc = subprocess.Popen([sys.executable, "-B", str(runner)], stderr=subprocess.PIPE, text=True)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         try:
@@ -265,7 +268,7 @@ def test_the_client_sends_the_preface_then_pipes_both_ways(tmp_path):
                     conn.sendall(b"echo " + line + b"\n")
 
     port, received = stand_in_relay(echo)
-    proc = subprocess.run([sys.executable, str(client_with(tmp_path, port))],
+    proc = subprocess.run([sys.executable, "-B", str(client_with(tmp_path, port))],
                           input=b'{"jsonrpc":"2.0"}\nsecond\n', capture_output=True, timeout=20)
     assert proc.returncode == 0, proc.stderr
     assert bytes(received).startswith(GOOD)
@@ -283,7 +286,7 @@ def test_the_client_exits_1_on_memory_mcp_s_refusal(tmp_path):
         serve_mod.refuse(conn, "a stand-in's refusal")
 
     port, _ = stand_in_relay(refuse)
-    proc = subprocess.run([sys.executable, str(client_with(tmp_path, port))], input=b"x\n",
+    proc = subprocess.run([sys.executable, "-B", str(client_with(tmp_path, port))], input=b"x\n",
                           capture_output=True, timeout=20)
     assert proc.returncode == 1
     assert b"refused" in proc.stderr and proc.stdout == b""
@@ -325,7 +328,7 @@ def test_a_connection_that_fails_at_the_half_close_is_an_error_not_a_clean_end(t
 
 
 def test_the_client_refuses_a_token_file_others_can_read(tmp_path):
-    proc = subprocess.run([sys.executable, str(client_with(tmp_path, free_port(), 0o444))],
+    proc = subprocess.run([sys.executable, "-B", str(client_with(tmp_path, free_port(), 0o444))],
                           input=b"", capture_output=True, timeout=20)
     assert proc.returncode == 1
     assert b"cannot read the memory-mcp token" in proc.stderr
