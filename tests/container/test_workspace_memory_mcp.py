@@ -46,8 +46,9 @@ OK = ("memory-mcp: ok: the token is enforced; memory's MCP server starts per ses
       "store credentials only")
 
 # An MCP client over the stdio of bp-memory-mcp, started as Claude Code starts a stdio server
-# (an environment of constants only). argv[1]: a JSON list of [tool, arguments] calls. Prints
-# one JSON line: the tool names and each call's result.
+# (an environment of constants only). argv[1]: a JSON list of [tool, arguments] calls, where
+# ["__quiet__", {"s": N}] sends nothing for N seconds. Prints one JSON line: the tool names and
+# each call's result. Each answer may take up to 240 s.
 MCP_AS_CLAUDE = r"""
 import json, os, selectors, subprocess, sys, threading, time
 calls = json.loads(sys.argv[1])
@@ -90,9 +91,13 @@ send({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
 tools = [t["name"] for t in reply(2, deadline)["result"]["tools"]]
 results = []
 for i, (name, args) in enumerate(calls, start=3):
+    if name == "__quiet__":
+        time.sleep(args["s"])
+        results.append({"quiet": args["s"]})
+        continue
     send({"jsonrpc": "2.0", "id": i, "method": "tools/call",
           "params": {"name": name, "arguments": args}})
-    results.append(reply(i, deadline))
+    results.append(reply(i, time.monotonic() + 240))
 proc.stdin.close()
 code = proc.wait(timeout=30)
 print(json.dumps({"server": init["result"].get("serverInfo"), "tools": tools,
@@ -164,9 +169,9 @@ def ollama_stack(stack_factory):
         subprocess.run(["docker", "rm", "-f", stub], capture_output=True, timeout=60)
 
 
-def mcp_as_bp(stack, calls: list) -> dict:
+def mcp_as_bp(stack, calls: list, timeout_s: int = 300) -> dict:
     proc = stack.exec("workspace", ["python3", "-I", "-c", MCP_AS_CLAUDE, json.dumps(calls)],
-                      user=BP, timeout_s=300)
+                      user=BP, timeout_s=timeout_s)
     assert proc.returncode == 0, proc.stdout[-1000:] + proc.stderr[-2000:]
     return json.loads(proc.stdout.strip().splitlines()[-1])
 
@@ -202,9 +207,13 @@ def test_memory_store_and_recall_from_the_terminal_through_memory_mcp(ollama_sta
     content = f"The terminal stored this fact through memory-mcp with marker {marker}."
     first = mcp_as_bp(stack, [["memory_store", {
         "content": content, "type": "fact", "project": "bp-memory-mcp",
-        "tags": ["bp-memory-mcp"], "sensitivity": "internal"}]])
-    assert {"memory_store", "memory_recall"} <= set(first["tools"]), first["tools"]
+        "tags": ["bp-memory-mcp"], "sensitivity": "internal"}],
+        # Refused by memory-mcp's relay (security review of PR #132), never reaching memory:
+        ["memory_organize", {"operation": "prune", "criteria": {"superseded": False},
+                             "dry_run": False}]])
+    assert sorted(first["tools"]) == ["memory_forget", "memory_recall", "memory_store"],         first["tools"]
     assert first["exit"] == 0, first
+    assert first["results"][1]["error"]["code"] == -32602, first["results"][1]
     stored = json.loads(tool_text(first["results"][0]))
     assert stored["success"] is True and stored["project"] == "bp-memory-mcp", stored
 
@@ -220,6 +229,22 @@ def test_memory_store_and_recall_from_the_terminal_through_memory_mcp(ollama_sta
         assert secret(stack, SERVICE, name) not in log, f"memory-mcp's {name} is in its log"
     assert len([r for r in stub_requests(stack.stub)
                 if (r["method"], r["path"]) == ("POST", "/api/embeddings")]) >= 2
+
+
+def test_a_quiet_session_outlives_the_gateway_idle_limit(ollama_stack):
+    """stack-gateway ends a relayed connection after IDLE_TIMEOUT_S (300 s) with nothing on
+    it, and a Claude Code session can sit quiet longer between prompts. bp-memory-mcp and
+    memory-mcp-serve each send an empty line after 60 s of quiet and drop the other's
+    (security review of PR #132): a call after 330 s of quiet in the same session is
+    answered, by the same memory server (one session in memory-mcp's log)."""
+    stack = ollama_stack
+    before = stack.logs(SERVICE).count("memory-mcp-serve: session started")
+    out = mcp_as_bp(stack, [["__quiet__", {"s": 330}],
+                            ["memory_recall", {"query": "anything", "limit": 1}]],
+                    timeout_s=900)
+    assert out["exit"] == 0, out
+    tool_text(out["results"][1])
+    assert stack.logs(SERVICE).count("memory-mcp-serve: session started") == before + 1
 
 
 def test_the_terminal_reaches_memory_only_through_memory_mcp_s_gateway(stack):

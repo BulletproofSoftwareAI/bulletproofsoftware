@@ -238,10 +238,21 @@ What changed in the allow-lists: memory-mcp's gateway is new (bphome, workspace)
 gains `memory-mcp` (memory's embeddings); the managed `allowedMcpServers` gains the one command.
 memory's own gateway still lets in bphome alone, and no other memory container joins `agent`.
 
-What it means: the agent in the terminal, which holds bp's token, can call every MCP tool
-memory's server has (store, recall, forget and the rest), as a user's own Claude Code can with a
-standalone memory install. The terminal holds no store credential and not memory's governance
-key, and has no route to Postgres, Qdrant or memory's governance bridge. Not reviewed here: whether
+What it means: the agent in the terminal, which holds bp's token, can call three of memory's 74
+MCP tools: `memory_recall`, `memory_store` and `memory_forget`, the ones the conductor, the
+kernel and governance call. memory-mcp-serve enforces that, not Claude Code: it parses each
+JSON-RPC message from the terminal, lets through only initialize, ping, tools/list, tools/call
+and notifications, refuses a tools/call for any other tool and a `memory_forget` delete of more
+than 5 listed ids (the count governance's destructive-action guard lets through unconfirmed),
+and lists only the three tools. It has to be there, not in the managed settings: bp can read its
+token and connect to `memory-mcp:8180` from a script, past Claude Code's permission checks
+(security review of PR #132, 2026-11-30: one `memory_organize` prune call deleted every unpinned
+long-term memory, and nothing gated it). What stays possible: `memory_recall` returns any of the
+user's memories, and `memory_forget` can delete them 5 at a time, as a user's own Claude Code
+can with a standalone memory install. The terminal holds no store credential and not memory's
+governance key, and has no route to Postgres, Qdrant or memory's governance bridge. Both ends
+send an empty line after 60 s of quiet, and each drops the other's, so the gateway's 300 s idle
+limit does not end a session. Not reviewed here: whether
 any of memory's 74 tools reads a file of its own host, which in memory-mcp would include the two
 store credential copies (a search of v1.1.28's server source found none: the modules that
 read files by path, polarity-*, are not imported by the server); that needs the TRUST HEADER

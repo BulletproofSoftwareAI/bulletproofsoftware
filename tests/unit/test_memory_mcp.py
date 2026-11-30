@@ -9,11 +9,13 @@ settings allow: it reads bp's copy of the token and pipes stdio to memory-mcp:81
 
 Here, without Docker images:
 - the launcher's behaviour, run as a process with a stand-in secret reader and a stand-in
-  `node` (an echo server that also reports its own environment and argv): refusals, a
+  `node` (a JSON-RPC server that lists five tools, answers every request with what it got,
+  and reports its own environment and argv and the calls it has seen): refusals, a
   session, the server's environment (the store credentials only as *_FILE, never the
-  governance key, no proof engine state), and the token never in an argv or environment;
+  governance key, no proof engine state), the token never in an argv or environment, the
+  relay's tool allow-list (security review of PR #132) and its keepalive;
 - the client's behaviour against a stand-in relay: the preface, both directions, the
-  refusal, a token file the stack's reader refuses;
+  refusal, a token file the stack's reader refuses, the keepalive both ways;
 - the gateway allow-lists and networks in compose (the trust boundary): memory-mcp lets in
   workspace and bphome only, memory's own governance bridge still lets in bphome alone, and
   the workspace reaches no other memory container;
@@ -52,6 +54,30 @@ PG = "p" * 43
 QD = "q" * 43
 GOOD = b"bp-memory-mcp/1 " + TOKEN.encode() + b"\n"
 REFUSED_BODY = b"bp-memory-mcp: refused\n"
+ALLOWED = ["memory_recall", "memory_store", "memory_forget"]
+STAND_IN_TOOLS = ["memory_recall", "memory_organize", "memory_store", "memory_prune",
+                  "memory_forget"]
+
+
+def rpc(msg_id, method: str, params: dict | None = None) -> bytes:
+    msg = {"jsonrpc": "2.0", "id": msg_id, "method": method}
+    if params is not None:
+        msg["params"] = params
+    return json.dumps(msg).encode() + b"\n"
+
+
+def call(msg_id, name: str, arguments: dict) -> bytes:
+    return rpc(msg_id, "tools/call", {"name": name, "arguments": arguments})
+
+
+def answers(got: bytes) -> dict:
+    """The JSON-RPC answers in got, by id (the keepalive's empty lines skipped)."""
+    out = {}
+    for line in got.splitlines():
+        if line.strip():
+            msg = json.loads(line)
+            out[msg.get("id")] = msg
+    return out
 
 
 def load(path: Path, name: str):
@@ -91,11 +117,24 @@ def serve(tmp_path):
     node.write_text(textwrap.dedent(f"""\
         #!{sys.executable}
         import json, os, sys
+        seen = []
         for line in sys.stdin:
-            if line.strip() == "env":
-                print(json.dumps({{"env": dict(os.environ), "argv": sys.argv}}), flush=True)
+            msg = json.loads(line)   # a line that is not one JSON message ends this server
+            method = msg.get("method")
+            args = (msg.get("params") or {{}}).get("arguments") or {{}}
+            if method == "tools/call":
+                seen.append(msg["params"]["name"])
+            if method == "tools/list":
+                result = {{"tools": [{{"name": n}} for n in {STAND_IN_TOOLS!r}]}}
+            elif method == "tools/call" and args.get("query") == "env":
+                result = {{"env": dict(os.environ), "argv": sys.argv}}
+            elif method == "tools/call" and args.get("query") == "seen":
+                result = {{"seen": seen}}
             else:
-                print("echo " + line.strip(), flush=True)
+                result = {{"got": msg}}
+            if "id" in msg:
+                print(json.dumps({{"jsonrpc": "2.0", "id": msg["id"], "result": result}}),
+                      flush=True)
         """))
     node.chmod(0o755)
     port = free_port()
@@ -111,6 +150,7 @@ def serve(tmp_path):
         m.ENDPOINT = ("127.0.0.1", {port})
         m.PREFACE_TIMEOUT_S = 2.0
         m.MAX_SESSIONS = 2
+        m.KEEPALIVE_S = 0.5
         sys.exit(m.main())
         """))
     # -B, as every child Python of this file: loading the image's scripts writes no bytecode
@@ -158,11 +198,36 @@ def test_a_connection_without_the_token_gets_the_one_refusal(serve):
         assert b"echo" not in got
 
 
+def test_a_preface_sent_a_byte_at_a_time_must_still_end_within_the_limit(serve):
+    """PREFACE_TIMEOUT_S (2 s here) covers the whole line: a byte every half second does not
+    hold a connection open past it (security review of PR #132: the limit was per byte)."""
+    with socket.create_connection(("127.0.0.1", serve), timeout=10) as conn:
+        start = time.monotonic()
+        got = b""
+        for b in GOOD[:12]:
+            try:
+                conn.sendall(bytes([b]))
+            except OSError:
+                break
+            time.sleep(0.5)
+            conn.setblocking(False)
+            try:
+                got += conn.recv(4096)
+            except BlockingIOError:
+                pass
+            conn.setblocking(True)
+            if got:
+                break
+        assert got.startswith(b"HTTP/1.0 401 "), got
+        assert time.monotonic() - start < 4.5
+
+
 def test_the_token_opens_a_session_with_memory_s_server_on_the_connection(serve):
-    got = exchange(serve, GOOD + b"hello\nenv\n")
-    lines = got.decode().splitlines()
-    assert lines[0] == "echo hello", got[:200]
-    report = json.loads(lines[1])
+    got = exchange(serve, GOOD + rpc(1, "initialize", {}) + call(2, "memory_recall",
+                                                                  {"query": "env"}))
+    by_id = answers(got)
+    assert by_id[1]["result"]["got"]["method"] == "initialize", got[:300]
+    report = by_id[2]["result"]
     env, argv = report["env"], report["argv"]
     assert argv[1:] == ["/opt/bp/memory/dist/index.js"]
     assert TOKEN not in json.dumps(report) and PG not in json.dumps(report) \
@@ -183,18 +248,77 @@ def test_sessions_are_capped(serve):
     """MAX_SESSIONS (2 here) run at once; one more is refused, the open ones keep working."""
     conns = []
     try:
-        for _ in range(2):
+        for i in range(2):
             c = socket.create_connection(("127.0.0.1", serve), timeout=3)
-            c.sendall(GOOD + b"up\n")
-            assert c.recv(100) == b"echo up\n"
+            c.sendall(GOOD + rpc(i, "ping"))
+            assert answers(c.recv(4096))[i]["result"]["got"]["method"] == "ping"
             conns.append(c)
         got = exchange(serve, GOOD)
         assert got.endswith(REFUSED_BODY), got
-        conns[0].sendall(b"still\n")
-        assert conns[0].recv(100) == b"echo still\n"
+        conns[0].sendall(rpc(7, "ping"))
+        assert 7 in answers(conns[0].recv(4096))
     finally:
         for c in conns:
             c.close()
+
+
+def test_the_relay_lists_and_calls_only_the_allowed_tools(serve):
+    """memory-mcp-serve, not Claude Code, holds the line (security review of PR #132): the
+    agent user can reach memory-mcp from a script, so a tool Claude Code would refuse must
+    be refused here too. Refused messages never reach memory's server."""
+    six = [f"id-{i}" for i in range(6)]
+    got = exchange(serve, GOOD + b"".join([
+        rpc(1, "tools/list"),
+        call(2, "memory_organize", {"operation": "prune", "criteria": {"superseded": False},
+                                    "dry_run": False}),
+        call(3, "memory_prune", {}),
+        call(4, "data_sovereignty", {"operation": "cascading_delete"}),
+        call(5, "memory_forget", {"mode": "delete", "memory_ids": six, "confirm": True}),
+        call(6, "memory_forget", {"mode": "delete", "memory_ids": six[:5], "confirm": True}),
+        call(7, "memory_forget", {"mode": "search", "query": "x"}),
+        call(8, "memory_store", {"content": "kept"}),
+        rpc(9, "resources/list"),
+        b'[{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"memory_prune"}}]\n',
+        b"not json\n",
+        b"\n",                                                     # a keepalive
+        # A duplicate key: memory gets the re-serialized message, the name that was checked.
+        b'{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"memory_organize",'
+        b'"name":"memory_recall","arguments":{}}}\n',
+        b'{"jsonrpc":"2.0","method":"notifications/initialized"}\n',
+        call(12, "memory_recall", {"query": "seen"}),
+    ]))
+    by_id = answers(got)
+    assert [t["name"] for t in by_id[1]["result"]["tools"]] == [
+        "memory_recall", "memory_store", "memory_forget"]
+    for refused in (2, 3, 4, 5):
+        assert by_id[refused]["error"]["code"] == -32602, by_id[refused]
+        assert "memory-mcp: " in by_id[refused]["error"]["message"]
+    assert "not available in the terminal" in by_id[2]["error"]["message"]
+    assert "at most 5" in by_id[5]["error"]["message"]
+    assert by_id[9]["error"]["code"] == -32601
+    assert by_id[None]["error"]["code"] in (-32600, -32700)
+    assert 10 not in by_id
+    for passed in (6, 7, 8, 11):
+        assert "result" in by_id[passed], by_id[passed]
+    assert by_id[12]["result"]["seen"] == ["memory_forget", "memory_forget", "memory_store",
+                                           "memory_recall", "memory_recall"]
+
+
+def test_the_relay_sends_a_keepalive_and_drops_the_terminal_s(serve):
+    """The gateway closes a relay with nothing on it for 300 s: memory-mcp-serve sends an
+    empty line every KEEPALIVE_S (0.5 s here), and drops the client's (the stand-in node
+    exits on a line that is not JSON, so a forwarded one would end the session)."""
+    with socket.create_connection(("127.0.0.1", serve), timeout=5) as c:
+        c.sendall(GOOD + b"\n\n")
+        time.sleep(1.3)
+        c.sendall(rpc(1, "ping"))
+        got = b""
+        while b'"id": 1' not in got:
+            chunk = c.recv(4096)
+            assert chunk, got
+            got += chunk
+    assert got.startswith(b"\n\n"), got
+    assert answers(got)[1]["result"]["got"]["method"] == "ping"
 
 
 def test_the_launcher_s_constants():
@@ -207,6 +331,9 @@ def test_the_launcher_s_constants():
     assert f"Content-Length: {len(REFUSED_BODY)}".encode() in m.REFUSED
     assert m.SERVER_ENV["QDRANT_URL"] == "http://qdrant:6333"
     assert m.SERVER_ENV["CLAUDE_MEMORY_PG_HOST"] == "postgres"
+    assert m.ALLOWED_TOOLS == tuple(ALLOWED) and m.FORGET_MAX_IDS == 5
+    assert m.KEEPALIVE_S == 60.0 and load(CLIENT, "bp_memory_mcp_consts").KEEPALIVE_S == 60.0
+    assert m.KEEPALIVE_S * 4 < 300  # the gateway's IDLE_TIMEOUT_S
     text = SERVE.read_text()
     assert "os.environ" not in text and "getenv" not in text
     check = load(CHECK, "memory_mcp_check")
@@ -218,7 +345,7 @@ def test_the_launcher_s_constants():
 # --- the terminal's client ------------------------------------------------------------------
 
 
-def client_with(tmp_path, port: int, token_mode: int = 0o440):
+def client_with(tmp_path, port: int, token_mode: int = 0o440, keepalive: float = 60.0):
     tok = tmp_path / "memory-mcp-token"
     tok.write_text(TOKEN + "\n")
     tok.chmod(token_mode)
@@ -232,6 +359,7 @@ def client_with(tmp_path, port: int, token_mode: int = 0o440):
         loader.exec_module(m)
         m.TOKEN = {str(tok)!r}
         m.ADDRESS = ("127.0.0.1", {port})
+        m.KEEPALIVE_S = {keepalive!r}
         sys.exit(m.main([]))
         """))
     return runner
@@ -274,6 +402,46 @@ def test_the_client_sends_the_preface_then_pipes_both_ways(tmp_path):
     assert bytes(received).startswith(GOOD)
     assert proc.stdout == b'echo {"jsonrpc":"2.0"}\necho second\n'
     assert TOKEN.encode() not in proc.stdout + proc.stderr
+
+
+def test_the_client_keeps_the_connection_alive_and_drops_memory_mcp_s_keepalives(tmp_path):
+    """Quiet for KEEPALIVE_S (0.3 s here) after a whole line: one empty line to memory-mcp.
+    memory-mcp's empty lines never reach stdout, even split across reads."""
+    def relay(conn, received):
+        conn.sendall(b"\n")
+        conn.sendall(b'{"a":')                # a message split across two sends
+        time.sleep(0.1)
+        conn.sendall(b'1}\n\n\n')
+        conn.settimeout(5)
+        while True:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            received.extend(chunk)
+
+    port, received = stand_in_relay(relay)
+    proc = subprocess.Popen([sys.executable, "-B", str(client_with(tmp_path, port,
+                                                                    keepalive=0.3))],
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    proc.stdin.write(b'{"jsonrpc":"2.0"}\n')
+    proc.stdin.flush()
+    time.sleep(1.2)
+    proc.stdin.close()
+    out, err = proc.communicate(timeout=20)
+    assert proc.returncode == 0, err
+    assert out == b'{"a":1}\n', out
+    sent = bytes(received)
+    assert sent.startswith(GOOD + b'{"jsonrpc":"2.0"}\n\n'), sent[:200]
+    assert 2 <= sent.count(b"\n\n") <= 6, sent
+
+
+def test_empty_lines_are_dropped_across_reads():
+    m = load(CLIENT, "bp_memory_mcp_lines")
+    assert m.without_empty_lines(b"\n\n{}\n", True) == (b"{}\n", True)
+    assert m.without_empty_lines(b"{", True) == (b"{", False)
+    assert m.without_empty_lines(b"\n}\n\n", False) == (b"\n}\n", True)
+    assert m.without_empty_lines(b"", True) == (b"", True)
 
 
 def test_the_client_exits_1_on_memory_mcp_s_refusal(tmp_path):

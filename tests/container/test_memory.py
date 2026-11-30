@@ -619,6 +619,6 @@ def test_memory_store_recall_roundtrip(stack_factory):
         out = json.loads(probe.stdout)
         assert out["reply"] == "", out
         assert (f"stack-gateway: refused a connection from {out['ip']} (allowed: bphome, "
-                f"memory, memory-dashboard, workspace and loopback)") in stack.logs("ollama-relay")
+                f"memory, memory-dashboard, memory-mcp, workspace and loopback)") in stack.logs("ollama-relay")
     finally:
         subprocess.run(["docker", "rm", "-f", stub], capture_output=True, text=True, timeout=120)

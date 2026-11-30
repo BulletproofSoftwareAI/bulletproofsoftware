@@ -13,7 +13,12 @@ own MCP server runs in the memory-mcp container, and this program
   2. opens TCP to memory-mcp:8180, memory-mcp's gateway relay, which lets in only the
      terminal's container (and bphome, for the light), on the agent network, with no proxy;
   3. sends one preface line, "bp-memory-mcp/1 <token>\\n", then copies stdin to the
-     connection and the connection to stdout, unchanged, until both ends are closed.
+     connection and the connection to stdout, unchanged, until both ends are closed, with
+     one exception, the keepalive: memory-mcp's gateway closes a connection after 300 s
+     with nothing on it, so when nothing has gone to memory-mcp for KEEPALIVE_S and the
+     last byte sent ended a line, this program sends one empty line; memory-mcp sends the
+     same, and this program drops empty lines on their way to stdout (no MCP message is an
+     empty line), so Claude Code never sees them.
 memory-mcp's launcher refuses a wrong preface with one fixed answer and closes; this program
 then exits 1 with one line on stderr, and Claude Code shows the server as failed.
 
@@ -35,6 +40,7 @@ import os
 import selectors
 import socket
 import sys
+import time
 
 sys.path.insert(0, "/opt/bp/lib")
 import secretfile  # noqa: E402
@@ -45,6 +51,7 @@ ADDRESS = ("memory-mcp", 8180)
 PREFACE = b"bp-memory-mcp/1 "
 CONNECT_TIMEOUT_S = 10.0
 CHUNK = 65536
+KEEPALIVE_S = 60.0
 REFUSAL = b"bp-memory-mcp: refused"
 RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 
@@ -67,6 +74,21 @@ def write_all(fd: int, data: bytes) -> None:
         view = view[n:]
 
 
+def without_empty_lines(data: bytes, at_line_start: bool) -> tuple[bytes, bool]:
+    """data with its empty lines (memory-mcp's keepalives) removed, and whether the next
+    byte starts a line. at_line_start: whether data's first byte does."""
+    out = bytearray()
+    parts = data.split(b"\n")
+    for part in parts[:-1]:
+        if part or not at_line_start:
+            out += part + b"\n"
+        at_line_start = True
+    if parts[-1]:
+        out += parts[-1]
+        at_line_start = False
+    return bytes(out), at_line_start
+
+
 def pump(conn: socket.socket, stdin: int, stdout: int) -> int:
     """Copy stdin to conn and conn to stdout until conn closes. 0, or 1 when the first
     answer is memory-mcp's refusal. A connection that fails (a reset, a half-close the peer
@@ -75,15 +97,25 @@ def pump(conn: socket.socket, stdin: int, stdout: int) -> int:
     sel.register(conn, selectors.EVENT_READ, "conn")
     sel.register(stdin, selectors.EVENT_READ, "stdin")
     first = True
+    reading_stdin = True
+    sent_line_end = True        # the preface ended with a newline
+    last_sent = time.monotonic()
+    out_line_start = True
     while True:
-        for key, _ in sel.select():
+        # No keepalive is due once stdin has closed (the connection is half-closed then).
+        wait = max(0.0, last_sent + KEEPALIVE_S - time.monotonic()) if reading_stdin else None
+        events = sel.select(timeout=wait)
+        for key, _ in events:
             if key.data == "stdin":
                 data = os.read(stdin, CHUNK)
                 if not data:
                     sel.unregister(stdin)
+                    reading_stdin = False
                     conn.shutdown(socket.SHUT_WR)
                     continue
                 conn.sendall(data)
+                sent_line_end = data.endswith(b"\n")
+                last_sent = time.monotonic()
             else:
                 data = conn.recv(CHUNK)
                 if not data:
@@ -93,7 +125,13 @@ def pump(conn: socket.socket, stdin: int, stdout: int) -> int:
                              "the copy in /secrets/workspace)")
                     return 1
                 first = False
-                write_all(stdout, data)
+                data, out_line_start = without_empty_lines(data, out_line_start)
+                if data:
+                    write_all(stdout, data)
+        if reading_stdin and time.monotonic() - last_sent >= KEEPALIVE_S:
+            if sent_line_end:   # never inside a message Claude Code is still writing
+                conn.sendall(b"\n")
+            last_sent = time.monotonic()
 
 
 def main(argv: list[str]) -> int:
