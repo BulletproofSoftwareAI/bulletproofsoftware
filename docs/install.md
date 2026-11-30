@@ -79,6 +79,19 @@ Open http://localhost:8080 in a browser on this computer. Until setup is complet
 
 Only this computer can open it: the stack publishes its one port on `127.0.0.1` and nowhere else. To use another port, set `BP_FRONT_PORT` ("Your own settings", next).
 
+## In the Terminal
+
+The Terminal page runs Claude Code in the `workspace` container. Sign in once with `/login` and your own Claude subscription. What you get there with no step of your own:
+
+- **Memory.** Claude Code has memory's MCP server, `bulletproof-memory`. Run `claude mcp list` in the Terminal; the line for it reads:
+
+  ```
+  bulletproof-memory: /opt/bp/libexec/bp-memory-mcp  - ✔ Connected
+  ```
+
+  It is the only MCP server allowed in the Terminal: `claude mcp add` of any other is refused ("not allowed by enterprise policy"). Ask Claude to remember something and to recall it in a new session; it is stored in the same memory the Memory page reads. In the Terminal, memory offers three tools: `memory_recall`, `memory_store` and `memory_forget`, which deletes at most 5 memories per call. Its bulk and maintenance tools are left out on purpose, so a prompt injected into a session cannot empty your memory in one call ([trust.md](trust.md), "F3"). Memory needs Ollama with `nomic-embed-text` (below) for its embeddings. If it does not end in `Connected`, the System page's "Memory for Claude Code" light says why.
+- **The conductor's documents.** A conductor run in a project under `/work` writes its documents into that project's `docs/` folder. The Documentation page (`/docs/`) lists the project and its documents as soon as they are written; nothing needs to be copied or synced. (conductor-dev's `CONDUCTOR_DOC_SYNC_HOOK`, which copies a generated document somewhere else, stays unset.)
+
 ## Your own settings
 
 Two settings are yours, not the release's:

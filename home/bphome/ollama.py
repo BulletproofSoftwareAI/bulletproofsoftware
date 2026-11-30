@@ -64,6 +64,8 @@ STACK_NAMES: tuple[str, ...] = ("init", "pre-init", "firststart", "postgres", "q
                                 "runtime-security", "metrics-engine", "compliance",
                                 "docs-portal", "memory-setup", "memory", "memory-dashboard",
                                 "ollama-relay",
+                                # F3: memory's MCP server for the terminal.
+                                "memory-mcp",
                                 # Marc's ruling (6), 2026-11-20: the one-shot that makes judge/.
                                 "judge-dir")
 

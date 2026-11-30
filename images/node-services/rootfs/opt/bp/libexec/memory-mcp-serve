@@ -1,0 +1,434 @@
+#!/usr/bin/python3 -I
+"""memory-mcp-serve: memory's MCP server for the terminal's Claude Code (F3, plan Task 4.3).
+
+Started by /opt/bp/services/memory-mcp/run, which stack-gateway runs as the container's own
+non-root user, memory-mcp (7501). memory v1.1.28 (`@bulletproofsoftware/memory-mcp`) speaks
+MCP on stdio only, so this launcher is the network end of it: it listens on ENDPOINT,
+127.0.0.1:5682 inside this container, which the gateway relays from :8180 for the peers its
+BP_GATEWAY_ALLOW names (workspace, the terminal, and bphome for the light). For each
+connection:
+
+  1. it reads one preface line, byte by byte so no MCP byte is taken from the stream, at
+     most MAX_PREFACE bytes within PREFACE_TIMEOUT_S: "bp-memory-mcp/1 <token>\\n";
+  2. it reads its token, `memory-mcp token`, through /opt/bp/lib/secret at every connection
+     (a rotated value is picked up without a restart) and compares it in constant time;
+  3. a preface that is not that line, the wrong token, or a token it cannot read gets the
+     one fixed answer REFUSED (an HTTP 401, so the gateway's relay probe can tell this
+     service from any other listener) and the connection is closed. Nothing is logged but
+     one line without the value;
+  4. the right token: memory's own server, `node /opt/bp/memory/dist/index.js`, is started
+     on pipes (its stderr in this container's log; memory exits when its stdin closes, its
+     stdio-lifetime rule), and this launcher relays between it and the connection, one
+     newline-delimited JSON-RPC message at a time (MCP's stdio framing). At most
+     MAX_SESSIONS run at once; one more is refused.
+
+What the relay lets through (security review of PR #132, 2026-11-30: one `memory_organize`
+prune call wiped every unpinned long-term memory, and the agent user can reach this port
+from a script, past Claude Code's own permission checks, so the limit has to be here):
+  - from the terminal, only the MCP methods a client needs (METHODS: initialize, ping,
+    tools/list, tools/call), notifications, and answers to memory's own requests; each
+    message is parsed and re-serialized, so memory sees exactly what was checked;
+  - tools/call only for ALLOWED_TOOLS, the tools the conductor, the kernel and governance
+    call (memory_recall, memory_store, memory_forget), and memory_forget's delete with at
+    most FORGET_MAX_IDS ids, the count governance's destructive-action guard lets through
+    without a confirmation. Anything else gets a JSON-RPC error from the relay and never
+    reaches memory;
+  - memory's answer to tools/list with only ALLOWED_TOOLS in it;
+  - a line longer than MAX_LINE, or a batch (a JSON array), ends or is refused.
+Keepalive: the gateway closes a relayed connection after 300 s with nothing on it
+(IDLE_TIMEOUT_S), and an MCP session can sit idle longer. Every KEEPALIVE_S this launcher
+sends the terminal one empty line, and bp-memory-mcp sends one back when it has been quiet as
+long; each side drops the other's empty lines, so neither reaches Claude Code or memory.
+
+The terminal's client is /opt/bp/libexec/bp-memory-mcp in the -workspace image, which reads
+its copy of the token from /secrets/workspace/memory-mcp-token (init's shared-secrets).
+
+Credentials: memory's server gets only the two store credentials (copies in this container's
+own directory, /secrets/memory-mcp: memory's Postgres password and Qdrant's key), each checked
+through /opt/bp/lib/secret at start and handed to memory only as <NAME>_FILE. It never gets
+memory's governance key: no GOVERNANCE_API_KEY, so memory starts no governance HTTP bridge
+here. No value is ever in an argv or an environment.
+
+Fixed destinations (owner ruling): the interpreter, the package, the reader and every
+endpoint are constants, and Node gets an environment built only from them (the same store and
+Ollama constants as /opt/bp/libexec/memory-serve). Not here, on purpose: PROOF_STATE_DIR (the
+proof engine's key pair and database are memory's, on memory-data, which only memory mounts;
+without it memory starts with no proof engine, as its own docs say) and GOVERNANCE_*.
+
+Exit codes: 1 a secret is not usable or the listener cannot open (the gateway restarts the
+service with backoff, and the health check reports red meanwhile); 0 on SIGTERM.
+"""
+
+from __future__ import annotations
+
+import hmac
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+
+HELPER = "/opt/bp/lib/secret"
+NODE = "/usr/bin/node"
+SERVER = "/opt/bp/memory/dist/index.js"
+SECRETS = "/secrets/memory-mcp"
+SERVICE = "memory-mcp"
+ENDPOINT = ("127.0.0.1", 5682)
+PREFACE = b"bp-memory-mcp/1 "
+MAX_PREFACE = 160
+PREFACE_TIMEOUT_S = 10.0  # for the whole preface line, not each byte of it
+MAX_SESSIONS = 8
+MAX_LINE = 4 * 1024 * 1024
+KEEPALIVE_S = 60.0
+ALLOWED_TOOLS = ("memory_recall", "memory_store", "memory_forget")
+FORGET_MAX_IDS = 5
+METHODS = ("initialize", "ping", "tools/list", "tools/call")
+DRAIN_S = 2.0
+DRAIN_BYTES = 65536
+KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
+HELPER_ENV = {"PATH": "/usr/bin:/bin"}
+REFUSED = (b"HTTP/1.0 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection: close\r\n"
+           b"Content-Length: 23\r\n\r\nbp-memory-mcp: refused\n")
+# (secret in SECRETS, the variable memory reads it from)
+CREDENTIALS = (("memory-pg-password", "CLAUDE_MEMORY_PG_PASSWORD"),
+               ("qdrant-api-key", "QDRANT_API_KEY"))
+SERVER_ENV = {
+    "PATH": "/usr/bin:/bin",
+    "HOME": "/nonexistent",
+    "NODE_ENV": "production",
+    "QDRANT_URL": "http://qdrant:6333",
+    "CLAUDE_MEMORY_PG_HOST": "postgres",
+    "CLAUDE_MEMORY_PG_PORT": "5432",
+    "CLAUDE_MEMORY_PG_USER": "memory",
+    "CLAUDE_MEMORY_PG_DB": "memory",
+    "REKOR_ENABLED": "false",
+    "OLLAMA_URL": "http://ollama-relay:8180",
+    "OLLAMA_HOST": "http://ollama-relay:8180",
+    "RERANK_ENABLED": "false",
+    "BPM_REQUIRED_VARS": "CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
+                         "CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
+    **{f"{var}_FILE": f"{SECRETS}/{name}" for name, var in CREDENTIALS},
+}
+
+
+def log(msg: str) -> None:
+    print(f"memory-mcp-serve: {msg}", file=sys.stderr, flush=True)
+
+
+def read_secret(name: str) -> str | None:
+    """The value of `memory-mcp <name>` through the stack's one reader, or None (logged)."""
+    try:
+        proc = subprocess.run([HELPER, SERVICE, name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL, env=HELPER_ENV)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        log(f"the {SERVICE} {name} secret is not usable: {reason}")
+        return None
+    value = proc.stdout.strip()
+    if not KEY_SHAPE.fullmatch(value):
+        log(f"the {SERVICE} {name} secret is not usable: not one base64url key")
+        return None
+    return value
+
+
+def read_preface(conn: socket.socket) -> bytes | None:
+    """The preface line without its newline, or None (too long, too slow, or closed). The
+    whole line must arrive within PREFACE_TIMEOUT_S: a byte every few seconds does not keep
+    a connection open."""
+    deadline = time.monotonic() + PREFACE_TIMEOUT_S
+    line = bytearray()
+    try:
+        while len(line) <= MAX_PREFACE:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return None
+            conn.settimeout(left)
+            b = conn.recv(1)
+            if not b:
+                return None
+            if b == b"\n":
+                return bytes(line)
+            line += b
+    except OSError:
+        return None
+    return None
+
+
+def authorised(preface: bytes | None) -> bool:
+    if preface is None or not preface.startswith(PREFACE):
+        return False
+    token = read_secret("token")
+    if token is None:
+        return False
+    try:
+        return hmac.compare_digest(preface[len(PREFACE):], token.encode("ascii"))
+    finally:
+        token = ""
+
+
+def refuse(conn: socket.socket, why: str) -> None:
+    """Send REFUSED, then read and drop what the peer still sends (at most DRAIN_BYTES, for
+    at most DRAIN_S) before closing: closing with unread input would reset the connection
+    and could discard the answer (the relay probe's request has more lines than the first)."""
+    log(f"refused a connection: {why}")
+    try:
+        conn.settimeout(DRAIN_S)
+        conn.sendall(REFUSED)
+        conn.shutdown(socket.SHUT_WR)
+        left = DRAIN_BYTES
+        while left > 0:
+            chunk = conn.recv(min(left, 4096))
+            if not chunk:
+                break
+            left -= len(chunk)
+    except OSError:
+        pass
+    conn.close()
+
+
+def rpc_error(msg_id, code: int, text: str) -> bytes:
+    return json.dumps({"jsonrpc": "2.0", "id": msg_id,
+                       "error": {"code": code, "message": f"memory-mcp: {text}"}}).encode() + b"\n"
+
+
+def call_refusal(params) -> str | None:
+    """Why this tools/call may not reach memory, or None when it may."""
+    if not isinstance(params, dict):
+        return "tools/call needs params"
+    name = params.get("name")
+    if name not in ALLOWED_TOOLS:
+        return (f"the tool {str(name)[:80]!r} is not available in the terminal "
+                f"(it can call {', '.join(ALLOWED_TOOLS)})")
+    args = params.get("arguments")
+    if name == "memory_forget" and isinstance(args, dict) and args.get("mode") == "delete":
+        ids = args.get("memory_ids")
+        if not isinstance(ids, list) or len(ids) > FORGET_MAX_IDS:
+            return (f"memory_forget deletes at most {FORGET_MAX_IDS} listed ids per call "
+                    "from the terminal")
+    return None
+
+
+class Relay:
+    """One session: the connection on one side, memory's server on pipes on the other."""
+
+    def __init__(self, conn: socket.socket, proc: subprocess.Popen) -> None:
+        self.conn, self.proc = conn, proc
+        self.write_lock = threading.Lock()
+        self.listing: set[str] = set()   # ids (as JSON) of tools/list requests in flight
+        self.listing_lock = threading.Lock()
+        self.done = threading.Event()
+
+    def to_client(self, data: bytes) -> None:
+        with self.write_lock:
+            self.conn.sendall(data)
+
+    def inbound(self, line: bytes) -> bytes | None:
+        """What memory gets for one line from the terminal (None: nothing)."""
+        line = line.rstrip(b"\r")
+        if not line.strip():
+            return None                      # bp-memory-mcp's keepalive
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            self.to_client(rpc_error(None, -32700, "not one JSON message"))
+            return None
+        if not isinstance(msg, dict):
+            self.to_client(rpc_error(None, -32600, "one JSON-RPC message per line; "
+                                                   "batches are not accepted"))
+            return None
+        method = msg.get("method")
+        if method is not None:
+            if not isinstance(method, str) or not (method in METHODS
+                                                   or method.startswith("notifications/")):
+                if "id" in msg:
+                    self.to_client(rpc_error(msg["id"], -32601,
+                                             f"the method {str(method)[:80]!r} is not available"))
+                return None
+            if method == "tools/call":
+                why = call_refusal(msg.get("params"))
+                if why is not None:
+                    if "id" in msg:
+                        self.to_client(rpc_error(msg["id"], -32602, why))
+                    return None
+            if method == "tools/list" and "id" in msg:
+                with self.listing_lock:
+                    self.listing.add(json.dumps(msg["id"]))
+        try:
+            return json.dumps(msg, allow_nan=False).encode() + b"\n"
+        except ValueError:
+            self.to_client(rpc_error(msg.get("id"), -32700, "not one JSON message"))
+            return None
+
+    def outbound(self, line: bytes) -> bytes:
+        """What the terminal gets for one line from memory: its answer to tools/list with
+        only ALLOWED_TOOLS, anything else unchanged."""
+        if b'"tools"' not in line:
+            return line
+        try:
+            msg = json.loads(line)
+        except ValueError:
+            return line
+        if not (isinstance(msg, dict) and "method" not in msg and "id" in msg
+                and isinstance(msg.get("result"), dict)
+                and isinstance(msg["result"].get("tools"), list)):
+            return line
+        key = json.dumps(msg["id"])
+        with self.listing_lock:
+            if key not in self.listing:
+                return line
+            self.listing.discard(key)
+        msg["result"]["tools"] = [t for t in msg["result"]["tools"]
+                                  if isinstance(t, dict) and t.get("name") in ALLOWED_TOOLS]
+        return json.dumps(msg).encode() + b"\n"
+
+    def client_to_server(self) -> None:
+        buf = bytearray()
+        try:
+            while True:
+                chunk = self.conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+                while (i := buf.find(b"\n")) >= 0:
+                    line = bytes(buf[:i])
+                    del buf[:i + 1]
+                    out = self.inbound(line)
+                    if out is not None:
+                        self.proc.stdin.write(out)
+                        self.proc.stdin.flush()
+                if len(buf) > MAX_LINE:
+                    log(f"a line from the terminal is longer than {MAX_LINE} bytes; "
+                        "the session ends")
+                    break
+        except (OSError, ValueError):
+            pass
+        finally:
+            try:
+                self.proc.stdin.close()
+            except OSError:
+                pass
+
+    def server_to_client(self) -> None:
+        try:
+            for line in iter(self.proc.stdout.readline, b""):
+                self.to_client(self.outbound(line))
+        except (OSError, ValueError):
+            pass
+        finally:
+            self.done.set()
+            try:
+                self.conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def keepalive(self) -> None:
+        while not self.done.wait(KEEPALIVE_S):
+            try:
+                self.to_client(b"\n")
+            except OSError:
+                return
+
+    def run(self) -> None:
+        threads = [threading.Thread(target=self.server_to_client, daemon=True),
+                   threading.Thread(target=self.keepalive, daemon=True)]
+        for t in threads:
+            t.start()
+        self.client_to_server()
+        try:
+            self.proc.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.proc.terminate()
+        threads[0].join(timeout=10)
+        self.done.set()
+        self.conn.close()
+
+
+class Sessions:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.procs: set[subprocess.Popen] = set()
+
+    def start(self, conn: socket.socket) -> subprocess.Popen | None:
+        with self.lock:
+            if len(self.procs) >= MAX_SESSIONS:
+                return None
+            conn.settimeout(None)
+            proc = subprocess.Popen([NODE, SERVER], stdin=subprocess.PIPE,
+                                    stdout=subprocess.PIPE, env=SERVER_ENV, cwd="/",
+                                    close_fds=True)
+            self.procs.add(proc)
+            return proc
+
+    def reap(self, proc: subprocess.Popen) -> None:
+        proc.wait()
+        with self.lock:
+            self.procs.discard(proc)
+        log(f"session ended (exit {proc.returncode})")
+
+    def stop(self) -> None:
+        with self.lock:
+            for p in self.procs:
+                try:
+                    p.terminate()
+                except OSError:
+                    pass
+
+
+def handle(conn: socket.socket, sessions: Sessions) -> None:
+    preface = read_preface(conn)
+    if preface is None or not preface.startswith(PREFACE):
+        refuse(conn, "no bp-memory-mcp/1 preface")
+        return
+    if not authorised(preface):
+        refuse(conn, "the token is not memory-mcp's")
+        return
+    try:
+        proc = sessions.start(conn)
+    except OSError as exc:
+        refuse(conn, f"cannot start memory: {exc.__class__.__name__}")
+        return
+    if proc is None:
+        refuse(conn, f"{MAX_SESSIONS} sessions are already open")
+        return
+    log("session started")
+    Relay(conn, proc).run()
+    sessions.reap(proc)
+
+
+def main() -> int:
+    for name, _ in CREDENTIALS:
+        if read_secret(name) is None:
+            return 1
+    if read_secret("token") is None:
+        return 1
+    sessions = Sessions()
+
+    def on_term(signum, frame):
+        sessions.stop()
+        os._exit(0)
+
+    signal.signal(signal.SIGTERM, on_term)
+    signal.signal(signal.SIGINT, on_term)
+    try:
+        listener = socket.create_server(ENDPOINT, backlog=16)
+    except OSError as exc:
+        log(f"cannot listen on {ENDPOINT[0]}:{ENDPOINT[1]}: {exc.__class__.__name__}")
+        return 1
+    log(f"listening on {ENDPOINT[0]}:{ENDPOINT[1]}")
+    while True:
+        try:
+            conn, _ = listener.accept()
+        except InterruptedError:
+            continue
+        threading.Thread(target=handle, args=(conn, sessions), daemon=True).start()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

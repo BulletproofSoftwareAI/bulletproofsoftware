@@ -78,6 +78,10 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("memory", "Memory", "memory",
               "Run docker compose logs memory-setup and docker compose logs memory to see why, "
               "then docker compose up -d memory"),
+    # memory's MCP server for the terminal's Claude Code (F3), its own container's gateway.
+    LightSpec("memory-mcp", "Memory for Claude Code", "memory-mcp",
+              "Run docker compose logs memory-mcp to see why, then docker compose up -d "
+              "memory-mcp"),
     LightSpec("memory-dashboard", "Memory dashboard", "memory-dashboard",
               "Run docker compose logs memory-dashboard to see why, then docker compose up -d "
               "memory-dashboard"),

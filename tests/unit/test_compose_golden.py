@@ -42,12 +42,13 @@ REGEN = "python3 tests/unit/golden/regen.py --i-reviewed-the-diff"
 # Task 4.10 added egress; Task 4.1 added claude-install. M4 slice S8: the exporter's container
 # is project-state (it was workspace, the name slice S9 gives the terminal). M4 slice S9: the
 # terminal, workspace. Marc's ruling (6), 2026-11-20: judge-dir, the owner one-shot that makes
-# bphome-data's judge/.
+# bphome-data's judge/. F3: memory-mcp, memory's MCP server for the terminal.
 # Task 8.1 review 1, finding 1: pre-init, init's twin, which the two stores wait for.
 SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "event-router",
             "a2a-gateway", "project-state", "runtime-security", "metrics-engine", "compliance",
-            "docs-portal", "memory", "memory-setup", "memory-dashboard", "ollama-relay", "bphome",
-            "front", "egress", "claude-install", "workspace", "judge-dir"}
+            "docs-portal", "memory", "memory-setup", "memory-dashboard", "memory-mcp",
+            "ollama-relay", "bphome", "front", "egress", "claude-install", "workspace",
+            "judge-dir"}
 # Task 8.2: the tools profile's one-shots (bp backup, bp restore, the archives, bp doctor).
 # They are profiled, so `docker compose up` never starts one, and each is pinned in full
 # like every other service. tests/unit/test_backup_compose.py pins the set to the backup

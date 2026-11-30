@@ -45,7 +45,7 @@ UID = "7102"
 # exporter's own container): 18. A test stack's terminal light is amber by design
 # (compose_harness.healthz_answer), so /healthz names it.
 # The user's Ollama light is not a stack light.
-LIGHTS = 18
+LIGHTS = 19
 API = "/api/runtime-security"
 DASHBOARD = f"{API}/api/security/dashboard"
 JSON = {"Content-Type": "application/json"}

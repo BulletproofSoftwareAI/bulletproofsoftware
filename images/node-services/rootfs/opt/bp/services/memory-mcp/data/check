@@ -1,0 +1,95 @@
+#!/usr/bin/python3 -I
+"""data/check (memory-mcp): does the terminal's way to memory's MCP server do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is broken, one line
+of reason on stdout. It exercises the service, not a port (F3):
+  1. a connection to ENDPOINT that opens with a wrong token (random, of the stack key's
+     shape) gets memory-mcp-serve's one refusal and is closed: the token gate is on;
+  2. a connection that opens with no preface at all (an HTTP request) gets the same refusal;
+  3. the three secrets memory-mcp holds (its token, and its copies of memory's Postgres
+     password and Qdrant's key) are usable through /opt/bp/lib/secret.
+No value is printed or sent: the check never sends the real token, so it starts no memory
+server (a session is the terminal's, and starting one takes longer than the gateway's 4 s).
+
+Fixed destinations: the reader and ENDPOINT (the constant memory-mcp-serve binds) are
+constants. The one variable read is the time limit, BP_CHECK_REQUEST_TIMEOUT (seconds per
+request, default 1.5).
+"""
+
+from __future__ import annotations
+
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+
+HELPER = "/opt/bp/lib/secret"
+SERVICE = "memory-mcp"
+ENDPOINT = ("127.0.0.1", 5682)
+KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
+HELPER_ENV = {"PATH": "/usr/bin:/bin"}
+HELD = ("token", "memory-pg-password", "qdrant-api-key")
+REFUSAL = b"bp-memory-mcp: refused\n"
+
+
+def fail(reason: str) -> int:
+    print(f"{SERVICE}: {reason}")
+    return 1
+
+
+def answer(timeout: float, send: bytes) -> bytes:
+    host, port = ENDPOINT
+    with socket.create_connection((host, port), timeout=timeout) as conn:
+        conn.sendall(send)
+        got = b""
+        while len(got) < 4096:
+            chunk = conn.recv(4096)
+            if not chunk:
+                break
+            got += chunk
+        return got
+
+
+def usable(name: str) -> str | None:
+    try:
+        proc = subprocess.run([HELPER, SERVICE, name], capture_output=True, text=True,
+                              timeout=2, stdin=subprocess.DEVNULL, env=HELPER_ENV)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return f"cannot run the secret helper: {exc.__class__.__name__}"
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        return f"the {SERVICE} {name} secret is not usable: {reason}"
+    if not KEY_SHAPE.fullmatch(proc.stdout.strip()):
+        return f"the {SERVICE} {name} secret is not usable: not one base64url key"
+    return None
+
+
+def main() -> int:
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    probes = (("a wrong token",
+               b"bp-memory-mcp/1 " + secrets.token_urlsafe(32).encode("ascii") + b"\n"),
+              ("no preface", b"GET / HTTP/1.0\r\n\r\n"))
+    for what, send in probes:
+        try:
+            got = answer(timeout, send)
+        except OSError as exc:
+            return fail(f"a connection with {what} failed: {exc.__class__.__name__} "
+                        "(is it running?)")
+        if not got.startswith(b"HTTP/1.0 401 ") or not got.endswith(REFUSAL):
+            return fail(f"a connection with {what} was not refused")
+    for name in HELD:
+        reason = usable(name)
+        if reason is not None:
+            return fail(reason)
+    print(f"{SERVICE}: ok: the token is enforced; memory's MCP server starts per session "
+          "with the store credentials only")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

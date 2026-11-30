@@ -1892,6 +1892,7 @@
         "7013",
         "7014",
         "7015",
+        "7016",
         "7017"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
@@ -2294,6 +2295,101 @@
         }
       ]
     },
+    "memory-mcp": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-memory-mcp",
+      "depends_on": {
+        "firststart": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "memory-setup": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "bphome,workspace",
+        "BP_GATEWAY_FORWARD": "8180:5682",
+        "BP_SERVICE": "memory-mcp"
+      },
+      "group_add": [
+        "7016"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-node-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "agent": null,
+        "internal": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7501:7501",
+      "volumes": [
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/memory-mcp",
+          "type": "volume",
+          "volume": {
+            "subpath": "memory-mcp"
+          }
+        }
+      ]
+    },
     "memory-setup": {
       "cap_drop": [
         "ALL"
@@ -2474,7 +2570,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard,workspace",
+        "BP_GATEWAY_ALLOW": "bphome,memory,memory-dashboard,memory-mcp,workspace",
         "BP_GATEWAY_FORWARD": "8180:11434",
         "BP_OLLAMA_URL": "",
         "BP_SERVICE": "ollama-relay"
@@ -2652,6 +2748,7 @@
         "7013",
         "7014",
         "7015",
+        "7016",
         "7017"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
@@ -4286,6 +4383,7 @@
         "7013",
         "7014",
         "7015",
+        "7016",
         "7017",
         "7020"
       ],

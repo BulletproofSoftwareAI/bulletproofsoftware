@@ -7,5 +7,7 @@
 # range is this image's; no uid here may equal a secret group (7001-7016) or a
 # -python-services uid (7100 range).
 # Rows are added by each component task (step B of Revision 8): memory (the governance
-# HTTP, Task 2.2) 7500. 7501 is allocated to a later Node service (plan Revision 8, call 2).
+# HTTP, Task 2.2) 7500; memory-mcp (memory's MCP server for the terminal's Claude Code, F3)
+# 7501, the uid plan Revision 8, call 2 allocated to a later Node service.
 memory 7500
+memory-mcp 7501

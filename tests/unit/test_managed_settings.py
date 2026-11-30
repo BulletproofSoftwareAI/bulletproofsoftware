@@ -8,11 +8,12 @@ root 0755 directory, and is the only Claude Code settings source the image ships
 Every key comes from S0 facts claim 2, with that claim's corrections:
 - the marketplace allow-list is `strictKnownMarketplaces` (managed-only), with one entry, the
   Bulletproof marketplace seeded at /opt/bp/claude-seed/marketplace (slice S5);
-- the MCP allow-list is `allowedMcpServers`. It is empty in this slice (open call 10, option a:
-  memory and compliance add their entries with their slices, S12 and S11). An empty array
-  allows no server; leaving the key out would allow every server. `allowManagedMcpServersOnly`
-  makes the managed list the only one that counts; without it, the lists from every scope merge
-  and a user's own settings could widen it;
+- the MCP allow-list is `allowedMcpServers`. Since F3 it holds one entry, memory's MCP server
+  for the terminal, by its exact command (`serverCommand`: /opt/bp/libexec/bp-memory-mcp, the
+  image's root-owned pipe to the memory-mcp container); compliance adds its entry with its slice
+  (S11). Leaving the key out would allow every server. `allowManagedMcpServersOnly` makes the
+  managed list the only one that counts; without it, the lists from every scope merge and a
+  user's own settings could widen it;
 - bypass-permissions mode is the NESTED key `permissions.disableBypassPermissionsMode`, value
   "disable";
 - the login method is `forceLoginMethod: "claudeai"`, with the residual stated in
@@ -191,11 +192,19 @@ HOOK_ENV = {
     "PYTHONPATH": "",
 }
 
+# F3: memory's MCP server for the terminal's Claude Code. The managed list allows it by its
+# exact command; bp-claude-mcp registers it at user scope under MEMORY_MCP_NAME, the name the
+# conductor's agents and governance's guards use (mcp__bulletproof-memory__*).
+MEMORY_MCP_COMMAND = "/opt/bp/libexec/bp-memory-mcp"
+MEMORY_MCP_NAME = "bulletproof-memory"
+
 EXPECTED = {
     "strictKnownMarketplaces": [
         {"source": "directory", "path": SEEDED_MARKETPLACE},
     ],
-    "allowedMcpServers": [],
+    "allowedMcpServers": [
+        {"serverCommand": [MEMORY_MCP_COMMAND]},
+    ],
     "allowManagedMcpServersOnly": True,
     "permissions": {
         "disableBypassPermissionsMode": "disable",
@@ -385,16 +394,53 @@ def test_the_marketplace_entry_is_where_the_seed_puts_it(settings, tmp_path):
     assert 'os.path.join(settings.seed, "marketplace")' in plugins
 
 
-def test_the_mcp_allow_list_is_empty_and_authoritative(settings):
-    """`allowedMcpServers` is present and empty: no server a user, a project or a plugin adds is
-    allowed (unset would allow every server). `allowManagedMcpServersOnly` is the boolean true,
-    so a user's or project's own allowedMcpServers cannot widen the list. Memory and compliance
-    add their entries with their slices (S12, S11), by `serverCommand` or `serverUrl`, never by
-    `serverName` alone (a name is the label a user picks, so it is not a control)."""
+def test_the_mcp_allow_list_is_memory_alone_and_authoritative(settings):
+    """`allowedMcpServers` is present and holds memory's MCP server alone (F3): no other server
+    a user, a project or a plugin adds is allowed (unset would allow every server).
+    `allowManagedMcpServersOnly` is the boolean true, so a user's or project's own
+    allowedMcpServers cannot widen the list. Every entry is a `serverCommand` (compliance adds
+    its own with S11, by `serverCommand` or `serverUrl`), never `serverName` alone: a name is
+    the label a user picks, so it is not a control."""
     assert "allowedMcpServers" in settings
-    assert settings["allowedMcpServers"] == []
+    assert settings["allowedMcpServers"] == [{"serverCommand": [MEMORY_MCP_COMMAND]}]
+    for entry in settings["allowedMcpServers"]:
+        assert set(entry) == {"serverCommand"}, entry
     assert settings["allowManagedMcpServersOnly"] is True
     assert "deniedMcpServers" not in settings
+
+
+def test_mcp_servers_listed(settings):
+    """Plan Task 4.3's test_mcp_servers_listed (memory, process-knowledge, compliance), for what
+    release one ships: memory. The managed allow-list names memory's command; that command is a
+    root-owned executable of the image that reads its token from /secrets/workspace and
+    connects to memory-mcp's gateway relay and nowhere else; and the terminal's start registers
+    exactly that command, under the name the conductor's agents use, with no argument and no
+    environment (bp-claude-mcp). process-knowledge and compliance's `bpc mcp` are not in the
+    workspace in release one (docs/components.md), so they are not listed."""
+    import ast
+    allowed = [e["serverCommand"] for e in settings["allowedMcpServers"]]
+    assert allowed == [[MEMORY_MCP_COMMAND]]
+    client = ROOTFS / MEMORY_MCP_COMMAND.lstrip("/")
+    assert client.is_file() and not client.is_symlink()
+    assert client.stat().st_mode & 0o111, "bp-memory-mcp is not executable"
+    text = client.read_text()
+    assert text.startswith("#!/usr/bin/python3 -I\n")
+    consts = {t.id: ast.literal_eval(n.value) for n in ast.parse(text).body
+              if isinstance(n, ast.Assign) for t in n.targets if isinstance(t, ast.Name)
+              and isinstance(n.value, (ast.Constant, ast.Tuple))}
+    assert consts["TOKEN"] == "/secrets/workspace/memory-mcp-token"
+    assert consts["ADDRESS"] == ("memory-mcp", 8180)
+    # It reads no variable; it only removes the resolver's own (test_resolver_variables.py).
+    assert "getenv" not in text and text.count("os.environ") == 1
+    assert "    for name in RESOLVER:\n        os.environ.pop(name, None)\n" in text
+    register = (ROOTFS / "opt/bp/libexec/bp-claude-mcp").read_text()
+    reg = {t.id: n.value.value for n in ast.parse(register).body if isinstance(n, ast.Assign)
+           for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}
+    assert reg["COMMAND"] == MEMORY_MCP_COMMAND
+    assert reg["SERVER"] == MEMORY_MCP_NAME
+    assert '["mcp", "add", "--scope", "user", SERVER, "--", COMMAND]' in register
+    run = (ROOTFS / "opt/bp/services/workspace/run").read_text()
+    assert "MCP=/opt/bp/libexec/bp-claude-mcp" in run and 'step mcp "$MCP"' in run
 
 
 def test_bypass_permissions_mode_is_disabled(settings):

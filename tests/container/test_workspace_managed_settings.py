@@ -362,7 +362,7 @@ def test_user_settings_cannot_widen_allow_list(installed):
     """bp writes both allow-lists, listing both fixtures, into its own user settings
     ($CLAUDE_CONFIG_DIR/settings.json) and into the project's .claude/settings.json and
     .claude/settings.local.json. Both adds are still refused: strictKnownMarketplaces is
-    managed-only, and allowManagedMcpServersOnly makes the managed (empty) MCP list the only
+    managed-only, and allowManagedMcpServersOnly makes the managed MCP list (memory's command alone, F3) the only
     one."""
     widen = json.dumps({
         "strictKnownMarketplaces": [{"source": "directory", "path": "/tmp/mkt"}],

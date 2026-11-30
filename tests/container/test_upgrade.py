@@ -44,7 +44,7 @@ UPGRADE_LOGS = "docker compose --env-file images.lock --profile upgrade logs pre
 RESTORE_STORES = "docker compose --env-file images.lock --profile tools run --rm restore-stores"
 # The services that wait for firststart (compose.yaml): nothing of them starts while first
 # start has not succeeded.
-AFTER_FIRSTSTART = ("memory-setup", "memory", "memory-dashboard")
+AFTER_FIRSTSTART = ("memory-setup", "memory", "memory-dashboard", "memory-mcp")
 
 # Run in a throwaway init container as 7000 with the state volume at /mnt/volume
 # (Stack.read_volume): the data's version, the pre-upgrade records, the migrations'

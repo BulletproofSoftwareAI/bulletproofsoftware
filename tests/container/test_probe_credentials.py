@@ -300,7 +300,11 @@ def test_shared_secret_copies_match(stack):
         "docs-portal/token bphome/docs-portal-token same",
         # W12 (2026-11-23): bphome's copy of compliance's identity key, which signs
         # /auth/compliance's assertion (docs/trust.md).
-        "compliance/identity-key bphome/compliance-identity-key same"]
+        "compliance/identity-key bphome/compliance-identity-key same",
+        # F3: memory-mcp's two store copies, and the terminal's copy of memory-mcp's token.
+        "memory/pg-password memory-mcp/memory-pg-password same",
+        "qdrant/api-key memory-mcp/qdrant-api-key same",
+        "memory-mcp/token workspace/memory-mcp-token same"]
     # The rows in etc/secrets (23) plus the rows in etc/shared-secrets (17) plus the derived
     # tokens (4): 44 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
     # copies; Task 2.2 slices A and B 4 secrets, 6 copies and memory-dashboard's Qdrant

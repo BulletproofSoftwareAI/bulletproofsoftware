@@ -77,13 +77,17 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
 - **process-knowledge-mcp.** No container or build script of its own at `main`, and it is not
   in the workspace image either. First start prepares its store:
   `images/init/rootfs/opt/bp/lib/firststart-stores/90-process-knowledge-collection.sh`.
-- **Workspace roles not built yet.** The lock gives compliance (its `bpc` command and MCP
-  server) and memory (its MCP server) the `workspace` role as well. At `main` the workspace
-  image stages only the marketplace and the seven plugins above (`images/workspace/Dockerfile`),
-  so neither part is in it yet. Until `bpc` is, the bulletproof-compliance plugin is installed
-  and enabled but records nothing: its hook script exits 0 when no `bpc` is on `PATH`, and its
-  MCP server (`bpc mcp`) is blocked by the empty `allowedMcpServers` of the managed settings,
-  as context-guard's is.
+- **Workspace roles.** The lock gives compliance (its `bpc` command and MCP server) and
+  memory (its MCP server) the `workspace` role as well. memory's is built (F3, 2026-11-30), but
+  not inside the workspace image: memory's server runs in its own `memory-mcp` container
+  (-node-services), and the workspace image carries only `/opt/bp/libexec/bp-memory-mcp`, the
+  stdio command that connects to it through memory-mcp's gateway with bp's token. It is the
+  one entry of the managed `allowedMcpServers` ([docs/trust.md](trust.md), "F3"). compliance's
+  part is not built: the workspace image stages only the marketplace and the seven plugins
+  above (`images/workspace/Dockerfile`). Until `bpc` is, the bulletproof-compliance plugin is
+  installed and enabled but records nothing: its hook script exits 0 when no `bpc` is on
+  `PATH`, and its MCP server (`bpc mcp`) is not in `allowedMcpServers`, so it is blocked, as
+  context-guard's is.
 - **agent-economics and markdown-for-agents.** Locked, with no compose service, build script
   or service directory at `main`. The lock's `browser` role image (markdown-for-agents) has
   no `images/browser/` directory at `main`.

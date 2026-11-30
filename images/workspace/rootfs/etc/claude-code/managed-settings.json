@@ -5,7 +5,13 @@
       "path": "/opt/bp/claude-seed/marketplace"
     }
   ],
-  "allowedMcpServers": [],
+  "allowedMcpServers": [
+    {
+      "serverCommand": [
+        "/opt/bp/libexec/bp-memory-mcp"
+      ]
+    }
+  ],
   "allowManagedMcpServersOnly": true,
   "permissions": {
     "disableBypassPermissionsMode": "disable"

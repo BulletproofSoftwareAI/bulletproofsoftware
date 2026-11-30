@@ -53,7 +53,7 @@ GROUPS = {"7015", "7300"}
 # exporter's own container): 18. A test stack's terminal light is amber by design
 # (compose_harness.healthz_answer), so /healthz names it.
 # The user's Ollama light is not a stack light.
-LIGHTS = 18
+LIGHTS = 19
 README = b"# Demo project\n\nHello from **the work folder**.\n"
 GUIDE = b"# Guide\n\n<script>alert(1)</script>\n\n[click](javascript:alert(1))\n"
 SEED = "set -eu; mkdir -p /work/demo-project/docs; cat > /work/demo-project/{name}"
@@ -609,3 +609,46 @@ def test_home_shows_docs_portal(stack):
              timeout_s=90)
     wait_for(lambda: panel_reading(stack, "Healthy"), "the Documentation panel did not recover",
              timeout_s=90)
+
+
+# F4: the conductor's documents. conductor-dev (components.lock, conductor-dev--v1.2.11) writes
+# a project's documents into that project's own docs/ folder: templates/scaffold-compliance.sh
+# makes <project>/docs/COMPLIANCE-OVERVIEW.md, and the conductor's agents write their reports
+# (adversarial review, hardening report, retrospective) beside it. Its CONDUCTOR_DOC_SYNC_HOOK
+# only copies a document somewhere else afterwards and is off by default; the portal needs no
+# copy, because it reads /work itself. The seeded copy of the conductor's script is the one the
+# terminal's plugin runs.
+SCAFFOLD = "/opt/bp/claude-seed/marketplace/plugins/conductor-dev/templates/scaffold-compliance.sh"
+CONDUCTOR_PROJECT = "conductor-demo"
+# As the terminal runs it: bp, umask 022 (services/workspace/run), in /work.
+AS_TERMINAL = ("set -eu; umask 022; mkdir -p /work/{p}; cd /work/{p}; "
+               "printf '{{\"name\": \"{p}\", \"version\": \"1.2.3\"}}\\n' > package.json; "
+               "bash {s} --no-sync /work/{p}")
+
+
+def test_docs_the_conductor_writes_in_the_terminal_appear_in_the_portal(stack):
+    """F4: the conductor's own document generator, run in the terminal's container as bp the
+    way the terminal runs it, writes /work/<project>/docs/COMPLIANCE-OVERVIEW.md, and with no
+    other step the portal lists the project, lists the document on the project's page and
+    renders it, through the front door with the session alone."""
+    stack.wait_healthy()
+    proc = stack.exec("workspace", ["/bin/sh", "-c",
+                                    AS_TERMINAL.format(p=CONDUCTOR_PROJECT, s=SCAFFOLD)],
+                      user="7400")
+    assert proc.returncode == 0, proc.stdout[-1000:] + proc.stderr[-1000:]
+    written = stack.exec("workspace", ["stat", "-c", "%u %a",
+                                       f"/work/{CONDUCTOR_PROJECT}/docs/COMPLIANCE-OVERVIEW.md"],
+                         user="7400")
+    assert written.stdout.split() == ["7400", "644"], written.stdout + written.stderr
+
+    status, _, body = stack.fetch("GET", "/docs/")
+    project = f"/docs/p/{CONDUCTOR_PROJECT}"
+    assert status == 200 and project in hrefs(body), (status, body[:500])
+    doc = f"{project}/d/docs/COMPLIANCE-OVERVIEW.md"
+    page = wait_for(lambda: (lambda r: r[2] if r[0] == 200 and doc in hrefs(r[2]) else None)(
+        stack.fetch("GET", project)), f"{doc} listed on {project}")
+    assert links_leaving_prefix(page) == [], links_leaving_prefix(page)
+    status, headers, page = stack.fetch("GET", doc)
+    assert status == 200 and is_portal_page(page, headers), (doc, status, page[:300])
+    assert CONDUCTOR_PROJECT in page and "1.2.3" in page, page[:1000]
+    assert "{{ PROJECT_NAME }}" not in page

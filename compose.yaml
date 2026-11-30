@@ -135,7 +135,7 @@ x-init-base: &init-base
   # chgrp each secret to its service.
   user: "7000:7000"
   group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-              "7011", "7012", "7013", "7014", "7015", "7017"]
+              "7011", "7012", "7013", "7014", "7015", "7016", "7017"]
   # init touches no service over the network: it generates the secrets the
   # stores read, so it ends before they start. The steps that talk to a store
   # run in firststart, below.
@@ -647,6 +647,39 @@ services:
       firststart:
         condition: service_completed_successfully
 
+  # memory-mcp (F3; plan Task 4.3, "memory's MCP server") in its own container on
+  # -node-services: memory's MCP server for the terminal's Claude Code. memory v1.1.28 speaks
+  # MCP on stdio only, so its launcher (/opt/bp/libexec/memory-mcp-serve) listens on
+  # 127.0.0.1:5682 inside it and, for each connection that opens with memory-mcp's token,
+  # starts memory's own server with that connection as its stdin and stdout. Reached only
+  # through its gateway's relay on :8180, by workspace (bp-memory-mcp, the one MCP command
+  # the terminal's managed settings allow, with its copy of the token from /secrets/workspace)
+  # and by bphome, for its light. agent is where workspace reaches it (agent is internal, so
+  # it gives memory-mcp no way out, and egress's gateway does not let it in); internal is
+  # where it reaches postgres, qdrant and ollama-relay. It holds the token and copies of the
+  # two store credentials memory needs (shared-secrets), never memory's governance key, so
+  # memory starts no governance bridge here. It mounts no volume: the proof engine's state is
+  # memory's alone (memory-data), and a session started here runs without the proof engine.
+  memory-mcp:
+    <<: *node-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-mcp
+    user: "7501:7501"
+    group_add: ["7016"]
+    environment: {BP_SERVICE: memory-mcp, BP_GATEWAY_FORWARD: "8180:5682", BP_GATEWAY_ALLOW: "bphome,workspace"}
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/memory-mcp, read_only: true, volume: {subpath: memory-mcp}}
+    networks: [internal, agent]
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+      memory-setup:
+        condition: service_completed_successfully
+
   # memory-dashboard (Task 2.2, M8) in its own container: memory v1.1.23's dashboard on
   # 127.0.0.1:8092 inside it, reached only through its gateway's relay on :8180, by bphome,
   # the home app, which reads the Memory panel's numbers with the dashboard's read-only token
@@ -686,7 +719,8 @@ services:
   # 2026-11-18, pending the owner's review; docs/design.md): front is Caddy alone, so the
   # relay that was front's third s6 longrun is the one service of this container. The relay
   # on 127.0.0.1:11434 inside it, reached only through its gateway's relay on :8180, by
-  # memory and memory-dashboard (http://ollama-relay:8180, a constant of their launchers),
+  # memory, memory-dashboard and memory-mcp (http://ollama-relay:8180, a constant of their
+  # launchers),
   # by bphome, for its light, and since Task 4.3 (spec M4, open call N15 a) by workspace:
   # validation-gate's judge in the terminal (the seed's validation-gate/config.json names
   # http://ollama-relay:8180/api/generate). It holds no secret and keeps no state. The
@@ -709,7 +743,7 @@ services:
     group_add: ["7019"]
     volumes:
       - {type: volume, source: settings, target: /settings, read_only: true}
-    environment: {BP_SERVICE: ollama-relay, BP_GATEWAY_FORWARD: "8180:11434", BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,workspace", BP_OLLAMA_URL: "${BP_OLLAMA_URL:-}"}
+    environment: {BP_SERVICE: ollama-relay, BP_GATEWAY_FORWARD: "8180:11434", BP_GATEWAY_ALLOW: "bphome,memory,memory-dashboard,memory-mcp,workspace", BP_OLLAMA_URL: "${BP_OLLAMA_URL:-}"}
     networks: [edge, internal, agent]
     extra_hosts: ["host.docker.internal:host-gateway"]
     depends_on: {<<: *after-init}
@@ -930,9 +964,10 @@ services:
   # read-only (approval-decisions, 7108:7108 0750); the hook counts a decision only from a
   # directory and a file bp cannot write. Which backend the hook uses is the image's
   # root-owned /usr/local/governance-lib/governance-approver.env, never a variable. agent is
-  # its only network: egress, its one way out, front and bphome, which reach it, and since
+  # its only network: egress, its one way out, front and bphome, which reach it, since
   # Task 4.3 ollama-relay, the judge's way to the user's Ollama (validation-gate's config,
-  # seeded by bp-claude-seed). It waits for init, claude-install and judge-dir to complete:
+  # seeded by bp-claude-seed), and since F3 memory-mcp, memory's MCP server (bp-memory-mcp,
+  # with the copy of memory-mcp's token in /secrets/workspace). It waits for init, claude-install and judge-dir to complete:
   # judge-dir has no network, so the terminal still waits for no service it reaches.
   workspace:
     <<: *hardening
@@ -1288,7 +1323,7 @@ services:
     user: "7000:7000"
     # Every secret group init has (secret-groups), and the tools' group.
     group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7011", "7012", "7013", "7014", "7015", "7017", "7020"]
+                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7020"]
     command: ["import", "init"]
     volumes:
       - {type: volume, source: backups, target: /backups}
@@ -1776,8 +1811,9 @@ networks:
   # Task 4.10 (spec M4, section 2): the installer's way to egress, and the terminal's. Both
   # internal: a container on them reaches egress and nothing outside. install holds egress and
   # claude-install (Task 4.1); agent holds egress, the terminal (workspace) and the two halves
-  # of the front door that reach it, front and bphome (slice S9), and ollama-relay, which the
-  # terminal's judge reaches (Task 4.3, spec M4 open call N15 a).
+  # of the front door that reach it, front and bphome (slice S9), ollama-relay, which the
+  # terminal's judge reaches (Task 4.3, spec M4 open call N15 a), and memory-mcp, memory's MCP
+  # server for the terminal's Claude Code (F3).
   install:
     internal: true
   agent:

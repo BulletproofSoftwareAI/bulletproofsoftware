@@ -1,0 +1,167 @@
+#!/usr/bin/python3 -I
+"""bp-memory-mcp: the terminal's MCP server "bulletproof-memory" (F3; plan Task 4.3).
+
+Claude Code in the terminal starts this as a stdio MCP server: it is the one command the
+managed settings allow (`allowedMcpServers`, `serverCommand`), and bp-claude-mcp registers
+it at user scope when the terminal starts, under the name the conductor's agents and
+governance's guards use (`mcp__bulletproof-memory__*`). It is a pipe, not a server: memory's
+own MCP server runs in the memory-mcp container, and this program
+
+  1. reads bp's scoped token, /secrets/workspace/memory-mcp-token (init's copy of
+     memory-mcp's token, shared-secrets), through /opt/bp/lib/secretfile.py, the stack's one
+     reader (no link on the way, a regular file, no permission bit for others);
+  2. opens TCP to memory-mcp:8180, memory-mcp's gateway relay, which lets in only the
+     terminal's container (and bphome, for the light), on the agent network, with no proxy;
+  3. sends one preface line, "bp-memory-mcp/1 <token>\\n", then copies stdin to the
+     connection and the connection to stdout, unchanged, until both ends are closed, with
+     one exception, the keepalive: memory-mcp's gateway closes a connection after 300 s
+     with nothing on it, so when nothing has gone to memory-mcp for KEEPALIVE_S and the
+     last byte sent ended a line, this program sends one empty line; memory-mcp sends the
+     same, and this program drops empty lines on their way to stdout (no MCP message is an
+     empty line), so Claude Code never sees them.
+memory-mcp's launcher refuses a wrong preface with one fixed answer and closes; this program
+then exits 1 with one line on stderr, and Claude Code shows the server as failed.
+
+Constants, not settings: the token's path, the host and the port are this file's. No
+argument is accepted and no environment variable is read (a proxy variable cannot move it:
+it never speaks HTTP). The resolver's own variables (RESOLVER: LOCALDOMAIN, RES_OPTIONS,
+HOSTALIASES, RESOLV_HOST_CONF) are removed from this process before the first lookup, so
+nothing in the environment Claude Code passes on can point the name memory-mcp, and the
+token sent to it, elsewhere. The token is never printed and never in an argv or an
+environment.
+
+Exit codes: 0 the session ended; 1 the token cannot be read, the connection fails or is
+refused; 2 an argument.
+"""
+
+from __future__ import annotations
+
+import os
+import selectors
+import socket
+import sys
+import time
+
+sys.path.insert(0, "/opt/bp/lib")
+import secretfile  # noqa: E402
+
+PROG = "bp-memory-mcp"
+TOKEN = "/secrets/workspace/memory-mcp-token"
+ADDRESS = ("memory-mcp", 8180)
+PREFACE = b"bp-memory-mcp/1 "
+CONNECT_TIMEOUT_S = 10.0
+CHUNK = 65536
+KEEPALIVE_S = 60.0
+REFUSAL = b"bp-memory-mcp: refused"
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+
+
+def complain(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr, flush=True)
+
+
+def token() -> bytes:
+    value = secretfile.read(TOKEN, "memory-mcp token").strip()
+    if not value or any(c in value for c in b" \t\r\n"):
+        raise secretfile.SecretFileError(secretfile.REFUSED, f"{TOKEN} is not one token")
+    return value
+
+
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        n = os.write(fd, view)
+        view = view[n:]
+
+
+def without_empty_lines(data: bytes, at_line_start: bool) -> tuple[bytes, bool]:
+    """data with its empty lines (memory-mcp's keepalives) removed, and whether the next
+    byte starts a line. at_line_start: whether data's first byte does."""
+    out = bytearray()
+    parts = data.split(b"\n")
+    for part in parts[:-1]:
+        if part or not at_line_start:
+            out += part + b"\n"
+        at_line_start = True
+    if parts[-1]:
+        out += parts[-1]
+        at_line_start = False
+    return bytes(out), at_line_start
+
+
+def pump(conn: socket.socket, stdin: int, stdout: int) -> int:
+    """Copy stdin to conn and conn to stdout until conn closes. 0, or 1 when the first
+    answer is memory-mcp's refusal. A connection that fails (a reset, a half-close the peer
+    no longer accepts) raises OSError, which main turns into exit 1: it is never a clean end."""
+    sel = selectors.DefaultSelector()
+    sel.register(conn, selectors.EVENT_READ, "conn")
+    sel.register(stdin, selectors.EVENT_READ, "stdin")
+    first = True
+    reading_stdin = True
+    sent_line_end = True        # the preface ended with a newline
+    last_sent = time.monotonic()
+    out_line_start = True
+    while True:
+        # No keepalive is due once stdin has closed (the connection is half-closed then).
+        wait = max(0.0, last_sent + KEEPALIVE_S - time.monotonic()) if reading_stdin else None
+        events = sel.select(timeout=wait)
+        for key, _ in events:
+            if key.data == "stdin":
+                data = os.read(stdin, CHUNK)
+                if not data:
+                    sel.unregister(stdin)
+                    reading_stdin = False
+                    conn.shutdown(socket.SHUT_WR)
+                    continue
+                conn.sendall(data)
+                sent_line_end = data.endswith(b"\n")
+                last_sent = time.monotonic()
+            else:
+                data = conn.recv(CHUNK)
+                if not data:
+                    return 0
+                if first and data.startswith(b"HTTP/1.0 401 ") and REFUSAL in data:
+                    complain("memory-mcp refused the connection (its token does not match "
+                             "the copy in /secrets/workspace)")
+                    return 1
+                first = False
+                data, out_line_start = without_empty_lines(data, out_line_start)
+                if data:
+                    write_all(stdout, data)
+        if reading_stdin and time.monotonic() - last_sent >= KEEPALIVE_S:
+            if sent_line_end:   # never inside a message Claude Code is still writing
+                conn.sendall(b"\n")
+            last_sent = time.monotonic()
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        complain("takes no argument: everything it uses is a constant of the image")
+        return 2
+    for name in RESOLVER:
+        os.environ.pop(name, None)
+    try:
+        value = token()
+    except secretfile.SecretFileError as exc:
+        complain(f"cannot read the memory-mcp token: {exc.reason}")
+        return 1
+    try:
+        conn = socket.create_connection(ADDRESS, timeout=CONNECT_TIMEOUT_S)
+    except OSError as exc:
+        complain(f"cannot reach {ADDRESS[0]}:{ADDRESS[1]}: {exc.__class__.__name__} "
+                 "(is the memory-mcp container running?)")
+        return 1
+    try:
+        conn.settimeout(None)
+        conn.sendall(PREFACE + value + b"\n")
+        value = b""
+        return pump(conn, sys.stdin.fileno(), sys.stdout.fileno())
+    except OSError as exc:
+        complain(f"the connection to memory-mcp failed: {exc.__class__.__name__}")
+        return 1
+    finally:
+        conn.close()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

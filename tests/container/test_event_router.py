@@ -46,7 +46,7 @@ UID = "7100"
 # egress's (Outbound proxy): 17. M4 slice S8 the exporter's own container's (Project state):
 # 18; slice S9 moved the light "Workspace" to the terminal ("Terminal"), the same count. The
 # user's Ollama light is not one of the stack's, and /healthz does not count it.
-LIGHTS = 18
+LIGHTS = 19
 
 
 def router_token(stack) -> str:
@@ -377,16 +377,16 @@ BRIDGE_VARIABLES = {"METRICS_ENGINE_BASE_URL", "METRICS_BACKFILL_HMAC_SECRET",
 # Longer than the slowest repeating worker of event-router v1.1.3 (the DLQ retry, every 60 s;
 # the config reload and the delayed dispatch run every 30 s), so a loop would log in it.
 QUIET_WINDOW_S = 65
-# The integrated release's 18 stack lights (LIGHTS): the services branch's 11, compliance's
+# The integrated release's 19 stack lights (LIGHTS): the services branch's 11, compliance's
 # (Task 2.3), memory's and memory-dashboard's (Task 2.2), bphome's (Milestone 3, slice S1),
 # the Ollama relay's (its own container since the merge of Milestone 3), egress's (Task 4.10)
 # and project-state's (M4 slice S8: the exporter's own container; slice S9 made workspace the
-# terminal's light). The page's nineteenth, ollama, is not a stack light and /healthz does
-# not count it.
+# terminal's light), and since F3 memory-mcp's (memory's MCP server for the terminal). The
+# page's twentieth, ollama, is not a stack light and /healthz does not count it.
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
                   "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
-                  "docs-portal", "memory", "memory-dashboard", "ollama-relay", "workspace", "bphome",
-                  "front"}
+                  "docs-portal", "memory", "memory-dashboard", "memory-mcp", "ollama-relay",
+                  "workspace", "bphome", "front"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
 # The app's own log format (app/main.py: "%(asctime)s %(levelname)s %(name)s %(message)s").
 APP_ERROR = re.compile(r"^\S+ \S+ (?:ERROR|CRITICAL) ", re.M)
