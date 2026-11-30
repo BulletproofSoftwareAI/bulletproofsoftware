@@ -154,6 +154,8 @@ def test_the_saved_rows_are_what_the_plan_names():
     assert {r.service for r in rows() if not r.saved} == {
         "valkey", "firststart", "a2a-gateway", "front", "backup", "docs-portal",
         "memory-setup", "memory-dashboard", "ollama-relay",
+        # F3: memory's MCP server for the terminal writes only to memory's stores.
+        "memory-mcp",
         # Task 8.1, review 1: init's twin, whose secrets the init row saves.
         "pre-init",
         # Milestone 4 (main): egress keeps nothing; claude-install's volume is reinstalled.

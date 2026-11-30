@@ -430,7 +430,9 @@ def test_mcp_servers_listed(settings):
               and isinstance(n.value, (ast.Constant, ast.Tuple))}
     assert consts["TOKEN"] == "/secrets/workspace/memory-mcp-token"
     assert consts["ADDRESS"] == ("memory-mcp", 8180)
-    assert "os.environ" not in text and "getenv" not in text
+    # It reads no variable; it only removes the resolver's own (test_resolver_variables.py).
+    assert "getenv" not in text and text.count("os.environ") == 1
+    assert "    for name in RESOLVER:\n        os.environ.pop(name, None)\n" in text
     register = (ROOTFS / "opt/bp/libexec/bp-claude-mcp").read_text()
     reg = {t.id: n.value.value for n in ast.parse(register).body if isinstance(n, ast.Assign)
            for t in n.targets if isinstance(t, ast.Name) and isinstance(n.value, ast.Constant)}

@@ -19,7 +19,11 @@ then exits 1 with one line on stderr, and Claude Code shows the server as failed
 
 Constants, not settings: the token's path, the host and the port are this file's. No
 argument is accepted and no environment variable is read (a proxy variable cannot move it:
-it never speaks HTTP). The token is never printed and never in an argv or an environment.
+it never speaks HTTP). The resolver's own variables (RESOLVER: LOCALDOMAIN, RES_OPTIONS,
+HOSTALIASES, RESOLV_HOST_CONF) are removed from this process before the first lookup, so
+nothing in the environment Claude Code passes on can point the name memory-mcp, and the
+token sent to it, elsewhere. The token is never printed and never in an argv or an
+environment.
 
 Exit codes: 0 the session ended; 1 the token cannot be read, the connection fails or is
 refused; 2 an argument.
@@ -42,6 +46,7 @@ PREFACE = b"bp-memory-mcp/1 "
 CONNECT_TIMEOUT_S = 10.0
 CHUNK = 65536
 REFUSAL = b"bp-memory-mcp: refused"
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 
 
 def complain(text: str) -> None:
@@ -97,6 +102,8 @@ def main(argv: list[str]) -> int:
     if argv:
         complain("takes no argument: everything it uses is a constant of the image")
         return 2
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     try:
         value = token()
     except secretfile.SecretFileError as exc:

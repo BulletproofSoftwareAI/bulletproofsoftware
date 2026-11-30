@@ -62,6 +62,7 @@ pre-init          none         -            init's twin (Task 8.1): it writes th
 docs-portal       none         -            keeps no state: it reads the documents in /work, which the workspace row saves
 memory-setup      none         -            a one-shot with no volume: it makes memory's schema and collections again on every start, and they are in the postgres and qdrant rows
 memory-dashboard  none         -            writes no file: it reads memory's stores, which the postgres and qdrant rows save
+memory-mcp        none         -            writes no file: each session's memory server writes to memory's stores, which the postgres and qdrant rows save
 ollama-relay      none         -            holds no secret and keeps no state; the Ollama address is in the file given to --env-file
 firststart    none             state        first start runs again on the restored stores and its steps are safe to repeat; the archive's manifest records the version
 a2a-gateway   none             -            keeps nothing on disk (jobs are in memory)

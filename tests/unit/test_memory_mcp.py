@@ -301,7 +301,9 @@ def test_the_client_takes_no_argument_and_reads_no_variable():
     assert m.ADDRESS == ("memory-mcp", 8180)
     assert m.main(["--anything"]) == 2
     text = CLIENT.read_text()
-    assert "os.environ" not in text and "getenv" not in text
+    # It reads no variable; it only removes the resolver's own (test_resolver_variables.py).
+    assert "getenv" not in text and text.count("os.environ") == 1
+    assert "    for name in RESOLVER:\n        os.environ.pop(name, None)\n" in text
 
 
 # --- the gateway allow-lists and the networks: the trust boundary ----------------------------

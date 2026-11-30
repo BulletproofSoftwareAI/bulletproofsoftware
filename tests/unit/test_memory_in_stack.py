@@ -39,7 +39,7 @@ MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
 # v1.1.27's).
 RELEASED_TAG = "v1.1.28"
 RELEASED_COMMIT = "42698f2fb49a97a359868b7748959fda1686f795"
-MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard"}
+MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard", "memory-mcp"}
 
 BUMP_MESSAGE = (
     "components.lock no longer pins memory {tag} at {commit}. memory, memory-setup and "
@@ -65,25 +65,31 @@ def test_memory_s_three_containers_are_wired_and_nothing_else_of_memory():
     cfg = base()
     assert MEMORY_CONTAINERS & set(services(cfg)) == MEMORY_CONTAINERS, sorted(services(cfg))
     # The Node role image holds memory's runtime pieces (M4 and M6): the service memory (row
-    # 7500, /opt/bp/services/memory) and the one-shot memory-setup (row 7502 in
-    # etc/oneshots, its launcher); nothing else of memory, and no service directory for the
-    # one-shot. The dashboard's are in the Python image (M8, row 7106), pinned by
+    # 7500, /opt/bp/services/memory), memory's MCP server for the terminal (F3: row 7501,
+    # /opt/bp/services/memory-mcp) and the one-shot memory-setup (row 7502 in etc/oneshots,
+    # its launcher); nothing else of memory, and no service directory for the one-shot. The dashboard's are in the Python image (M8, row 7106), pinned by
     # tests/unit/test_memory_dashboard_runtime.py and test_python_services_runtime.py.
     node = REPO_ROOT / "images" / "node-services" / "rootfs" / "opt" / "bp"
-    assert [p.name for p in (node / "services").glob("memory*")] == ["memory"]
-    assert re.findall(r"^memory\S*", (node / "etc" / "services").read_text(), re.M) == ["memory"]
+    assert sorted(p.name for p in (node / "services").glob("memory*")) == ["memory",
+                                                                         "memory-mcp"]
+    assert re.findall(r"^memory\S*", (node / "etc" / "services").read_text(), re.M) == [
+        "memory", "memory-mcp"]
     assert re.findall(r"^memory\S*", (node / "etc" / "oneshots").read_text(), re.M) == [
         "memory-setup"]
     # M5 and M9: the groups of all three, memory's Postgres password and governance key, the
     # dashboard's session secret and read token, and the copies the setup, memory, the
-    # dashboard, firststart's step and the panel read.
+    # dashboard, firststart's step and the panel read. F3: memory-mcp's token, and the copies
+    # memory-mcp (the store credentials, never the governance key) and the terminal read.
     assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [
         ["memory", "pg-password"], ["memory", "governance-key"],
-        ["memory-dashboard", "session-secret"], ["memory-dashboard", "read-token"]]
+        ["memory-dashboard", "session-secret"], ["memory-dashboard", "read-token"],
+        ["memory-mcp", "token"]]
     assert [r for r in read_table("shared-secrets") if any(c.startswith("memory") for c in r)] == [
         ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
         ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"],
-        ["memory", "pg-password", "memory-dashboard"], ["memory-dashboard", "read-token", "bphome"]]
+        ["memory", "pg-password", "memory-dashboard"], ["memory-dashboard", "read-token", "bphome"],
+        ["memory", "pg-password", "memory-mcp"], ["qdrant", "api-key", "memory-mcp"],
+        ["memory-mcp", "token", "workspace"]]
     # memory has no route (its governance HTTP is bphome's to read); the dashboard has one
     # since W12 (2026-11-23), its read-only pages inside the frame, /memory/* to its gateway
     # alone (tests/unit/test_front_routes.py pins the route). No /api/memory route.
@@ -94,14 +100,15 @@ def test_memory_s_three_containers_are_wired_and_nothing_else_of_memory():
     assert "memory:8180" not in code
     lights = (REPO_ROOT / "home" / "bphome" / "lights.py").read_text()
     assert re.findall(r"LightSpec\(\s*\"(memory[a-z-]*)\"", lights) == ["memory",
+                                                                          "memory-mcp",
                                                                           "memory-dashboard"]
 
 
 def test_the_measurements_table_says_the_containers_are_built_not_measured():
-    """All three are built and wait for the conductor's stack run (build/measure.py), which
+    """All four are built and wait for the conductor's stack run (build/measure.py), which
     measures them."""
     rows = {r.split("|")[1].strip(): r for r in MEASUREMENTS.read_text().splitlines()
-            if re.match(r"\| (memory|memory-dashboard|memory-setup) \|", r)}
+            if re.match(r"\| (memory|memory-dashboard|memory-setup|memory-mcp) \|", r)}
     assert sorted(rows) == sorted(MEMORY_CONTAINERS), rows
     for name in MEMORY_CONTAINERS:
         assert "built, not yet measured" in rows[name], rows[name]

@@ -89,6 +89,14 @@ PROGRAMS: dict[str, object] = {
     f"{NODE}/libexec/memory-serve": BUILDS_ENV,
     f"{NODE}/libexec/memory-setup": BUILDS_ENV,
     f"{NODE}/services/memory/data/check": BUILDS_ENV,
+    # F3: memory's MCP server for the terminal. The launcher listens on loopback and gives
+    # each session's memory server an environment of constants; its check asks loopback only;
+    # the terminal's pipe sends bp's token to the name memory-mcp, so it clears the list.
+    f"{NODE}/libexec/memory-mcp-serve": BUILDS_ENV,
+    f"{NODE}/services/memory-mcp/data/check": LOOPBACK,
+    f"{NODE}/services/memory-mcp/run": via(GATEWAY, "it execs memory-mcp-serve"),
+    f"{WORKSPACE}/libexec/bp-memory-mcp": CLEARS,
+    f"{WORKSPACE}/libexec/bp-claude-mcp": NO_CREDENTIAL,
     # The home app, in bphome's own container since Milestone 3 (slice S1): it probes the
     # stores and services by name. front's Caddy has no program file of its own any more
     # (its entrypoint is the binary): test_caddy_s_resolver_cannot_read_the_variables.

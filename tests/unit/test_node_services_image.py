@@ -193,7 +193,8 @@ def test_agent_economics_is_not_part_of_this_release():
 
 # --- Task 2.2, M4 and M6: memory's two containers -----------------------------------------
 #
-# memory (the governance HTTP, M4) is the table's one service. memory-setup (M6), the store
+# memory (the governance HTTP, M4) is the table's first service; memory-mcp (F3, uid 7501),
+# memory's MCP server for the terminal, its second. memory-setup (M6), the store
 # setup, is a one-shot: no gateway child, no relay probe and no light, so it has no service
 # directory; it gets its own user (least privilege: it never holds the governance key) from a
 # second table, the one-shots, in the same 7500 range, and its entrypoint is its launcher.
@@ -202,7 +203,7 @@ LIBEXEC = NODE / "rootfs" / "opt" / "bp" / "libexec"
 
 
 def test_the_services_table_holds_memory():
-    assert table_rows() == [BUILDER]
+    assert table_rows() == [BUILDER, ("memory-mcp", "7501")]
 
 
 def test_the_one_shots_table_holds_memory_setup_with_its_own_uid():

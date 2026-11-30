@@ -40,7 +40,8 @@ def fail(reason: str) -> int:
 
 
 def answer(timeout: float, send: bytes) -> bytes:
-    with socket.create_connection(ENDPOINT, timeout=timeout) as conn:
+    host, port = ENDPOINT
+    with socket.create_connection((host, port), timeout=timeout) as conn:
         conn.sendall(send)
         got = b""
         while len(got) < 4096:
