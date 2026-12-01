@@ -611,7 +611,7 @@ def test_home_shows_docs_portal(stack):
              timeout_s=90)
 
 
-# F4: the conductor's documents. conductor-dev (components.lock, conductor-dev--v1.2.11) writes
+# F4: the conductor's documents. conductor-dev (components.lock, conductor-dev--v1.2.13) writes
 # a project's documents into that project's own docs/ folder: templates/scaffold-compliance.sh
 # makes <project>/docs/COMPLIANCE-OVERVIEW.md, and the conductor's agents write their reports
 # (adversarial review, hardening report, retrospective) beside it. Its CONDUCTOR_DOC_SYNC_HOOK
