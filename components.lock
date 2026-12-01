@@ -30,8 +30,9 @@
 # Four refs again on 2026-11-29 (the memory-prefix fix releases: conductor-kernel--v0.2.11,
 # conductor-dev--v1.2.11, governance--v0.3.16, and marketplace main).
 # Two refs again on 2026-12-01 (the Code Hardener 0.2.2 fix releases: conductor-dev--v1.2.13,
-# and marketplace main). memory v1.1.29 is held at v1.1.28 until its dashboard's new
-# third-party pins (fastapi 0.165.0, pyyaml 6.0.4) clear the 14-day cooldown on 2026-12-04.
+# and marketplace main). memory's again on 2026-12-01 (v1.1.29, for v1.0.3); its dashboard's
+# new third-party pins (fastapi 0.165.0, pyyaml 6.0.4) clear the 14-day cooldown on 2026-12-04
+# and its server's dev dependency fast-check 4.11.0 on 2026-12-05.
 
 [components.a2a-gateway]
 # 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
@@ -164,6 +165,12 @@ commit = "afd705d42c0f709514f74d80dfa87d50cd62fc85"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-01: v1.1.29 (standalone compose pulls the release images; Claude Code connects over
+# stdio through integrations/claude-code/mcp-stdio.sh; the dashboard's fastapi 0.165.0, pyyaml
+# 6.0.4 and python-multipart 0.0.34; the server's neo4j-driver 6.3.2). Of the staged files
+# (memory.files) only package.json, package-lock.json and the dashboard's requirements.txt differ
+# from v1.1.28's (git diff --stat v1.1.28 v1.1.29).
+# main is at the tag commit (git ls-remote: refs/tags/v1.1.29^{} and refs/heads/main 5e26dd2).
 # 2026-11-28: v1.1.28 (A2A_GATEWAY_URL default :8100, images pinned by digest); main
 # eeed314f41c5 is ahead of the tag (git ls-remote).
 # main is at the tag commit (2026-11-24). v1.1.27 (the owner's ruling W24, 2026-11-24: "No
@@ -189,8 +196,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.28"
-commit = "42698f2fb49a97a359868b7748959fda1686f795"
+tag = "v1.1.29"
+commit = "5e26dd26f6c03e5f11f943cc11a067cfc0625255"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
