@@ -1,6 +1,6 @@
 """F3: memory's MCP server for the terminal's Claude Code, offline.
 
-memory v1.1.28 speaks MCP on stdio only. The memory-mcp container (-node-services, uid 7501)
+memory v1.1.29 speaks MCP on stdio only. The memory-mcp container (-node-services, uid 7501)
 runs /opt/bp/libexec/memory-mcp-serve on 127.0.0.1:5682: for each connection its gateway
 relays that opens with "bp-memory-mcp/1 <memory-mcp token>\\n" it starts memory's own server
 with the connection as stdin and stdout; anything else gets one fixed 401 and is closed. The

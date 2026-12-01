@@ -1,6 +1,6 @@
 {
-  "cutoff": "2026-11-03",
-  "locked_on": "2026-11-20",
+  "cutoff": "2026-11-20",
+  "locked_on": "2026-12-01",
   "python": "3.14",
   "schema": "bp-wheel-record/1",
   "source": "https://pypi.org/pypi/<name>/<version>/json",
@@ -85,11 +85,11 @@
         "aarch64",
         "x86_64"
       ],
-      "filename": "fastapi-0.140.0-py3-none-any.whl",
+      "filename": "fastapi-0.165.0-py3-none-any.whl",
       "name": "fastapi",
-      "sha256": "e951c0a0d9540bf5d9a2a9e078fd415da2ab7e312d435139e7d9e2e7fe9f0b23",
-      "uploaded": "2026-07-24T21:16:42.890342Z",
-      "version": "0.140.0"
+      "sha256": "896f48462042bb4f162147eb8fac7e858753dc1f486765709baf105d70e4fc5b",
+      "uploaded": "2026-11-18T19:15:35.345110Z",
+      "version": "0.165.0"
     },
     {
       "arches": [
@@ -182,6 +182,17 @@
         "aarch64",
         "x86_64"
       ],
+      "filename": "opentelemetry_api-1.45.2-py3-none-any.whl",
+      "name": "opentelemetry-api",
+      "sha256": "2cbd737377e710ee740d261c94e93fa0f08e6d037c18f17513cc0a2d94479a34",
+      "uploaded": "2026-10-29T17:29:06.955093Z",
+      "version": "1.45.2"
+    },
+    {
+      "arches": [
+        "aarch64",
+        "x86_64"
+      ],
       "filename": "pydantic-2.14.1-py3-none-any.whl",
       "name": "pydantic",
       "sha256": "9195d967ec791692a04438115466764fb8b9a27b31f14a760437694f40d6b454",
@@ -213,42 +224,42 @@
         "aarch64",
         "x86_64"
       ],
-      "filename": "python_multipart-0.0.33-py3-none-any.whl",
+      "filename": "python_multipart-0.0.34-py3-none-any.whl",
       "name": "python-multipart",
-      "sha256": "8f16c07b36add9da6b2ee87d3efcaf0a45a6de9c3d0a5dd94e9ccf7675a7bc45",
-      "uploaded": "2026-10-31T14:23:46.330089Z",
-      "version": "0.0.33"
+      "sha256": "ebacd224bd686eee2f9aa1066a657affe07435a185834e05e5235e2e59173e91",
+      "uploaded": "2026-11-16T10:40:37.119518Z",
+      "version": "0.0.34"
     },
     {
       "arches": [
         "aarch64"
       ],
-      "filename": "pyyaml-6.0.3-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
+      "filename": "pyyaml-6.0.4-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl",
       "name": "pyyaml",
-      "sha256": "501a031947e3a9025ed4405a168e6ef5ae3126c59f90ce0cd6f2bfc477be31b7",
-      "uploaded": "2025-09-25T21:32:37.966620Z",
-      "version": "6.0.3"
+      "sha256": "ed9b957abb12f6ffcd92d5db32fa3ffd4e4a8423d80ddd51b4efa63b42f6a76b",
+      "uploaded": "2026-11-20T23:36:26.979886Z",
+      "version": "6.0.4"
     },
     {
       "arches": [
         "x86_64"
       ],
-      "filename": "pyyaml-6.0.3-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
+      "filename": "pyyaml-6.0.4-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl",
       "name": "pyyaml",
-      "sha256": "c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5",
-      "uploaded": "2025-09-25T21:32:40.865549Z",
-      "version": "6.0.3"
+      "sha256": "c604dc2613c417130479cdd6e55c2faa691b6365aa82b3dafddfcecc2eaf1ac7",
+      "uploaded": "2026-11-20T23:36:29.189315Z",
+      "version": "6.0.4"
     },
     {
       "arches": [
         "aarch64",
         "x86_64"
       ],
-      "filename": "starlette-1.3.1-py3-none-any.whl",
+      "filename": "starlette-1.10.0-py3-none-any.whl",
       "name": "starlette",
-      "sha256": "c7372aae11c3c3f26a42df7bd626cec2f47d03483d261d369516a615a53714c6",
-      "uploaded": "2026-06-12T09:23:10.017643Z",
-      "version": "1.3.1"
+      "sha256": "478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4",
+      "uploaded": "2026-10-24T15:04:10.371825Z",
+      "version": "1.10.0"
     },
     {
       "arches": [

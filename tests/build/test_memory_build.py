@@ -98,11 +98,11 @@ def test_the_install_script_refuses_a_foreign_staging(tmp_path):
 
 def test_the_record_covers_every_package_and_is_cooled():
     text = RECORD.read_text().splitlines()
-    assert text[0] == "cutoff=2026-11-03" and text[1] == "scope=all", text[:2]
+    assert text[0] == "cutoff=2026-11-21" and text[1] == "scope=all", text[:2]
     # Every line: name, version, publish time, integrity; none published after the cutoff.
     for line in text[2:]:
         name, version, stamp, integrity = line.split()
-        assert stamp[:10] <= "2026-11-03", line
+        assert stamp[:10] <= "2026-11-21", line
         assert integrity.startswith("sha512-"), line
 
 
