@@ -29,14 +29,14 @@ pin.
 | a2a-gateway | bulletproof-a2a-gateway | `v1.2.16` | `a56f46c` | python-services | 2 commits ahead |
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
 | compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
-| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.11` | `d2fd808` | workspace | at the pin |
+| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.13` | `537f143` | workspace | at the pin |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.11` | `b9a8eb5` | workspace | at the pin |
 | context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | 8 commits ahead |
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
 | governance | bulletproof-governance-plugin | `governance--v0.3.16` | `9984cee` | workspace | 1 commit ahead |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.6` | `9781142` | browser | 5 commits ahead |
-| marketplace | bulletproof-marketplace | no tag; `main` | `a9facc9` | workspace | at the pin |
+| marketplace | bulletproof-marketplace | no tag; `main` | `afd705d` | workspace | at the pin |
 | memory | bulletproof-memory | `v1.1.28` | `42698f2` | workspace, node-services, python-services | 4 commits ahead |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.2.13` | `f78d64e` | workspace | 4 commits ahead |

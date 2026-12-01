@@ -9,7 +9,7 @@ These tests build seeds from small staged trees made here (each component: COMMI
 manifest, a script, a README, under the plan's "subdir" for compliance's plugin, whose
 component also holds a file outside it that must stay out of the seed; the marketplace: the
 real catalogue of the locked commit,
-tests/unit/fixtures/claude-seed/marketplace-a9facc9.json, a byte copy of git blob efc8e9e67fc3),
+tests/unit/fixtures/claude-seed/marketplace-afd705d.json, a byte copy of git blob 6e8253a4e9c4),
 then break them one way at a time: a wrong version, an extra or a missing plugin, a catalogue
 that pins another tag, commit, repository or directory, a file writable by the terminal's user, a file
 owned by someone else, a symbolic link escaping the seed, special files and hard links. Every
@@ -35,12 +35,13 @@ BUILD = REPO_ROOT / "build"
 SCRIPT = BUILD / "seed_marketplace.py"
 PLAN_FILE = BUILD / "components" / "claude-seed.json"
 LOCK = REPO_ROOT / "components.lock"
-UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-a9facc9.json"
-# `git ls-tree a9facc9 .claude-plugin/marketplace.json` in bulletproof-marketplace
-# (conductor-kernel 0.2.11, conductor-dev 1.2.11, governance 0.3.16; f104e6b's, the catalogue
-# locked before it, pinned conductor-kernel 0.2.10, conductor-dev 1.2.10 and governance 0.3.15;
-# 021c5fc's, before that, pinned governance 0.3.14 and had no bulletproof-compliance entry).
-UPSTREAM_BLOB = "efc8e9e67fc309f8859e561eeb0c0ea5d677bc70"
+UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-afd705d.json"
+# `git ls-tree afd705d .claude-plugin/marketplace.json` in bulletproof-marketplace
+# (conductor-kernel 0.2.11, conductor-dev 1.2.13, governance 0.3.16; a9facc9's, the catalogue
+# locked before it, pinned conductor-dev 1.2.11; f104e6b's, before that, pinned
+# conductor-kernel 0.2.10, conductor-dev 1.2.10 and governance 0.3.15; 021c5fc's, before that,
+# pinned governance 0.3.14 and had no bulletproof-compliance entry).
+UPSTREAM_BLOB = "6e8253a4e9c4a301d238485b31fce74d395d463c"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(BUILD))
 import fetch_components as fc  # noqa: E402
@@ -48,7 +49,7 @@ import seed_marketplace as sm  # noqa: E402
 
 # The seed's plugins by component and by plugin name, in install order: the six release-one
 # plugins (docs/plan.md, Task 4.2), then compliance's (the owner's ruling of 2026-11-29, "Teach
-# seed builder": marketplace a9facc9 lists it as the seventh).
+# seed builder": marketplace afd705d lists it as the seventh).
 PLUGINS = [("conductor-kernel", "conductor-kernel"), ("conductor-dev", "conductor-dev"),
            ("context-guard", "context-guard"), ("governance", "governance"),
            ("orchestrator", "bulletproof-orchestrator"), ("validation-gate", "validation-gate"),
@@ -145,7 +146,7 @@ def test_seed_marketplace_pins_equal_components_lock():
             assert p["tag"] == f"{p['name']}--v{p['version']}" and "subdir" not in p
         assert "workspace" in comp.containers
     assert {p["name"]: p["version"] for p in the_plan["plugins"]} == {
-        "conductor-kernel": "0.2.11", "conductor-dev": "1.2.11", "context-guard": "3.8.3",
+        "conductor-kernel": "0.2.11", "conductor-dev": "1.2.13", "context-guard": "3.8.3",
         "governance": "0.3.16", "bulletproof-orchestrator": "0.2.13", "validation-gate": "0.3.12",
         "bulletproof-compliance": "0.1.0-dev.15"}
 
@@ -178,7 +179,7 @@ def test_the_plan_file_is_the_plan_command_output():
 
 
 def test_the_locked_marketplace_names_exactly_the_locked_tags():
-    """The marketplace's own catalogue at its locked commit (a9facc9; the spec left it UNREAD
+    """The marketplace's own catalogue at its locked commit (afd705d; the spec left it UNREAD
     whether it pins the lock's tags) lists exactly the seven plugins, each pinned to the lock's
     repository, tag and commit (compliance's as a git-subdir source of its "plugin"
     directory). The fixture is a byte copy of that commit's file."""

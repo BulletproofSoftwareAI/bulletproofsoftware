@@ -73,7 +73,7 @@ MARKETPLACE_COMPONENT = "marketplace"
 MARKETPLACE_NAME = "bulletproof"
 # The plugins the seed carries: the six release-one plugins (docs/plan.md, Task 4.2), then
 # compliance's (the owner's ruling of 2026-11-29, "Teach seed builder": the seed carries every
-# plugin the locked marketplace catalogue lists, and marketplace a9facc9 lists seven). In
+# plugin the locked marketplace catalogue lists, and marketplace afd705d lists seven). In
 # install order: conductor-dev depends on conductor-kernel (its plugin.json "dependencies"), so
 # the kernel comes first; compliance's plugin declares no dependency. The marketplace's own
 # catalogue must list exactly these (check_upstream_catalogue), so a plugin added there and not

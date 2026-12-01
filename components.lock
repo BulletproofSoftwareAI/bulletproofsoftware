@@ -29,6 +29,9 @@
 # process-knowledge-mcp v1.0.7, runtime-security v2.0.10, and marketplace main).
 # Four refs again on 2026-11-29 (the memory-prefix fix releases: conductor-kernel--v0.2.11,
 # conductor-dev--v1.2.11, governance--v0.3.16, and marketplace main).
+# Two refs again on 2026-12-01 (the Code Hardener 0.2.2 fix releases: conductor-dev--v1.2.13,
+# and marketplace main). memory v1.1.29 is held at v1.1.28 until its dashboard's new
+# third-party pins (fastapi 0.165.0, pyyaml 6.0.4) clear the 14-day cooldown on 2026-12-04.
 
 [components.a2a-gateway]
 # 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
@@ -74,11 +77,14 @@ containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
 [components.conductor-dev]
+# 2026-12-01: conductor-dev--v1.2.13 (the hardening gate works against a stock Code Hardener
+# 0.2.2: API-key auth in v1.2.12, project create sends consent "denied" in v1.2.13); main is
+# at the tag commit (git ls-remote).
 # 2026-11-29: conductor-dev--v1.2.11 (each memory tool its agents use also granted as
-# mcp__bulletproof-memory__*); main is at the tag commit (git ls-remote).
+# mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-dev"
-tag = "conductor-dev--v1.2.11"
-commit = "d2fd80897088d1e1a7a2aa5c85ab19e4087b6d51"
+tag = "conductor-dev--v1.2.13"
+commit = "537f14338baf11b0742a587e2fec8140769bc698"
 containers = ["workspace"]
 
 [components.conductor-kernel]
@@ -143,6 +149,8 @@ commit = "9781142159095a960563aaae0429ecb613a5e316"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-01: main after the catalog pin merges (marketplace #18 and #19, afd705d:
+# conductor-dev--v1.2.12, then conductor-dev--v1.2.13); still no release tag.
 # 2026-11-29: main after the catalog pin merge (marketplace #17, a9facc9: conductor-kernel--v0.2.11,
 # conductor-dev--v1.2.11, governance--v0.3.16); still no release tag.
 # 2026-11-28: main after the catalog pin merge (marketplace #15: governance--v0.3.15, compliance
@@ -152,7 +160,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "a9facc9de762cbb9d2b6b0924cd01dea641ea872"
+commit = "afd705d42c0f709514f74d80dfa87d50cd62fc85"
 containers = ["workspace"]
 
 [components.memory]
