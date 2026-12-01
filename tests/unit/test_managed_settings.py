@@ -54,7 +54,12 @@ PROXY = "http://egress:8180"
 # proxies (validation-gate completion_claim_gate.py:1595-1598, judge_urlopen), and egress
 # answers a plain-HTTP request 405 (egress-proxy: CONNECT only). The workspace reaches nothing
 # directly but agent's members, so the name opens no way out.
-DIRECT = "ollama-relay"
+# F2 (owner ruling 2026-11-30, "Own stack, auto-joined"): Code Hardener's backend joins agent as
+# `codehardener`, where conductor-dev's hardening step reaches it (CODEHARDENER_URL below); it is
+# an agent member like the relay, so naming it opens no way out either.
+DIRECT = "ollama-relay,codehardener"
+# conductor-dev's Code Hardener settings: constants (the key is not here; bp-login-shell exports it).
+CODEHARDENER = {"CODEHARDENER_URL": "http://codehardener:4000", "CODEHARDENER_CODE_DIR": "/work"}
 
 # Every settings key S0 facts claim 2 confirms, with the value type the docs give. The file may
 # hold only keys from this table. Nested keys are written with a dot.
@@ -222,6 +227,7 @@ EXPECTED = {
         "http_proxy": PROXY,
         "NO_PROXY": DIRECT,
         "no_proxy": DIRECT,
+        **CODEHARDENER,
         **HOOK_ENV,
         "GOVERNANCE_POLICY_DIR": POLICY_DIR,
         **GOVERNANCE_PINS,
@@ -500,9 +506,11 @@ def test_env_pins_updates_telemetry_and_the_proxy(settings):
         assert env[name] == "1", name
     for name in ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"):
         assert env[name] == PROXY, name
-    # Task 4.3: NO_PROXY names the Ollama relay alone, in both spellings (Python reads either,
-    # the lowercase one winning), so a user's value cannot widen or drop it.
+    # Task 4.3: NO_PROXY names the Ollama relay and (F2) Code Hardener alone, in both spellings
+    # (Python reads either, the lowercase one winning), so a user's value cannot widen or drop it.
     assert env["NO_PROXY"] == env["no_proxy"] == DIRECT
+    for name, value in CODEHARDENER.items():
+        assert env[name] == value, name
     for name, value in HOOK_ENV.items():
         assert env[name] == value, name
     # The spec's six (Task 4.7) are all there.

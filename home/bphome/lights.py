@@ -15,7 +15,10 @@ One more light is not part of the stack at all (Task 3.5): ollama, the user's ow
 the address setup stored (health.py). ``stack`` is False for it: it has its row on the page
 and is left out of /healthz, the stack's own answer, because an Ollama that is down degrades
 the stack and does not take it down. That light is green or amber, never red, and its
-source always sends its own fix line.
+source always sends its own fix line. codehardener (the owner's ruling, 2026-11-30) is outside
+the stack too: Code Hardener is its own compose project, so /healthz does not count its light,
+which is amber while it is not installed and red when it is and does not answer
+(codehardener.py).
 
 ``NEEDS`` says which lights need which: while a needed light is amber, a light that is
 green on its own check reads amber too, with the needed light's fix line (health.py).
@@ -108,6 +111,11 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("ollama", "Ollama", "ollama",
               "Run docker compose logs bphome to see why the check of your Ollama's address "
               "did not run", stack=False),
+    # Code Hardener (the owner's ruling, 2026-11-30), its own stack beside this one. Its source
+    # sends the fix line of each state; this one stands for a result gone stale or missing.
+    LightSpec("codehardener", "Code hardener", "codehardener",
+              "Run docker compose logs bphome to see why the check of Code hardener did not "
+              "run", stack=False),
 )
 
 BY_NAME = {spec.name: spec for spec in LIGHTS}

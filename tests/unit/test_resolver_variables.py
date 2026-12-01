@@ -96,6 +96,7 @@ PROGRAMS: dict[str, object] = {
     f"{NODE}/services/memory-mcp/data/check": LOOPBACK,
     f"{NODE}/services/memory-mcp/run": via(GATEWAY, "it execs memory-mcp-serve"),
     f"{WORKSPACE}/libexec/bp-memory-mcp": CLEARS,
+    f"{INIT}/libexec/codehardener-pair": CLEARS,
     f"{WORKSPACE}/libexec/bp-claude-mcp": NO_CREDENTIAL,
     # The home app, in bphome's own container since Milestone 3 (slice S1): it probes the
     # stores and services by name. front's Caddy has no program file of its own any more
@@ -130,6 +131,9 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/static/approvals.js": NO_CREDENTIAL,
     "home/bphome/approvals.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/memory.py": via(HOME_APP, "it runs in the home app's process"),
+    # The owner's ruling, 2026-11-30: Code Hardener's read key to codehardener:4000, from the
+    # home app's collector (and bp status's, which builds the same sources).
+    "home/bphome/codehardener.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/outcomes.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/project.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/sanitize.py": via(HOME_APP, "it runs in the home app's process"),
@@ -175,7 +179,9 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/libexec/bp-claude-plugins": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-guard-run": NO_CREDENTIAL,
-    f"{WORKSPACE}/libexec/bp-login-shell": NO_CREDENTIAL,
+    # F2: it reads Code Hardener's key (through secretfile) into the shell's environment and
+    # opens no connection itself; ttyd starts it with a fixed environment (services/workspace/run).
+    f"{WORKSPACE}/libexec/bp-login-shell": LOCAL,
     f"{INIT}/bin/healthcheck": LOCAL,
     # Task 8.2: bp of the init image, the entrypoint of every tools one-shot (backup-qdrant
     # and restore-stores-qdrant send Qdrant's key to the name qdrant), and its library;

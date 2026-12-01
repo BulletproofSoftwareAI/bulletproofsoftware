@@ -21,8 +21,8 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import (EXPECTED_AMBER, OLLAMA_STUB_FILE, OLLAMA_STUB_URL, healthz_answer,
-                             one_shot_services)
+from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_AMBER,
+                             OLLAMA_STUB_FILE, OLLAMA_STUB_URL, healthz_answer, one_shot_services)
 from test_first_start import inspect
 from test_home import (HEALTHY_LIGHTS, LIGHT_NAMES, OLLAMA_LIGHT, light_as_expected, page_lights,
                        parse_lights, wait_all_healthy, wait_light)
@@ -84,18 +84,22 @@ def test_lights_all_green_after_setup(set_up_stack):
         status, page = stack.http(path)
         assert status == 200, path
         lights = parse_lights(page)
-        assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT]), path
+        assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT, CODEHARDENER_LIGHT]), path
         for name, light in lights.items():
-            if name in EXPECTED_AMBER:
-                # The terminal without Claude Code (M4 slice S9): amber, with its fix line.
+            if name in EXPECTED_AMBER or name in EXPECTED_OUTSIDE_AMBER:
+                # The terminal without Claude Code (M4 slice S9): amber, with its fix line. F2
+                # (2026-11-30, "Own stack, auto-joined"): Code hardener, amber "not installed".
                 assert light_as_expected(name, light, "Healthy"), (path, name, light)
                 continue
             assert (light["state"], light["word"]) == ("green", "Healthy"), (path, name, light)
             assert '<span class="fix">' not in light["body"], (path, name)
         assert html.unescape(lights[OLLAMA_LIGHT]["reason"]) == GREEN, lights[OLLAMA_LIGHT]
         assert '<span class="name">Ollama</span>' in lights[OLLAMA_LIGHT]["body"]
-        total = len(LIGHT_NAMES) + 1
-        assert f"{total - len(EXPECTED_AMBER)} of {total} healthy" in page, path
+        # The bar counts the stack's lights only (bphome app.page): the Ollama's and Code
+        # hardener's are shown above and not counted, so "not installed" leaves it as it is.
+        total = len(LIGHT_NAMES)
+        healthy = total - len(EXPECTED_AMBER)
+        assert f"{healthy} of {total} healthy" in page, path
     assert stack.http("/healthz") == HEALTHZ_OK
     # No model name is in a file the browser loads.
     status, css = stack.http("/static/bphome.css")

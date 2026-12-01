@@ -33,6 +33,15 @@ and SIGQUIT (QUIET) are ignored while it runs, by the seed too, and before the e
 put back as an exec left it before W34 (review w34 r2): ignored if it was ignored when this
 program started (an ignored signal stays ignored across exec), at its default otherwise (a
 caught one, as Python catches SIGINT, is reset by the exec).
+
+Code Hardener (F2, owner ruling 2026-11-30, "Own stack, auto-joined"): when Code Hardener has
+been paired with this stack (codehardener-setup.sh; its pair step writes CH_KEY_FILE), the
+conductor's key is put in the login shell's environment as CH_KEY_VAR, where conductor-dev's
+hardening step reads it (its CODEHARDENER_URL and CODEHARDENER_CODE_DIR are constants of the
+managed settings). It is read through /opt/bp/lib/secretfile.py, the stack's one reader, at each
+session start, so a session started after pairing has it. No file: nothing is set and nothing is
+said (Code Hardener is optional). A file the reader refuses: one "bp-login-shell: " line, and the
+shell starts without it. The value is never printed.
 """
 import os
 import signal
@@ -47,6 +56,9 @@ SEED_ARGV = [SEED, "--judge-only"]
 SEED_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 SEED_TIMEOUT_S = 5
 QUIET = (signal.SIGINT, signal.SIGQUIT)
+LIB = "/opt/bp/lib"
+CH_KEY_FILE = "/secrets/workspace/codehardener-api-key"
+CH_KEY_VAR = "CODEHARDENER_API_KEY"
 
 
 def warn(text: str) -> None:
@@ -81,6 +93,30 @@ def apply_judge() -> None:
         warn(f"{SEED} failed; this session keeps the judge's config as it was")
 
 
+def codehardener_key() -> None:
+    """CH_KEY_VAR from CH_KEY_FILE when it is there (see the module's note). Never raises."""
+    os.environ.pop(CH_KEY_VAR, None)
+    try:
+        if not os.path.lexists(CH_KEY_FILE):
+            return   # Code Hardener is not paired: nothing to set, nothing to say
+        if LIB not in sys.path:
+            sys.path.insert(0, LIB)
+        import secretfile  # noqa: PLC0415 - the image's one reader, only when needed
+        try:
+            value = secretfile.read(CH_KEY_FILE, "codehardener-api-key").strip()
+        except secretfile.SecretFileError as exc:
+            if exc.code != secretfile.ABSENT:
+                warn(f"Code Hardener's key is not usable ({exc.reason}); this session runs "
+                     "without it")
+            return
+        if not value or any(c in value for c in b" \t\r\n"):
+            warn("Code Hardener's key is not one token; this session runs without it")
+            return
+        os.environ[CH_KEY_VAR] = value.decode("ascii")
+    except BaseException:  # noqa: BLE001 - the shell must start
+        warn("Code Hardener's key could not be read; this session runs without it")
+
+
 def main() -> int:
     if len(sys.argv) != 1:
         sys.stderr.write("bp-login-shell: takes no arguments\n")
@@ -92,6 +128,7 @@ def main() -> int:
     for sig in QUIET:
         signal.signal(sig, signal.SIG_IGN)
     apply_judge()
+    codehardener_key()
     for sig, disposition in after_exec.items():
         signal.signal(sig, disposition)
     os.execv(SHELL, ARGV)

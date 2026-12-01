@@ -332,6 +332,13 @@ def test_login_shell_refuses_any_argument_and_is_a_constant_program(monkeypatch,
     text = LOGIN_SHELL.read_text()
     assert text.startswith("#!/usr/bin/python3 -I\n") and os.access(LOGIN_SHELL, os.X_OK)
     code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    # F2: the one use of the environment is a write, Code Hardener's key for the shell (cleared,
+    # then set from the secret file); no variable is ever read.
+    for write in ("    os.environ.pop(CH_KEY_VAR, None)\n",
+                  "        os.environ[CH_KEY_VAR] = value.decode(\"ascii\")\n"):
+        assert code.count(write) == 1, write
+        code = code.replace(write, "")
+    code = code.split('"""', 2)[2]   # the module's note may say "environment"
     assert "environ" not in code and "getenv" not in code
 
 
@@ -465,6 +472,57 @@ def test_a_judge_run_that_succeeds_prints_nothing(monkeypatch, capsys):
     monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
     shell.main()
     assert capsys.readouterr() == ("", "")
+
+
+def _ch_shell(monkeypatch, key_file):
+    """bp-login-shell with its seed run stubbed, the image's reader on the path, and the Code
+    Hardener key file at key_file; returns (module, the environment the shell was given)."""
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    seed_runs(shell, monkeypatch, subprocess.CompletedProcess([], 0, None, b""))
+    monkeypatch.setattr(shell, "LIB", str(WS / "lib"))
+    monkeypatch.setattr(shell, "CH_KEY_FILE", str(key_file))
+    seen = {}
+    monkeypatch.setattr(shell.os, "execv",
+                        lambda path, argv: seen.update(env=dict(shell.os.environ)))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    return shell, seen
+
+
+def test_a_paired_code_hardener_key_reaches_the_shell_and_nothing_is_printed(monkeypatch,
+                                                                             capsys, tmp_path):
+    """F2: codehardener-pair wrote /secrets/workspace/codehardener-api-key (0440): the login
+    shell exports it as CODEHARDENER_API_KEY, where conductor-dev's hardening step reads it."""
+    key = tmp_path / "codehardener-api-key"
+    key.write_text("ah_0000beef_" + "1" * 48 + "\n")
+    key.chmod(0o440)
+    shell, seen = _ch_shell(monkeypatch, key)
+    shell.main()
+    assert seen["env"]["CODEHARDENER_API_KEY"] == "ah_0000beef_" + "1" * 48
+    assert capsys.readouterr() == ("", "")
+    assert (shell.CH_KEY_VAR, load(LOGIN_SHELL, "bp_login_shell_c").CH_KEY_FILE) == (
+        "CODEHARDENER_API_KEY", "/secrets/workspace/codehardener-api-key")
+
+
+def test_without_code_hardener_the_shell_gets_no_key_and_nothing_is_said(monkeypatch, capsys,
+                                                                         tmp_path):
+    monkeypatch.setenv("CODEHARDENER_API_KEY", "inherited-from-ttyd")
+    shell, seen = _ch_shell(monkeypatch, tmp_path / "absent")
+    shell.main()
+    assert "CODEHARDENER_API_KEY" not in seen["env"]
+    assert capsys.readouterr() == ("", "")
+
+
+def test_a_key_file_the_reader_refuses_is_one_line_and_the_shell_starts(monkeypatch, capsys,
+                                                                        tmp_path):
+    key = tmp_path / "codehardener-api-key"
+    key.write_text("ah_0000beef_" + "1" * 48 + "\n")
+    key.chmod(0o644)   # others may read it: the stack's reader refuses it
+    shell, seen = _ch_shell(monkeypatch, key)
+    shell.main()
+    assert "CODEHARDENER_API_KEY" not in seen["env"]
+    err = capsys.readouterr().err
+    assert err.startswith("bp-login-shell: Code Hardener's key is not usable (")
+    assert err.count("\n") == 1 and "1" * 48 not in err
 
 
 def test_a_hung_seed_is_killed_at_the_timeout_and_the_shell_still_starts(monkeypatch, tmp_path,

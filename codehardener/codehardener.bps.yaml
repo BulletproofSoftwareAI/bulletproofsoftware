@@ -1,0 +1,132 @@
+# Code Hardener beside the BPS stack (F2; owner ruling 2026-11-30, "Own stack, auto-joined").
+#
+# Code Hardener runs as its own compose project, from its own docker-compose.yml in its
+# published source release (bulletproof-codehardener v0.2.2: its schema, migrations and scanner
+# configs come from that tree, its images from ghcr). This file is a second -f on top of it:
+#
+#   docker compose -p bulletproofsoftware-codehardener \
+#     -f docker-compose.yml -f codehardener.bps.yaml up -d postgres redis backend scanner
+#
+# codehardener-setup.sh runs that, then `init` (migrations) and `pair` (the keys); it is the
+# one command docs/install.md gives. What this file changes, and nothing else:
+#   - Nothing of Code Hardener listens on the host: postgres, redis and backend publish no port
+#     (a user's own Postgres or Redis on 5432/6379 stays theirs). BPS reaches the API inside
+#     Docker only.
+#   - backend joins BPS's `agent` network (internal: no way out through it) as `codehardener`,
+#     where the terminal (the conductor's hardening step) and bphome (the Code Hardener page)
+#     reach http://codehardener:4000. It stays on its own `codehardener` network too.
+#   - The scanner reads the code under BPS's /work: BPS's `work` volume, read-only, at
+#     /host-code (scanner) and /repos (backend), so /work/<x> in the terminal is
+#     file:///host-code/<x> to Code Hardener (conductor-dev's CODEHARDENER_CODE_DIR=/work).
+#   - init applies the migrations only (its n8n and DefectDojo phases wait up to 400 s for
+#     services this stack does not run).
+#   - pair, a one-shot on BPS's init image, makes the service account and the two keys and
+#     writes them where BPS reads them (codehardener-pair).
+# BP_PROJECT is the BPS stack's compose project (default bulletproofsoftware, compose.yaml's
+# `name:`); the external names below are that project's.
+
+services:
+  postgres:
+    ports: !reset []
+  redis:
+    ports: !reset []
+  backend:
+    ports: !reset []
+    # /work is 7400:7300 0750 (BPS's volume-owners): group 7300 lets Code Hardener's uid in, as
+    # it does docs-portal; what bp makes under it (umask 022) is readable by anyone who gets in.
+    group_add: ["7300"]
+    volumes:
+      - {type: volume, source: bp-work, target: /repos, read_only: true}
+    networks:
+      codehardener: {}
+      bp-agent:
+        aliases: [codehardener]
+  scanner:
+    # As the backend: the scanner clones file:///host-code/<project> as its own uid, which
+    # cannot enter /work without group 7300 (git: "does not appear to be a git repository").
+    group_add: ["7300"]
+    volumes:
+      - {type: volume, source: bp-work, target: /host-code, read_only: true}
+    # Only its own network: llm_runner and repo_code serve the LLM and repo runners, which this
+    # stack does not run; each would take one more of Docker's address pools (a machine with
+    # few left refused one in the F2 container test).
+    networks: !override [codehardener]
+  init:
+    # Phase 1 of Code Hardener's scripts/init-all.sh: every migration in order, run by
+    # codehardener-setup.sh before the backend starts. A migration that postgres/init.sql (or
+    # an earlier run) already applied fails on its first statement, as in init-all.sh's
+    # EXPECTED FAILURES list; measured on 0.2.2, a fresh database and a rerun: "already exists"
+    # (003, 007, 010, 010b on a rerun, 013, 018), 015's `column "risk_level" does not exist`
+    # and 017's `operator does not exist: uuid !~ unknown`. Only those are passed over; any
+    # other error (no connection, a refused password, a broken statement) fails the run, exit 1.
+    entrypoint:
+      - /bin/sh
+      - -c
+      - |
+        set -u
+        i=0
+        until PGPASSWORD="$$DB_PASSWORD" psql -q -h postgres -U codehardener -d codehardener \
+                -c 'select 1' >/dev/null 2>&1; do
+          i=$$((i + 1))
+          if [ "$$i" -ge 60 ]; then
+            echo "migrations: the database did not accept a connection within 120 s"
+            exit 1
+          fi
+          sleep 2
+        done
+        failed=0
+        for m in /app/migrations/*.sql; do
+          n=$${m##*/}
+          if err=$$(PGPASSWORD="$$DB_PASSWORD" psql -q -v ON_ERROR_STOP=1 -h postgres \
+                   -U codehardener -d codehardener -f "$$m" 2>&1 >/dev/null); then
+            echo "migration ok: $$n"
+            continue
+          fi
+          line=$$(printf '%s\n' "$$err" | grep -m1 'ERROR:' | sed 's/.*ERROR: *//')
+          case "$$n|$$line" in
+            *"already exists"* | 015_*'|column "risk_level" does not exist' | \
+            017_*'|operator does not exist: uuid !~ unknown')
+              echo "migration already applied: $$n" ;;
+            *)
+              echo "migration FAILED: $$n: $${line:-psql exited with an error}"
+              failed=1 ;;
+          esac
+        done
+        exit $$failed
+  pair:
+    image: ${BP_INIT_IMAGE:-ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:latest}
+    entrypoint: [/usr/bin/python3, -I, /opt/bp/libexec/codehardener-pair]
+    user: "0:0"
+    restart: "no"
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE, FOWNER]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - {type: volume, source: pair-state, target: /data/pair}
+      - {type: volume, source: bp-secrets, target: /secrets}
+    networks: [codehardener]
+    depends_on:
+      backend:
+        condition: service_healthy
+
+volumes:
+  pair-state: {}
+  bp-work:
+    external: true
+    name: ${BP_PROJECT:-bulletproofsoftware}_work
+  bp-secrets:
+    external: true
+    name: ${BP_PROJECT:-bulletproofsoftware}_secrets
+
+networks:
+  bp-agent:
+    external: true
+    name: ${BP_PROJECT:-bulletproofsoftware}_agent
+  # No way out (the owner's ruling, 2026-11-30, "No internet for CH"): the terminal's key can
+  # create projects and scans, and Code Hardener's scanner fetches whatever a project names (a
+  # repository URL, a DAST target, an image); on a network with a route out that would be a way
+  # around BPS's egress allow-list. Internal, it scans only what is in /work. Its images and
+  # source are fetched on the host by codehardener-setup.sh, before anything starts.
+  codehardener:
+    internal: true

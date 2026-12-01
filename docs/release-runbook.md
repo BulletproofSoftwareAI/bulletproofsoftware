@@ -674,7 +674,8 @@ Now do Step 5, row 5.1, above.
    - `docker compose --env-file images.lock down` keeps the data (README, "What a restart
      does").
    - `docker compose --env-file images.lock down -v` removes everything, your Claude sign-in on
-     the `claude-config` volume included, and setup starts again.
+     the `claude-config` volume included, and setup starts again. With Code Hardener installed,
+     take it down first (docs/install.md, section 4), or the `work` volume stays.
    - On a machine used only for this test, the second is the clean end.
 3. `docker logout ghcr.io`.
 4. If row G6 was started more than once, the browser terminal's

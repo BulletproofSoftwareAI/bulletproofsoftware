@@ -2,7 +2,7 @@
 
 > **Release one, [v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0), was published on 2026-11-28.** Its five images on ghcr.io are public and signed with cosign (the release carries `cosign.pub`), and [docs/install.md](docs/install.md) installs it with no registry sign-in. From this checkout, `docker compose --env-file dev.env build` and then `docker compose --env-file dev.env up -d` build and start the whole stack (Development, below).
 
-`bulletproofsoftware` installs the whole Bulletproof Software toolset from one `compose.yaml`. That covers the memory, compliance, governance, event-router, metrics, a2a-gateway, runtime-security and docs services, plus Claude Code with the Bulletproof plugins. The services run as a private Docker Compose stack whose containers are named `bulletproofsoftware-*`, and only the front door is published, on `127.0.0.1:8080`. A three-input setup page takes a user from `docker compose up -d` to using everything. In release two, codehardener ships as its own `codehardener-*` stack, which works alone and joins this one when both run. The design is in [docs/design.md](docs/design.md) and the build plan in [docs/plan.md](docs/plan.md). `components.lock` pins the exact release and commit of every component that goes into the images.
+`bulletproofsoftware` installs the whole Bulletproof Software toolset from one `compose.yaml`. That covers the memory, compliance, governance, event-router, metrics, a2a-gateway, runtime-security and docs services, plus Claude Code with the Bulletproof plugins. The services run as a private Docker Compose stack whose containers are named `bulletproofsoftware-*`, and only the front door is published, on `127.0.0.1:8080`. A three-input setup page takes a user from `docker compose up -d` to using everything. Code Hardener runs as its own stack beside this one: `sh codehardener-setup.sh`, from the release, installs it and connects it, so the terminal's conductor and the Code hardener page use it (docs/install.md, section 4). The design is in [docs/design.md](docs/design.md) and the build plan in [docs/plan.md](docs/plan.md). `components.lock` pins the exact release and commit of every component that goes into the images.
 
 ## What works today
 
@@ -17,7 +17,7 @@
 ## Coming
 
 - Next: a PRD tool and a Design tool. They are menu entries now; until each tool ships, its page is a preview with fictional sample data, labelled "Preview · sample data".
-- Release two: Code hardener and Economics (until then each page is a labelled preview with sample data, as are their panels and the Activity panel on the Overview, and the System page's cards for runtime-security, metrics-engine, event-router and a2a-gateway), markdown-for-agents, and the scheduler, so memory's scheduled maintenance runs only from release two.
+- Release two: Economics (until then its page is a labelled preview with sample data, as is its panel and the Activity panel on the Overview, and the System page's cards for runtime-security, metrics-engine, event-router and a2a-gateway), markdown-for-agents, and the scheduler, so memory's scheduled maintenance runs only from release two.
 
 To install a release: [docs/install.md](docs/install.md). It covers the release files and their checks (checksums and image signatures), Ollama, an SSH tunnel for a server, upgrade, backup and restore, and the measured minimums.
 
@@ -91,7 +91,7 @@ Each sign-in, failed sign-in and sign-out leaves one line in `docker compose log
 
 Governance approvals: when the governance plugin in the workspace asks for approval before an outward-facing action (an email, a published page), the request appears in the home page's "Needs you" panel within a few seconds, and on the Approvals page with Approve and Deny. (The governance hook in `workspace` writes each request to the `approval-requests` volume, which `bphome` mounts read-only; the root-owned approver config, `/usr/local/governance-lib/governance-approver.env`, points the hook there.) A request that nobody answers is denied when it expires. Each decision leaves a line in the same audit log, `approval-approve` or `approval-deny`, with the request id and the admin who decided (`id=… by=…`).
 
-What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again.
+What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again (with Code Hardener installed, take it down first: [docs/install.md](docs/install.md), section 4).
 
 ### The Ollama light
 

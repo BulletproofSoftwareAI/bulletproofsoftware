@@ -1,0 +1,6 @@
+{# Code Hardener's open findings by severity, from its summary (codehardener.py). #}
+<ul class="sev" aria-label="Open findings by severity">
+{% for label, n, kind in ch.severities %}
+<li{% if kind %} data-kind="{{ kind }}"{% endif %}><b>{{ n }}</b><span>{{ label }}</span></li>
+{% endfor %}
+</ul>

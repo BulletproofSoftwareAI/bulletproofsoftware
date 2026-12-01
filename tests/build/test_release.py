@@ -311,14 +311,17 @@ def git(repo: Path, *args: str) -> str:
     return proc.stdout.strip()
 
 
+CODEHARDENER_ASSETS = ("codehardener/codehardener-setup.sh", "codehardener/codehardener.bps.yaml")
+
+
 def make_world(tmp_path):
     repo, stubdir, bindir, home = (tmp_path / n for n in ("repo", "stub", "bin", "home"))
     for d in (repo / "build" / "components", repo / "tests" / "container", stubdir, bindir,
               home / ".docker", PLACEHOLDERS_IN(repo).parent, stubdir / "images",
-              stubdir / "tags"):
+              stubdir / "tags", repo / "codehardener"):
         d.mkdir(parents=True)
     for rel in ("build/release.sh", "build/release_lib.py", "build/check_images_lock.py",
-                "compose.yaml", ".gitignore"):
+                "compose.yaml", ".gitignore", *CODEHARDENER_ASSETS):
         shutil.copy(ROOT / rel, repo / rel)
     shutil.copy(PLACEHOLDERS, PLACEHOLDERS_IN(repo))
     (repo / "build" / "stage_component.py").write_text(STAGE, encoding="utf-8")
@@ -572,6 +575,11 @@ def test_the_default_run_publishes_nothing(world, shell):
             assert (release / f"sbom-{role}-{arch}.spdx.json").is_file()
     digest = hashlib.sha256((world.repo / "compose.yaml").read_bytes()).hexdigest()
     assert (release / "compose.yaml.sha256").read_text() == f"{digest}  compose.yaml\n"
+    # F2: Code Hardener's setup script and override ship as they are at the commit.
+    for rel in CODEHARDENER_ASSETS:
+        name = rel.split("/")[-1]
+        assert (release / name).read_bytes() == (world.repo / rel).read_bytes(), name
+        assert f"  {name}\n" in (release / "SHA256SUMS").read_text(), name
     assert "busybox" in (release / "licences.md").read_text()
     assert "GPL-2.0-only" in (release / "licences.md").read_text()
     # Nothing was written into the tracked tree.
@@ -1263,12 +1271,14 @@ def test_publish_with_both_pushes_signs_by_digest_and_drafts_the_release(world):
         f"release create v{VERSION} --repo BulletproofSoftwareAI/bulletproofsoftware --draft "
         f"--target {git(world.repo, 'rev-parse', 'HEAD')} --title v{VERSION} --notes-file ")
     for asset in ("compose.yaml", "compose.yaml.sha256", "images.lock", "licences.md",
-                  "SHA256SUMS", "sbom-front-amd64.spdx.json"):
+                  "SHA256SUMS", "sbom-front-amd64.spdx.json", "codehardener-setup.sh",
+                  "codehardener.bps.yaml"):
         assert f"/release/{asset}" in args, asset
     assert args.endswith("/signing/cosign.pub")
     sums = (world.work / "release" / "SHA256SUMS").read_text()
-    # compose.yaml, its checksum, images.lock, licences.md, notes.md and one SBOM per image and platform.
-    assert len(sums.splitlines()) == 5 + len(ROLES) * len(ARCHES) and "  images.lock\n" in sums
+    # compose.yaml, its checksum, images.lock, licences.md, notes.md, Code Hardener's setup script
+    # and override (F2), and one SBOM per image and platform.
+    assert len(sums.splitlines()) == 7 + len(ROLES) * len(ARCHES) and "  images.lock\n" in sums
     assert "latest" not in (world.stub / "calls.log").read_text()
     assert "Dry run" not in proc.stdout and "DRAFT release" in proc.stdout
     # No tag was made here: the tag appears when the owner publishes the draft.

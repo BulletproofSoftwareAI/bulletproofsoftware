@@ -1,0 +1,13 @@
+{# The overview's Code hardener panel (the owner's ruling, 2026-11-30): Code Hardener's own quality
+   score, totals and open findings by severity, or truthfully why none is shown (codehardener.py).
+   Every value from Code Hardener is untrusted text: autoescaped, never a link, class or request. #}
+<section class="panel {{ span }}" data-panel="codehardener" data-state="{{ ch.state }}">
+<header><span class="dot" data-state="{{ ch.dot }}" aria-hidden="true"></span><h2>{{ heading }}</h2><a class="open" href="{{ opens['codehardener'] }}" aria-label="Open {{ heading }}">Open</a></header>
+{% if ch.state == "live" %}
+<div class="live" data-state="green"><p><span class="word" data-state="green">{{ ch.word }}</span> <span class="reason">Quality score {{ ch.score }}{% if ch.level %} ({{ ch.level }}){% endif %}</span></p><p class="counts">{{ ch.totals|join(" · ") }}</p></div>
+{% include "codehardener_severities.html" %}
+<p class="checked">Checked: {{ ch.checked }}</p>
+{% else %}
+{% include "codehardener_state.html" %}
+{% endif %}
+</section>
