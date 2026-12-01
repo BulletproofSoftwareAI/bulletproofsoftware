@@ -95,8 +95,10 @@ def test_lights_all_green_after_setup(set_up_stack):
             assert '<span class="fix">' not in light["body"], (path, name)
         assert html.unescape(lights[OLLAMA_LIGHT]["reason"]) == GREEN, lights[OLLAMA_LIGHT]
         assert '<span class="name">Ollama</span>' in lights[OLLAMA_LIGHT]["body"]
-        total = len(LIGHT_NAMES) + 2  # the Ollama's and, since F2, Code hardener's
-        healthy = total - len(EXPECTED_AMBER) - len(EXPECTED_OUTSIDE_AMBER)
+        # The bar counts the stack's lights only (bphome app.page): the Ollama's and Code
+        # hardener's are shown above and not counted, so "not installed" leaves it as it is.
+        total = len(LIGHT_NAMES)
+        healthy = total - len(EXPECTED_AMBER)
         assert f"{healthy} of {total} healthy" in page, path
     assert stack.http("/healthz") == HEALTHZ_OK
     # No model name is in a file the browser loads.

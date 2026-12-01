@@ -45,6 +45,7 @@ import math
 import re
 import time
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from .collector import ProbeError, Result, Source, describe
 from .memory import holds_credential
@@ -77,15 +78,20 @@ INSTALL_LINE = "To install it, run this one command from the release:"
 NOT_INSTALLED = f"{LIGHT}: not installed: Code hardener is not connected"
 INSTALL_FIX = f"To install Code hardener, run {INSTALL_COMMAND} from the release"
 KEY_REFUSED = "Code hardener refused the home app's read key"
+KEY_UNUSABLE = "the home app's read key for Code hardener cannot be used"
+# A key Code Hardener refuses, or one this app cannot read: the containers may well be running;
+# the setup keeps a key that works and replaces one that does not (codehardener-pair).
+REPAIR_FIX = (f"Run {INSTALL_COMMAND} again from the release: it keeps a key that works and "
+              "replaces one that does not")
 DOWN_FIX = ("Code hardener runs as its own stack beside BPS.ai. Check that its containers are "
             "running (docker ps lists them); this page checks again every few seconds")
 STALE_FIX = ("This view has not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
 # A scan's time: ISO 8601 ("2026-11-30T23:43:08.487Z"), or a timestamptz as Postgres prints it
-# ("2026-11-30 23:43:08.487826+00"), which is what Code Hardener 0.2.2's summary sends for each
-# newest scan (its raw query's rows go out as they come).
-ISO_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})")
-UTC_ZONE = re.compile(r"(Z|\+00(:?00)?)\Z")
+# ("2026-11-30 23:43:08.487826+00", in the database's own zone), which is what Code Hardener
+# 0.2.2's summary sends for each newest scan (its raw query's rows go out as they come). It
+# must hold a date and a time; datetime.fromisoformat reads both forms and any offset.
+ISO_TIME = re.compile(r"\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}")
 
 
 @dataclass
@@ -116,15 +122,29 @@ def word(value, secrets: list[str]) -> str:
     return cleaned if len(cleaned) <= MAX_WORD else cleaned[:MAX_WORD - 1] + "…"
 
 
+def instant(value) -> datetime:
+    """A scan's time (either form in ISO_TIME): in UTC when it carries an offset, as it is
+    (naive) when it carries none; Shape for anything else."""
+    if not isinstance(value, str) or not ISO_TIME.match(value):
+        raise Shape
+    try:
+        when = datetime.fromisoformat(value)
+    except ValueError:
+        raise Shape from None
+    return when.astimezone(timezone.utc) if when.tzinfo else when
+
+
 def moment(value) -> str:
-    """A scan's time, "YYYY-MM-DD HH:MM", from either form in ISO_TIME, with "UTC" when the
-    time says so ("Z", "+00" or "+00:00")."""
-    if not isinstance(value, str):
-        raise Shape
-    m = ISO_TIME.match(value)
-    if not m:
-        raise Shape
-    return f"{m.group(1)} {m.group(2)}" + (" UTC" if UTC_ZONE.search(value) else "")
+    """A scan's time as shown, "YYYY-MM-DD HH:MM": in UTC, and saying so, when the time carries
+    an offset (any: "Z", "+00", "+05:30"); as it is, with no zone, when it carries none."""
+    when = instant(value)
+    return when.strftime("%Y-%m-%d %H:%M") + (" UTC" if when.tzinfo else "")
+
+
+def order(value) -> float:
+    """The sort key of a scan's time: the instant; a time with no offset is taken as UTC."""
+    when = instant(value)
+    return (when if when.tzinfo else when.replace(tzinfo=timezone.utc)).timestamp()
 
 
 def plural(n: int, one: str, many: str) -> str:
@@ -162,8 +182,7 @@ def normalize(doc, secrets: list[str]) -> dict:
                                                           "info"))
         if not isinstance(item.get("createdAt"), str):
             raise Shape
-        # Sorted as text with the date and time apart by "T" in both forms.
-        scans.append((item["createdAt"].replace(" ", "T", 1), {
+        scans.append((order(item["createdAt"]), {
             "project": word(item.get("projectName"), secrets),
             "status": word(item.get("status"), secrets),
             "when": moment(item["createdAt"]),
@@ -208,7 +227,7 @@ def codehardener_source(store, cache: CodeHardenerCache, clock=time.time, host: 
         except Absent:
             return Result("amber", NOT_INSTALLED, INSTALL_FIX)
         except ProbeError as exc:
-            return down(str(exc))
+            return Result("red", f"{LIGHT}: {KEY_UNUSABLE}: {exc}", REPAIR_FIX)
         auth = (("Authorization", f"ApiKey {key}"),)
         try:
             answers = await asyncio.gather(call(HEALTH_PATH),
@@ -229,7 +248,8 @@ def codehardener_source(store, cache: CodeHardenerCache, clock=time.time, host: 
         if health_status != 200:
             return down(f"GET {HEALTH_PATH} answered HTTP {health_status}")
         if status in (401, 403):
-            return down(f"GET {SUMMARY_PATH} answered HTTP {status}: {KEY_REFUSED}")
+            return Result("red", f"{LIGHT}: GET {SUMMARY_PATH} answered HTTP {status}: "
+                                 f"{KEY_REFUSED}", REPAIR_FIX)
         if status != 200:
             return down(f"GET {SUMMARY_PATH} answered HTTP {status}")
         secrets = store.values()
@@ -272,8 +292,9 @@ def panel_view(entry, cache: CodeHardenerCache, now: float, when) -> dict:
         return {"state": "absent", "word": "Not connected", "dot": "amber",
                 "line": NOT_CONNECTED, "install": INSTALL_LINE, "command": INSTALL_COMMAND}
     if entry.state != "green":
-        return {"state": "down", "word": "Refused" if KEY_REFUSED in entry.reason
-                else "Not reachable", "dot": "red", "line": entry.reason,
+        word = ("Refused" if KEY_REFUSED in entry.reason else
+                "Key unusable" if KEY_UNUSABLE in entry.reason else "Not reachable")
+        return {"state": "down", "word": word, "dot": "red", "line": entry.reason,
                 "last_good": when(cache.fetched_at), "fix": entry.fix or DOWN_FIX}
     if cache.view is None or cache.fetched_at is None:
         return {"state": "checking", "word": "Checking", "dot": "checking"}

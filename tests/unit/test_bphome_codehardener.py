@@ -314,13 +314,15 @@ def test_unreachable_names_the_request_and_its_status(secrets_dir, api, capsys, 
     home.clock.t += 10
     home.round()
     light = home.light()
-    assert (light.state, light.reason, light.fix) == ("red", reason, codehardener.DOWN_FIX), case
+    # A refused key is the key's fault, not the containers': the setup replaces it.
+    fix = codehardener.REPAIR_FIX if word == "Refused" else codehardener.DOWN_FIX
+    assert (light.state, light.reason, light.fix) == ("red", reason, fix), case
     for page in (home.view(), home.panel()):
         text = text_of(page)
         assert 'data-state="down"' in page, case
         assert word in text and reason in text, case
         assert "Last good: 2026-11-30 09:00:00 UTC" in text, case
-        assert f"Fix: {codehardener.DOWN_FIX}" in text, case
+        assert f"Fix: {fix}" in text, case
         # The last good figures are not shown as live, and nothing of the answer is shown.
         for gone in ("842", "Newest scans", "anonymous", "dist/x.js", "Traceback",
                      "not json", *SAMPLE_WORDS):
@@ -359,11 +361,17 @@ def test_a_key_the_reader_refuses_is_not_reachable_not_not_installed(secrets_dir
     home.round()
     assert home.light().state == "red"
     assert home.light().reason == (
-        "codehardener: cannot read the credential codehardener-read-key: can be read or written "
-        "by others (mode 0644); refused")
+        "codehardener: the home app's read key for Code hardener cannot be used: cannot read the "
+        "credential codehardener-read-key: can be read or written by others (mode 0644); refused")
     assert FakeCodeHardener.seen == []
-    assert 'data-state="down"' in home.view()
-    assert "sh codehardener-setup.sh" not in home.view()
+    view = home.view()
+    assert 'data-state="down"' in view
+    # The key is the fault, not the containers: the view says so and sends the user to the
+    # setup, which replaces a key that does not work.
+    text = text_of(view)
+    assert "Key unusable" in text and "Not reachable" not in text
+    assert codehardener.REPAIR_FIX in htmllib.unescape(text)
+    assert codehardener.DOWN_FIX not in htmllib.unescape(text)
 
 
 def test_no_proxy_setting_is_read(secrets_dir, api, monkeypatch):
@@ -425,7 +433,21 @@ def test_postgres_text_times_are_shown_as_code_hardener_0_2_2_sends_them(secrets
         "2026-11-30 23:43 UTC", "2026-11-30 09:15 UTC", "2026-11-29 08:00 UTC"], scans
 
 
-@pytest.mark.parametrize("value", ["2026-11-30 23:43", "30/11/2026 23:43", "", "2026-11-30"])
+def test_a_time_with_another_offset_is_shown_and_sorted_in_utc(secrets_dir, api):
+    # A database whose TimeZone is not UTC prints its own offset: 08:00+05:30 is 02:30 UTC,
+    # older than 09:15 UTC, though it reads later as text.
+    port, answers = api
+    data = answers[SUMMARY_PATH][1]["data"]
+    data["recentScans"] = [dict(data["recentScans"][0], createdAt="2026-11-30 08:00:00+05:30"),
+                           dict(data["recentScans"][1], createdAt="2026-11-30T09:15:00Z")]
+    home = Home(secrets_dir, port)
+    home.round()
+    scans = [text_of(s).strip() for s in re.findall(r'<li class="scan">(.*?)</li>', home.view())]
+    assert [s.split(" · ")[1] for s in scans] == ["2026-11-30 09:15 UTC", "2026-11-30 02:30 UTC"]
+
+
+@pytest.mark.parametrize("value", ["2026-11-30 23:43", "30/11/2026 23:43", "", "2026-11-30",
+                                   "2026-13-45 25:61"])
 def test_a_time_in_no_known_form_is_refused(value):
     if value == "2026-11-30 23:43":
         assert codehardener.moment(value) == "2026-11-30 23:43"   # no zone: shown without UTC

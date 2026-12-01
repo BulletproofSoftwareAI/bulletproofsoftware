@@ -84,6 +84,9 @@ NOT_A_CONTAINER = {"first-start"}
 OUTSIDE = {"ollama", "codehardener"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
+# The bar's count is the stack's (app.page): the lights outside it, the user's Ollama and Code
+# Hardener, are shown and not counted.
+STACK = [spec.name for spec in LIGHTS if spec.stack]
 # The lights /healthz counts: the stack's own.
 STACK_LIGHTS = [spec.name for spec in LIGHTS if spec.stack]
 # The exporter's answer with no run in /work (Task 1.8).
@@ -323,7 +326,7 @@ def test_checking_before_the_first_result(home):
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
-    assert "0 of 21 healthy" in page
+    assert f"0 of {len(STACK)} healthy" in page
 
 
 def test_no_stale_as_live(home):
@@ -343,7 +346,7 @@ def test_no_stale_as_live(home):
         assert "no result for 31 s" in light["reason"], light
         assert home_app.when(good_at) in light["body"], light
         assert "Healthy" not in light["body"]
-    assert "0 of 21 healthy" in page
+    assert f"0 of {len(STACK)} healthy" in page
     assert client.get("/healthz").status_code == 503
 
 
@@ -436,13 +439,29 @@ def test_a_source_that_omits_a_light_marks_it_red(home):
     assert lights["valkey"]["word"] == "Healthy"
 
 
+def test_lights_outside_the_stack_do_not_set_the_bar(home):
+    # An install without the optional Code Hardener (its light amber, "not installed"), or with
+    # it down (red), is a healthy stack: the bar's dot and count are the stack's alone. The
+    # light is still shown, with its own state. (An amber Ollama is felt through memory, a stack
+    # light that follows it: test_bphome_health.py.)
+    client, collector, _, fakes = home
+    for state, reason in (("amber", "codehardener: not installed: Code hardener is not connected"),
+                          ("red", "codehardener: GET /health answered HTTP 502")):
+        fakes["codehardener"].answer = {"codehardener": Result(state, reason)}
+        run_round(collector)
+        page = client.get("/").text
+        assert f"{len(STACK)} of {len(STACK)} healthy" in page, state
+        assert '<p class="health" data-state="green">' in page, state
+        assert lights_of(page)["codehardener"]["state"] == state
+
+
 def test_amber_reads_degraded(home):
     client, collector, _, fakes = home
     fakes["valkey"].answer = {"valkey": Result("amber", "valkey: degraded: slow")}
     run_round(collector)
     page = client.get("/").text
     assert lights_of(page)["valkey"]["word"] == "Degraded"
-    assert "20 of 21 healthy" in page
+    assert f"{len(STACK) - 1} of {len(STACK)} healthy" in page   # valkey amber
 
 
 # --- /healthz and /healthz/home (call 9; Milestone 3, slice S1) ---------------------------
@@ -765,7 +784,7 @@ def test_every_other_panel_tells_the_truth(home):
     assert home_app.PREVIEW not in rest
     text = htmllib.unescape(re.sub(r"<[^>]+>", " ", rest))
     numbers = set(re.findall(r"\b\d+\b", text))
-    allowed = {str(len(NAMES))} | set(re.findall(r"\d+", " ".join(
+    allowed = {str(len(STACK))} | set(re.findall(r"\d+", " ".join(
         home_app.when(collector.entries[n].checked_at) for n in NAMES)))
     assert numbers <= allowed | {"0"}, numbers - allowed
 

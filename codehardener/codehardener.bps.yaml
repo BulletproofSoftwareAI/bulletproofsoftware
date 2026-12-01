@@ -52,22 +52,47 @@ services:
     # few left refused one in the F2 container test).
     networks: !override [codehardener]
   init:
-    # Phase 1 of Code Hardener's scripts/init-all.sh: every migration in order. A migration
-    # that postgres/init.sql already contains fails on its first statement, as it does there
-    # (its EXPECTED FAILURES list); the loop goes on, as init-all.sh does.
+    # Phase 1 of Code Hardener's scripts/init-all.sh: every migration in order, run by
+    # codehardener-setup.sh before the backend starts. A migration that postgres/init.sql (or
+    # an earlier run) already applied fails on its first statement, as in init-all.sh's
+    # EXPECTED FAILURES list; measured on 0.2.2, a fresh database and a rerun: "already exists"
+    # (003, 007, 010, 010b on a rerun, 013, 018), 015's `column "risk_level" does not exist`
+    # and 017's `operator does not exist: uuid !~ unknown`. Only those are passed over; any
+    # other error (no connection, a refused password, a broken statement) fails the run, exit 1.
     entrypoint:
       - /bin/sh
       - -c
       - |
         set -u
-        for m in /app/migrations/*.sql; do
-          if PGPASSWORD="$$DB_PASSWORD" psql -q -v ON_ERROR_STOP=1 -h postgres -U codehardener \
-               -d codehardener -f "$$m" >/dev/null 2>&1; then
-            echo "migration ok: $${m##*/}"
-          else
-            echo "migration not applied (already in init.sql, or failed): $${m##*/}"
+        i=0
+        until PGPASSWORD="$$DB_PASSWORD" psql -q -h postgres -U codehardener -d codehardener \
+                -c 'select 1' >/dev/null 2>&1; do
+          i=$$((i + 1))
+          if [ "$$i" -ge 60 ]; then
+            echo "migrations: the database did not accept a connection within 120 s"
+            exit 1
           fi
+          sleep 2
         done
+        failed=0
+        for m in /app/migrations/*.sql; do
+          n=$${m##*/}
+          if err=$$(PGPASSWORD="$$DB_PASSWORD" psql -q -v ON_ERROR_STOP=1 -h postgres \
+                   -U codehardener -d codehardener -f "$$m" 2>&1 >/dev/null); then
+            echo "migration ok: $$n"
+            continue
+          fi
+          line=$$(printf '%s\n' "$$err" | grep -m1 'ERROR:' | sed 's/.*ERROR: *//')
+          case "$$n|$$line" in
+            *"already exists"* | 015_*'|column "risk_level" does not exist' | \
+            017_*'|operator does not exist: uuid !~ unknown')
+              echo "migration already applied: $$n" ;;
+            *)
+              echo "migration FAILED: $$n: $${line:-psql exited with an error}"
+              failed=1 ;;
+          esac
+        done
+        exit $$failed
   pair:
     image: ${BP_INIT_IMAGE:-ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:latest}
     entrypoint: [/usr/bin/python3, -I, /opt/bp/libexec/codehardener-pair]
@@ -98,3 +123,10 @@ networks:
   bp-agent:
     external: true
     name: ${BP_PROJECT:-bulletproofsoftware}_agent
+  # No way out (the owner's ruling, 2026-11-30, "No internet for CH"): the terminal's key can
+  # create projects and scans, and Code Hardener's scanner fetches whatever a project names (a
+  # repository URL, a DAST target, an image); on a network with a route out that would be a way
+  # around BPS's egress allow-list. Internal, it scans only what is in /work. Its images and
+  # source are fetched on the host by codehardener-setup.sh, before anything starts.
+  codehardener:
+    internal: true

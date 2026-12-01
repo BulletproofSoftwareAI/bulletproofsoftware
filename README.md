@@ -91,7 +91,7 @@ Each sign-in, failed sign-in and sign-out leaves one line in `docker compose log
 
 Governance approvals: when the governance plugin in the workspace asks for approval before an outward-facing action (an email, a published page), the request appears in the home page's "Needs you" panel within a few seconds, and on the Approvals page with Approve and Deny. (The governance hook in `workspace` writes each request to the `approval-requests` volume, which `bphome` mounts read-only; the root-owned approver config, `/usr/local/governance-lib/governance-approver.env`, points the hook there.) A request that nobody answers is denied when it expires. Each decision leaves a line in the same audit log, `approval-approve` or `approval-deny`, with the request id and the admin who decided (`id=… by=…`).
 
-What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again.
+What a restart does: `docker compose restart bphome` (or `down` and `up` without `-v`) signs everyone out; the admin, the Ollama address, the failed sign-in count and the audit log stay. A setup that was between its two steps is forgotten: start it again. `docker compose down -v` removes everything, and setup starts again (with Code Hardener installed, take it down first: [docs/install.md](docs/install.md), section 4).
 
 ### The Ollama light
 

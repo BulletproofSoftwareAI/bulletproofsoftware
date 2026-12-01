@@ -10,18 +10,23 @@ Run once by codehardener-setup.sh, as the `pair` one-shot of Code Hardener's own
 Code Hardener 0.2.2 makes no account at install and an API key cannot make keys, so:
   1. wait for http://backend:4000/ready (its database answers) for at most READY_S;
   2. sign in as the service account, or register it the first time (POST /api/v1/auth/register
-     is open on a fresh Code Hardener); its password is random and never leaves pair-state;
-  3. for each of the two keys in KEYS, keep the one BPS already holds when it still works (a
-     probe with `Authorization: ApiKey`), or make a new one (POST /api/v1/api-keys, with the
-     session) and store it with `secret --put`, which writes <service>/<name> with the
-     service's group and mode 0440, as init does for everything it writes. The two files are
+     is open on a fresh Code Hardener); its password is random and never leaves pair-state. The
+     account is saved BEFORE it is registered, so a run cut off between the two signs in next
+     time (a 409 "already exists" from register is followed by a sign-in with the saved one);
+  3. for each of the two keys in KEYS, keep the one BPS already holds when its probe (a GET
+     with `Authorization: ApiKey`) answers 200; replace it only when Code Hardener refuses it
+     (401 or 403); any other answer, or none, stops the run with exit 1 and changes nothing.
+     A new key (POST /api/v1/api-keys, with the session) is stored with `secret --put`, which
+     writes <service>/<name> with the service's group and mode 0440, as init does for
+     everything it writes; then every other key of the service account with the same name is
+     deleted, so a replaced key does not stay valid. The two files are
      workspace/codehardener-api-key (the conductor's hardening step, CONDUCTOR_PERMISSIONS)
      and bphome/codehardener-read-key (the BPS Code Hardener page, READER_PERMISSIONS).
 No key, password or token is printed, logged, or put in an argv or an environment: values go
 to the helper on stdin. One line per step on stdout.
 
-Exit codes: 0 paired (keys kept or made); 1 Code Hardener did not answer or refused; 2 the
-helper could not store a key.
+Exit codes: 0 paired (keys kept or made); 1 Code Hardener did not answer, refused, or answered
+something else; 2 the helper could not read or store a key.
 """
 
 from __future__ import annotations
@@ -33,6 +38,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 API = "http://backend:4000"
@@ -62,7 +68,15 @@ def say(msg: str) -> None:
 
 
 class Refused(Exception):
-    pass
+    """Code Hardener refused, or answered something pair cannot use: exit 1."""
+
+
+class Unreachable(Refused):
+    """No answer from Code Hardener (no connection, reset, time-out): exit 1."""
+
+
+class Helper(Exception):
+    """The secret helper could not read or store a key: exit 2."""
 
 
 def call(method: str, path: str, body: dict | None = None, auth: str | None = None,
@@ -79,6 +93,9 @@ def call(method: str, path: str, body: dict | None = None, auth: str | None = No
             status, raw = resp.status, resp.read()
     except urllib.error.HTTPError as exc:
         status, raw = exc.code, exc.read()
+    except (urllib.error.URLError, OSError) as exc:   # URLError is an OSError; both named
+        raise Unreachable(f"{method} {path}: no answer from {API} "
+                          f"({type(exc).__name__})") from None
     try:
         doc = json.loads(raw or b"{}")
     except ValueError:
@@ -92,7 +109,7 @@ def wait_ready() -> None:
         try:
             if call("GET", "/ready", timeout=5)[0] == 200:
                 return
-        except OSError:
+        except Unreachable:
             pass
         if time.monotonic() > deadline:
             raise Refused(f"{API}/ready did not answer 200 within {int(READY_S)} s")
@@ -122,39 +139,83 @@ def session() -> str:
     """A bearer token for the service account, registering it the first time."""
     account = load_account()
     if account is None:
+        # Saved first: a run cut off after the register below still has the password.
         account = {"email": EMAIL, "password": secrets.token_urlsafe(32)}
+        save_account(account)
         status, doc = call("POST", "/api/v1/auth/register",
                            {"email": account["email"], "password": account["password"],
                             "name": NAME})
-        if status not in (200, 201):
+        if status in (200, 201):
+            say("registered the service account")
+        elif status != 409:
             raise Refused(f"registering the service account was refused (HTTP {status}): "
                           f"{str((doc.get('error') or doc.get('message') or ''))[:200]}")
-        save_account(account)
-        say("registered the service account")
+        else:
+            status, doc = login(account, after_conflict=True)
     else:
-        status, doc = call("POST", "/api/v1/auth/login",
-                           {"email": account["email"], "password": account["password"]})
-        if status != 200:
-            raise Refused(f"signing in as the service account was refused (HTTP {status})")
-        say("signed in as the service account")
+        status, doc = login(account, after_conflict=False)
     token = ((doc.get("data") or {}).get("tokens") or {}).get("accessToken")
     if not isinstance(token, str) or not token:
         raise Refused("Code Hardener answered without an access token")
     return token
 
 
+def login(account: dict, after_conflict: bool) -> tuple[int, dict]:
+    status, doc = call("POST", "/api/v1/auth/login",
+                       {"email": account["email"], "password": account["password"]})
+    if status == 200:
+        say("signed in as the service account")
+        return status, doc
+    if after_conflict:
+        # The account exists in Code Hardener but not with the password pair holds: pair-state
+        # was lost while Code Hardener's database was kept, or something else registered it.
+        raise Refused(f"Code Hardener already has {EMAIL}, and signing in with the password "
+                      f"pair holds was refused (HTTP {status}). To start Code Hardener over, "
+                      "remove its stack and volumes (docker compose -p <name>-codehardener "
+                      "down -v, from its folder) and run codehardener-setup.sh again")
+    raise Refused(f"signing in as the service account was refused (HTTP {status})")
+
+
+def helper(args: list[str], stdin: str | None) -> subprocess.CompletedProcess:
+    try:
+        return subprocess.run([HELPER, *args], input=stdin, capture_output=True, text=True,
+                              stdin=None if stdin is not None else subprocess.DEVNULL,
+                              env=HELPER_ENV, timeout=15)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Helper(f"the secret helper did not run for {'/'.join(args[-2:])}: "
+                     f"{type(exc).__name__}") from None
+
+
 def held(service: str, name: str) -> str | None:
-    proc = subprocess.run([HELPER, service, name], capture_output=True, text=True,
-                          stdin=subprocess.DEVNULL, env=HELPER_ENV, timeout=15)
+    proc = helper([service, name], None)
     return proc.stdout.strip() if proc.returncode == 0 and proc.stdout.strip() else None
 
 
 def store(service: str, name: str, value: str) -> None:
-    proc = subprocess.run([HELPER, "--put", service, name], input=value + "\n",
-                          capture_output=True, text=True, env=HELPER_ENV, timeout=15)
+    proc = helper(["--put", service, name], value + "\n")
     if proc.returncode != 0:
         reason = (proc.stderr.strip().splitlines() or [f"exit {proc.returncode}"])[0]
-        raise OSError(f"could not store {service}/{name}: {reason}")
+        raise Helper(f"could not store {service}/{name}: {reason}")
+
+
+def revoke_others(bearer: str, label: str, keep_id: str) -> None:
+    """Delete every other key of the service account named ``label``: a key that was replaced
+    must not stay valid. A failure is reported and does not undo the new key."""
+    status, doc = call("GET", "/api/v1/api-keys?limit=100", auth=bearer)
+    data = doc.get("data")
+    rows = data.get("data") if isinstance(data, dict) else data
+    if status != 200 or not isinstance(rows, list):
+        say(f"warning: could not list the {label} keys to revoke the old one (HTTP {status})")
+        return
+    for row in rows:
+        if isinstance(row, dict) and row.get("name") == label and row.get("id") != keep_id \
+                and isinstance(row.get("id"), str):
+            gone = call("DELETE", f"/api/v1/api-keys/{urllib.parse.quote(row['id'], safe='')}",
+                        auth=bearer)[0]
+            if gone in (200, 204):
+                say(f"revoked an older {label} key")
+            else:
+                say(f"warning: could not revoke an older {label} key (HTTP {gone})")
 
 
 def pair() -> int:
@@ -162,9 +223,14 @@ def pair() -> int:
     bearer = None
     for service, name, label, permissions, probe in KEYS:
         current = held(service, name)
-        if current is not None and call("GET", probe, auth=f"ApiKey {current}")[0] == 200:
-            say(f"kept {service}/{name} (it still works)")
-            continue
+        if current is not None:
+            status = call("GET", probe, auth=f"ApiKey {current}")[0]
+            if status == 200:
+                say(f"kept {service}/{name} (it still works)")
+                continue
+            if status not in (401, 403):
+                raise Refused(f"checking {service}/{name} answered HTTP {status}, not 200 or a "
+                              "refusal; nothing was changed, run codehardener-setup.sh again")
         if bearer is None:
             bearer = "Bearer " + session()
         status, doc = call("POST", "/api/v1/api-keys",
@@ -176,6 +242,9 @@ def pair() -> int:
             raise Refused(f"the new {label} key does not pass GET {probe}")
         store(service, name, key)
         say(f"made {service}/{name} ({', '.join(permissions)})")
+        key_id = (doc.get("data") or {}).get("id")
+        if isinstance(key_id, str) and key_id:
+            revoke_others(bearer, label, key_id)
     say("paired: the terminal and the BPS Code Hardener page can reach http://codehardener:4000")
     return 0
 
@@ -188,7 +257,10 @@ def main() -> int:
     except Refused as exc:
         say(f"failed: {exc}")
         return 1
-    except OSError as exc:
+    except Helper as exc:
+        say(f"failed: {exc}")
+        return 2
+    except OSError as exc:   # pair-state: the account record could not be written
         say(f"failed: {exc}")
         return 2
 

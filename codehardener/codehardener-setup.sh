@@ -11,16 +11,18 @@
 # It
 #   1. checks that the BPS stack's volumes and network exist (BP_PROJECT, default
 #      bulletproofsoftware, compose.yaml's name);
-#   2. downloads Code Hardener's source release CH_URL once and checks it against CH_SHA256
+#   2. downloads Code Hardener's source release CH_URL once, keeps it, and checks it against
+#      CH_SHA256 on every run, extracting the folder from it each time
 #      (its schema, migrations and scanner configs come from that tree; its images, from ghcr,
 #      are pulled by its own docker-compose.yml at the version it names);
 #   3. writes the release's .env once, mode 0600: every secret Code Hardener's compose needs,
 #      random (32 bytes from /dev/urandom, hex). Values are never printed;
-#   4. starts postgres, redis, backend and scanner as compose project <BP_PROJECT>-codehardener,
-#      with codehardener.bps.yaml on top (no host port; backend on BPS's agent network as
-#      codehardener; the scanner reads BPS's /work);
-#   5. applies the migrations (init), then pairs (pair: the service account and the two keys,
-#      written into BPS's secrets for the terminal and the BPS Code Hardener page).
+#   4. starts postgres and redis as compose project <BP_PROJECT>-codehardener, with
+#      codehardener.bps.yaml on top (no host port; Code Hardener's network has no way out),
+#      and applies the migrations (init: only the failures Code Hardener expects pass);
+#   5. starts backend and scanner (backend on BPS's agent network as codehardener; both read
+#      BPS's /work), then pairs (pair: the service account and the two keys, written into
+#      BPS's secrets for the terminal and the BPS Code Hardener page).
 # Run it again at any time: what exists is kept, and pair keeps keys that still work.
 # A Terminal session started after it has CODEHARDENER_API_KEY; open a new one.
 #
@@ -58,7 +60,9 @@ for v in "${PROJECT}_secrets" "${PROJECT}_work"; do
 done
 docker network inspect "${PROJECT}_agent" >/dev/null 2>&1 || die "the BPS stack '$PROJECT' is not running (no network ${PROJECT}_agent): run 'docker compose --env-file images.lock up -d' first"
 
-if [ ! -f "$CH_DIR/docker-compose.yml" ]; then
+# The checked release is kept beside its folder and checked again on every run; the folder is
+# extracted from it every run too, so a cut-off extraction or an edited file is put back.
+if [ ! -f "$CH_DIR.tar.gz" ] || [ "$(sha256_of "$CH_DIR.tar.gz")" != "$CH_SHA256" ]; then
   say "downloading Code Hardener ${CH_VERSION}'s source release"
   curl -fsSL -o "$CH_DIR.tar.gz.part" "$CH_URL" || die "the download of $CH_URL failed"
   got=$(sha256_of "$CH_DIR.tar.gz.part")
@@ -67,10 +71,10 @@ if [ ! -f "$CH_DIR/docker-compose.yml" ]; then
     die "the download's sha256 is $got, not $CH_SHA256: not used"
   fi
   mv "$CH_DIR.tar.gz.part" "$CH_DIR.tar.gz"
-  mkdir -p "$CH_DIR"
-  tar xzf "$CH_DIR.tar.gz" -C "$CH_DIR" --strip-components 1
-  say "source release checked (sha256 $CH_SHA256)"
 fi
+mkdir -p "$CH_DIR"
+tar xzf "$CH_DIR.tar.gz" -C "$CH_DIR" --strip-components 1 || die "extracting $CH_DIR.tar.gz failed"
+say "source release checked (sha256 $CH_SHA256)"
 
 if [ ! -f "$CH_DIR/.env" ]; then
   (
@@ -86,10 +90,14 @@ fi
 cd "$CH_DIR"
 export BP_PROJECT="$PROJECT" BP_INIT_IMAGE
 set -- docker compose -p "${PROJECT}-codehardener" -f docker-compose.yml -f "$HERE/codehardener.bps.yaml"
-say "starting Code Hardener (postgres, redis, backend, scanner); the first pull of its scanner image is about 12 GB"
-"$@" up -d --quiet-pull postgres redis backend scanner || die "Code Hardener did not start"
+say "pulling Code Hardener's images; the first pull of its scanner image is about 12 GB"
+"$@" pull --quiet postgres redis init backend scanner || die "pulling Code Hardener's images failed"
+say "starting its database"
+"$@" up -d postgres redis || die "Code Hardener's database did not start"
 say "applying its database migrations"
-"$@" run --rm --no-deps init || die "the migrations did not run"
+"$@" run --rm --no-deps init || die "the migrations failed (the line above names the one)"
+say "starting Code Hardener (backend, scanner)"
+"$@" up -d backend scanner || die "Code Hardener did not start"
 say "connecting it to the BPS stack"
 "$@" run --rm pair || die "pairing failed (its last line says why)"
 say "done: open a new Terminal session; the conductor's hardening step and the Code Hardener page use it"

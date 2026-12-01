@@ -110,8 +110,17 @@ On a later run, the two `made` lines read `kept ... (it still works)`. What it s
 - **It reads your projects, read-only.** Code Hardener sees the Terminal's `/work` folder, so a project at `/work/<name>` is scanned as `file:///host-code/<name>`.
 - **Two keys.** The Terminal gets a key that can create projects and scans and read findings and reports. The dashboard gets a read-only key. Neither key can create other keys.
 - **Your code is not sent to an AI model.** The conductor creates its projects with Code Hardener's LLM consent set to `denied`. Code Hardener's own scanners still run.
+- **It has no way out.** Code Hardener's own network has no route to the internet, so nothing in the Terminal can use it to reach a site the stack's egress list does not allow. It scans the projects in `/work` only: not a remote repository or an outside web address. Its scanners use the vulnerability data in its images, which is as new as the images you pulled.
 
 Code Hardener keeps running with the stack: its containers restart with Docker. To stop it: `cd codehardener-0.2.2 && docker compose -p bulletproofsoftware-codehardener stop`.
+
+A `down` of the stack without `-v` (a restart, an upgrade) needs nothing: Code Hardener stays connected. **Before a `down -v`** (Restore, or starting over), take Code Hardener down first, keeping its own data:
+
+```sh
+(cd codehardener-0.2.2 && docker compose -p bulletproofsoftware-codehardener down)
+```
+
+Otherwise Docker keeps the stack's `work` volume, which Code Hardener still uses, and the `down -v` leaves your projects behind. Once the stack is back up, run `sh codehardener-setup.sh` again: it starts Code Hardener and gives the new stack its keys.
 
 ## In the Terminal
 
@@ -212,7 +221,7 @@ docker compose --env-file images.lock --profile tools run --rm -T archive get <a
 
 It prints `bp archive: sent <archive> (<n> bytes)`. The copy holds every secret of the install. Protect it as you would the install.
 
-**Restore** goes into an install whose volumes are all empty, with the release that wrote the archive. Restore only an archive you made yourself: whoever made it chooses everything the restored install holds. On a new machine, do steps 1 and 2 of this page, but not `up`. On the machine that made the backup, copy the archive out first (above), then remove every volume. The `backups` volume and its archives go too:
+**Restore** goes into an install whose volumes are all empty, with the release that wrote the archive. Restore only an archive you made yourself: whoever made it chooses everything the restored install holds. On a new machine, do steps 1 and 2 of this page, but not `up`. On the machine that made the backup, copy the archive out first (above), then remove every volume (with Code Hardener installed, take it down first: section 4). The `backups` volume and its archives go too:
 
 ```sh
 docker compose --env-file images.lock --profile tools --profile upgrade down -v

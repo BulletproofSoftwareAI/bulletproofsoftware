@@ -527,14 +527,19 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         session = access.session(request.scope) if request is not None else None
         extra.setdefault("sign_out", csrf.token(key, session[0]) if session else None)
         lights = view(collector, clock())
-        healthy = sum(1 for light in lights if light["state"] == "green")
-        states = {light["state"] for light in lights}
-        # The bar's dot: green only when every light is; red when any is down or stale.
-        overall = ("green" if healthy == len(lights) else
+        # The bar's dot and its count are the stack's, as /healthz's: the lights outside it
+        # (the user's Ollama, Code Hardener: ``counted`` False, health.py) are shown but not
+        # counted, so an install without the optional Code Hardener is not amber for good.
+        # The Ollama is still felt here: memory, a stack light, follows it (lights.NEEDS).
+        stack = [light for light in lights if light["counted"]]
+        healthy = sum(1 for light in stack if light["state"] == "green")
+        states = {light["state"] for light in stack}
+        # The bar's dot: green only when every stack light is; red when any is down or stale.
+        overall = ("green" if healthy == len(stack) else
                    "red" if states & {"red", "stale"} else "amber")
         html = _TEMPLATES.get_template(template).render(
             nav=nav, current=current, title=title, lights=lights, healthy=healthy,
-            total=len(lights), overall=overall, **extra)
+            total=len(stack), overall=overall, **extra)
         return HTMLResponse(html, status_code=status)
 
     def route(path: str):

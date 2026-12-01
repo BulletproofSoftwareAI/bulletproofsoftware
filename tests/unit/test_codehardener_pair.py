@@ -35,8 +35,12 @@ class StandIn:
     def __init__(self) -> None:
         self.users: dict[str, str] = {}
         self.keys: dict[str, list[str]] = {}
+        self.ids: dict[str, tuple[str, str]] = {}   # key id -> (key, name)
         self.calls: list[tuple[str, str]] = []
         self.refuse_register = False
+        self.probe_status: int | None = None        # set: every key probe answers this
+        self.state_at_register: list[bool] = []     # was account.json there at each register
+        self.state_path = None
         self.n = 0
 
     def handle(self, method: str, path: str, auth: str | None, body: dict) -> tuple[int, dict]:
@@ -44,7 +48,10 @@ class StandIn:
         if path == "/ready":
             return 200, {"status": "ready"}
         if path == "/api/v1/auth/register" and method == "POST":
-            if self.refuse_register or body.get("email") in self.users:
+            self.state_at_register.append(self.state_path is not None and self.state_path.exists())
+            if self.refuse_register:
+                return 403, {"success": False, "error": {"message": "registration closed"}}
+            if body.get("email") in self.users:
                 return 409, {"success": False, "error": {"message": "exists"}}
             self.users[body["email"]] = body["password"]
             return 201, {"success": True, "data": {"tokens": {"accessToken": "jwt-1"}}}
@@ -57,11 +64,26 @@ class StandIn:
                 return 403, {"success": False}
             self.n += 1
             key = f"ah_{self.n:08x}_" + "0" * 48
+            key_id = f"00000000-0000-4000-8000-{self.n:012x}"
             self.keys[key] = list(body["permissions"])
-            return 201, {"success": True, "data": {"key": key, "name": body["name"]}}
+            self.ids[key_id] = (key, body["name"])
+            return 201, {"success": True, "data": {"id": key_id, "key": key, "name": body["name"]}}
+        if path.startswith("/api/v1/api-keys") and (auth or "").startswith("Bearer jwt-"):
+            if method == "GET":
+                rows = [{"id": i, "name": n} for i, (_, n) in self.ids.items()]
+                return 200, {"success": True, "data": {"data": rows, "pagination": {}}}
+            if method == "DELETE":
+                key_id = path.rsplit("/", 1)[1]
+                if key_id not in self.ids:
+                    return 404, {"success": False}
+                key, _ = self.ids.pop(key_id)
+                self.keys.pop(key, None)
+                return 200, {"success": True, "data": {}}
         need = {"/api/v1/projects": "projects:read",
                 "/api/v1/dashboard/summary": "dashboard:read"}.get(path)
         if need and method == "GET":
+            if self.probe_status is not None:
+                return self.probe_status, {"success": False}
             key = (auth or "").removeprefix("ApiKey ")
             if need in self.keys.get(key, []):
                 return 200, {"success": True, "data": {}}
@@ -86,7 +108,7 @@ def api():
             self.end_headers()
             self.wfile.write(raw)
 
-        do_GET = do_POST = _go
+        do_GET = do_POST = do_DELETE = _go
 
         def log_message(self, *args):
             pass
@@ -138,6 +160,8 @@ def run(tmp_path, api):
 
     go.secrets = secrets_dir
     go.state = tmp_path / "pair" / "account.json"
+    api.state_path = go.state
+    go.runner = runner
     return go
 
 
@@ -185,12 +209,77 @@ def test_a_key_that_stopped_working_is_replaced_after_signing_in(run, api):
     assert "kept bphome/codehardener-read-key" in proc.stdout
 
 
-def test_a_refused_registration_fails_with_exit_1_and_stores_nothing(run, api):
+def test_a_refused_registration_fails_with_exit_1_and_stores_no_key(run, api):
     api.refuse_register = True
     proc = run()
     assert proc.returncode == 1
-    assert "registering the service account was refused (HTTP 409)" in proc.stdout
-    assert not run.secrets.exists() and not run.state.exists()
+    assert "registering the service account was refused (HTTP 403)" in proc.stdout
+    assert not run.secrets.exists()
+
+
+def test_the_account_is_saved_before_it_is_registered(run, api):
+    # A run cut off right after register still holds the password, so the next signs in.
+    assert run().returncode == 0
+    assert api.state_at_register == [True]
+    for name in ("workspace/codehardener-api-key", "bphome/codehardener-read-key"):
+        (run.secrets / name).unlink()
+    proc = run()
+    assert proc.returncode == 0, proc.stdout
+    assert "signed in as the service account" in proc.stdout
+    assert api.state_at_register == [True]   # no second register
+
+
+def test_an_account_code_hardener_has_but_pair_lost_says_how_to_start_over(run, api):
+    api.users["bps-conductor@bps.invalid"] = "a password pair never had"
+    proc = run()
+    assert proc.returncode == 1
+    assert "Code Hardener already has bps-conductor@bps.invalid" in proc.stdout
+    assert "down -v" in proc.stdout and "codehardener-setup.sh again" in proc.stdout
+    assert not run.secrets.exists()
+
+
+def test_a_probe_that_is_not_a_refusal_changes_nothing(run, api):
+    assert run().returncode == 0
+    before = stored(run, "workspace", "codehardener-api-key")
+    api.probe_status = 500
+    api.calls.clear()
+    proc = run()
+    assert proc.returncode == 1, proc.stdout
+    assert "answered HTTP 500" in proc.stdout and "nothing was changed" in proc.stdout
+    assert stored(run, "workspace", "codehardener-api-key") == before
+    assert not any(path.startswith("/api/v1/auth/") or path.startswith("/api/v1/api-keys")
+                   for _, path in api.calls), api.calls
+
+
+def test_a_replaced_key_is_revoked(run, api):
+    assert run().returncode == 0
+    old = stored(run, "workspace", "codehardener-api-key")
+    api.keys[old] = []   # it no longer passes its probe (401), but it is still a key
+    proc = run()
+    assert proc.returncode == 0, proc.stdout
+    assert "revoked an older BPS conductor key" in proc.stdout
+    assert old not in api.keys
+    names = [n for _, n in api.ids.values()]
+    assert names.count("BPS conductor") == 1 and names.count("BPS dashboard") == 1
+
+
+def test_no_answer_is_exit_1_not_a_storage_failure(run, api, tmp_path):
+    text = run.runner.read_text().replace(repr(api.url), repr("http://127.0.0.1:9"))
+    text = text.replace("m.READY_S = 5.0", "m.READY_S = 0.5")
+    run.runner.write_text(text)
+    proc = run()
+    assert proc.returncode == 1, proc.stdout + proc.stderr
+    assert "did not answer 200" in proc.stdout
+    assert "Traceback" not in proc.stderr
+
+
+def test_a_helper_that_cannot_run_is_exit_2(run, api):
+    text = run.runner.read_text()
+    run.runner.write_text(text.replace("m.HELPER = ", "m.HELPER = '/nonexistent/secret' or "))
+    proc = run()
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "the secret helper did not run" in proc.stdout
+    assert "Traceback" not in proc.stderr
 
 
 def test_the_constants():

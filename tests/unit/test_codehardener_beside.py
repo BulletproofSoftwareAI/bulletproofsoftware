@@ -95,6 +95,21 @@ def test_the_backend_is_codehardener_on_bps_agent_network(cfg):
         assert set(cfg["services"][name]["networks"]) == {"codehardener"}, name
 
 
+def test_code_hardener_has_no_way_out(cfg):
+    # The owner's ruling, 2026-11-30, "No internet for CH": its own network is internal, and
+    # every service joins only that and BPS's agent network (internal in compose.yaml), so
+    # nothing a project names (a repository URL, a DAST target) can be fetched from outside.
+    assert cfg["networks"]["codehardener"].get("internal") is True
+    bps = json.loads(subprocess.run(
+        ["docker", "compose", "-f", str(REPO_ROOT / "compose.yaml"), "config", "--format",
+         "json", "--no-interpolate"], cwd=REPO_ROOT, capture_output=True, text=True,
+        timeout=60, env={k: v for k, v in os.environ.items()
+                         if not k.startswith(("BP_", "COMPOSE_"))}).stdout or "{}")
+    assert bps["networks"]["agent"].get("internal") is True
+    for name, svc in cfg["services"].items():
+        assert set(svc["networks"]) <= {"codehardener", "bp-agent"}, name
+
+
 def test_code_hardener_reads_bps_work_read_only(cfg):
     for service, target in (("backend", "/repos"), ("scanner", "/host-code")):
         mounts = [m for m in cfg["services"][service]["volumes"] if m["target"] == target]
