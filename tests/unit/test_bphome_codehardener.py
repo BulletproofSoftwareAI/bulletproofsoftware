@@ -405,3 +405,30 @@ def test_the_answer_s_text_is_checked_and_cut(secrets_dir, api):
     project = scan.split(" completed")[0].strip()
     assert "\x1b" not in project and len(project) == codehardener.MAX_WORD
     assert project.endswith("…")
+
+
+def test_postgres_text_times_are_shown_as_code_hardener_0_2_2_sends_them(secrets_dir, api):
+    # Code Hardener 0.2.2's summary gives each newest scan's createdAt as Postgres prints a
+    # timestamptz ("2026-11-30 23:43:08.487826+00": a space and "+00"), not ISO 8601 (seen
+    # live by tests/container/test_codehardener.py); the page shows it like the ISO form, and
+    # newest first across both forms.
+    port, answers = api
+    data = answers[SUMMARY_PATH][1]["data"]
+    data["recentScans"] = [dict(data["recentScans"][1], createdAt="2026-11-29 08:00:00.5+00"),
+                           dict(data["recentScans"][0], createdAt="2026-11-30 23:43:08.487826+00"),
+                           dict(data["recentScans"][2], createdAt="2026-11-30T09:15:42.120Z")]
+    home = Home(secrets_dir, port)
+    home.round()
+    assert home.light().state == "green", home.light().reason
+    scans = [text_of(s).strip() for s in re.findall(r'<li class="scan">(.*?)</li>', home.view())]
+    assert [s.split(" · ")[1] for s in scans] == [
+        "2026-11-30 23:43 UTC", "2026-11-30 09:15 UTC", "2026-11-29 08:00 UTC"], scans
+
+
+@pytest.mark.parametrize("value", ["2026-11-30 23:43", "30/11/2026 23:43", "", "2026-11-30"])
+def test_a_time_in_no_known_form_is_refused(value):
+    if value == "2026-11-30 23:43":
+        assert codehardener.moment(value) == "2026-11-30 23:43"   # no zone: shown without UTC
+        return
+    with pytest.raises(codehardener.Shape):
+        codehardener.moment(value)

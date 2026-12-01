@@ -81,7 +81,11 @@ DOWN_FIX = ("Code hardener runs as its own stack beside BPS.ai. Check that its c
             "running (docker ps lists them); this page checks again every few seconds")
 STALE_FIX = ("This view has not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
-ISO_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})")
+# A scan's time: ISO 8601 ("2026-11-30T23:43:08.487Z"), or a timestamptz as Postgres prints it
+# ("2026-11-30 23:43:08.487826+00"), which is what Code Hardener 0.2.2's summary sends for each
+# newest scan (its raw query's rows go out as they come).
+ISO_TIME = re.compile(r"(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})")
+UTC_ZONE = re.compile(r"(Z|\+00(:?00)?)\Z")
 
 
 @dataclass
@@ -113,14 +117,14 @@ def word(value, secrets: list[str]) -> str:
 
 
 def moment(value) -> str:
-    """A scan's time, "YYYY-MM-DD HH:MM", from Code Hardener's ISO 8601 time, with "UTC"
-    when the time says so (its JSON times end in "Z")."""
+    """A scan's time, "YYYY-MM-DD HH:MM", from either form in ISO_TIME, with "UTC" when the
+    time says so ("Z", "+00" or "+00:00")."""
     if not isinstance(value, str):
         raise Shape
     m = ISO_TIME.match(value)
     if not m:
         raise Shape
-    return f"{m.group(1)} {m.group(2)}" + (" UTC" if value.endswith("Z") else "")
+    return f"{m.group(1)} {m.group(2)}" + (" UTC" if UTC_ZONE.search(value) else "")
 
 
 def plural(n: int, one: str, many: str) -> str:
@@ -158,7 +162,8 @@ def normalize(doc, secrets: list[str]) -> dict:
                                                           "info"))
         if not isinstance(item.get("createdAt"), str):
             raise Shape
-        scans.append((item["createdAt"], {
+        # Sorted as text with the date and time apart by "T" in both forms.
+        scans.append((item["createdAt"].replace(" ", "T", 1), {
             "project": word(item.get("projectName"), secrets),
             "status": word(item.get("status"), secrets),
             "when": moment(item["createdAt"]),

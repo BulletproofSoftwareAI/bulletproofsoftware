@@ -48,13 +48,15 @@ CH_BASE = textwrap.dedent("""\
       scanner:
         image: ghcr.io/bulletproofsoftwareai/codehardener-scanner:0.2.2
         volumes: [scan_results:/scan-results, "${LOCAL_CODE_DIR:-~/Code}:/host-code:ro"]
-        networks: [codehardener]
+        networks: [codehardener, llm_runner, repo_code]
       init:
         image: postgres:16-alpine
         entrypoint: ["/bin/sh", "/app/scripts/init-all.sh"]
         networks: [codehardener]
     networks:
       codehardener: {driver: bridge}
+      llm_runner: {driver: bridge}
+      repo_code: {driver: bridge, internal: true}
     volumes:
       signing_keys: {}
       scan_results: {}
@@ -100,6 +102,9 @@ def test_code_hardener_reads_bps_work_read_only(cfg):
         assert mounts[0]["type"] == "volume" and mounts[0]["source"] == "bp-work"
         assert mounts[0]["read_only"] is True
         assert not any(m["type"] == "bind" for m in cfg["services"][service]["volumes"])
+        # /work is 7400:7300 0750 (images/init/rootfs/opt/bp/etc/volume-owners): the work group
+        # alone, the one docs-portal reads it through, and no other.
+        assert cfg["services"][service]["group_add"] == ["7300"], service
     assert cfg["volumes"]["bp-work"] == {"name": "bpx_work", "external": True}
     assert cfg["volumes"]["bp-secrets"] == {"name": "bpx_secrets", "external": True}
 

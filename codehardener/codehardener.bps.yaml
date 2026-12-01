@@ -32,6 +32,9 @@ services:
     ports: !reset []
   backend:
     ports: !reset []
+    # /work is 7400:7300 0750 (BPS's volume-owners): group 7300 lets Code Hardener's uid in, as
+    # it does docs-portal; what bp makes under it (umask 022) is readable by anyone who gets in.
+    group_add: ["7300"]
     volumes:
       - {type: volume, source: bp-work, target: /repos, read_only: true}
     networks:
@@ -39,8 +42,15 @@ services:
       bp-agent:
         aliases: [codehardener]
   scanner:
+    # As the backend: the scanner clones file:///host-code/<project> as its own uid, which
+    # cannot enter /work without group 7300 (git: "does not appear to be a git repository").
+    group_add: ["7300"]
     volumes:
       - {type: volume, source: bp-work, target: /host-code, read_only: true}
+    # Only its own network: llm_runner and repo_code serve the LLM and repo runners, which this
+    # stack does not run; each would take one more of Docker's address pools (a machine with
+    # few left refused one in the F2 container test).
+    networks: !override [codehardener]
   init:
     # Phase 1 of Code Hardener's scripts/init-all.sh: every migration in order. A migration
     # that postgres/init.sql already contains fails on its first statement, as it does there

@@ -27,8 +27,9 @@ import urllib.parse
 
 import pytest
 
-from compose_harness import (EXPECTED_AMBER, REPO_ROOT, SESSION_COOKIE, HarnessError,
-                             healthz_answer, signal_service, stopped_reason_ok)
+from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_AMBER,
+                             REPO_ROOT, SESSION_COOKIE, HarnessError, healthz_answer,
+                             signal_service, stopped_reason_ok)
 
 pytestmark = pytest.mark.container
 
@@ -131,29 +132,36 @@ def wait_light(stack, name: str, word: str, timeout_s: float = 60) -> dict[str, 
         time.sleep(1)
 
 
-def light_as_expected(name: str, light: dict[str, str], ollama: str) -> bool:
+def light_as_expected(name: str, light: dict[str, str], ollama: str,
+                      outside: dict[str, tuple[str, str]] = EXPECTED_OUTSIDE_AMBER) -> bool:
     """The word a whole test stack shows for NAME: ``ollama`` for the Ollama light, Degraded
     with the expected reason for a light amber by design (the terminal without Claude Code,
-    M4 slice S9), Healthy for every other. The lights that need the Ollama (NEEDS_OLLAMA)
-    read what it reads."""
+    M4 slice S9; F2: Code hardener not installed, with its fix line, OUTSIDE), Healthy for
+    every other. The lights that need the Ollama (NEEDS_OLLAMA) read what it reads."""
     if name in (OLLAMA_LIGHT, *NEEDS_OLLAMA):
         return light["word"] == ollama
     if name in EXPECTED_AMBER:
         return (light["word"] == "Degraded"
                 and html.unescape(light["reason"]).startswith(EXPECTED_AMBER[name]))
+    if name in outside:
+        reason, fix = outside[name]
+        return (light["word"] == "Degraded" and html.unescape(light["reason"]) == reason
+                and f'<span class="fix">Fix: {fix}</span>' in html.unescape(light["body"]))
     return light["word"] == "Healthy"
 
 
-def wait_all_healthy(stack, timeout_s: float = 90, ollama: str = "Degraded") -> None:
+def wait_all_healthy(stack, timeout_s: float = 90, ollama: str = "Degraded",
+                     outside: dict[str, tuple[str, str]] = EXPECTED_OUTSIDE_AMBER) -> None:
     """Every light of the stack reads Healthy, but the terminal's, amber by design in a test
     stack (EXPECTED_AMBER), and the Ollama light reads ``ollama``: "Degraded" in a stack with
     no stored address, "Healthy" after setup against the stub. The lights that need the
-    Ollama (NEEDS_OLLAMA) read what it reads."""
+    Ollama (NEEDS_OLLAMA) read what it reads. F2: Code hardener's light is amber "not
+    installed" (OUTSIDE, EXPECTED_OUTSIDE_AMBER); a stack paired with it passes {}."""
     deadline = time.monotonic() + timeout_s
     while True:
         _, lights = page_lights(stack)
         bad = {n: f"{v['word']}: {v['reason']}" for n, v in lights.items()
-               if not light_as_expected(n, v, ollama)}
+               if not light_as_expected(n, v, ollama, outside)}
         if not bad:
             return
         if time.monotonic() >= deadline:
@@ -392,7 +400,8 @@ def test_light_red_when_service_stopped(stack):
     stack.wait_healthy()
     wait_all_healthy(stack)
     _, lights = page_lights(stack)
-    assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT])
+    # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, amber "not installed".
+    assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT, CODEHARDENER_LIGHT])
     assert lights[OLLAMA_LIGHT]["reason"] == "ollama: not set yet: no Ollama address is stored"
     assert signal_service(stack, "event-router", "STOP")
     try:

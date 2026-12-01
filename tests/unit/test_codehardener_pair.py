@@ -196,7 +196,9 @@ def test_a_refused_registration_fails_with_exit_1_and_stores_nothing(run, api):
 def test_the_constants():
     text = PAIR.read_text()
     assert 'API = "http://backend:4000"' in text
-    assert "os.environ" not in text and "getenv" not in text
+    # The one use of the environment: the resolver's variables are removed (RESOLVER).
+    assert text.count("os.environ") == 1 and "os.environ.pop(name, None)" in text
+    assert "getenv" not in text
     for host in ("bulletproofsoftware.ai", "bulletproofsoftware.tech", "platinumgoose",
                  "codehardener.com"):
         assert host not in text

@@ -142,6 +142,16 @@ SERVICE_COMMANDS: dict[str, str] = {
 # reason (wait_healthy asks workspace's gateway itself). /healthz then reads
 # "healthz: N-1 of N services healthy; not healthy: workspace".
 EXPECTED_AMBER: dict[str, str] = {"workspace": "workspace: Claude Code is not installed ("}
+# F2 (the owner's ruling, 2026-11-30: "Own stack, auto-joined"): Code Hardener is its own stack
+# beside this one, so a stack without it (every test stack) shows its light amber "not
+# installed", with exactly this reason and fix line (home/bphome/codehardener.py). The light is
+# outside the stack (stack=False, as the Ollama's): no gateway, no Docker health, and /healthz
+# does not count it, so it is not in EXPECTED_AMBER. A paired stack passes its own (an empty
+# dict: green) to test_home.wait_all_healthy and light_as_expected.
+CODEHARDENER_LIGHT = "codehardener"
+EXPECTED_OUTSIDE_AMBER: dict[str, tuple[str, str]] = {
+    CODEHARDENER_LIGHT: ("codehardener: not installed: Code hardener is not connected",
+                         "To install Code hardener, run sh codehardener-setup.sh from the release")}
 HEALTHZ_TERMINAL_AMBER = re.compile(
     r"^healthz: ([0-9]+) of ([0-9]+) services healthy; not healthy: workspace\n$")
 # Run in bphome's container (on agent with workspace): the terminal's gateway verdict, JSON.

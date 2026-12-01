@@ -36,6 +36,9 @@ import urllib.error
 import urllib.request
 
 API = "http://backend:4000"
+# The resolver's own variables: removed before the first lookup, so nothing in the environment
+# can point the name `backend`, and the session sent to it, elsewhere.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 READY_S = 300.0
 STATE = "/data/pair/account.json"
 HELPER = "/opt/bp/lib/secret"
@@ -178,6 +181,8 @@ def pair() -> int:
 
 
 def main() -> int:
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     try:
         return pair()
     except Refused as exc:
