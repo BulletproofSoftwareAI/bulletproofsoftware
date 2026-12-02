@@ -689,7 +689,7 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         scripts = [THEME_SCRIPT, APPROVALS_SCRIPT] if path in LIVE_LIST_PAGES else [THEME_SCRIPT]
         if path == home_app.TERMINAL_PATH:
             scripts += TERMINAL_SCRIPTS
-        assert re.findall(r"<script\b[^>]*>.*?</script>", html, re.S) == scripts, path
+        assert re.findall(r"<script\b[^>]*>.*?</script\b[^>]*>", html, re.S | re.I) == scripts, path
         assert html.index(THEME_SCRIPT) < html.index("</head>"), path
         assert "<style" not in lower, path
         assert not re.search(r"\sstyle\s*=", lower), path

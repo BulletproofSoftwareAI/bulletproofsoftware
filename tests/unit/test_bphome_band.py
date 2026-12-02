@@ -301,9 +301,10 @@ def test_project_state_is_untrusted(home, tmp_path, secrets_dir):
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in band
     # The band's one link is its own constant Open link to /project (W12): no link from the run.
     band = band.replace('<a class="open" href="/project" aria-label="Open Project">Open</a>', '', 1)
-    assert "<script" not in band and "<img" not in band and "<a " not in band
+    lower = band.lower()
+    assert "<script" not in lower and "<img" not in lower and "<a " not in lower
     # theme.js, and (Task 5.2) approvals.js for the live approvals list: none from the band.
-    assert re.findall(r"<script\b[^>]*>", page) == ['<script src="/static/theme.js">',
+    assert re.findall(r"<script\b[^>]*>", page, re.I) == ['<script src="/static/theme.js">',
                                                     '<script src="/static/approvals.js" defer>']
     hrefs = re.findall(r'href="([^"]*)"', page)
     # Only the page's own links: the stylesheet, the skip link and the navigation.

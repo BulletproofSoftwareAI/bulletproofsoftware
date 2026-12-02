@@ -271,12 +271,13 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
     # adds its own script, an ES module that imports ghostty-web (the owner's ruling W2). Every
     # one a file of /static, the added ones deferred (a module is deferred by itself); no other
     # script file, no inline one.
-    assert re.findall(r"<script\b[^>]*>", base) == ['<script src="/static/theme.js">']
-    assert sorted(re.findall(r"<script\b[^>]*>", allt)) == sorted(
+    assert re.findall(r"<script\b[^>]*>", base, re.I) == ['<script src="/static/theme.js">']
+    assert sorted(re.findall(r"<script\b[^>]*>", allt, re.I)) == sorted(
         ['<script src="/static/theme.js">'] + ['<script src="/static/approvals.js" defer>'] * 2
         + ['<script type="module" src="/static/terminal.js">'])
-    assert len(re.findall(r"<script\b", allt)) == len(re.findall(r"</script>", allt)) == 4
-    assert not re.search(r"<script\b[^>]*>[^<]", allt), "an inline script"
+    assert (len(re.findall(r"<script\b", allt, re.I))
+            == len(re.findall(r"</script>", allt, re.I)) == 4)
+    assert not re.search(r"<script\b[^>]*>[^<]", allt, re.I), "an inline script"
     found = {}
     buttons_in_forms = 0
     for path in sorted(TEMPLATES.glob("*.html")):

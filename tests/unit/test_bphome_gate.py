@@ -346,7 +346,7 @@ def test_setup_shows_progress(world):
     # The existing look, and nothing to click through to: no navigation link, the one theme
     # script and the one theme button, no form.
     assert '<link rel="stylesheet" href="/static/bphome.css">' in page
-    assert re.findall(r"<script\b[^>]*>", page) == ['<script src="/static/theme.js">']
+    assert re.findall(r"<script\b[^>]*>", page, re.I) == ['<script src="/static/theme.js">']
     assert len(re.findall(r"<button\b", page)) == 1
     assert not re.findall(r'<a href="(?!#main")', page), "the setup page links somewhere"
     for tag in ("<form", "<input", "<nav"):
