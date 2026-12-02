@@ -352,6 +352,18 @@ def test_check_accepts_a_chunked_answer_and_one_without_a_length():
     assert ask(b"HTTP/1.0 200 OK\r\n\r\n" + body)[0].models == ("a:1", "b")
 
 
+def test_the_tls_floor_is_1_2_even_where_the_system_default_allows_less(monkeypatch):
+    """The floor is the app's own, not whatever the system's OpenSSL configuration makes
+    the default context allow: a default that still offers TLS 1.0 is raised to 1.2."""
+    class LaxDefault:
+        verify_mode = ssl.CERT_REQUIRED
+        check_hostname = True
+        minimum_version = ssl.TLSVersion.TLSv1
+
+    monkeypatch.setattr(ollama.ssl, "create_default_context", lambda *a, **k: LaxDefault())
+    assert ollama.tls_context().minimum_version == ssl.TLSVersion.TLSv1_2
+
+
 def test_https_verifies_with_the_default_context_and_never_speaks_plain_http():
     context = ollama.tls_context()
     assert context.verify_mode == ssl.CERT_REQUIRED and context.check_hostname is True

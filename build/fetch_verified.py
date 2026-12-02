@@ -47,6 +47,7 @@ import hashlib
 import io
 import os
 import re
+import stat
 import sys
 import tarfile
 import tomllib
@@ -63,7 +64,11 @@ BINARY = re.compile(r"^https://github\.com/tsl0922/ttyd/releases/download/[0-9]+
                     r"ttyd\.(?P<machine>x86_64|aarch64)\Z")
 BINARY_MACHINE = {"amd64": "x86_64", "arm64": "aarch64"}
 BINARY_NAME = "ttyd"
-BINARY_MODE = 0o755
+# 0755: an image's release binary, owned by root and run by the image's unprivileged
+# service users, who must not be able to change it (tests/unit/test_shared_file_modes.py
+# pins it).
+BINARY_MODE = (stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH
+               | stat.S_IXOTH)
 # The download origins: GitHub release archives, the Go project's own toolchain
 # archives (go.dev/dl serves them from dl.google.com/go), the npm registry for
 # exactly the two IBM Plex font packages (plan Revision 6, call 14) and the two

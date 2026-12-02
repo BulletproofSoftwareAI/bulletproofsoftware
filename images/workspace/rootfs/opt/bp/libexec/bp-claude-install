@@ -75,8 +75,11 @@ PLATFORMS = {"x86_64": ("amd64", "linux-x64"), "aarch64": ("arm64", "linux-arm64
 # cap is the lock's size.
 MAX_BYTES = 512 * 1024 * 1024
 BINARY = "claude"
-MODE = 0o750
-DIR_MODE = 0o750
+# 0750: the owner writes the install; the workspace's user, in the install's group, runs
+# it and cannot change it; others get nothing
+# (tests/unit/test_shared_file_modes.py pins both).
+MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP
+DIR_MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP
 INSTALL_LOCK = ".bp-claude-install.lock"
 VERSION = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 SHA256 = re.compile(r"[0-9a-f]{64}")

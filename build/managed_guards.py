@@ -98,8 +98,11 @@ HOOK_ENV = {
     "LD_LIBRARY_PATH": "", "LD_AUDIT": "", "GCONV_PATH": "", "BASH_ENV": "", "ENV": "", "SHELLOPTS": "", "PS4": "",
     "CLAUDE_CODE_SHELL_PREFIX": "", "CLAUDE_CODE_SHELL": "/bin/bash", "PYTHONPATH": "",
 }
-DIR_MODE = 0o755
-FILE_MODE = 0o644
+# 0755 and 0644: root-owned copies that Claude Code runs as the workspace's unprivileged
+# user, who must read them and must not change them
+# (tests/unit/test_shared_file_modes.py pins both).
+DIR_MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
 LAUNCHER_MODE = 0o755
 MAX_JSON_BYTES = 1024 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")

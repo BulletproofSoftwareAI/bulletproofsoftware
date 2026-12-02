@@ -78,9 +78,12 @@ USAGE_TEXT = (
     "archive put <name> | doctor | version | upgrade begin | upgrade backup")
 STATUS_HINT = ("bp status runs in the home app's container, where the lights are: "
                + doctor.STATUS_LINE)
-SECRET_NOTE = ("the archive holds every secret of this install and is not encrypted; it is "
-               "in the backups volume, which no service mounts. A copy taken out of the "
-               "volume is yours to protect")
+# A fixed warning printed after a backup: it names no secret and holds none.
+ARCHIVE_WARNING = ("the archive holds every secret of this install and is not encrypted; it "
+                   "is in the backups volume, which no service mounts. A copy taken out of the "
+                   "volume is yours to protect")
+# The warning's former name, kept for any caller that imports it.
+SECRET_NOTE = ARCHIVE_WARNING
 
 
 @dataclass
@@ -277,7 +280,7 @@ def _upgrade_backup(ctx: Context, say) -> int:
         f"version {data}, before the upgrade to {image}")
     say(f"sha256 {made['sha256']}")
     say(f"saved: {_rows_text([r for r in rows if r.saved])}")
-    say(SECRET_NOTE)
+    say(ARCHIVE_WARNING)
     return 0
 
 
@@ -332,7 +335,7 @@ def _backup(ctx: Context, say) -> int:
     for row in rows:
         if not row.saved and row.target != table.NO_TARGET:
             say(f"not saved: {row.service} ({row.target}): {row.reason}")
-    say(SECRET_NOTE)
+    say(ARCHIVE_WARNING)
     return 0
 
 

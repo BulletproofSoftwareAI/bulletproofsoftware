@@ -40,7 +40,9 @@ from typing import Callable
 
 REQUESTS_DIR = "/data/approvals/requests"
 DECISIONS_DIR = "/data/approvals/decisions"
-DECISION_MODE = 0o640
+# 0640: the workspace's governance hook reads each decision through the decisions
+# volume's group, read-only; nobody else can (tests/unit/test_shared_file_modes.py pins it).
+DECISION_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP
 MAX_REQUEST_BYTES = 64 * 1024
 MAX_LISTED = 50
 # The directory entries looked at in one listing: a directory the agent filled with names

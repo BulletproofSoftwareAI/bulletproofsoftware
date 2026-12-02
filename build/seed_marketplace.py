@@ -99,8 +99,13 @@ SOURCE_KEYS = frozenset({"source", "repo", "ref", "sha"})
 CATALOGUE = Path(".claude-plugin") / "marketplace.json"
 PLUGIN_MANIFEST = Path(".claude-plugin") / "plugin.json"
 MANIFEST = "manifest.json"
-DIR_MODE = 0o755
-FILE_MODES = (0o644, 0o755)
+# 0755, 0644 and 0755 for an executable: the image's root-owned plugin seed, which the
+# workspace's unprivileged user reads and must not change
+# (tests/unit/test_shared_file_modes.py pins all three).
+DIR_MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
+EXEC_MODE = DIR_MODE
+FILE_MODES = (FILE_MODE, EXEC_MODE)
 MAX_JSON_BYTES = 16 * 1024 * 1024
 
 
@@ -397,7 +402,7 @@ def copy_tree(src: Path, dest: Path, files: list[Path], skip: set[Path]) -> None
             if not d.exists():
                 d.mkdir()
                 os.chmod(d, DIR_MODE)
-        mode = 0o755 if os.lstat(src / rel).st_mode & 0o111 else 0o644
+        mode = EXEC_MODE if os.lstat(src / rel).st_mode & 0o111 else FILE_MODE
         with open(src / rel, "rb") as fin, open(target, "xb") as fout:
             shutil.copyfileobj(fin, fout)
         os.chmod(target, mode)
@@ -431,7 +436,7 @@ def build(src: Path, dest: Path, plan: dict) -> dict:
         os.chmod(market / ".claude-plugin", DIR_MODE)
         with open(market / CATALOGUE, "x", encoding="utf-8") as f:
             f.write(json.dumps(seed_catalogue(upstream, plan), indent=2) + "\n")
-        os.chmod(market / CATALOGUE, 0o644)
+        os.chmod(market / CATALOGUE, FILE_MODE)
         (market / "plugins").mkdir()
         os.chmod(market / "plugins", DIR_MODE)
         for p in plan["plugins"]:
@@ -453,7 +458,7 @@ def build(src: Path, dest: Path, plan: dict) -> dict:
         }
         with open(tmp / MANIFEST, "x", encoding="utf-8") as f:
             f.write(json.dumps(manifest, indent=1, sort_keys=True) + "\n")
-        os.chmod(tmp / MANIFEST, 0o644)
+        os.chmod(tmp / MANIFEST, FILE_MODE)
         tmp.rename(dest)
     except BaseException:
         shutil.rmtree(tmp, ignore_errors=True)

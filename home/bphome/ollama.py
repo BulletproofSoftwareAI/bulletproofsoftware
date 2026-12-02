@@ -302,8 +302,11 @@ def open_connection(address: str, port: int, timeout: float) -> socket.socket:
 
 def tls_context() -> ssl.SSLContext:
     """The default client context: the system's CA bundle, the certificate and its host
-    name checked."""
-    return ssl.create_default_context()
+    name checked, and never below TLS 1.2 whatever the system's OpenSSL defaults allow (as
+    ollama-relay and bp-claude-install set it)."""
+    context = ssl.create_default_context()
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
 
 
 class _Lookup:
