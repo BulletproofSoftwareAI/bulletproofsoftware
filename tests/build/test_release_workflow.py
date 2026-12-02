@@ -363,8 +363,20 @@ def test_a_push_to_main_runs_the_tests_only(name):
     assert "tags" not in "\n".join(lines)
 
 
+def test_codeql_publishes_nothing():
+    """codeql.yml uploads its findings to this repository's code scanning only. The two lines
+    PUBLISHING matches are reads: the gate's token asks the API whether the repository is
+    private, and `packages: read` lets CodeQL download query packs."""
+    lines = [ln.strip() for ln in (WORKFLOWS / "codeql.yml").read_text(encoding="utf-8").splitlines()
+             if not ln.lstrip().startswith("#")]
+    assert [ln for ln in lines if "release.sh" in ln or PUBLISHING.search(ln)] == [
+        "GH_TOKEN: ${{ github.token }}", "packages: read"]
+    assert "tags" not in "\n".join(lines)
+
+
 def test_no_other_workflow_exists():
     """amd64-suite.yml signs in to ghcr.io read-only, so it is not in the list above; its own
-    pins, tests/build/test_amd64_suite_workflow.py, show it cannot publish."""
+    pins, tests/build/test_amd64_suite_workflow.py, show it cannot publish. codeql.yml has its
+    own check above."""
     assert sorted(p.name for p in WORKFLOWS.iterdir()) == [
-        "amd64-suite.yml", "ci.yml", "measure.yml", "release.yml"]
+        "amd64-suite.yml", "ci.yml", "codeql.yml", "measure.yml", "release.yml"]
