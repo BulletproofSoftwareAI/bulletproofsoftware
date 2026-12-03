@@ -941,7 +941,7 @@ def test_terminal_page_loads_only_this_app_s_files_and_no_inline_script():
     of its own and nothing of xterm.js, the recorded fallback (the owner's ruling W2)."""
     html = TERMINAL_HTML.read_text()
     assert re.findall(r'<script type="module" src="([^"]+)"></script>', html) == ["/static/terminal.js"]
-    assert html.count("<script") == 1 and "style=" not in html
+    assert html.lower().count("<script") == 1 and "style=" not in html
     assert not re.search(r"\son[a-z]+\s*=", html, re.I), "an inline event handler"
     assert "<link" not in html and "xterm" not in html
     assert "http" not in html and "ws:" not in html

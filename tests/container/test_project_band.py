@@ -257,7 +257,7 @@ def test_project_state_is_untrusted(stack):
     ])
     body = wait_band(stack, "run", "alert(1)")
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
-    assert "<script" not in body and "<img" not in body
+    assert "<script" not in body.lower() and "<img" not in body.lower()
     # The one link is the band's own Open (W12, on /), never one from the state file.
     assert re.findall(r"<a\b[^>]*>", body) == [
         '<a class="open" href="/project" aria-label="Open Project">'], body
@@ -272,7 +272,7 @@ def test_project_state_is_untrusted(stack):
     status, page = stack.http("/")
     # The page's own scripts only (theme.js; approvals.js, Task 5.2), from this origin; the
     # hostile project state added none.
-    assert re.findall(r"<script\b", page) == ["<script"] * 2
+    assert [t.lower() for t in re.findall(r"<script\b", page, re.I)] == ["<script"] * 2
     assert re.findall(r'<script src="([^"]*)"', page) == ["/static/theme.js", "/static/approvals.js"]
     assert not [h for h in re.findall(r'href="([^"]*)"', page) if not h.startswith(("/", "#main"))]
     skipped = dict(re.findall(r"<li>([a-z]+): ([^<]+)</li>", body))
