@@ -23,7 +23,7 @@ import pytest
 
 import backup_env as be
 from backup_env import FakeQdrant, Site, archive, layout, read_archive, tree
-from bpbackup import files, restore, strictar
+from bpbackup import cli, files, restore, strictar
 
 
 @pytest.fixture
@@ -83,6 +83,13 @@ def test_archive_name_mode_layout_and_manifest(site):
     assert "not saved: cache (cache-data): it is a cache and is built again" in site.log.getvalue()
     assert "the archive holds every secret of this install and is not encrypted" \
         in site.log.getvalue()
+    # The warning is the last line, and it is the fixed text, nothing taken from the run.
+    assert site.log.getvalue().rstrip("\n").endswith(cli.ARCHIVE_WARNING)
+
+
+def test_the_archive_warning_is_fixed_text_and_keeps_its_former_name():
+    assert cli.ARCHIVE_WARNING.startswith("the archive holds every secret of this install")
+    assert cli.SECRET_NOTE is cli.ARCHIVE_WARNING
 
 
 def test_parts_are_0640_in_a_setgid_folder_while_a_run_is_open(site, fresh):

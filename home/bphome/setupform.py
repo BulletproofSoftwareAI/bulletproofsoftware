@@ -29,6 +29,7 @@ import hashlib
 import io
 import json
 import os
+import stat
 import threading
 import time
 
@@ -51,7 +52,9 @@ JUDGE_DIR = "judge"
 JUDGE_FILE = "model.json"
 JUDGE_SCHEMA = "bp-judge/1"
 JUDGE_DIR_MODE = 0o750
-JUDGE_FILE_MODE = 0o640
+# 0640: the workspace reads the judge choice through the directory's group, read-only
+# (tests/unit/test_shared_file_modes.py pins it).
+JUDGE_FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP
 # 500 names of 200 characters (ollama.MAX_MODELS, MAX_MODEL_NAME), twice, and the frame.
 JUDGE_MAX_BYTES = 256 * 1024
 JUDGE_LABEL = "Judge model"

@@ -98,7 +98,7 @@ def test_a_mocked_view_shows_sample_data_under_the_label(home, path):
     for tag in ("<form", "<input", "<iframe", "<img", "<script", "<style", "<a "):
         assert tag not in main.lower(), (path, tag)
     assert all(BUTTON.fullmatch(b) for b in re.findall(r"<button\b.*?</button>", main)), path
-    assert re.findall(r"<script\b[^>]*>", page) == ['<script src="/static/theme.js">']
+    assert re.findall(r"<script\b[^>]*>", page, re.I) == ['<script src="/static/theme.js">']
     assert not re.search(r"\sstyle\s*=|\son[a-z]+\s*=|https?:", main, re.I), path
     assert r.headers["content-security-policy"] == home_app.CSP
 

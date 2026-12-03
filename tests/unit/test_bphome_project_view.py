@@ -90,7 +90,8 @@ def test_decisions_are_untrusted_text(home, tmp_path, secrets_dir):
     page = client.get("/project").text
     panel = decisions_of(page)
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in panel
-    assert "<script" not in panel and "<img" not in panel and "<a " not in panel
+    lower = panel.lower()
+    assert "<script" not in lower and "<img" not in lower and "<a " not in lower
     assert secret not in page and "[redacted]" in panel
     assert "y" * 300 not in html.unescape(panel)
     hrefs = re.findall(r'href="([^"]*)"', page)

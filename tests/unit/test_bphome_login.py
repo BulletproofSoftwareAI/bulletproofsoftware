@@ -239,7 +239,7 @@ def test_login_page_is_the_form_and_nothing_else(site):
     assert '<label for="password">Admin password</label>' in page
     assert '<label for="code">6-digit code</label>' in page
     assert re.findall(r"<button\b[^>]*>([^<]*)</button>", page) == ["Dark theme", "Sign in"]
-    assert re.findall(r"<script\b[^>]*>", page) == ['<script src="/static/theme.js">']
+    assert re.findall(r"<script\b[^>]*>", page, re.I) == ['<script src="/static/theme.js">']
     assert '<link rel="stylesheet" href="/static/bphome.css">' in page
     assert "<nav" not in page and 'action="/logout"' not in page
     # Without the navigation list the rail is marked, so a narrow window shows the brand

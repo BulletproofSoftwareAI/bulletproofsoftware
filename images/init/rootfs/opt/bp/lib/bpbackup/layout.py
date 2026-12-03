@@ -33,7 +33,9 @@ _IDENT = rf"(?:{_NUMBER}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
 VERSION = re.compile(rf"({_NUMBER})\.({_NUMBER})\.({_NUMBER})(?:-({_IDENT}(?:\.{_IDENT})*))?")
 # Folders in the backups volume: the tool one-shots' group (7020) reads and writes them,
 # and new entries keep that group. A part file: its writer, and the group to read.
-MODE_DIR = 0o2770
+# MODE_DIR is 02770 (setgid, rwx for the owner and the group, nothing for others);
+# tests/unit/test_shared_file_modes.py pins it.
+MODE_DIR = stat.S_ISGID | stat.S_IRWXU | stat.S_IRWXG
 MODE_PART = 0o640
 # The secrets part (the row whose target is secrets: init's) is written and read by uid
 # 7000 alone, in backup and in restore, so it is kept from the tools' group: no other
