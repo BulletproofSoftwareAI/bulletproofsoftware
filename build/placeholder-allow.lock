@@ -72,7 +72,7 @@ python-services any iE:15 opt/bp/event-router/venv/lib/python3.14/site-packages/
 python-services any iE:16 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/asyncpg-0.32.0.dist-info/METADATA sha256=10c1e84f762a55c69630704e8a429793dcab1ce5edba7deadb35f40476d502c9
 python-services any E:10 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/asyncpg/connection.py sha256=155747e55e0fdfc69ee749f231f77825ac25eb71b57f086a5704ac9c0508b0d6
 python-services any iE:16 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/asyncpg/protocol/coreproto.pyx sha256=e341fb8b6dd07f87f943dba94c75a78e1c117cf18193ffe669535ce3523540c4
-python-services any iE:17 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
+python-services any iE:17 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=4398f05b909baa6519c67cf03c17d7db3930f314432ba96ffd76634dd20a0171
 python-services any iE:17 opt/bp/memory-dashboard/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
 python-services any iE:17 opt/bp/metrics-engine/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/metrics-engine/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
