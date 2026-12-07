@@ -2,7 +2,7 @@
 """memory-mcp-serve: memory's MCP server for the terminal's Claude Code (F3, plan Task 4.3).
 
 Started by /opt/bp/services/memory-mcp/run, which stack-gateway runs as the container's own
-non-root user, memory-mcp (7501). memory v1.1.29 (`@bulletproofsoftware/memory-mcp`) speaks
+non-root user, memory-mcp (7501). memory v1.1.30 (`@bulletproofsoftware/memory-mcp`) speaks
 MCP on stdio only, so this launcher is the network end of it: it listens on ENDPOINT,
 127.0.0.1:5682 inside this container, which the gateway relays from :8180 for the peers its
 BP_GATEWAY_ALLOW names (workspace, the terminal, and bphome for the light). For each

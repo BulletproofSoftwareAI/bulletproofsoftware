@@ -29,6 +29,18 @@ cutoff, and the cutoff must be at least 14 days before --now (default: today, UT
 then checks every downloaded tarball against the same integrity, so what is installed is
 what was dated.
 
+The owner's exceptions: verify accepts a package published after the cutoff only when it is
+an entry of EXCEPTIONS below (one exact name and version, the integrity the owner ruled on,
+and the ruling's own words) and the record names it with an exception line, after the scope
+line, that matches the entry character for character:
+  exception=<name> <version> ruling=<who>-<YYYY-MM-DD> fixes=<CVE>,<CVE>,...
+record never writes one: it is added by hand after a record run that reports the package
+as younger than the cutoff. Any other exception line, an exception line for a package the
+lock does not have younger than the cutoff, a lock integrity other than the ruled one, and
+a young package without its exception line are each refused. The one entry today is the
+owner's ruling of 2026-12-07: npm cross-spawn 7.1.1 (published 2026-11-28T23:09:49Z), which
+fixes CVE-2026-137197 (HIGH), CVE-2026-137198 (HIGH) and CVE-2026-137199 (CRITICAL).
+
 Exit codes: 0 every package cooled and recorded; 1 a package is younger than the cutoff,
 a lookup failed, or (verify) the lock and the record differ; 2 usage, a malformed lock
 or a malformed record.
@@ -56,6 +68,15 @@ INTEGRITY = re.compile(r"^sha512-[A-Za-z0-9+/]{86}==$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 STAMP = "%Y-%m-%dT%H:%M:%SZ"
 SCOPES = {False: "all", True: "production"}
+EXCEPTION = "exception="
+# (name, version) -> (the integrity ruled on, the ruling as the record's exception line names
+# it). Each entry is one owner's ruling; nothing else younger than the cutoff passes verify.
+EXCEPTIONS: dict[tuple[str, str], tuple[str, str]] = {
+    # The owner, 2026-12-07: memory v1.1.30's server overrides cross-spawn 7.0.6 -> 7.1.1.
+    ("cross-spawn", "7.1.1"): (
+        "sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==",
+        "ruling=owner-2026-12-07 fixes=CVE-2026-137197,CVE-2026-137198,CVE-2026-137199"),
+}
 
 
 class LockError(Exception):
@@ -205,7 +226,16 @@ def verify(doc, text: str, now: dt.date, omit_dev: bool = False) -> list[str]:
                         f"{now.isoformat()}: the record is not cooled yet")
     cutoff = end_of_day(cutoff_s)
     recorded: dict[tuple[str, str], tuple[dt.datetime, str]] = {}
+    excepted: set[tuple[str, str]] = set()
     for line in lines[2:]:
+        if line.startswith(EXCEPTION):
+            parts = line[len(EXCEPTION):].split(" ", 2)
+            key = (parts[0], parts[1]) if len(parts) == 3 else None
+            if key not in EXCEPTIONS or parts[2] != EXCEPTIONS[key][1]:
+                problems.append(f"the record's {line[:160]!r} is not an exception the owner ruled")
+            else:
+                excepted.add(key)
+            continue
         parts = line.split()
         try:
             if len(parts) != 4 or not NAME.fullmatch(parts[0]) or not VERSION.fullmatch(parts[1]):
@@ -216,6 +246,7 @@ def verify(doc, text: str, now: dt.date, omit_dev: bool = False) -> list[str]:
             continue
         recorded[(parts[0], parts[1])] = (when, parts[3])
     locked = {(e.name, e.version): e for e in pkgs}
+    used: set[tuple[str, str]] = set()
     for key, entry in locked.items():
         if key not in recorded:
             problems.append(f"{entry.name} {entry.version} is locked but not in the record")
@@ -225,8 +256,16 @@ def verify(doc, text: str, now: dt.date, omit_dev: bool = False) -> list[str]:
             problems.append(f"{entry.name} {entry.version}: the lock's integrity differs from "
                             f"the record")
         if when > cutoff:
+            if key in excepted and entry.integrity == EXCEPTIONS[key][0]:
+                used.add(key)
+                continue
             problems.append(f"{entry.name} {entry.version} was published {when.strftime(STAMP)}, "
-                            f"after the cutoff {cutoff_s}")
+                            f"after the cutoff {cutoff_s}"
+                            + (": not the integrity the owner's exception names"
+                               if key in excepted else ""))
+    for name, version in sorted(excepted - used):
+        problems.append(f"the record's exception for {name} {version} covers no locked package "
+                        f"published after the cutoff {cutoff_s}")
     for name, version in sorted(set(recorded) - set(locked)):
         problems.append(f"{name} {version} is in the record but not locked")
     return problems
@@ -270,8 +309,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"check_npm_cooldown: {problem}", file=sys.stderr)
         return 1
     cutoff = text.splitlines()[0][7:]
+    excepted = [ln[len(EXCEPTION):] for ln in text.splitlines() if ln.startswith(EXCEPTION)]
     print(f"check_npm_cooldown: {len(entries(doc, args.omit_dev))} locked packages, all in the "
-          f"record, published on or before {cutoff}")
+          f"record, published on or before {cutoff}"
+          + "".join(f"; except under the owner's exception: {ex}" for ex in excepted))
     return 0
 
 

@@ -36,6 +36,9 @@
 # Six refs again on 2026-12-07 (the suite v1.0.3 plugin releases: conductor-kernel--v0.2.12,
 # context-guard--v3.9.0, governance--v0.4.0, bulletproof-orchestrator--v0.3.0,
 # validation-gate--v0.4.0, and marketplace main).
+# memory's again on 2026-12-07 (v1.1.30, for v1.0.3): its server's cross-spawn 7.1.1 is younger
+# than 14 days and is admitted by the owner's 2026-12-07 exception, that package and version
+# only (build/check_npm_cooldown.py, EXCEPTIONS).
 
 [components.a2a-gateway]
 # 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
@@ -180,6 +183,13 @@ commit = "18a2ab05954f82a572d7b809ef6b0948322e067a"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-07: v1.1.30 (tag c8b81ea, peeled 8aee2ba, on release/1.1.x): v1.1.29 plus one commit,
+# the server's cross-spawn 7.0.6 -> 7.1.1 (an `overrides` entry and the lock; fixes
+# CVE-2026-137197, CVE-2026-137198 and CVE-2026-137199). Of the staged files (memory.files)
+# only packages/mcp-server/package.json and package-lock.json differ from v1.1.29's. cross-spawn
+# 7.1.1 (published 2026-11-28T23:09:49Z) passes the npm cooldown only under the owner's
+# 2026-12-07 exception (memory.npm-cooldown's exception line). Not on main: main has diverged
+# from v1.1.29 with unreleased work (GitHub compare 8aee2ba...main: 21 ahead, 1 behind).
 # 2026-12-01: v1.1.29 (standalone compose pulls the release images; Claude Code connects over
 # stdio through integrations/claude-code/mcp-stdio.sh; the dashboard's fastapi 0.165.0, pyyaml
 # 6.0.4 and python-multipart 0.0.34; the server's neo4j-driver 6.3.2). Of the staged files
@@ -211,8 +221,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.29"
-commit = "5e26dd26f6c03e5f11f943cc11a067cfc0625255"
+tag = "v1.1.30"
+commit = "8aee2ba6be882b99e9754c7c30fb9a6671b949f1"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 

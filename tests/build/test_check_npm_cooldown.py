@@ -271,3 +271,95 @@ def test_verify_cli(tmp_path, capsys):
     rec.write_text(record_text(drop="hono"))
     assert cnc.main(["verify", str(lock_path), str(rec), "--now", "2026-11-15"]) == 1
     assert "hono 4.12.3 is locked but not in the record" in capsys.readouterr().err
+
+
+# --- the owner's exception (2026-12-07: cross-spawn 7.1.1 only) -------------------------
+
+RULED = ("cross-spawn", "7.1.1")
+RULED_SHA = cnc.EXCEPTIONS[RULED][0]
+RULING = "ruling=owner-2026-12-07 fixes=CVE-2026-137197,CVE-2026-137198,CVE-2026-137199"
+EXCEPTION_LINE = f"exception=cross-spawn 7.1.1 {RULING}\n"
+# Published after the cutoff 2026-11-21, before the build on 2026-12-07.
+YOUNG = "2026-11-28T23:09:49Z"
+LATER = dt.date(2026, 12, 7)
+
+
+def young_lock(name: str = "cross-spawn", version: str = "7.1.1", integrity: str = RULED_SHA):
+    return lock({**GOOD["packages"], f"node_modules/{name}": pkg(name, version, integrity)})
+
+
+def young_record(name: str = "cross-spawn", version: str = "7.1.1", integrity: str = RULED_SHA,
+                 exception: str = EXCEPTION_LINE) -> str:
+    head, scope, body = record_text(cutoff="2026-11-21").split("\n", 2)
+    rows = sorted(body.splitlines() + [f"{name} {version} {YOUNG} {integrity}"])
+    return f"{head}\n{scope}\n{exception}" + "".join(f"{r}\n" for r in rows)
+
+
+def test_the_one_entry_is_the_owner_s_ruling():
+    assert cnc.EXCEPTIONS == {RULED: (
+        "sha512-5C1f5EJPk6MZcJQRmWrfv8T5Vo+9H/OIZTOJdrTAZlmQDeMdmZxMQD6IHJMkvmF253SajbDvJ8UHJy3xjj9tyA==",
+        RULING)}
+
+
+def test_verify_accepts_cross_spawn_7_1_1_under_the_ruling():
+    assert cnc.verify(young_lock(), young_record(), LATER) == []
+
+
+@pytest.mark.parametrize("doc, text, needle", [
+    # Another version of the same package, its record line naming the same ruling.
+    (young_lock(version="7.1.2"),
+     young_record(version="7.1.2", exception=EXCEPTION_LINE.replace("7.1.1", "7.1.2")),
+     "cross-spawn 7.1.2 was published 2026-11-28T23:09:49Z, after the cutoff 2026-11-21"),
+    (young_lock(version="7.1.2"),
+     young_record(version="7.1.2", exception=EXCEPTION_LINE.replace("7.1.1", "7.1.2")),
+     "is not an exception the owner ruled"),
+    # Another package under the same ruling.
+    (young_lock("hono-extra", "1.0.0", SHA),
+     young_record("hono-extra", "1.0.0", SHA, f"exception=hono-extra 1.0.0 {RULING}\n"),
+     "hono-extra 1.0.0 was published 2026-11-28T23:09:49Z, after the cutoff 2026-11-21"),
+    # The ruled version without its exception line.
+    (young_lock(), young_record(exception=""),
+     "cross-spawn 7.1.1 was published 2026-11-28T23:09:49Z, after the cutoff 2026-11-21"),
+    # The exception line with the ruling cut short (one CVE missing) or misdated.
+    (young_lock(), young_record(exception=EXCEPTION_LINE.replace(",CVE-2026-137199", "")),
+     "is not an exception the owner ruled"),
+    (young_lock(), young_record(exception=EXCEPTION_LINE.replace("2026-12-07", "2026-12-08")),
+     "is not an exception the owner ruled"),
+    (young_lock(), young_record(exception="exception=cross-spawn 7.1.1\n"),
+     "is not an exception the owner ruled"),
+    # The ruled name and version, but a tarball other than the one ruled on.
+    (young_lock(integrity=SHA_B), young_record(integrity=SHA_B),
+     "after the cutoff 2026-11-21: not the integrity the owner's exception names"),
+    # An exception line left in a record whose lock no longer needs it.
+    (GOOD, record_text(cutoff="2026-11-21").replace("scope=all\n", "scope=all\n" + EXCEPTION_LINE),
+     "the record's exception for cross-spawn 7.1.1 covers no locked package"),
+])
+def test_verify_refuses_everything_else_young(doc, text, needle):
+    problems = cnc.verify(doc, text, LATER)
+    assert any(needle in p for p in problems), problems
+
+
+def test_the_exception_does_not_lift_the_cutoff_s_own_age():
+    """The ruling admits one package; the record's cutoff must still be 14 days old."""
+    problems = cnc.verify(young_lock(), young_record(), dt.date(2026, 12, 4))
+    assert problems == ["the cutoff 2026-11-21 is less than 14 days before 2026-12-04: the "
+                        "record is not cooled yet"], problems
+
+
+def test_verify_cli_under_the_exception_and_its_refusals_fail_closed(tmp_path, capsys):
+    rec = tmp_path / "npm.published"
+    rec.write_text(young_record())
+    assert cnc.main(["verify", str(write_lock(tmp_path, young_lock())), str(rec),
+                     "--now", "2026-12-07"]) == 0
+    assert capsys.readouterr().out == (
+        "check_npm_cooldown: 5 locked packages, all in the record, published on or before "
+        f"2026-11-21; except under the owner's exception: cross-spawn 7.1.1 {RULING}\n")
+    for doc, text in ((young_lock(), young_record(exception="")),
+                      (young_lock(version="7.1.2"),
+                       young_record(version="7.1.2",
+                                    exception=EXCEPTION_LINE.replace("7.1.1", "7.1.2")))):
+        rec.write_text(text)
+        assert cnc.main(["verify", str(write_lock(tmp_path, doc)), str(rec),
+                         "--now", "2026-12-07"]) == 1
+        captured = capsys.readouterr()
+        assert captured.out == "" and "after the cutoff 2026-11-21" in captured.err

@@ -37,7 +37,7 @@ pin.
 | governance | bulletproof-governance-plugin | `governance--v0.4.0` | `b0db429` | workspace | at the pin |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.6` | `9781142` | browser | 5 commits ahead |
 | marketplace | bulletproof-marketplace | no tag; `main` | `18a2ab0` | workspace | at the pin |
-| memory | bulletproof-memory | `v1.1.29` | `5e26dd2` | workspace, node-services, python-services | at the pin |
+| memory | bulletproof-memory | `v1.1.30` | `8aee2ba` | workspace, node-services, python-services | diverged: the pin is on release/1.1.x; main 21 ahead, 1 behind (2026-12-07) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
 | process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.7` | `0baeea1` | workspace | 2 commits ahead |

@@ -18,7 +18,8 @@
 #   1. SRC/COMMIT must equal COMMIT: a stale or foreign staging is refused.
 #   2. build/check_npm_cooldown.py verify, offline: every package the staged package-lock.json
 #      locks is in build/components/memory.npm-cooldown with the same sha512 integrity and was
-#      published at least 14 days before this build.
+#      published at least 14 days before this build, but for a package the owner's exception
+#      names (check_npm_cooldown.py, EXCEPTIONS: cross-spawn 7.1.1, 2026-12-07).
 #   3. npm ci --ignore-scripts from that lock: every tarball checked against its integrity, no
 #      lifecycle script of any package run.
 #   4. The lock's own TypeScript compiler builds dist/; then npm prune --omit=dev.

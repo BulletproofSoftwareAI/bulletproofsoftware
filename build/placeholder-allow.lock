@@ -89,8 +89,8 @@ workspace any E:10 opt/bp/governance/venv/lib/python3.14/site-packages/urllib3/u
 # neo4j-driver's `credentials: password` in its basic-auth helper.
 node-services any iE:17 opt/bp/memory/node_modules/ajv-formats/README.md sha256=bfb4ce0b6f3f34ffdc42be1a6549926aaa13854aae0d1827287d50c2c293097f
 node-services any iE:17 opt/bp/memory/node_modules/neo4j-driver-core/lib/auth.js sha256=0b0ab49210012c59e1b3d90c6a5837da01d9f83e5690f3898f5047fbade658eb
-node-services any iE:17 opt/bp/memory/node_modules/neo4j-driver/lib/browser/neo4j-web.esm.js sha256=a12cd12ac266a34c6d6c8062dc1a5b7a000c48c1de43030e94d1f0e1ad7eb459
-node-services any iE:17 opt/bp/memory/node_modules/neo4j-driver/lib/browser/neo4j-web.js sha256=0408025c441fa065cd0a05250997b00685d08e98029842cec9093e331e9491a6
+node-services any iE:17 opt/bp/memory/node_modules/neo4j-driver/lib/browser/neo4j-web.esm.js sha256=12ab60e2f8d710f3dd53982777e7fbb63e2b22d34cdf3f99069377dcb63becd9
+node-services any iE:17 opt/bp/memory/node_modules/neo4j-driver/lib/browser/neo4j-web.js sha256=d76ebed9ab628f15aeec317e9cffe8cad9b5115922d36704b06f7eeb609e85e6
 node-services any iE:16 opt/bp/memory/node_modules/zod/src/v3/tests/refine.test.ts sha256=2f3a329952b6f0109028a142225d719b05307a18f7395297711f725b599933f8
 node-services any E:9 opt/bp/memory/node_modules/zod/src/v4/classic/tests/error.test.ts sha256=13df559513e678f84446052f0f583d2e02cf1d211e61a18027d3e33fc333f470
 node-services any E:9 opt/bp/memory/node_modules/zod/src/v4/classic/tests/refine.test.ts sha256=26af8831e71a9c05015e6bf916eb408d30bfae22954a25513e6a7bca03a57a13

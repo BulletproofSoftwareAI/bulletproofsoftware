@@ -648,7 +648,7 @@ services:
         condition: service_completed_successfully
 
   # memory-mcp (F3; plan Task 4.3, "memory's MCP server") in its own container on
-  # -node-services: memory's MCP server for the terminal's Claude Code. memory v1.1.29 speaks
+  # -node-services: memory's MCP server for the terminal's Claude Code. memory v1.1.30 speaks
   # MCP on stdio only, so its launcher (/opt/bp/libexec/memory-mcp-serve) listens on
   # 127.0.0.1:5682 inside it and, for each connection that opens with memory-mcp's token,
   # starts memory's own server with that connection as its stdin and stdout. Reached only
