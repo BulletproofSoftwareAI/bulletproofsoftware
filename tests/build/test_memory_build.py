@@ -99,10 +99,17 @@ def test_the_install_script_refuses_a_foreign_staging(tmp_path):
 def test_the_record_covers_every_package_and_is_cooled():
     text = RECORD.read_text().splitlines()
     assert text[0] == "cutoff=2026-11-21" and text[1] == "scope=all", text[:2]
-    # Every line: name, version, publish time, integrity; none published after the cutoff.
-    for line in text[2:]:
+    # The one exception, the owner's ruling of 2026-12-07: cross-spawn 7.1.1 (v1.1.30's server).
+    assert text[2] == ("exception=cross-spawn 7.1.1 ruling=owner-2026-12-07 "
+                       "fixes=CVE-2026-137197,CVE-2026-137198,CVE-2026-137199"), text[2]
+    # Every other line: name, version, publish time, integrity; none published after the
+    # cutoff but the excepted package.
+    for line in text[3:]:
         name, version, stamp, integrity = line.split()
-        assert stamp[:10] <= "2026-11-21", line
+        if (name, version) == ("cross-spawn", "7.1.1"):
+            assert stamp == "2026-11-28T23:09:49Z", line
+        else:
+            assert stamp[:10] <= "2026-11-21", line
         assert integrity.startswith("sha512-"), line
 
 

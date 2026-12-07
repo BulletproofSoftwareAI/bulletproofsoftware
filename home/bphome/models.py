@@ -12,7 +12,8 @@ the lock's v1.1.20 commit, whose staged tree has no example file (the merge of M
 on 2026-11-20 at v1.1.22's (Task 3.4): the same name, at the same line; and on 2026-11-23
 at v1.1.23's: the same name, now at line 432 (the time limits added above it); and again
 on 2026-11-23 at v1.1.24's and v1.1.25's, on 2026-11-24 at v1.1.27's (W24), on
-2026-11-28 at v1.1.28's, and on 2026-12-01 at v1.1.29's: the same name at the same line.
+2026-11-28 at v1.1.28's, on 2026-12-01 at v1.1.29's, and on 2026-12-07 at v1.1.30's: the
+same name at the same line.
 tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
 the name has been read again at the new commit.
 
@@ -37,7 +38,7 @@ __all__ = ["REQUIRED_MODELS", "missing"]
 REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
     # memory's embedding model.
     ("memory", "nomic-embed-text",
-     "bulletproof-memory@5e26dd26f6c03e5f11f943cc11a067cfc0625255:"
+     "bulletproof-memory@8aee2ba6be882b99e9754c7c30fb9a6671b949f1:"
      "packages/mcp-server/src/index.ts:432 "
      "(EMBED_MODEL)"),
 )
