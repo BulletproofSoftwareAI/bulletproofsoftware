@@ -13,13 +13,16 @@
 #
 # Each LOCKFILE's first non-comment line is the
 # cooldown cutoff, "cutoff=<YYYY-MM-DD>"; then one "<name>=<version> <rule>
-# built=<date> [fixes=<CVE,...> rebuild_of=<version>@<date>]" per line, blank and
-# # lines ignored. <rule> is "cooled" (built on or before the cutoff), or
-# "security" (built after it) with a fixes= list and the cooled build it
+# built=<date> [fixes=<CVE,...> rebuild_of=<version>@<date> | ruling=<date>]" per
+# line, blank and # lines ignored. <rule> is "cooled" (built on or before the
+# cutoff), or "security" (built after it) with a fixes= list and the cooled build it
 # rebuilds (docs/base-images.md): that build must be dated on or before the
 # cutoff and be the same upstream version (only the -r<N> differs, and it is
-# lower, built earlier); a new upstream release is not a security rebuild. Any
-# other line is refused.
+# lower, built earlier); a new upstream release is not a security rebuild. Or
+# "exception" (built after the cutoff), the owner's ruling of 2026-12-07 and
+# nothing wider: "fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07", for
+# openssl-4.0, openssl-4.0-libcrypto and openssl-4.0-libssl at 4.0.4-r0 only (a
+# new upstream release; check_exception below). Any other line is refused.
 #
 # The dates are not taken on trust. `apk update` fetches the repository's
 # APKINDEX and verifies its signature against the keys in /etc/apk/keys (apk
@@ -31,7 +34,8 @@
 # The cooldown is checked here too, not only in tests/build: the cutoff must be
 # at least 14 days (in UTC dates) before this build, and every cooled pin and
 # every rebuild_of build must be at least 14 days (1209600 s) old at this
-# build's time (date -u +%s) by its t: field. Security pins skip the cooldown.
+# build's time (date -u +%s) by its t: field. Security and exception pins skip
+# the cooldown (their own build dates are still checked against the index).
 #
 # It then runs `apk add` with every pin from that same cached index
 # (--cache-max-age 525600 keeps it; --no-cache would fetch a new one), and fails
@@ -101,6 +105,25 @@ check_rebuild() {
     die 2 "line $1: $2 rebuild_of $rb_ver must be built before $4, got $rb_date"
   [ "$(ymd "$rb_date")" -le "$cutoff_n" ] ||
     die 2 "line $1: $2 rebuild_of $rb_ver is dated $rb_date, after the cutoff $cutoff: it is not a cooled build"
+}
+
+# check_exception LINENO NAME VERSION FIXES RULING: the one cooldown exception, the
+# owner's ruling of 2026-12-07 (docs/base-images.md, "Re-pin of python-3.14 and
+# openssl-4.0 (2026-12-07)"). It admits Wolfi's OpenSSL 4.0.4-r0, the new upstream
+# release that fixes CVE-2026-107494 and CVE-2026-124709, for the three packages of
+# that build the role images carry, and nothing else: no other package, version,
+# fixes list or ruling.
+check_exception() {
+  [ "$5" = ruling=2026-12-07 ] ||
+    die 2 "line $1: an exception pin needs ruling=2026-12-07 (the owner's ruling), got '${5:-nothing}'"
+  case $2 in
+    openssl-4.0 | openssl-4.0-libcrypto | openssl-4.0-libssl) ;;
+    *) die 2 "line $1: the 2026-12-07 exception admits only openssl-4.0, openssl-4.0-libcrypto and openssl-4.0-libssl, not $2" ;;
+  esac
+  [ "$3" = 4.0.4-r0 ] ||
+    die 2 "line $1: the 2026-12-07 exception admits $2 only at 4.0.4-r0, not $3"
+  [ "$4" = fixes=CVE-2026-107494,CVE-2026-124709 ] ||
+    die 2 "line $1: the 2026-12-07 exception needs fixes=CVE-2026-107494,CVE-2026-124709, got '${4:-nothing}'"
 }
 
 [ "$#" -ge 1 ] || die 2 "usage: install_wolfi_python.sh LOCKFILE [LOCKFILE...]"
@@ -190,7 +213,12 @@ while IFS= read -r line || [ -n "$line" ]; do
       checks="$checks$name=$rb_ver $rb_date rebuild_of cooled$NL"
       rebuilds=$((rebuilds + 1))
       ;;
-    *) die 2 "line $lineno: rule must be cooled or security, got '$rule'" ;;
+    exception)
+      check_exception "$lineno" "$name" "$version" "$fixes" "$rebuild"
+      [ "$(ymd "$built")" -gt "$cutoff_n" ] ||
+        die 2 "line $lineno: $name $version was built $built, on or before the cutoff $cutoff: pin it as cooled"
+      ;;
+    *) die 2 "line $lineno: rule must be cooled, security or exception, got '$rule'" ;;
   esac
   case "$NL$want" in
     *"$NL$name-"[0-9]*) die 2 "line $lineno: $name is pinned twice" ;;

@@ -8,6 +8,7 @@
 #
 # Line format: first `cutoff=<YYYY-MM-DD>`, then per package
 #   <name>=<version> <rule> built=<YYYY-MM-DD> [fixes=<CVE,...> rebuild_of=<version>@<YYYY-MM-DD>]
+#   <name>=<version> exception built=<YYYY-MM-DD> fixes=<CVE,...> ruling=<YYYY-MM-DD>
 # built= and the rebuild_of date are the UTC dates of the APKINDEX build time
 # (t:); install_wolfi_python.sh checks both against the signed index at build time.
 # Rules (docs/base-images.md, plan Revision 3 "Cooldown"):
@@ -18,14 +19,27 @@
 #             its build date), which Wolfi's security database
 #             (packages.wolfi.dev/os/security.json) records as the fix for the
 #             listed CVEs. A new upstream release is not a rebuild, and
-#             install_wolfi_python.sh refuses it. Nothing else may be younger.
+#             install_wolfi_python.sh refuses it.
+#   exception younger than the cutoff, admitted by the owner's ruling of 2026-12-07
+#             ("Exception for both, ship now"), scoped to exactly one Wolfi build:
+#             openssl-4.0, openssl-4.0-libcrypto and openssl-4.0-libssl at 4.0.4-r0,
+#             with fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07 (Wolfi's
+#             security database records 4.0.4-r0 as the fix for both). It is a new
+#             upstream release, so the security rule cannot admit it. The installer
+#             refuses `exception` for any other package, version, fixes list or ruling.
+#             Nothing else may be younger.
 # Pinned 2026-11-08; cutoff 2026-10-25. Re-pinned 2026-11-16 under decision D1
 # (libexpat1 only; made autonomously, pending the owner's review); cutoff
 # 2026-11-02. The versions are the same on aarch64 and x86_64 (checked against
-# both architectures' APKINDEX, re-fetched 2026-11-16).
+# both architectures' APKINDEX, re-fetched 2026-11-16). Re-pinned 2026-12-07 for the
+# v1.0.3 release scan's three HIGH (docs/base-images.md, "Re-pin of python-3.14 and
+# openssl-4.0 (2026-12-07)"): python-3.14* to the cooled 3.14.10_git20261118-r0, and the
+# OpenSSL 4.0 libraries to 4.0.4-r0 under the owner's 2026-12-07 exception; cutoff
+# 2026-11-23. Nothing else moved. The same versions and build dates on aarch64 and x86_64
+# (packages.wolfi.dev/os APKINDEX of both, fetched 2026-12-07).
 # The cooldown cutoff, read by install_wolfi_python.sh and the tests: 14 days
-# before pinning on 2026-11-16.
-cutoff=2026-11-02
+# before pinning on 2026-12-07.
+cutoff=2026-11-23
 apk-tools=2.14.10-r17 cooled built=2026-10-01
 busybox=1.38.0-r3 cooled built=2026-10-09
 ca-certificates-bundle=20260909-r3 cooled built=2026-10-20
@@ -41,8 +55,8 @@ libcrypt1-2.44=2.44-r9 cooled built=2026-10-21
 # Wolfi fixed CVE-2026-113351 and CVE-2026-115506 only in upstream 2.10.0 (built
 # 2026-11-02T11:55:46Z), a new release, so under the strict reading (D1) it waited
 # for the cooldown, at 2.9.0-r0 (built 2026-10-06), and was re-pinned as cooled on
-# 2026-11-16 (docs/base-images.md, "Re-pin of libexpat1 (2026-11-16)"). It is the
-# youngest cooled pin: the installer refuses a build before 2026-11-16T11:55:46Z.
+# 2026-11-16 (docs/base-images.md, "Re-pin of libexpat1 (2026-11-16)"). It was the
+# youngest cooled pin until the 2026-12-07 re-pin (python-3.14 below is now).
 libexpat1=2.10.0-r0 cooled built=2026-11-02
 libffi=3.8.0-r2 cooled built=2026-10-10
 libgcc=16.2.0-r1 cooled built=2026-08-26
@@ -53,17 +67,27 @@ libzstd1=1.5.7-r11 cooled built=2026-10-23
 mpdecimal=4.0.1-r5 cooled built=2026-10-25
 ncurses-terminfo-base=6.6.20261024-r0 cooled built=2026-10-25
 ncurses=6.6.20261024-r0 cooled built=2026-10-25
-openssl-4.0-libcrypto=4.0.3-r8 cooled built=2026-10-19
-openssl-4.0-libssl=4.0.3-r8 cooled built=2026-10-19
+# CVE-2026-107494 and CVE-2026-124709 (HIGH, the v1.0.3 release scan) are fixed only in
+# upstream 4.0.4 (4.0.4-r0, built 2026-12-01T21:01:42Z), a new release that neither the
+# cooled rule nor the security rule admits: pinned under the owner's exception of
+# 2026-12-07, which install_wolfi_python.sh allows for this build of these packages only.
+# The installer's cooldown skips them, as it skips security pins.
+openssl-4.0-libcrypto=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07
+openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07
 openssl-provider-legacy-allowed=4.0.3-r1 cooled built=2026-10-09
 # Same upstream version 26.2.2, rebuilt by Wolfi: r1 fixed CVE-2026-114613, r2 also
 # CVE-2026-111943. Pinned 2026-11-08 as a security rebuild of the cooled 26.2.2-r0
 # (built 2026-10-21); built on or before the 2026-11-02 cutoff, so cooled since the
 # 2026-11-16 re-pin. The role images delete its wheel (the pip removal step).
 py3-pip-wheel=26.2.2-r2 cooled built=2026-10-29
-python-3.14-base=3.14.8_git20261021-r2 cooled built=2026-10-23
-python-3.14-runtime=3.14.8_git20261021-r2 cooled built=2026-10-23
-python-3.14=3.14.8_git20261021-r2 cooled built=2026-10-23
+# CVE-2026-115791 (HIGH, the v1.0.3 release scan) is fixed from 3.14.10_git20261111-r0
+# on; 3.14.10_git20261118-r0 (built 2026-11-18T02:51:34Z) is the newest build on or before
+# the 2026-11-23 cutoff, so cooled, with the same dependencies as 3.14.8. It is the youngest
+# cooled pin; the cutoff itself binds later: the installer refuses a build before
+# 2026-12-07T00:00:00Z.
+python-3.14-base=3.14.10_git20261118-r0 cooled built=2026-11-18
+python-3.14-runtime=3.14.10_git20261118-r0 cooled built=2026-11-18
+python-3.14=3.14.10_git20261118-r0 cooled built=2026-11-18
 readline=8.3-r3 cooled built=2026-08-29
 sqlite-libs=3.54.1-r0 cooled built=2026-10-16
 wolfi-base=1-r7 cooled built=2025-02-11

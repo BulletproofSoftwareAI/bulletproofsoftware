@@ -32,10 +32,19 @@ LOCK = REPO_ROOT / "build" / "wolfi-python.lock"
 SCRIPT = REPO_ROOT / "build" / "install_wolfi_python.sh"
 NODE_LOCK = REPO_ROOT / "build" / "wolfi-node.lock"
 LINE = re.compile(r"^(?P<name>[a-z0-9.+_-]+)=(?P<ver>[A-Za-z0-9._+-]+-r[0-9]+) "
-                  r"(?P<rule>cooled|security) built=(?P<built>\d{4}-\d{2}-\d{2})"
+                  r"(?P<rule>cooled|security|exception) built=(?P<built>\d{4}-\d{2}-\d{2})"
                   r"(?: fixes=(?P<fixes>CVE-[0-9]+-[0-9]+(?:,CVE-[0-9]+-[0-9]+)*))?"
-                  r"(?: rebuild_of=(?P<rb_ver>[A-Za-z0-9._+-]+-r[0-9]+)@(?P<rb_built>\d{4}-\d{2}-\d{2}))?$")
+                  r"(?: rebuild_of=(?P<rb_ver>[A-Za-z0-9._+-]+-r[0-9]+)@(?P<rb_built>\d{4}-\d{2}-\d{2}))?"
+                  r"(?: ruling=(?P<ruling>\d{4}-\d{2}-\d{2}))?$")
 CUTOFF_LINE = re.compile(r"^cutoff=(\d{4}-\d{2}-\d{2})$")
+# The one cooldown exception, the owner's ruling of 2026-12-07 ("Exception for both, ship
+# now"; docs/base-images.md, "Re-pin of python-3.14 and openssl-4.0 (2026-12-07)"): Wolfi's
+# OpenSSL 4.0.4-r0, a new upstream release, for these packages, this version and these
+# fixes only. install_wolfi_python.sh enforces the same scope.
+EXCEPTION_RULING = "2026-12-07"
+EXCEPTION_PINS = ("openssl-4.0", "openssl-4.0-libcrypto", "openssl-4.0-libssl")
+EXCEPTION_VERSION = "4.0.4-r0"
+EXCEPTION_FIXES = "CVE-2026-107494,CVE-2026-124709"
 
 
 def lock_cutoff(text: str | None = None) -> dt.date:
@@ -76,6 +85,25 @@ def rule_problems(rows: list[re.Match], cutoff: dt.date) -> list[str]:
         problems.append("a package is pinned twice")
     for m in rows:
         built = dt.date.fromisoformat(m["built"])
+        if m["ruling"] and m["rule"] != "exception":
+            problems.append(f"{m['name']}: only an exception pin names a ruling")
+        if m["rule"] == "exception":
+            # The owner's ruling of 2026-12-07, and nothing wider.
+            if built <= cutoff:
+                problems.append(f"{m['name']} is cooled; it needs no exception")
+            if m["ruling"] != EXCEPTION_RULING:
+                problems.append(f"{m['name']}: an exception pin must name ruling={EXCEPTION_RULING}")
+            if m["name"] not in EXCEPTION_PINS:
+                problems.append(f"{m['name']}: the {EXCEPTION_RULING} exception does not admit it")
+            if m["ver"] != EXCEPTION_VERSION:
+                problems.append(f"{m['name']}: the {EXCEPTION_RULING} exception admits "
+                                f"{EXCEPTION_VERSION} only, not {m['ver']}")
+            if m["fixes"] != EXCEPTION_FIXES:
+                problems.append(f"{m['name']}: the {EXCEPTION_RULING} exception fixes "
+                                f"{EXCEPTION_FIXES}, not {m['fixes']}")
+            if m["rb_ver"]:
+                problems.append(f"{m['name']}: an exception pin names no rebuild_of")
+            continue
         if m["rule"] == "cooled":
             if built > cutoff:
                 problems.append(f"{m['name']} is marked cooled but was built {built}")
@@ -102,8 +130,9 @@ def rule_problems(rows: list[re.Match], cutoff: dt.date) -> list[str]:
 
 
 def test_lock_rows_follow_the_cooldown_rules():
-    # Re-pinned 2026-11-16 (decision D1): the cutoff is 14 days before that date.
-    assert lock_cutoff() == dt.date(2026, 11, 2)
+    # Re-pinned 2026-12-07 (python-3.14 cooled, openssl-4.0 under the owner's exception):
+    # the cutoff is 14 days before that date.
+    assert lock_cutoff() == dt.date(2026, 11, 23)
     assert rule_problems(lock_rows(), lock_cutoff()) == []
 
 
@@ -134,19 +163,29 @@ def test_lock_pins_one_python_314_and_no_pip():
 
 
 def test_exceptions_are_exactly_the_recorded_one():
-    """No pin is younger than the cutoff: the lock has no security exception.
+    """The only pins younger than the cutoff are the OpenSSL 4.0 libraries at 4.0.4-r0, under
+    the owner's exception of 2026-12-07; the lock has no security pin.
 
     The re-pin of 2026-11-16 (decision D1) moved the cutoff to 2026-11-02. libexpat1's
     fix, the new upstream release 2.10.0-r0 (built 2026-11-02), is now cooled, and
     the one former exception, py3-pip-wheel 26.2.2-r2 (built 2026-10-29), is on or
-    before the new cutoff, so the rules require it to be pinned as cooled too.
+    before the new cutoff, so the rules require it to be pinned as cooled too. The re-pin
+    of 2026-12-07 moved the cutoff to 2026-11-23 and python-3.14 to the cooled
+    3.14.10_git20261118-r0 (CVE-2026-115791).
     """
     young = {m["name"]: (m["ver"], m["fixes"], m["rb_ver"], m["rb_built"]) for m in lock_rows()
              if m["rule"] == "security"}
     assert young == {}
+    excepted = {m["name"]: (m["ver"], m["built"], m["fixes"], m["ruling"]) for m in lock_rows()
+                if m["rule"] == "exception"}
+    assert excepted == {name: ("4.0.4-r0", "2026-12-01", "CVE-2026-107494,CVE-2026-124709",
+                               "2026-12-07")
+                        for name in ("openssl-4.0-libcrypto", "openssl-4.0-libssl")}
     pins = {m["name"]: (m["ver"], m["rule"], m["built"]) for m in lock_rows()}
     assert pins["libexpat1"] == ("2.10.0-r0", "cooled", "2026-11-02")
     assert pins["py3-pip-wheel"] == ("26.2.2-r2", "cooled", "2026-10-29")
+    for name in ("python-3.14", "python-3.14-base", "python-3.14-runtime"):
+        assert pins[name] == ("3.14.10_git20261118-r0", "cooled", "2026-11-18"), name
 
 
 # --- the installer, with a fake apk and an APKINDEX fixture ----------------------
@@ -425,7 +464,7 @@ def test_build_times_become_utc_dates(fake, day, hms):
 @pytest.mark.parametrize("line, needle", [
     ("busybox 1.38.0-r3 cooled built=2026-10-09", "want <name>=<version>"),
     ("busybox=1.38.0 cooled built=2026-10-09", "has no -r<N> build number"),
-    ("busybox=1.38.0-r3 latest built=2026-10-09", "rule must be cooled or security"),
+    ("busybox=1.38.0-r3 latest built=2026-10-09", "rule must be cooled, security or exception"),
     ("busybox=1.38.0-r3 cooled", "want built=YYYY-MM-DD"),
     ("busybox=1.38.0-r3 security built=2026-11-02", "a security pin needs fixes=CVE-"),
     ("busybox=1.38.0-r3 cooled built=2026-10-09 fixes=CVE-1-2", "a cooled pin lists no fixes"),
@@ -475,7 +514,7 @@ def test_refuses_the_old_libexpat1_new_upstream_pin(fake, line, needle):
 def test_lock_rule_check_refuses_the_old_libexpat1_line():
     """Negative control for test_lock_rows_follow_the_cooldown_rules: the real lock
     with libexpat1 swapped for the old line breaks the rules, with or without a
-    rebuild_of. Under the real lock's cutoff (2026-11-02) its build is also cooled,
+    rebuild_of. Under the real lock's cutoff (2026-11-23) its build is also cooled,
     so a security pin for it is refused on that count too."""
     cooled = "libexpat1 is cooled; it needs no exception"
     for tail, want in (
@@ -498,12 +537,12 @@ def test_refuses_a_lock_without_cutoff_python_or_any_pin(fake):
     assert proc.returncode == 2 and "pins no package" in proc.stderr
 
 
-def real_lock_index(libexpat1_t: int | None = None) -> list[tuple[str, str, int]]:
+def real_lock_index(times: dict[str, int] | None = None) -> list[tuple[str, str, int]]:
     """An index listing the real lock's pins at noon UTC of their recorded dates,
-    or libexpat1 at the given t:."""
+    or a named package at the t: given for it."""
     rows = lock_rows()
-    index = [(m["name"], m["ver"], libexpat1_t if libexpat1_t and m["name"] == "libexpat1"
-              else stamp(m["built"])) for m in rows]
+    times = times or {}
+    index = [(m["name"], m["ver"], times.get(m["name"], stamp(m["built"]))) for m in rows]
     index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
     return index
 
@@ -520,31 +559,164 @@ def test_real_lock_passes_the_installer(fake):
     (the real signed index is checked in every image build). The build runs 14 days
     after the cutoff, when a pin built at noon on the cutoff date is 14 days old."""
     rows = lock_rows()
-    proc = real_lock_run(fake, real_lock_index(), now="2026-11-16T12:00:00")
+    proc = real_lock_run(fake, real_lock_index(), now="2026-12-07T12:00:00")
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(rows) + 2
     assert (f"signed APKINDEX: {len(rows)} pins and 0 rebuild_of builds listed with the recorded "
-            "build dates (cutoff 2026-11-02)") in proc.stdout
+            "build dates (cutoff 2026-11-23)") in proc.stdout
 
 
-# libexpat1 2.10.0-r0's build time in the signed APKINDEX of apk.cgr.dev/chainguard,
-# the same on aarch64 and x86_64 (re-fetched 2026-11-16): 2026-11-02T11:55:46Z.
-LIBEXPAT1_2_10_0_R0_T = 1793620546
+# The build times of the 2026-12-07 re-pin in the APKINDEX of packages.wolfi.dev/os, the
+# same on aarch64 and x86_64 (fetched 2026-12-07): python-3.14* 3.14.10_git20261118-r0 at
+# 2026-11-18T02:51:34Z and openssl-4.0* 4.0.4-r0 at 2026-12-01T21:01:42Z.
+PYTHON_3_14_10_T = 1794970294
+OPENSSL_4_0_4_R0_T = 1796158902
 
 
-def test_real_lock_builds_only_once_libexpat1_is_14_days_old(fake):
-    """The re-pinned libexpat1 is the youngest cooled pin: an image build of the
-    real lock is refused until 2026-11-16T11:55:46Z, 14 days after its build time,
-    although the cutoff (dates only) already passes at 00:00 that day."""
-    assert LIBEXPAT1_2_10_0_R0_T == stamp("2026-11-02", "11:55:46")
-    index = real_lock_index(LIBEXPAT1_2_10_0_R0_T)
-    proc = real_lock_run(fake, index, now="2026-11-16T11:55:45")
-    assert proc.returncode == 1, proc.stderr
-    assert ("pin libexpat1=2.10.0-r0: built 2026-11-02, less than 14 days before this build"
-            in proc.stderr), proc.stderr
+def test_real_lock_builds_only_from_2026_12_07(fake):
+    """Since the 2026-12-07 re-pin the cutoff, 2026-11-23, binds an image build of the real
+    lock: refused until 2026-12-07T00:00:00Z. python-3.14, the youngest cooled pin, is 14
+    days old from 2026-12-02T02:51:34Z, before that. The two OpenSSL pins, under the owner's
+    exception, are 5 days old at that build and skip the cooldown."""
+    assert PYTHON_3_14_10_T == stamp("2026-11-18", "02:51:34")
+    assert OPENSSL_4_0_4_R0_T == stamp("2026-12-01", "21:01:42")
+    index = real_lock_index({
+        "python-3.14": PYTHON_3_14_10_T, "python-3.14-base": PYTHON_3_14_10_T,
+        "python-3.14-runtime": PYTHON_3_14_10_T, "openssl-4.0-libcrypto": OPENSSL_4_0_4_R0_T,
+        "openssl-4.0-libssl": OPENSSL_4_0_4_R0_T})
+    proc = real_lock_run(fake, index, now="2026-12-06T23:59:59")
+    assert proc.returncode == 2, proc.stderr
+    assert ("the cutoff 2026-11-23 is less than 14 days before this build: the lock is not "
+            "cooled yet") in proc.stderr, proc.stderr
     assert not fake.apk_ran_add()
-    proc = real_lock_run(fake, index, now="2026-11-16T11:55:46")
+    proc = real_lock_run(fake, index, now="2026-12-07T00:00:00")
     assert proc.returncode == 0, proc.stderr
+
+
+# --- the owner's exception of 2026-12-07: OpenSSL 4.0.4-r0, and nothing else ------------
+
+EXC_TAIL = " exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07"
+EXC_HEAD = "cutoff=2026-11-23\npython-3.14=3.14.10_git20261118-r0 cooled built=2026-11-18\n"
+EXC_LOCK = EXC_HEAD + "".join(f"{name}=4.0.4-r0{EXC_TAIL}\n" for name in EXCEPTION_PINS)
+EXC_SET = ["python-3.14-3.14.10_git20261118-r0"] + [f"{name}-4.0.4-r0" for name in EXCEPTION_PINS]
+EXC_INDEX = ([("python-3.14", "3.14.10_git20261118-r0", PYTHON_3_14_10_T)]
+             + [(name, "4.0.4-r0", OPENSSL_4_0_4_R0_T) for name in EXCEPTION_PINS]
+             + [("openssl-4.0-libssl", "4.0.3-r8", stamp("2026-10-19", "22:00:20")),
+                ("openssl-4.0-libssl", "4.0.4-r1", stamp("2026-12-03")),
+                ("openssl-provider-legacy-allowed", "4.1.1-r0", stamp("2026-12-01", "17:05:39")),
+                ("python-3.14-base", "3.14.10_git20261202-r0", stamp("2026-12-02", "01:19:27"))])
+EXC_NOW = "2026-12-07T00:00:00"
+
+
+def test_the_owners_exception_admits_openssl_4_0_4_r0(fake):
+    """The three OpenSSL 4.0 packages at 4.0.4-r0, with the ruling and its two fixes, are
+    installed although they are 5 days old at this build: the exception skips the cooldown,
+    as the security rule does, and their build dates are still checked against the index."""
+    proc = fake.run(EXC_LOCK, EXC_SET, pyver="Python 3.14.10", index=EXC_INDEX, now=EXC_NOW)
+    assert proc.returncode == 0, proc.stderr
+    assert fake.add_args() == ["--cache-max-age", "525600", "python-3.14=3.14.10_git20261118-r0",
+                               "openssl-4.0=4.0.4-r0", "openssl-4.0-libcrypto=4.0.4-r0",
+                               "openssl-4.0-libssl=4.0.4-r0"]
+    assert proc.stdout == ("install_wolfi_python: signed APKINDEX: 4 pins and 0 rebuild_of builds "
+                           "listed with the recorded build dates (cutoff 2026-11-23)\n"
+                           "install_wolfi_python: 4 packages installed as locked; Python 3.14.10\n")
+
+
+def test_an_exception_pin_is_dated_by_the_signed_index(fake):
+    text = EXC_LOCK.replace("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01",
+                            "openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-02")
+    proc = fake.run(text, EXC_SET, pyver="Python 3.14.10", index=EXC_INDEX, now=EXC_NOW)
+    assert proc.returncode == 1, proc.stderr
+    assert ("pin openssl-4.0-libssl=4.0.4-r0: the signed APKINDEX dates it 2026-12-01, the lock "
+            "says 2026-12-02") in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add()
+
+
+EXC_NOT_ADMITTED = ("the 2026-12-07 exception admits only openssl-4.0, openssl-4.0-libcrypto and "
+                    "openssl-4.0-libssl, not ")
+
+
+@pytest.mark.parametrize("line, needle", [
+    # Another package: OpenSSL's provider (a separate origin) and a newer Python.
+    ("openssl-provider-legacy-allowed=4.1.1-r0" + EXC_TAIL,
+     EXC_NOT_ADMITTED + "openssl-provider-legacy-allowed"),
+    ("python-3.14-base=3.14.10_git20261202-r0 exception built=2026-12-02 "
+     "fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07",
+     EXC_NOT_ADMITTED + "python-3.14-base"),
+    ("openssl-4.0-dev=4.0.4-r0" + EXC_TAIL, EXC_NOT_ADMITTED + "openssl-4.0-dev"),
+    # Another OpenSSL version: a later rebuild of 4.0.4, or the next upstream release.
+    ("openssl-4.0-libssl=4.0.4-r1 exception built=2026-12-03 "
+     "fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07",
+     "the 2026-12-07 exception admits openssl-4.0-libssl only at 4.0.4-r0, not 4.0.4-r1"),
+    ("openssl-4.0-libssl=4.0.5-r0" + EXC_TAIL,
+     "the 2026-12-07 exception admits openssl-4.0-libssl only at 4.0.4-r0, not 4.0.5-r0"),
+    # Without the ruling field, with another ruling, or with a rebuild_of in its place.
+    ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709",
+     "an exception pin needs ruling=2026-12-07 (the owner's ruling), got 'nothing'"),
+    ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 "
+     "ruling=2026-11-08",
+     "an exception pin needs ruling=2026-12-07 (the owner's ruling), got 'ruling=2026-11-08'"),
+    ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 "
+     "rebuild_of=4.0.3-r8@2026-10-19",
+     "an exception pin needs ruling=2026-12-07 (the owner's ruling), got "
+     "'rebuild_of=4.0.3-r8@2026-10-19'"),
+    ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 ruling=2026-12-07",
+     "an exception pin needs ruling=2026-12-07 (the owner's ruling), got 'nothing'"),
+    # Other fixes than the ruling's two.
+    ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494 ruling=2026-12-07",
+     "the 2026-12-07 exception needs fixes=CVE-2026-107494,CVE-2026-124709, got "
+     "'fixes=CVE-2026-107494'"),
+    # The security rule cannot admit 4.0.4-r0: it is a new upstream release (D1).
+    ("openssl-4.0-libssl=4.0.4-r0 security built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 "
+     "rebuild_of=4.0.3-r8@2026-10-19",
+     "openssl-4.0-libssl 4.0.4-r0 is upstream 4.0.4, but the cooled build it names is upstream "
+     "4.0.3: a new upstream release is not a same-version security rebuild"),
+])
+def test_the_exception_refuses_anything_wider(fake, line, needle):
+    proc = fake.run(EXC_HEAD + line + "\n", EXC_SET, pyver="Python 3.14.10", index=EXC_INDEX,
+                    now=EXC_NOW)
+    assert proc.returncode == 2, proc.stderr
+    assert needle in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add(), "apk ran on a refused lock"
+
+
+def test_an_exception_pin_on_or_before_the_cutoff_is_cooled(fake):
+    proc = fake.run(EXC_LOCK.replace("cutoff=2026-11-23", "cutoff=2026-12-01"), EXC_SET,
+                    pyver="Python 3.14.10", index=EXC_INDEX, now=EXC_NOW)
+    assert proc.returncode == 2, proc.stderr
+    assert ("openssl-4.0 4.0.4-r0 was built 2026-12-01, on or before the cutoff 2026-12-01: "
+            "pin it as cooled") in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add()
+
+
+def test_rule_check_admits_the_exception_and_nothing_wider():
+    """The Python rule check (which the lock tests run on every real lock) has the same
+    scope as the installer."""
+    cutoff = dt.date(2026, 11, 23)
+    assert rule_problems(lock_rows(EXC_LOCK), cutoff) == []
+    for line, want in (
+            ("openssl-provider-legacy-allowed=4.1.1-r0" + EXC_TAIL,
+             ["openssl-provider-legacy-allowed: the 2026-12-07 exception does not admit it",
+              "openssl-provider-legacy-allowed: the 2026-12-07 exception admits 4.0.4-r0 only, "
+              "not 4.1.1-r0"]),
+            ("openssl-4.0-libssl=4.0.4-r1" + EXC_TAIL,
+             ["openssl-4.0-libssl: the 2026-12-07 exception admits 4.0.4-r0 only, not 4.0.4-r1"]),
+            ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 "
+             "fixes=CVE-2026-107494,CVE-2026-124709",
+             ["openssl-4.0-libssl: an exception pin must name ruling=2026-12-07"]),
+            ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 "
+             "fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-11-08",
+             ["openssl-4.0-libssl: an exception pin must name ruling=2026-12-07"]),
+            ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494 "
+             "ruling=2026-12-07",
+             ["openssl-4.0-libssl: the 2026-12-07 exception fixes CVE-2026-107494,CVE-2026-124709, "
+              "not CVE-2026-107494"]),
+            ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-11-23 "
+             "fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07",
+             ["openssl-4.0-libssl is cooled; it needs no exception"]),
+            ("openssl-4.0-libssl=4.0.4-r0 cooled built=2026-11-23 ruling=2026-12-07",
+             ["openssl-4.0-libssl: only an exception pin names a ruling"])):
+        assert rule_problems(lock_rows(line), cutoff) == want, line
 
 
 # --- Gemini round-2 LOW 2: apk installs from the index whose dates were checked ---
@@ -754,10 +926,11 @@ def test_real_node_lock_passes_the_installer_with_the_runtime_lock(fake):
     index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
-    # The build runs when the Node lock's cutoff (2026-11-11, the nodejs-26=26.13.1-r0
-    # re-pin) is 14 days old and its youngest pin is too.
+    # The build runs when both locks' cutoffs (the Node lock's 2026-11-11, the nodejs-26
+    # re-pin; the runtime lock's 2026-11-23, the 2026-12-07 re-pin) are 14 days old and their
+    # youngest cooled pins are too.
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(),), now="2026-11-26T00:00:00",
+                    extra=(NODE_LOCK.read_text(),), now="2026-12-07T00:00:00",
                     nodever=REAL_NODEVER)
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(rows) + 2
@@ -766,27 +939,24 @@ def test_real_node_lock_passes_the_installer_with_the_runtime_lock(fake):
 
 
 def test_real_node_lock_builds_only_once_nodejs_26_is_14_days_old(fake):
-    """The re-pinned nodejs-26 is the youngest cooled pin: an image build of the real
-    locks is refused until 2026-11-25T21:46:55Z, 14 days after its build time, although
-    the cutoff (dates only) already passes at 00:00 that day (as
-    test_real_lock_builds_only_once_libexpat1_is_14_days_old)."""
+    """The re-pinned nodejs-26 is the Node lock's youngest cooled pin: a build of it is
+    refused until 2026-11-25T21:46:55Z, 14 days after its build time, although its cutoff
+    (dates only) already passes at 00:00 that day. Since the 2026-12-07 re-pin the real
+    runtime lock's own cutoff (2026-11-23) binds later (test_real_lock_builds_only_from_2026_12_07),
+    so the Node lock is installed here after the fixture runtime lock GOOD."""
     assert NODEJS_26_13_1_R0_T == stamp("2026-11-11", "21:46:55")
-    rows = lock_rows() + node_rows()
-    index = [(m["name"], m["ver"], NODEJS_26_13_1_R0_T if m["name"] == "nodejs-26"
-              else stamp(m["built"])) for m in rows]
-    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
-    installed = [f"{m['name']}-{m['ver']}" for m in rows]
-    pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
-    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(),), now="2026-11-25T21:46:54",
-                    nodever=REAL_NODEVER)
+    rows = node_rows()
+    index = INDEX + [(m["name"], m["ver"], NODEJS_26_13_1_R0_T if m["name"] == "nodejs-26"
+                      else stamp(m["built"])) for m in rows]
+    installed = GOOD_SET + [f"{m['name']}-{m['ver']}" for m in rows]
+    proc = fake.run(GOOD, installed, index=index, extra=(NODE_LOCK.read_text(),),
+                    now="2026-11-25T21:46:54", nodever=REAL_NODEVER)
     assert proc.returncode == 1, proc.stderr
     assert ("pin nodejs-26=26.13.1-r0: built 2026-11-11, less than 14 days before this build"
             in proc.stderr), proc.stderr
     assert not fake.apk_ran_add()
-    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(),), now="2026-11-25T21:46:55",
-                    nodever=REAL_NODEVER)
+    proc = fake.run(GOOD, installed, index=index, extra=(NODE_LOCK.read_text(),),
+                    now="2026-11-25T21:46:55", nodever=REAL_NODEVER)
     assert proc.returncode == 0, proc.stderr
 
 
@@ -859,7 +1029,7 @@ def test_real_npm_lock_passes_the_installer_with_both_runtime_locks(fake):
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()), now="2026-11-26T00:00:00",
+                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()), now="2026-12-07T00:00:00",
                     nodever=REAL_NODEVER)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
