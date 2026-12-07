@@ -1,6 +1,6 @@
 {
   "cutoff": "2026-11-20",
-  "locked_on": "2026-12-01",
+  "locked_on": "2026-12-07",
   "python": "3.14",
   "schema": "bp-wheel-record/1",
   "source": "https://pypi.org/pypi/<name>/<version>/json",

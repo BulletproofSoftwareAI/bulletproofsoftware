@@ -114,7 +114,7 @@ def test_the_component_s_own_pins_are_in_the_lock():
 def test_the_committed_wheel_record_proves_the_cooldown():
     record = json.loads(RECORD.read_text())
     assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
-        "bp-wheel-record/1", "3.14", "2026-11-20", "2026-12-01")
+        "bp-wheel-record/1", "3.14", "2026-11-20", "2026-12-07")
     assert lp.verify_record(REQS, RECORD) == []
     assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS) | set(DEPENDENCIES)
     hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())

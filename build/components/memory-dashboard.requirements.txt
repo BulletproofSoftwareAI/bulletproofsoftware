@@ -29,10 +29,11 @@
 #   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \
 #     --exclude-newer 2026-11-21T00:00:00Z --only-binary :all: requirements.txt -c pins.txt
 #   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-20 \
-#     --record build/components/memory-dashboard.wheels.json --locked-on 2026-12-01
-# The youngest wheel, pyyaml 6.0.4, was uploaded on 2026-11-20, so `lock_pypi.py --verify`
-# refuses this lock ("the cutoff 2026-11-20 is less than 14 days before the lock date
-# 2026-12-01") until the same command is run again with --locked-on 2026-12-04 or later.
+#     --record build/components/memory-dashboard.wheels.json --locked-on 2026-12-07
+# The youngest wheel, pyyaml 6.0.4, was uploaded on 2026-11-20. The 2026-12-01 run (lock date
+# 2026-12-01) was too early for the 14-day cooldown; the same command run again on 2026-12-07
+# with --locked-on 2026-12-07 gave the same 23 pins and hashes, and only the record's
+# locked_on moved.
 # annotated-doc: aarch64 annotated_doc-0.0.5-py3-none-any.whl; x86_64 annotated_doc-0.0.5-py3-none-any.whl
 annotated-doc==0.0.5 \
     --hash=sha256:117bac03a25ede5df5440e855b32d556049ca169ead221505badf432fed4b101
