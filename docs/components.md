@@ -30,19 +30,19 @@ pin.
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
 | compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.13` | `537f143` | workspace | at the pin |
-| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.11` | `b9a8eb5` | workspace | at the pin |
-| context-guard | bulletproof-context-guard | `context-guard--v3.8.3` | `fa35b39` | workspace | 8 commits ahead |
+| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.12` | `aa6c871` | workspace | at the pin |
+| context-guard | bulletproof-context-guard | `context-guard--v3.9.0` | `b0f033e` | workspace | at the pin |
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
-| governance | bulletproof-governance-plugin | `governance--v0.3.16` | `9984cee` | workspace | 1 commit ahead |
+| governance | bulletproof-governance-plugin | `governance--v0.4.0` | `b0db429` | workspace | at the pin |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.6` | `9781142` | browser | 5 commits ahead |
-| marketplace | bulletproof-marketplace | no tag; `main` | `afd705d` | workspace | at the pin |
+| marketplace | bulletproof-marketplace | no tag; `main` | `18a2ab0` | workspace | at the pin |
 | memory | bulletproof-memory | `v1.1.29` | `5e26dd2` | workspace, node-services, python-services | at the pin |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
-| orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.2.13` | `f78d64e` | workspace | 4 commits ahead |
+| orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
 | process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.7` | `0baeea1` | workspace | 2 commits ahead |
 | runtime-security | bulletproof-runtime-security | `v2.0.10` | `d8cd7af` | python-services | 2 commits ahead |
-| validation-gate | bulletproof-validation-gate | `validation-gate--v0.3.12` | `b2a0d39` | workspace | 8 commits ahead |
+| validation-gate | bulletproof-validation-gate | `validation-gate--v0.4.0` | `0f2bee3` | workspace | at the pin |
 
 All repositories are under the `BulletproofSoftwareAI` organisation. codehardener is not in
 this table: it ships as its own `codehardener-*` stack ([README](../README.md)).

@@ -546,7 +546,7 @@ def _copy(world: World, name: str) -> Path:
 def test_a_copied_install_equal_to_the_seed_passes(mod, world, capsys):
     _copy(world, "validation-gate")
     assert mod.run(settings(mod, world)) == 0
-    assert "validation-gate@bulletproof 0.3.12 loads from a copy at" in capsys.readouterr().out
+    assert "validation-gate@bulletproof 0.4.0 loads from a copy at" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("change, needle", [
@@ -568,7 +568,7 @@ def test_an_install_path_equal_to_the_seed_is_in_place(mod, world, capsys):
     world.control(drop={"context-guard": ["readFromFolder"]},
                   patch={"context-guard": {"installPath": folder}})
     assert mod.run(settings(mod, world)) == 0
-    assert f"context-guard@bulletproof 3.8.3 loads in place from {folder}" in capsys.readouterr().out
+    assert f"context-guard@bulletproof 3.9.0 loads in place from {folder}" in capsys.readouterr().out
 
 
 # --- the source ----------------------------------------------------------------------------

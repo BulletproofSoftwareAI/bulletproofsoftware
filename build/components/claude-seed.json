@@ -1,19 +1,19 @@
 {
   "marketplace": {
     "branch": "main",
-    "commit": "afd705d42c0f709514f74d80dfa87d50cd62fc85",
+    "commit": "18a2ab05954f82a572d7b809ef6b0948322e067a",
     "component": "marketplace",
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
   },
   "plugins": [
     {
-      "commit": "b9a8eb5a601b6f66159307f38bc0ca2eec6bb42d",
+      "commit": "aa6c871d6f298f2bc8cd6c658dffe886d32a2759",
       "component": "conductor-kernel",
       "name": "conductor-kernel",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
-      "tag": "conductor-kernel--v0.2.11",
-      "version": "0.2.11"
+      "tag": "conductor-kernel--v0.2.12",
+      "version": "0.2.12"
     },
     {
       "commit": "537f14338baf11b0742a587e2fec8140769bc698",
@@ -24,36 +24,36 @@
       "version": "1.2.13"
     },
     {
-      "commit": "fa35b396431844e7c664478f5ed9632f93fb36d5",
+      "commit": "b0f033e500fd4d47ce6e7a24b33967fa26e97fee",
       "component": "context-guard",
       "name": "context-guard",
       "repo": "BulletproofSoftwareAI/bulletproof-context-guard",
-      "tag": "context-guard--v3.8.3",
-      "version": "3.8.3"
+      "tag": "context-guard--v3.9.0",
+      "version": "3.9.0"
     },
     {
-      "commit": "9984cee5d207ef484fb19b910f20070ccd432a0c",
+      "commit": "b0db429355f7c36f0d7499771d37ae47e7b9afd9",
       "component": "governance",
       "name": "governance",
       "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
-      "tag": "governance--v0.3.16",
-      "version": "0.3.16"
+      "tag": "governance--v0.4.0",
+      "version": "0.4.0"
     },
     {
-      "commit": "f78d64e33841a6ced7803d39d30ea42073c9e98e",
+      "commit": "b5556eda86218baff21c4ef28d5131a78110ca32",
       "component": "orchestrator",
       "name": "bulletproof-orchestrator",
       "repo": "BulletproofSoftwareAI/bulletproof-orchestrator",
-      "tag": "bulletproof-orchestrator--v0.2.13",
-      "version": "0.2.13"
+      "tag": "bulletproof-orchestrator--v0.3.0",
+      "version": "0.3.0"
     },
     {
-      "commit": "b2a0d3902461c820dc8ab0605061b89bb29f61a2",
+      "commit": "0f2bee362cb0fa7335fbd870ae119934ed64ee43",
       "component": "validation-gate",
       "name": "validation-gate",
       "repo": "BulletproofSoftwareAI/bulletproof-validation-gate",
-      "tag": "validation-gate--v0.3.12",
-      "version": "0.3.12"
+      "tag": "validation-gate--v0.4.0",
+      "version": "0.4.0"
     },
     {
       "commit": "3f0af924345a06d4e4b67f2c8dd2485c41af6969",

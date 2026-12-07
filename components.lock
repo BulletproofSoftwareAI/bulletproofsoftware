@@ -33,6 +33,9 @@
 # and marketplace main). memory's again on 2026-12-01 (v1.1.29, for v1.0.3); its dashboard's
 # new third-party pins (fastapi 0.165.0, pyyaml 6.0.4) clear the 14-day cooldown on 2026-12-04
 # and its server's dev dependency fast-check 4.11.0 on 2026-12-05.
+# Six refs again on 2026-12-07 (the suite v1.0.3 plugin releases: conductor-kernel--v0.2.12,
+# context-guard--v3.9.0, governance--v0.4.0, bulletproof-orchestrator--v0.3.0,
+# validation-gate--v0.4.0, and marketplace main).
 
 [components.a2a-gateway]
 # 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
@@ -89,18 +92,23 @@ commit = "537f14338baf11b0742a587e2fec8140769bc698"
 containers = ["workspace"]
 
 [components.conductor-kernel]
+# 2026-12-07: conductor-kernel--v0.2.12 (skill mining's default Qdrant key file is
+# ${HOME}/.bulletproof-memory/.env; the context-management skill names context-guard's plugin
+# tool and state directory; schemas/ unchanged); main is at the tag commit (git ls-remote).
 # 2026-11-29: conductor-kernel--v0.2.11 (each memory tool its agents use also granted as
-# mcp__bulletproof-memory__*); main is at the tag commit (git ls-remote).
+# mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.2.11"
-commit = "b9a8eb5a601b6f66159307f38bc0ca2eec6bb42d"
+tag = "conductor-kernel--v0.2.12"
+commit = "aa6c871d6f298f2bc8cd6c658dffe886d32a2759"
 containers = ["workspace"]
 
 [components.context-guard]
-# main is at the tag commit
+# 2026-12-07: context-guard--v3.9.0 (the status line ends with a subscription usage meter, on
+# by default, off with CONTEXT_GUARD_USAGE_METER=0; the one-time legacy-state migration copies
+# only the candidate with the newest file); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-context-guard"
-tag = "context-guard--v3.8.3"
-commit = "fa35b396431844e7c664478f5ed9632f93fb36d5"
+tag = "context-guard--v3.9.0"
+commit = "b0f033e500fd4d47ce6e7a24b33967fa26e97fee"
 containers = ["workspace"]
 
 [components.docs-portal]
@@ -132,12 +140,16 @@ containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
+# 2026-12-07: governance--v0.4.0 (the destructive-action guard's `git add` staging pattern no
+# longer backtracks exponentially; the delegation cap counts per Claude Code session; a uid
+# with no passwd entry no longer crashes it; requirements.txt and requirements.in
+# unchanged); main is at the tag commit (git ls-remote).
 # 2026-11-29: governance--v0.3.16 (the memory guards, tool tiers and change-impact classifier
 # accept mcp__bulletproof-memory__* as well as mcp__claude-memory__*; requirements.txt
-# unchanged); main 07af12890081 is ahead of the tag (git ls-remote).
+# unchanged).
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.3.16"
-commit = "9984cee5d207ef484fb19b910f20070ccd432a0c"
+tag = "governance--v0.4.0"
+commit = "b0db429355f7c36f0d7499771d37ae47e7b9afd9"
 containers = ["workspace"]
 build = "build/components/governance.sh"
 
@@ -150,6 +162,9 @@ commit = "9781142159095a960563aaae0429ecb613a5e316"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-07: main after the catalog pin merge (marketplace #22, 18a2ab0: conductor-kernel--v0.2.12,
+# context-guard--v3.9.0, governance--v0.4.0, bulletproof-orchestrator--v0.3.0,
+# validation-gate--v0.4.0); still no release tag.
 # 2026-12-01: main after the catalog pin merges (marketplace #18 and #19, afd705d:
 # conductor-dev--v1.2.12, then conductor-dev--v1.2.13); still no release tag.
 # 2026-11-29: main after the catalog pin merge (marketplace #17, a9facc9: conductor-kernel--v0.2.11,
@@ -161,7 +176,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "afd705d42c0f709514f74d80dfa87d50cd62fc85"
+commit = "18a2ab05954f82a572d7b809ef6b0948322e067a"
 containers = ["workspace"]
 
 [components.memory]
@@ -210,10 +225,13 @@ containers = ["python-services"]
 build = "build/components/metrics-engine.sh"
 
 [components.orchestrator]
-# main is at the tag commit
+# 2026-12-07: bulletproof-orchestrator--v0.3.0 (the context skill split in two: the contract
+# stays in orchestrator-context, the operator-environment template moves to the new
+# orchestrator-environment, and scout, verifier and worker preload both); main is at the tag
+# commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-orchestrator"
-tag = "bulletproof-orchestrator--v0.2.13"
-commit = "f78d64e33841a6ced7803d39d30ea42073c9e98e"
+tag = "bulletproof-orchestrator--v0.3.0"
+commit = "b5556eda86218baff21c4ef28d5131a78110ca32"
 containers = ["workspace"]
 
 [components.process-knowledge-mcp]
@@ -236,10 +254,13 @@ containers = ["python-services"]
 build = "build/components/runtime-security.sh"
 
 [components.validation-gate]
-# main is at the tag commit
+# 2026-12-07: validation-gate--v0.4.0 (a second Stop hook, intent_judge.py, that does nothing
+# unless VALIDATION_GATE_INTENT=shadow and never blocks; VALIDATION_GATE_MAIN on/shadow/off,
+# default on; settings the admin file next to the gates locks; while that file is present but
+# refused, auto judges with local Ollama only); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-validation-gate"
-tag = "validation-gate--v0.3.12"
-commit = "b2a0d3902461c820dc8ab0605061b89bb29f61a2"
+tag = "validation-gate--v0.4.0"
+commit = "0f2bee362cb0fa7335fbd870ae119934ed64ee43"
 containers = ["workspace"]
 
 # --- Third-party tools ----------------------------------------------------------------------
