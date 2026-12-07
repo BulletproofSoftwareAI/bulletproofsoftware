@@ -99,21 +99,22 @@ def test_the_real_workspace_lock_passes_the_installer(fake):  # noqa: F811
     index += [(m["name"], m["rb_ver"], py_lock.stamp(m["rb_built"])) for m in pins if m["rb_ver"]]
     installed = [f"{m['name']}-{m['ver']}" for m in pins]
     pyver = "Python " + next(m["ver"] for m in pins if m["name"] == "python-3.14").split("_")[0]
-    proc = fake.run(text, installed, pyver=pyver, index=index, now="2026-11-17T12:00:00")
+    proc = fake.run(text, installed, pyver=pyver, index=index, now="2026-12-07T12:00:00")
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(pins) + 2
-    assert py_lock.lock_cutoff(text) <= dt.date(2026, 11, 17) - dt.timedelta(days=14)
+    assert py_lock.lock_cutoff(text) <= dt.date(2026, 12, 7) - dt.timedelta(days=14)
 
 
 def test_the_terminal_tools_are_pinned_cooled_with_their_reasons():
     """Task 4.4: bash, git and jq, and since 2026-11-30 curl and the openssl CLI, each a cooled
-    pin (no security exception is used for them), and every package beyond the Python runtime
-    says why it is there."""
+    pin (no security exception is used for them), but the openssl CLI since 2026-12-07: 4.0.4-r0,
+    the same build as the runtime's OpenSSL 4.0 libraries, under the owner's exception of
+    2026-12-07. Every package beyond the Python runtime says why it is there."""
     mine = rows(LOCK.read_text())
     for tool in TOOLS:
         assert tool in mine and tool in EXTRA, tool
     for name, why in EXTRA.items():
-        assert mine[name]["rule"] == "cooled", name
+        assert mine[name]["rule"] == ("exception" if name == "openssl-4.0" else "cooled"), name
         assert len(why) > 20, name
     assert len(EXTRA) == 21 and len(mine) == 57
 

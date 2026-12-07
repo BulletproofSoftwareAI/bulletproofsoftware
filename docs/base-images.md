@@ -2,7 +2,7 @@
 title: bulletproofsoftware, base images and vendor-image facts (Task 1.2 / 1.3 evidence)
 project: Bulletproof
 type: decision record
-status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 re-pinned to the cooled 2.10.0-r0 on 2026-11-16 under D1 (cutoff 2026-11-02; made autonomously, pending the owner's review); Task 1.5 third-party tools recorded
+status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 re-pinned to the cooled 2.10.0-r0 on 2026-11-16 under D1 (cutoff 2026-11-02; made autonomously, pending the owner's review); Task 1.5 third-party tools recorded; 2026-12-07: python-3.14 re-pinned to the cooled 3.14.10 (cutoff 2026-11-23) and openssl-4.0 to 4.0.4-r0 under the owner's exception ruling of 2026-12-07
 date: 2026-11-08
 tags: [bulletproof, docker, base-images, wolfi, cooldown, trivy]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
@@ -34,7 +34,10 @@ criterion 4 it carried **2 fixable HIGH** in `libexpat1` until the fixed upstrea
 **2026-11-16**; Task 9.2 blocked publishing until then (nothing is published in Milestone 1). On
 2026-11-16 the lock was re-pinned under D1: `libexpat1=2.10.0-r0` is `cooled`, the cutoff is
 **2026-11-02**, and the lock has no security exception left ("Re-pin of libexpat1 (2026-11-16)",
-below).
+below). On 2026-12-07 the lock was re-pinned for the v1.0.3 release scan's three HIGH: the cutoff
+is **2026-11-23**, `python-3.14*` is the cooled 3.14.10, and the OpenSSL 4.0 packages are 4.0.4-r0
+under a third rule, `exception`, the owner's ruling of 2026-12-07, which admits that one build and
+nothing else ("Re-pin of python-3.14 and openssl-4.0 (2026-12-07)", below).
 
 # Wolfi accept test, re-run under the ruling (2026-11-08)
 
@@ -68,7 +71,9 @@ recorded build dates (cutoff 2026-11-02)`.
 | # | Criterion | Result | Evidence |
 |---|---|---|---|
 | 1 | Pinned by digest, digest at least 14 days old | **PASS** | The index served for `sha256:d69a74aa…` hashes to that digest (re-fetched 2026-11-08) and lists linux/amd64 (`sha256:386b3674…`) and linux/arm64 (`sha256:4e354e15…`). The `.sig` tag's bundle names Rekor log index **3431670292**; `rekor.sigstore.dev` returns `integratedTime` **2026-10-24T01:09:45Z** for it. |
-| 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures; since the 2026-11-25 re-pin `nodejs-26=26.13.1-r0`, `v26.13.1`: "Re-pin of nodejs-26 (2026-11-25)"). Every one of the 42 probe packages is cooled since the 2026-11-16 re-pin (the two former security builds, `libexpat1` and `py3-pip-wheel`, are now cooled too; before it they were the two exceptions); the same set and versions on both architectures. |
+| 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures; since the 2026-11-25 re-pin `nodejs-26=26.13.1-r0`, `v26.13.1`: "Re-pin of nodejs-26 (2026-11-25)"; since the 2026-12-07 re-pin
+`python-3.14=3.14.10_git20261118-r0`, `Python 3.14.10`: "Re-pin of python-3.14 and openssl-4.0
+(2026-12-07)"). Every one of the 42 probe packages is cooled since the 2026-11-16 re-pin (the two former security builds, `libexpat1` and `py3-pip-wheel`, are now cooled too; before it they were the two exceptions); the same set and versions on both architectures. |
 | 3 | Both architectures build | **PASS** | init, python-services and front each build for linux/arm64 (native) and linux/amd64 (emulated). `uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six. |
 | 4 | `trivy image --severity HIGH,CRITICAL --ignore-unfixed` finds nothing fixable | **PASS since the 2026-11-16 re-pin** (0 findings in all four role images on both architectures; "Re-pin of libexpat1 (2026-11-16)"). It was FAIL from 2026-11-08 until then | Under D1: 2 HIGH in `libexpat1` 2.9.0-r0 (CVE-2026-113351, CVE-2026-115506) in every role build; the fix, upstream 2.10.0-r0, cools on 2026-11-16. With `libexpat1=2.10.0-r0` (the first reading of the ruling) the six role builds and both Node probes had 0 findings (trivy 0.69.1, 2026-11-08). Counts per image: "Scan of the Task 1.5 images". |
 
@@ -379,6 +384,79 @@ those three keep their cooled pins (`c-ares=1.34.9-r0`, `libuv=1.53.0-r0`,
 --version` prints `v26.13.1`, and `apk add --simulate` of `build/wolfi-npm.lock` still adds only
 `node-gyp` 13.1.0-r1 and `npm-12` 12.2.1-r1. Node's ABI stays 147 within Node 26, so memory's
 `better-sqlite3` addon (`build/third-party.lock`, node-v147) is unchanged.
+
+## Re-pin of python-3.14 and openssl-4.0 (2026-12-07)
+
+**Why.** The v1.0.3 release dry run's image scan (`trivy rootfs`, every role image's exported
+filesystem) reported three HIGH, all fixable:
+- `openssl-4.0-libcrypto` and `openssl-4.0-libssl` 4.0.3-r8 (every role) and the `openssl-4.0`
+  CLI 4.0.3-r8 (the workspace): **CVE-2026-107494** and **CVE-2026-124709**, fixed in 4.0.4-r0.
+- `python-3.14`, `python-3.14-base` and `python-3.14-runtime` 3.14.8_git20261021-r2 (every role):
+  **CVE-2026-115791**, fixed in 3.14.10_git20261111-r0.
+
+Wolfi's security database (`packages.wolfi.dev/os/security.json`, read 2026-12-07) records
+`openssl-4.0` 4.0.4-r0 as the fix for CVE-2026-107494 and CVE-2026-124709, and `python-3.14`
+3.14.10_git20261111-r0 as the fix for CVE-2026-115791.
+
+**python-3.14: cooled.** Pinned on 2026-12-07, the cutoff is **2026-11-23**. The newest build on or
+before it is **3.14.10_git20261118-r0**, `t:` 1794970294, **2026-11-18T02:51:34Z** (the next,
+3.14.10_git20261125-r0, is after the cutoff). It carries the fix (it is later than
+3.14.10_git20261111-r0), and its dependencies are exactly 3.14.8's (the same `so:` list and
+`py3-pip-wheel`, unversioned), so no other package moves with it. It is now the lock's youngest
+cooled pin, 14 days old from 2026-12-02T02:51:34Z; the cutoff itself binds later, so the installer
+refuses a build before **2026-12-07T00:00:00Z** (`test_real_lock_builds_only_from_2026_12_07`).
+
+**openssl-4.0: the owner's exception.** 4.0.4-r0 (`t:` 1796158902, **2026-12-01T21:01:42Z**) is a
+new upstream release, so D1 does not admit it as `security`, and it is younger than the cutoff, so
+it is not `cooled`. The owner ruled on 2026-12-07 ("Exception for both, ship now"): a cooldown
+exception scoped to exactly two security fixes, Wolfi `openssl-4.0` 4.0.4-r0 and npm `cross-spawn`
+7.1.1 (that half comes with a later memory release, not with these locks). Nothing else may
+be admitted under it. The locks record it as a third rule:
+
+```
+openssl-4.0-libcrypto=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07
+```
+
+`build/install_wolfi_python.sh` (`check_exception`) and the tests' rule check accept `exception`
+only with `ruling=2026-12-07` and `fixes=CVE-2026-107494,CVE-2026-124709`, only for
+`openssl-4.0`, `openssl-4.0-libcrypto` and `openssl-4.0-libssl`, and only at **4.0.4-r0**, built
+after the cutoff (on or before it the line must be `cooled`). Any other package (even
+`openssl-provider-legacy-allowed` or `openssl-4.0-dev`), any other version (4.0.4-r1, 4.0.5-r0),
+another ruling, a missing ruling, a `rebuild_of` in its place, or other fixes is refused before
+`apk` runs (`test_the_exception_refuses_anything_wider`). Like a security pin, an exception pin
+skips the 14-day cooldown at build time; its build date is still checked against the signed index.
+At a later re-pin whose cutoff is on or after 2026-12-01 the installer refuses the line ("pin it as
+cooled"), so the exception ends by itself. `build/wolfi-python.lock` carries the two library
+lines, `build/wolfi-workspace.lock` the same two and the `openssl-4.0` CLI (the same build; the
+workspace test `test_the_terminal_tools_are_pinned_cooled_with_their_reasons` allows `exception`
+for it alone). 4.0.4-r0 depends on what 4.0.3-r8 did (`openssl-provider-legacy-allowed`,
+unversioned, stays 4.0.3-r1).
+
+**The index.** Every version and build time above is the same in the aarch64 and x86_64 APKINDEX
+of `packages.wolfi.dev/os` (fetched 2026-12-07); the image builds check them against the signed
+index of `apk.cgr.dev/chainguard`. `build/wolfi-node.lock`, `build/wolfi-npm.lock` and
+`build/wolfi-weasyprint.lock` pin none of these packages, and no package they pin depends on a
+version of them (only on `so:libcrypto.so.4` and `so:libssl.so.4`), so they do not change.
+
+**Build and re-scan (2026-12-07, linux/arm64).** `docker buildx bake --file compose.yaml --set
+'*.platform=linux/arm64'` of `init` and of `project-state` (the workspace image), against the real
+signed index, logged `install_wolfi_python: signed APKINDEX: 36 pins and 0 rebuild_of builds listed
+with the recorded build dates (cutoff 2026-11-23)` and `36 packages installed as locked; Python
+3.14.10` for init, and `57 pins ...` and `57 packages installed as locked; Python 3.14.10` for the
+workspace, whose tool check printed `OpenSSL 4.0.4 1 Dec 2026 (Library: OpenSSL 4.0.4 1 Dec 2026)`.
+`trivy rootfs --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` (trivy 0.69.1) of each
+image's exported filesystem reports **0** for every target. The same command on the v1.0.3 dry
+run's arm64 init export reports the 7 findings above (CVE-2026-107494 and CVE-2026-124709 in the
+two OpenSSL libraries, CVE-2026-115791 in the three Python packages). The other role images
+(python-services, node-services, front) were not rebuilt in this re-pin.
+
+**Newer cooled builds available under the new cutoff and not taken** (the re-pin moves only the
+six packages above; the same on both architectures), among them `apk-tools` 2.14.13-r1, `busybox`
+1.38.0-r4, `ca-certificates-bundle` 20261020-r1, the four `glibc-2.44` packages 2.44-r24,
+`libexpat1` 2.10.0-r1, `libffi` 3.8.1-r0, `ncurses` 6.6.20261121-r0,
+`openssl-provider-legacy-allowed` 4.1.0-r1, `py3-pip-wheel` 26.2.2-r3, `sqlite-libs` 3.54.1-r1,
+`zlib` 1.4-r0, and in the workspace's tools `curl` and `libcurl-openssl4` 8.23.0-r4, `git`
+2.56.1-r1 and `krb5-libs` 1.22.3-r0.
 
 ## Decision D2: Caddy built from source
 
