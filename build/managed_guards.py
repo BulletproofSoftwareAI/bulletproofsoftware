@@ -60,8 +60,10 @@ import stat
 import sys
 from pathlib import Path
 
-# governance--v0.3.16 guards/ (v0.3.15's but credential_write_guard.py, which also guards
-# mcp__bulletproof-memory__memory_store, and a comment in destructive_action_guard.py): the
+# governance--v0.4.0 guards/ (v0.3.16's but destructive_action_guard.py, whose `git add`
+# staging pattern no longer backtracks exponentially and matches the same strings,
+# install_gate_guard.py, whose log file mode is written with stat constants, the same 0640,
+# and telegram_approval.py, not among FILES): the
 # four guards the managed settings arm, the secret-output
 # guard's redactor (it falls open without it), the masking module the destructive-action
 # guard imports, and the web approver the install gate loads from its own directory

@@ -5,6 +5,7 @@
 hooks
 completion_claim_gate.py
 subagent_completion_gate.py
+intent_judge.py
 stop_chain.py
 config.example.json
 settings.snippet.json

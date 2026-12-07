@@ -1244,18 +1244,22 @@ def test_the_seed_hash_is_what_the_container_suite_compares():
 
 # --- the judge's config (Task 4.3, 2026-11-20; spec M4, open call N15 a) ---------------------
 #
-# validation-gate at its locked tag (build/components/claude-seed.json, validation-gate--v0.3.12,
-# commit b2a0d39) reads every setting from the environment first, then from ONE JSON config file,
+# validation-gate at its locked tag (build/components/claude-seed.json, validation-gate--v0.4.0,
+# commit 0f2bee3) reads every setting from the environment first, then from ONE JSON config file,
 # the first of $VALIDATION_GATE_CONFIG, <the gate's directory>/validation-gate.json and
-# ${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate/config.json (completion_claim_gate.py:84-158,
-# _load_config and _setting; the same copy in subagent_completion_gate.py). The keys this seed
-# sets, with the gate's defaults: OLLAMA_URL (:193, http://localhost:11434/api/generate, the full
-# generate URL the request is POSTed to, :2204; /api/tags, for the probe, is derived from it,
-# :1697-1702), OLLAMA_VERIFIER_MODEL (:200, llama3.2:3b; the subagent gate follows it unless
-# SUBAGENT_GATE_MODEL is set, subagent_completion_gate.py:368), VALIDATION_GATE_JUDGE (:246,
+# ${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate/config.json (completion_claim_gate.py:84-207,
+# _load_config and _setting; the same copy in subagent_completion_gate.py), except a setting the
+# admin file <the gate's directory>/validation-gate.json lists under "locked" (new in 0.4.0,
+# _load_admin_locks, :168-191), which takes that file's value over both; the seed ships no admin
+# file, so nothing is locked. The keys this seed
+# sets, with the gate's defaults: OLLAMA_URL (:242, http://localhost:11434/api/generate, the full
+# generate URL the request is POSTed to, :2299; /api/tags, for the probe, is derived from it,
+# :1785-1790), OLLAMA_VERIFIER_MODEL (:249, llama3.2:3b; the subagent gate follows it unless
+# SUBAGENT_GATE_MODEL is set, subagent_completion_gate.py:414), VALIDATION_GATE_JUDGE (:310,
 # auto: Ollama when it answers and lists the model, else `claude -p` on the user's own login,
-# else a metered API only with VALIDATION_GATE_ALLOW_METERED, :2000-2049),
-# VALIDATION_GATE_ALLOW_METERED (:247, off) and VALIDATION_GATE_CLAUDE_CLI_CMD (:251, claude).
+# else a metered API only with VALIDATION_GATE_ALLOW_METERED, :2088-2144; while an admin file is
+# present but refused, auto stops after Ollama, :2121-2126),
+# VALIDATION_GATE_ALLOW_METERED (:311, off) and VALIDATION_GATE_CLAUDE_CLI_CMD (:315, claude).
 # No model: the judge's model is the user's choice from their own Ollama's list (Marc's ruling,
 # 2026-11-20), which the home app's setup form stores as /data/setup/judge/model.json
 # (bp-judge/1) and the program follows into OLLAMA_VERIFIER_MODEL; with none the judge is
@@ -1263,7 +1267,7 @@ def test_the_seed_hash_is_what_the_container_suite_compares():
 JUDGE_SEED = ROOTFS / "opt" / "bp" / "claude-seed" / "validation-gate-config.json"
 MODELS = REPO_ROOT / "home" / "bphome" / "models.py"
 JUDGE_TEMP = re.compile(r"^\.config\.json\.bp-claude-seed\.[0-9a-f]{16}\.tmp$")
-VALIDATION_GATE_COMMIT = "b2a0d3902461c820dc8ab0605061b89bb29f61a2"
+VALIDATION_GATE_COMMIT = "0f2bee362cb0fa7335fbd870ae119934ed64ee43"
 OWNS = "bp-claude-seed:owns"
 
 EXPECTED_JUDGE_SEED = {
@@ -1346,7 +1350,7 @@ def test_the_judge_keys_were_read_at_the_locked_validation_gate():
     A lock bump fails here until they are read again. models.py names no judge any more."""
     plan = json.loads(SEED_PLAN.read_text())
     gate = [p for p in plan["plugins"] if p["name"] == "validation-gate"]
-    assert [(p["tag"], p["commit"]) for p in gate] == [("validation-gate--v0.3.12",
+    assert [(p["tag"], p["commit"]) for p in gate] == [("validation-gate--v0.4.0",
                                                         VALIDATION_GATE_COMMIT)]
     assert "validation-gate" not in MODELS.read_text().split("REQUIRED_MODELS: ")[1]
 
