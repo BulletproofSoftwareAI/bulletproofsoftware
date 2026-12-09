@@ -54,6 +54,12 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("a2a-gateway", "Agent gateway", "a2a-gateway",
               "Run docker compose logs a2a-gateway to see why, then docker compose up -d "
               "a2a-gateway"),
+    # The AAB release (2026-12-09): the gateway's policy decision point. Its line is its own
+    # authenticated check: the published node id is the one it signs with, the token gate
+    # and the pep token's role hold, and the decision ledger verifies.
+    LightSpec("authz-broker", "Agent authorization", "authz-broker",
+              "Run docker compose logs authz-broker to see why, then docker compose up -d "
+              "authz-broker"),
     # egress: the workspace's one way out (Task 4.10), its own container's gateway.
     LightSpec("egress", "Outbound proxy", "egress",
               "Run docker compose logs egress to see why, then docker compose up -d egress"),

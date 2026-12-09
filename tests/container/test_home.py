@@ -43,7 +43,7 @@ SECRET = "/opt/bp/lib/secret"
 # that light is amber by design with the reason EXPECTED_AMBER names (compose_harness.py);
 # HEALTHY_LIGHTS are the ones that must read Healthy in a whole stack.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-               "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
+               "authz-broker", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
                "docs-portal", "memory", "memory-mcp", "memory-dashboard", "ollama-relay", "bphome",
                "front", "workspace"]
 TERMINAL_LIGHT = "workspace"
@@ -461,6 +461,7 @@ def test_panel_isolated_when_source_down(stack):
     # Plan Revision 8: each container is its own source, with its own one light.
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
+              "authz-broker": ["authz-broker"],
               "egress": ["egress"],
               "project-state": ["project-state"],
               "runtime-security": ["runtime-security"],

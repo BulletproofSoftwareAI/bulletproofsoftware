@@ -33,6 +33,8 @@ services:
     pull_policy: never
   backup-runtime-security:
     pull_policy: never
+  backup-authz-broker:
+    pull_policy: never
   backup-compliance:
     pull_policy: never
   backup-memory:
@@ -56,6 +58,8 @@ services:
   restore-metrics-engine:
     pull_policy: never
   restore-runtime-security:
+    pull_policy: never
+  restore-authz-broker:
     pull_policy: never
   restore-compliance:
     pull_policy: never
@@ -90,6 +94,8 @@ services:
     pull_policy: never
   pre-upgrade-runtime-security:
     pull_policy: never
+  pre-upgrade-authz-broker:
+    pull_policy: never
   pre-upgrade-compliance:
     pull_policy: never
   pre-upgrade-memory:
@@ -103,6 +109,8 @@ services:
   a2a-gateway:
     pull_policy: never
   runtime-security:
+    pull_policy: never
+  authz-broker:
     pull_policy: never
   metrics-engine:
     pull_policy: never

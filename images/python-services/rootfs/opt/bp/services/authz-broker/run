@@ -1,0 +1,20 @@
+#!/bin/sh
+# authz-broker: the agent authorization control plane (bulletproof-authz-broker, AAB) on
+# 127.0.0.1:8440, started (and restarted) by stack-gateway, the entrypoint of its own
+# container (plan Revision 8, call 1), as uid 7111. a2a-gateway is its policy enforcement
+# point: every invoke blocks on its signed decision (a2a-gateway-serve, AAB_REQUIRED=1).
+# Its node key seed and its two bearer tokens (the gateway's pep token, the owner's
+# operator token) come from /secrets/authz-broker through /opt/bp/lib/secret (see
+# /opt/bp/libexec/authz-broker-serve). Its signed, hash-chained decision ledger
+# (SQLite) and its live policy live on the authz-broker-data volume at
+# /data/authz-broker; the policy starts as the image's starter policy (no agent
+# enrolled: every decision is a deny) and is the owner's to change after that, with
+# /opt/bp/libexec/authz-broker-admin.
+exec 2>&1
+AAB_LEDGER_PATH=/data/authz-broker/ledger.db
+AAB_POLICY=/data/authz-broker/policy.yaml
+AAB_LEDGER_SYNC=FULL
+PYTHONDONTWRITEBYTECODE=1
+export AAB_LEDGER_PATH AAB_POLICY AAB_LEDGER_SYNC PYTHONDONTWRITEBYTECODE
+cd /
+exec /opt/bp/libexec/authz-broker-serve

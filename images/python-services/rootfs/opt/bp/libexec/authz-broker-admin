@@ -1,0 +1,82 @@
+#!/opt/bp/authz-broker/venv/bin/python3 -I
+"""authz-broker-admin: the broker's own command line (aab), as the stack's owner.
+
+The broker's operator and approver API (policy reload and proposals, escalations, the
+activity feed, freezes, the ledger) is not on the front door: Caddy routes nothing to
+authz-broker, and its relay lets only a2a-gateway and bphome through. The owner reaches it
+here, in the broker's container, as its own user (what `docker compose exec` does):
+
+    docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin verify-ledger
+    docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin enroll ...
+    docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin reload
+    docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin escalations
+
+Every argument goes to the broker's own command line (aab/cli.py) unchanged. The remote
+commands talk to 127.0.0.1:8440 (a constant: the address authz-broker-serve binds) with
+the operator token, read through /opt/bp/lib/secret into this process's environment only
+(never an argv, never the environment the command was started with). enroll and
+propose --apply edit the live policy, AAB_POLICY on the authz-broker-data volume; after
+them, `reload` makes the running broker read it. verify-ledger asks the running broker
+(GET /v1/ledger/verify): the node key never leaves the broker's process, so the commands
+that open the ledger or sign with a key file here (export, card) are refused, as are the
+ones that make keys and tokens (init, keygen, token) and serve: the node key and the
+tokens are init's secrets, and the broker runs under its gateway.
+
+Exit codes: 2 a refused command or an unusable operator token; for verify-ledger 0 when
+the ledger verifies, 1 when not; otherwise aab's.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+
+SERVICE = "authz-broker"
+APP_ROOT = "/opt/bp/authz-broker"
+URL = "http://127.0.0.1:8440"
+REFUSED = ("init", "keygen", "token", "serve", "export", "card")
+
+
+def main(argv: list[str]) -> int:
+    if argv and argv[0] in REFUSED:
+        print(f"authz-broker-admin: '{argv[0]}' is not offered in the stack: the node key and "
+              f"the tokens are init's secrets (/secrets/authz-broker)", file=sys.stderr)
+        return 2
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    helper_env = {k: v for k, v in os.environ.items() if k == "PATH" or k.startswith("BP_")}
+    try:
+        proc = subprocess.run([helper, SERVICE, "operator-token"], capture_output=True,
+                              text=True, timeout=15, stdin=subprocess.DEVNULL, env=helper_env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        print(f"authz-broker-admin: cannot run the secret helper: {exc.__class__.__name__}",
+              file=sys.stderr)
+        return 2
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        print(f"authz-broker-admin: the operator token is not usable: {reason}", file=sys.stderr)
+        return 2
+    for name in [n for n in os.environ if n.lower().endswith("_proxy")]:
+        os.environ.pop(name)
+    os.environ["AAB_URL"] = URL
+    os.environ["AAB_TOKEN"] = proc.stdout.strip()
+    os.environ["AAB_POLICY"] = "/data/authz-broker/policy.yaml"
+    os.environ["AAB_LEDGER_PATH"] = "/data/authz-broker/ledger.db"
+    os.environ.pop("AAB_SIGNING_KEY", None)
+    sys.path.insert(0, f"{APP_ROOT}/src")
+    from aab import cli  # noqa: E402
+
+    if argv[:1] == ["verify-ledger"]:
+        if len(argv) != 1:
+            print("authz-broker-admin: verify-ledger takes no options here", file=sys.stderr)
+            return 2
+        result = cli._call("GET", "/v1/ledger/verify")
+        print(json.dumps(result, indent=2))
+        return 0 if isinstance(result, dict) and result.get("ok") is True else 1
+    cli.main(argv)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

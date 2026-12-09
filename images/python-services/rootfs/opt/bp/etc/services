@@ -13,6 +13,8 @@
 # container since the merge of Milestone 3, when front became Caddy alone.
 # Milestone 4 adds egress 7110 (Task 4.10: the workspace's one way out; 7109 until the
 # merge of Milestone 2, which gave 7109 to ollama-relay: conductor, 2026-11-19).
+# The AAB release (2026-12-09, for v1.0.4) adds authz-broker 7111: the agent
+# authorization control plane (bulletproof-authz-broker), a2a-gateway's policy decision point.
 event-router 7100
 a2a-gateway 7101
 runtime-security 7102
@@ -23,3 +25,4 @@ memory-dashboard 7106
 bphome 7108
 ollama-relay 7109
 egress 7110
+authz-broker 7111

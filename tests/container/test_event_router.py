@@ -47,7 +47,8 @@ UID = "7100"
 # egress's (Outbound proxy): 17. M4 slice S8 the exporter's own container's (Project state):
 # 18; slice S9 moved the light "Workspace" to the terminal ("Terminal"), the same count. The
 # user's Ollama light is not one of the stack's, and /healthz does not count it.
-LIGHTS = 19
+# The AAB release (2026-12-09) added authz-broker's (Agent authorization): 20.
+LIGHTS = 20
 
 
 def router_token(stack) -> str:
@@ -383,9 +384,10 @@ QUIET_WINDOW_S = 65
 # the Ollama relay's (its own container since the merge of Milestone 3), egress's (Task 4.10)
 # and project-state's (M4 slice S8: the exporter's own container; slice S9 made workspace the
 # terminal's light), and since F3 memory-mcp's (memory's MCP server for the terminal). The
-# page's twentieth, ollama, is not a stack light and /healthz does not count it.
+# page's twentieth, ollama, is not a stack light and /healthz does not count it. The AAB
+# release (2026-12-09) adds authz-broker's ("Agent authorization"): 20 stack lights.
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-                  "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
+                  "authz-broker", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
                   "docs-portal", "memory", "memory-dashboard", "memory-mcp", "ollama-relay",
                   "workspace", "bphome", "front"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')

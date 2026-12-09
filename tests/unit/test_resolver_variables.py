@@ -74,6 +74,11 @@ PROGRAMS: dict[str, object] = {
     # the service images: the gateway, for every service and check it starts
     GATEWAY: CLEARS,
     f"{PY}/libexec/a2a-gateway-serve": CLEARS,
+    # The AAB release: the broker's launcher drops the list (and every proxy) before the
+    # app starts; the admin command and the check ask the numeric 127.0.0.1:8440 only.
+    f"{PY}/libexec/authz-broker-serve": CLEARS,
+    f"{PY}/libexec/authz-broker-admin": LOOPBACK,
+    f"{PY}/services/authz-broker/data/check": LOOPBACK,
     f"{PY}/libexec/metrics-engine-serve": CLEARS,
     f"{PY}/services/metrics-engine/data/check": CLEARS,
     f"{PY}/libexec/memory-dashboard-serve": BUILDS_ENV,
@@ -210,8 +215,9 @@ PROGRAMS: dict[str, object] = {
     f"{PY}/libexec/run-bounded": NO_CREDENTIAL,
     f"{PY}/libexec/stack-gateway-check": NO_CREDENTIAL,
     **{f"{PY}/services/{service}/run": via(GATEWAY, "it execs the service's program")
-       for service in ("a2a-gateway", "compliance", "docs-portal", "event-router",
-                       "memory-dashboard", "metrics-engine", "runtime-security")},
+       for service in ("a2a-gateway", "authz-broker", "compliance", "docs-portal",
+                       "event-router", "memory-dashboard", "metrics-engine",
+                       "runtime-security")},
     f"{WORKSPACE}/lib/secretfile.py": LOCAL,
 }
 

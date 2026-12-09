@@ -2,21 +2,39 @@
 """a2a-gateway-serve: run a2a-gateway on 127.0.0.1:8100 with its API key.
 
 Started by /opt/bp/services/a2a-gateway/run, which stack-gateway runs as the
-container's own non-root user (plan Revision 8). Two secrets, both from this
+container's own non-root user (plan Revision 8). Three secrets, all from this
 container's one secrets directory, /secrets/a2a-gateway, each read through
 /opt/bp/lib/secret, which refuses a missing, empty, malformed or known-placeholder
 value:
   - a2a-gateway api-key: the one key callers present in X-API-Key (API_KEYS);
   - a2a-gateway event-router-token: init's copy of event-router's token
     (shared-secrets "event-router token a2a-gateway"), the bearer token of the
-    audit sink, event-router's own container (A2A_AUDIT_EVENT_ROUTER_TOKEN).
+    audit sink, event-router's own container (A2A_AUDIT_EVENT_ROUTER_TOKEN);
+  - a2a-gateway authz-broker-pep-token: init's copy of the authz broker's pep token
+    (shared-secrets "authz-broker pep-token a2a-gateway"), the gateway's bearer token
+    for the broker's decision API (AAB_PEP_TOKEN; role pep only).
 The values are handed to the app in this process only: never in an argv, never in
 the environment the process was started with (so not in /proc/<pid>/environ). They
 stay in os.environ for the life of the process, because the component reads
-API_KEYS on every request and the token on every audit event (src/auth.py,
-src/audit.py at v1.2.15 and v1.2.16). Child processes cannot inherit them: the gateway's only
-children are agent processes, and its invoker removes both names, and
-ELEVATED_API_KEYS, from their environment (src/invoker.py GATEWAY_SECRET_ENV).
+API_KEYS on every request, the audit token on every audit event and the pep token on
+every invoke (src/auth.py, src/audit.py at v1.2.15 to v1.2.17, src/authz.py at
+v1.2.17). Child processes cannot inherit them: the gateway's only children are agent
+processes, and its invoker removes the three names, and ELEVATED_API_KEYS, from their
+environment (src/invoker.py GATEWAY_SECRET_ENV).
+
+Authorization (v1.2.17, src/authz.py; the AAB release, 2026-12-09): every invoke, on
+REST and MCP alike, blocks on the broker's signed decision before it runs, and fails
+closed. The launcher sets all four of the component's settings, over whatever the
+start environment held: AAB_URL is AUTHZ_BROKER (a constant: the broker's own container,
+through that container's gateway relay, which lets a2a-gateway through); AAB_NODE_ID is
+the broker's public did:key, read from NODE_ID_FILE, the broker's public directory
+mounted read-only (so the gateway verifies decisions without holding the node's seed;
+compose starts the gateway only after the broker is healthy, so the file is there);
+AAB_PEP_TOKEN is the pep token; and AAB_REQUIRED is "1", so a gateway that somehow lost
+AAB_URL refuses every invoke rather than run it unauthorized. The stack registers no
+agent and nothing in it invokes one, so this changes no answer the stack gives today
+(an invoke of an unknown agent is refused before authorization; SECURITY.md); it binds
+every agent anyone adds later.
 
 The launcher also pins what the stack does not offer: no elevated key
 (ELEVATED_API_KEYS is cleared, so no key may invoke an elevated agent), the
@@ -42,7 +60,8 @@ app; BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
 through). A2A_AUDIT_TIMEOUT_S, a time limit, is the component's.
 
 Exit codes: 1 a secret is not usable (the gateway restarts the service with backoff,
-and the health check reports red meanwhile); otherwise uvicorn's.
+and the health check reports red meanwhile), or the broker's node id is not
+readable or not a did:key; otherwise uvicorn's.
 """
 
 from __future__ import annotations
@@ -55,10 +74,14 @@ import sys
 APP_ROOT = "/opt/bp/a2a-gateway"
 ENDPOINT = ("127.0.0.1", 8100)
 AUDIT_SINK = "http://event-router:8180/events"
+AUTHZ_BROKER = "http://authz-broker:8180"
+NODE_ID_FILE = "/aab/node-id"
+DID_KEY = re.compile(r"did:key:z[1-9A-HJ-NP-Za-km-z]{40,60}")
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 # Gateway variables the stack never sets; whatever the start environment holds is dropped.
 CLEARED = ("API_KEYS", "ELEVATED_API_KEYS", "A2A_AUDIT_EVENT_ROUTER_TOKEN", "A2A_INVOKER_TEMPLATE",
-           "A2A_INVOKER_CWD", "A2A_GATEWAY_ENV_FILE")
+           "A2A_INVOKER_CWD", "A2A_GATEWAY_ENV_FILE", "AAB_URL", "AAB_NODE_ID", "AAB_PEP_TOKEN",
+           "AAB_REQUIRED", "AAB_DELEGATION_CHAIN")
 # Variables that would choose where the audit POST goes other than by its URL: the C
 # resolver's (glibc) search domain, options, host aliases and host.conf. Every *_proxy is
 # dropped too.
@@ -97,6 +120,18 @@ def main() -> int:
     token = read_secret("a2a-gateway", "event-router-token")
     if token is None:
         return 1
+    pep = read_secret("a2a-gateway", "authz-broker-pep-token")
+    if pep is None:
+        return 1
+    try:
+        with open(NODE_ID_FILE, encoding="ascii") as fh:
+            node_id = fh.read(256).strip()
+    except (OSError, ValueError) as exc:
+        fail(f"the authz broker's node id ({NODE_ID_FILE}) is not readable: {exc.__class__.__name__}")
+        return 1
+    if not DID_KEY.fullmatch(node_id):
+        fail(f"the authz broker's node id ({NODE_ID_FILE}) is not a did:key")
+        return 1
     for name in CLEARED:
         os.environ.pop(name, None)
     for name in [n for n in os.environ if n.lower().endswith("_proxy") or n in RESOLVER]:
@@ -105,7 +140,11 @@ def main() -> int:
     os.environ["A2A_AUDIT_EVENT_ROUTER_URL"] = AUDIT_SINK
     os.environ["API_KEYS"] = key
     os.environ["A2A_AUDIT_EVENT_ROUTER_TOKEN"] = token
-    key = token = ""
+    os.environ["AAB_URL"] = AUTHZ_BROKER
+    os.environ["AAB_NODE_ID"] = node_id
+    os.environ["AAB_PEP_TOKEN"] = pep
+    os.environ["AAB_REQUIRED"] = "1"
+    key = token = pep = ""
     sys.path.insert(0, APP_ROOT)
     import uvicorn  # noqa: E402  (after the environment, which src reads at import)
     from src.main import app  # noqa: E402

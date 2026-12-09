@@ -53,6 +53,9 @@ project-state none             -            keeps nothing on disk: it reads /wor
 metrics-engine    sqlite       metrics-engine-data
 # Plan Task 2.8: its SQLite databases and reports.
 runtime-security  sqlite       runtime-security-data
+# The AAB release (2026-12-09): the broker's signed, hash-chained decision ledger (SQLite),
+# its live policy and its public node id. Its node seed is a secret, in the init row.
+authz-broker      sqlite       authz-broker-data
 # Plan Task 2.3: bpcd's SQLite ledger, its keys and its documents.
 compliance        sqlite       compliance-data
 # Plan Task 2.2: the proof engine's SQLite database and its Ed25519 key pair. memory's

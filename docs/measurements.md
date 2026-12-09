@@ -165,6 +165,7 @@ Each component task adds its container's row here (call 8): the idle median and 
 | event-router | python-services | 64.4 | 64.7 | `build/measure.py`, the stack run of step A below | measured 2026-11-16 at 682096a |
 | a2a-gateway | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.7 (step B). Idle, with no agent registered (none until Milestone 4) and no invocation. |
 | runtime-security | python-services | to measure | to measure | `build/measure.py`, a stack run of Task 2.8 (not run by its builder: one container suite at a time) | to measure; budget about 65 MiB until then |
+| authz-broker | python-services | to measure | to measure | `build/measure.py` stack run | to measure: added by the AAB release (2026-12-09). Idle, with no agent enrolled and no decision asked for. |
 | metrics-engine | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.5 (step B). Idle, with no task events, its pull ingest running against event-router. |
 | docs-portal | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.10 (step B). Idle, with an empty /work and no page or PDF rendered. |
 | memory | node-services | to measure | to measure | `build/measure.py` stack run (conductor) | built, not yet measured (docs/plan.md, Task 2.2, M4; memory v1.1.22). The first Node container; no Node figure exists yet. Idle: the governance HTTP only, no MCP client. |

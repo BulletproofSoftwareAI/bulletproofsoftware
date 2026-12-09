@@ -99,7 +99,9 @@ STACK_NAMES = frozenset({"init", "pre-init", "firststart", "postgres", "qdrant",
                          # Task 4.4's (slice S8): the exporter's own container.
                          "project-state",
                          # Marc's ruling (6), 2026-11-20: the one-shot that makes judge/.
-                         "judge-dir"})
+                         "judge-dir",
+                         # The AAB release: the agent authorization broker.
+                         "authz-broker"})
 ROUTES = frozenset({("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
                     ("POST", "/api/embed"), ("POST", "/api/embeddings"),
                     ("POST", "/api/generate")})

@@ -42,6 +42,7 @@ An archive is named `bp-<version>-<UTC time>.tar.zst`, for example `bp-1.4.0-202
 | `workspace` | the `work` volume: your projects | every file and folder, read by user 7400. The restore runs as 7400 with the root's group 7300 and bp's own group 7400, so it gives back both groups that the files in `work` have: the terminal writes as 7400:7400 |
 | `metrics-engine` | the `metrics-engine-data` volume: its SQLite store | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7103 |
 | `runtime-security` | the `runtime-security-data` volume: its SQLite databases and reports | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7102 |
+| `authz-broker` | the `authz-broker-data` volume: the signed, hash-chained decision ledger (`ledger.db`), the live policy and the public node id. Its node key's seed is a secret, in the `init` row; the ledger only verifies against that seed's key, so the two are restored together | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7111 |
 | `compliance` | the `compliance-data` volume: bpcd's SQLite ledger, its keys and documents | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7104 |
 | `memory` | the `memory-data` volume: the proof engine's SQLite database and Ed25519 key pair. memory's memories are in Postgres (database `memory`) and Qdrant, saved by those rows | files; each SQLite database goes through SQLite's online backup, as for `event-router`, read by user 7500 |
 
@@ -92,7 +93,7 @@ The stack keeps running. Postgres and Qdrant must be healthy. The command ends w
 ```
 bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume
 bp backup: sha256 6f1c...e2a9
-bp backup: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
+bp backup: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), authz-broker (authz-broker-data), compliance (compliance-data), memory (memory-data)
 bp backup: not saved: valkey (valkey-data): nothing built so far keeps data in Valkey that a restore needs; which service will is not settled (docs/backup.md)
 bp backup: not saved: bphome-approvals (approval-decisions): a decision answers a request the workspace's governance hook waits on, and no hook waits on one after a restore; each decision's line is in bphome's audit log, which the bphome row saves
 bp backup: not saved: workspace-claude (claude-config): Claude Code's own directory, the sign-in included: the terminal writes its settings and plugins again on every start (bp-claude-seed, bp-claude-plugins) and you sign in again after a restore; whether an archive should carry the sign-in and Claude Code's history is not settled (docs/backup.md)
@@ -192,7 +193,7 @@ Then:
    ```
    bp restore: bp-1.4.0-20261118T110640Z.tar.zst (version 1.4.0, written 2026-11-18T11:06:40Z)
    bp restore: sha256 6f1c...e2a9
-   bp restore: restored: init (secrets), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
+   bp restore: restored: init (secrets), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), authz-broker (authz-broker-data), compliance (compliance-data), memory (memory-data)
    bp restore: fresh, and loaded next: postgres (postgres-data), qdrant (qdrant-data)
    bp restore: next: docker compose --env-file images.lock --profile tools run --rm restore-stores
    ```
@@ -275,7 +276,7 @@ Compose's own lines for a failed one-shot were not recorded from a real run when
 ```
 bp upgrade: wrote pre-upgrade-1.3.0.tar.zst (48211 bytes) to the backups volume: the data of version 1.3.0, before the upgrade to 1.4.0
 bp upgrade: sha256 6f1c...e2a9
-bp upgrade: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), compliance (compliance-data), memory (memory-data)
+bp upgrade: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), event-router (event-router-data), bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), authz-broker (authz-broker-data), compliance (compliance-data), memory (memory-data)
 bp upgrade: the archive holds every secret of this install and is not encrypted; it is in the backups volume, which no service mounts. A copy taken out of the volume is yours to protect
 ```
 

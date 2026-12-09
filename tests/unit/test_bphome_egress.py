@@ -39,9 +39,11 @@ def test_home_shows_the_outbound_proxy(home):
         assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", OK), path
         assert '<span class="name">Outbound proxy</span>' in light["body"], path
         assert "Fix: " not in light["body"], path
-        # Its place: with the other Python service lights, after the agent gateway.
+        # Its place: with the other Python service lights, after the agent gateway and,
+        # since the AAB release, the gateway's authorization broker.
         order = re.findall(r'data-light="([a-z0-9-]+)"', page)
-        assert order.index("egress") == order.index("a2a-gateway") + 1, path
+        assert order.index("authz-broker") == order.index("a2a-gateway") + 1, path
+        assert order.index("egress") == order.index("authz-broker") + 1, path
     spec = BY_NAME["egress"]
     assert (spec.label, spec.source, spec.fix) == ("Outbound proxy", "egress", FIX)
     assert probes.gateway_target("egress") == ("egress", 8099)
@@ -65,4 +67,4 @@ def test_outbound_proxy_light_red_with_its_reason_and_fix_and_the_rest_unchanged
     assert r.status_code == 503
     # /healthz names the light and no reason (Milestone 3 spec, open call 10); the reason is on
     # the System page, asserted above.
-    assert r.text == "healthz: 18 of 19 services healthy; not healthy: egress\n"
+    assert r.text == "healthz: 19 of 20 services healthy; not healthy: egress\n"

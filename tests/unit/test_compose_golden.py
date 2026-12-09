@@ -48,7 +48,9 @@ SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "e
             "a2a-gateway", "project-state", "runtime-security", "metrics-engine", "compliance",
             "docs-portal", "memory", "memory-setup", "memory-dashboard", "memory-mcp",
             "ollama-relay", "bphome", "front", "egress", "claude-install", "workspace",
-            "judge-dir"}
+            "judge-dir",
+            # The AAB release (v1.0.4): the agent authorization broker.
+            "authz-broker"}
 # Task 8.2: the tools profile's one-shots (bp backup, bp restore, the archives, bp doctor).
 # They are profiled, so `docker compose up` never starts one, and each is pinned in full
 # like every other service. tests/unit/test_backup_compose.py pins the set to the backup
@@ -56,10 +58,11 @@ SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "e
 TOOL_SERVICES = {
     "backup-begin", "backup-init", "backup-postgres", "backup-qdrant", "backup-event-router",
     "backup-bphome", "backup-workspace", "backup-metrics-engine", "backup-runtime-security",
-    "backup-compliance", "backup-memory", "backup",
+    "backup-compliance", "backup-memory", "backup-authz-broker", "backup",
     "restore-begin", "restore-init", "restore-postgres", "restore-qdrant",
     "restore-event-router", "restore-bphome", "restore-workspace", "restore-metrics-engine",
-    "restore-runtime-security", "restore-compliance", "restore-memory", "restore",
+    "restore-runtime-security", "restore-compliance", "restore-memory",
+    "restore-authz-broker", "restore",
     "restore-stores-postgres", "restore-stores-qdrant", "restore-stores",
     # Task 8.1, review 2, finding 1: firststart's block for the restore's second phase.
     "restore-store-steps",
@@ -72,7 +75,7 @@ UPGRADE_SERVICES = {
     "pre-upgrade-begin", "pre-upgrade-init", "pre-upgrade-postgres", "pre-upgrade-qdrant",
     "pre-upgrade-event-router", "pre-upgrade-bphome", "pre-upgrade-workspace",
     "pre-upgrade-metrics-engine", "pre-upgrade-runtime-security", "pre-upgrade-compliance",
-    "pre-upgrade-memory", "pre-upgrade"}
+    "pre-upgrade-memory", "pre-upgrade-authz-broker", "pre-upgrade"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")

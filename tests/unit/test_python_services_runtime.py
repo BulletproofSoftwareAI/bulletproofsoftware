@@ -391,7 +391,7 @@ def test_services_table_lists_every_shipped_service_with_its_own_uid():
     assert table == {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
                      "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105",
                      "memory-dashboard": "7106", "bphome": "7108", "ollama-relay": "7109",
-                     "egress": "7110"}
+                     "egress": "7110", "authz-broker": "7111"}
     assert len(set(table.values())) == len(table)
     for name, uid in table.items():
         assert re.fullmatch(r"[a-z0-9][a-z0-9-]*", name), name
