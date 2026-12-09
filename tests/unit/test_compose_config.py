@@ -1562,6 +1562,11 @@ def test_one_service_per_container():
                     # docs-portal's DOCS_ROOT (Task 2.10): the work volume, read-only, whole.
                     assert (vol["target"], vol.get("read_only"), vol.get("volume")) == \
                         (WORK_READERS[name], True, None), (name, vol)
+                elif vol.get("source") == "authz-broker-data" and name == "a2a-gateway":
+                    # The AAB release: the gateway reads the broker's published node id, the
+                    # public/ folder alone, read-only, never the seed or the ledger.
+                    assert (vol["target"], vol.get("read_only"), vol.get("volume")) == \
+                        ("/aab", True, {"subpath": "public"}), (name, vol)
                 elif vol.get("source") != "secrets":
                     assert vol["source"] == f"{name}-data" and vol["target"] == f"/data/{name}", \
                         (name, vol)
