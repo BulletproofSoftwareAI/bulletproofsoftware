@@ -282,7 +282,7 @@ def test_the_role_dockerfiles_parse():
 # memory, Task 2.3 compliance; Task 4.2, M4 slice S5, the marketplace and the six plugins of
 # the workspace's seed). Each is staged at its lock commit; the one under test gets
 # ``commit`` and ``skip``.
-STAGED_NAMES = ["a2a-gateway", "compliance", "conductor-dev", "conductor-kernel",
+STAGED_NAMES = ["a2a-gateway", "authz-broker", "compliance", "conductor-dev", "conductor-kernel",
                 "context-guard", "docs-portal", "event-router", "governance", "marketplace",
                 "memory", "metrics-engine", "orchestrator", "runtime-security",
                 "validation-gate"]

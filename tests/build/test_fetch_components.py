@@ -418,7 +418,8 @@ def test_no_token_sets_no_header():
 def test_repo_lock_is_valid_and_complete():
     comps = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)
     expected = {
-        "a2a-gateway", "agent-economics", "compliance", "conductor-dev", "conductor-kernel",
+        "a2a-gateway", "agent-economics", "authz-broker", "compliance", "conductor-dev",
+        "conductor-kernel",
         "context-guard", "docs-portal", "event-router", "governance", "markdown-for-agents",
         "marketplace", "memory", "metrics-engine", "orchestrator", "process-knowledge-mcp",
         "runtime-security", "validation-gate",

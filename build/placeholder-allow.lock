@@ -24,6 +24,10 @@
 # binary files"): GNU grep read NUL bytes in binaries as line ends and matched strings in
 # libc.so.6 and others that BSD grep did not. The 22 entries for binaries (node, caddy, ttyd)
 # and .pyc files were removed then, since the scan no longer reads those files.
+# 2026-12-09 (the AAB release, for v1.0.4): a2a-gateway v1.2.17 brings cryptography 50.0.2,
+# and authz-broker's venv is the same cooled set as a2a-gateway's; their five new lines were
+# found by the same patterns over the locks' linux wheels (not yet on an exported image),
+# and each file's SHA-256 is one this lock already accepts for the same file in another venv.
 
 list sha256=6716c71feb7eade8a5530632eaebd210a68577119f276d02910a59ac7ba66084
 patterns sha256=e3afeacb3244c20a69b71dc1f5015ab6a6b5d77f817738d53895ad0dd0e36dd9
@@ -51,9 +55,14 @@ workspace any iE:17 usr/lib/python3.14/http/server.py sha256=ace1320105a1f21b09b
 # Basic Auth password.", websockets), the URL example "https://username:password@host.com"
 # (urllib3) and asyncpg's example `password='password'`.
 init any iE:17 opt/bp/venv/lib/python3.14/site-packages/pg8000/core.py sha256=f36c81f75635f427edc0cb1f873481571449fb8371d0573d2220458e32a92fe2
+python-services any iE:17 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/cryptography/hazmat/primitives/_serialization.py sha256=862d3125b941019f29999c769566be96bba9871befbc6de0f4334ad06f0e75fb
 python-services any iE:17 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=4398f05b909baa6519c67cf03c17d7db3930f314432ba96ffd76634dd20a0171
 python-services any iE:17 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
 python-services any iE:15 opt/bp/a2a-gateway/venv/lib/python3.14/site-packages/websockets/legacy/auth.py sha256=0dc41c09279578ff7725c1fcbc5584d072092fe5fe7f6dcb6740ec2696afd52a
+python-services any iE:17 opt/bp/authz-broker/venv/lib/python3.14/site-packages/cryptography/hazmat/primitives/_serialization.py sha256=862d3125b941019f29999c769566be96bba9871befbc6de0f4334ad06f0e75fb
+python-services any iE:17 opt/bp/authz-broker/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=4398f05b909baa6519c67cf03c17d7db3930f314432ba96ffd76634dd20a0171
+python-services any iE:17 opt/bp/authz-broker/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
+python-services any iE:15 opt/bp/authz-broker/venv/lib/python3.14/site-packages/websockets/legacy/auth.py sha256=0dc41c09279578ff7725c1fcbc5584d072092fe5fe7f6dcb6740ec2696afd52a
 python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/argon2/_password_hasher.py sha256=a498126a9e02d9ecbbe0850389f6db47f11eabe19e5ef9779d165cd50cefde32
 python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
 python-services any iE:17 opt/bp/bphome/venv/lib/python3.14/site-packages/pg8000/core.py sha256=f36c81f75635f427edc0cb1f873481571449fb8371d0573d2220458e32a92fe2

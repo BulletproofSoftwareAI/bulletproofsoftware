@@ -12,7 +12,7 @@
 #   [tools.<name>]                   # third-party tools pinned outside the images (Task 4.1);
 #                                    # checked by build/check_tools_lock.py, see its table below
 #
-# Verify: python3 build/fetch_components.py --verify-only   ->  "all 17 commits resolve"
+# Verify: python3 build/fetch_components.py --verify-only   ->  "all 18 commits resolve"
 #         python3 build/check_tools_lock.py                 ->  "claude-code <version> ... cooled"
 #
 # Each component is locked to its release tag's commit. Where a repo's main is ahead of its tag
@@ -39,13 +39,18 @@
 # memory's again on 2026-12-07 (v1.1.30, for v1.0.3): its server's cross-spawn 7.1.1 is younger
 # than 14 days and is admitted by the owner's 2026-12-07 exception, that package and version
 # only (build/check_npm_cooldown.py, EXCEPTIONS).
+# Three refs on 2026-12-09 (the AAB release, for v1.0.4): authz-broker v0.1.0 (new component),
+# a2a-gateway v1.2.17 and memory v1.1.31.
 
 [components.a2a-gateway]
+# 2026-12-09: v1.2.17 (every invoke authorized by authz-broker when AAB_URL is set, fail
+# closed; off without it); adds cryptography 50.0.2 with cffi and pycparser (re-locked,
+# a2a-gateway.requirements.txt). main 381a0ff1b4e5 is ahead of the tag (git ls-remote).
 # 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
 # main 99d1b60dd4a0 is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-a2a-gateway"
-tag = "v1.2.16"
-commit = "a56f46cef3820916ed05bedf4ad744ada4315c08"
+tag = "v1.2.17"
+commit = "9b04cf85fbce094a44594ffd84b5ddd48671bdb0"
 containers = ["python-services"]
 build = "build/components/a2a-gateway.sh"
 
@@ -56,6 +61,16 @@ repo = "BulletproofSoftwareAI/bulletproof-agent-economics"
 tag = "v1.1.7"
 commit = "d9a2ecdfe95d6ea2968c27bb81fdbe8952b80ca7"
 containers = ["node-services"]
+
+[components.authz-broker]
+# 2026-12-09: v0.1.0, the first release: the agent authorization control plane (signed,
+# hash-chained decision ledger; observe -> propose -> enforce). Its venv is the stack's
+# cooled set (authz-broker.overrides); main is at the tag commit (git ls-remote).
+repo = "BulletproofSoftwareAI/bulletproof-authz-broker"
+tag = "v0.1.0"
+commit = "b719344f26c894d1cd8935dcb99660fbe02e18e7"
+containers = ["python-services"]
+build = "build/components/authz-broker.sh"
 
 [components.compliance]
 # 2026-11-28: v0.1.0.dev15 (one-machine compose, setup pinned to dev14; no code change); main
@@ -183,6 +198,10 @@ commit = "18a2ab05954f82a572d7b809ef6b0948322e067a"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-09: v1.1.31 (peeled 5fe4471, on release/1.1.x): v1.1.30 plus the MCP server's
+# optional signed caller identity for an AAB-governed gateway (AAB_AGENT_KEY_FILE; off
+# unless set). No dependency changed: package-lock.json differs from v1.1.30's only in its
+# version lines. Not on main (main adac442a9c53 carries unreleased work).
 # 2026-12-07: v1.1.30 (tag c8b81ea, peeled 8aee2ba, on release/1.1.x): v1.1.29 plus one commit,
 # the server's cross-spawn 7.0.6 -> 7.1.1 (an `overrides` entry and the lock; fixes
 # CVE-2026-137197, CVE-2026-137198 and CVE-2026-137199). Of the staged files (memory.files)
@@ -221,8 +240,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.30"
-commit = "8aee2ba6be882b99e9754c7c30fb9a6671b949f1"
+tag = "v1.1.31"
+commit = "5fe4471c534942b7f84460e6550ea12f08253eeb"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
