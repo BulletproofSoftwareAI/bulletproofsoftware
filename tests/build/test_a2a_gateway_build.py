@@ -4,7 +4,8 @@
   lock names the build script;
 - the venv lock pins every package by version and SHA-256, the overrides file
   changes no pin (v1.2.16 pins opentelemetry-api 1.45.2, the GHSA-mf5v-w3w3-f6cg fix the
-  stack's override carried for v1.2.15; every pin is past the cooldown on the stack's Python),
+  stack's override carried for v1.2.15; v1.2.17 adds cryptography, cffi and pycparser; every
+  pin is past the cooldown on the stack's Python),
   and build/check_component_pins.py reads the component's own requirements.txt,
   which is uv's hash-pinned format;
 - build/stage_component.py stages only the listed files (not the component's
@@ -38,12 +39,14 @@ OVERRIDES = BUILD / "components" / "a2a-gateway.overrides"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 REGISTRY = BUILD / "components" / "a2a-gateway.registry.yaml"
 
-# The component's requirements.txt at the lock commit (v1.2.16), as uv writes it: every
+# The component's requirements.txt at the lock commit (v1.2.17), as uv writes it: every
 # pin is followed by its hashes on continuation lines and "# via" comments, and one pin
-# carries an environment marker. These are the 23 pins it holds.
+# carries an environment marker. These are the 26 pins it holds (v1.2.16's 23 plus
+# cryptography and its cffi and pycparser, for the AAB decision signatures).
 COMPONENT_PINS = {
     "annotated-doc": "0.0.5", "annotated-types": "0.8.0", "anyio": "4.15.1",
-    "certifi": "2026.10.23", "click": "8.5.0", "fastapi": "0.162.0", "h11": "0.16.0",
+    "certifi": "2026.10.23", "cffi": "2.1.1", "click": "8.5.0", "cryptography": "50.0.2",
+    "fastapi": "0.162.0", "h11": "0.16.0", "pycparser": "3.12",
     "httpcore": "1.0.9", "httptools": "0.9.0", "httpx": "0.28.1", "idna": "3.20",
     "opentelemetry-api": "1.45.2", "pydantic": "2.14.1", "pydantic-core": "2.50.1",
     "python-dotenv": "1.2.4", "pyyaml": "6.0.3", "starlette": "1.10.0",
@@ -57,7 +60,7 @@ def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG A2A_GATEWAY_COMMIT=([0-9a-f]{40})$", text, re.M)
     assert pins == [comp.commit]
-    assert comp.tag == "v1.2.16"
+    assert comp.tag == "v1.2.17"
     assert comp.build == "build/components/a2a-gateway.sh"
     assert comp.containers == ("python-services",)
     assert "sh /tmp/bp-build/components/a2a-gateway.sh" in text
@@ -70,7 +73,7 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
     blocks = re.findall(r"^([a-z0-9-]+)==(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)",
                         text, re.M)
     pins = ccp.locked_pins(REQS)
-    assert len(blocks) == len(pins) == 23
+    assert len(blocks) == len(pins) == 26
     assert {name: ver for name, ver, _ in blocks} == pins
     for name in pins:
         assert re.search(rf"^# {name}: aarch64 \S+\.whl; x86_64 \S+\.whl$", text, re.M), name
@@ -83,7 +86,7 @@ OVERRIDDEN: dict[str, tuple[str, str]] = {}
 
 
 def test_the_lock_is_the_component_pins_with_no_override():
-    """Every pin of v1.2.16 has CPython 3.14 wheels for both architectures, so the stack
+    """Every pin of v1.2.17 has CPython 3.14 wheels for both architectures, so the stack
     installs the component's own set (the cooldown is checked from the wheel record)."""
     assert ccp.overrides(OVERRIDES) == OVERRIDDEN
     want = dict(COMPONENT_PINS, **{name: now for name, (_, now) in OVERRIDDEN.items()})
@@ -108,7 +111,7 @@ def test_the_committed_wheel_record_proves_the_cooldown():
     days before the lock date."""
     record = json.loads(RECORD.read_text())
     assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
-        "bp-wheel-record/1", "3.14", "2026-11-01", "2026-11-21")
+        "bp-wheel-record/1", "3.14", "2026-11-25", "2026-12-09")
     assert lp.verify_record(REQS, RECORD) == []
     assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS)
     hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())
@@ -130,12 +133,12 @@ def _first(record: dict, name: str) -> dict:
 
 
 def _young(record, locked):
-    _first(record, "pyyaml")["uploaded"] = "2026-11-02T00:00:01Z"
+    _first(record, "pyyaml")["uploaded"] = "2026-11-26T00:00:01Z"
     return record, locked
 
 
 def _late_cutoff(record, locked):
-    record["cutoff"] = "2026-11-08"
+    record["cutoff"] = "2026-11-26"
     return record, locked
 
 
@@ -180,7 +183,7 @@ def _no_x86(record, locked):
 
 @pytest.mark.parametrize("change, needle", [
     (_young, "pyyaml==6.0.3: pyyaml-6.0.3-"),
-    (_late_cutoff, "the cutoff 2026-11-08 is less than 14 days before the lock date 2026-11-21"),
+    (_late_cutoff, "the cutoff 2026-11-26 is less than 14 days before the lock date 2026-12-09"),
     (_swapped_lock_hash, "fastapi==0.162.0: locked hash"),
     (_swapped_record_hash, "fastapi==0.162.0: locked hash"),
     (_musl_wheel, "is not installable on CPython 3.14"),
@@ -202,7 +205,7 @@ def test_the_record_check_passes_from_the_command_line():
     proc = subprocess.run([sys.executable, "-I", str(BUILD / "lock_pypi.py"), "--verify",
                            str(REQS), str(RECORD)], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
-    assert proc.stdout.startswith("lock_pypi: 23 packages, ")
+    assert proc.stdout.startswith("lock_pypi: 26 packages, ")
 
 
 def test_the_record_writer_keeps_name_hash_upload_time_and_arches():

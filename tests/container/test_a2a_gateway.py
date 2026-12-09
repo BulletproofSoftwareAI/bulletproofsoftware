@@ -1,6 +1,6 @@
 """Task 2.7, plan Revision 8: a2a-gateway in its own container, behind -front.
 
-a2a-gateway v1.2.16 runs non-root (uid 7101, the services table's row) on 127.0.0.1:8100
+a2a-gateway v1.2.17 runs non-root (uid 7101, the services table's row) on 127.0.0.1:8100
 inside -a2a-gateway, a container of the -python-services image. Its gateway,
 stack-gateway, is the entrypoint: it starts a2a-gateway as its one child (Docker's own
 init is PID 1), restarts it with backoff, and is the container's only listener (relay
