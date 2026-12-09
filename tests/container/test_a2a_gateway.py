@@ -204,16 +204,17 @@ def test_a2a_gateway_runs_as_its_own_user_under_docker_init(stack):
 
 def test_a2a_gateway_sees_only_its_own_secrets(stack):
     """Call 5: exactly one /secrets/<own> per container. a2a-gateway's holds its key and
-    init's copy of event-router's token, both 440 in group 7008 and read-only for the
-    service; event-router's container sees only its own directory, and neither front nor
-    workspace mounts a2a-gateway's."""
+    init's copies of event-router's token and of authz-broker's pep token (the AAB
+    release), all 440 in group 7008 and read-only for the service; event-router's
+    container sees only its own directory, and neither front nor workspace mounts
+    a2a-gateway's."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["a2a-gateway"]), proc
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/a2a-gateway"])
-    assert (proc.returncode, proc.stdout.split()) == (0, ["api-key", "event-router-token"]), \
-        proc.stdout
-    for name in ("api-key", "event-router-token"):
+    assert (proc.returncode, proc.stdout.split()) == \
+        (0, ["api-key", "authz-broker-pep-token", "event-router-token"]), proc.stdout
+    for name in ("api-key", "authz-broker-pep-token", "event-router-token"):
         meta = stack.exec(SERVICE, ["stat", "-c", "%a %g", f"/secrets/a2a-gateway/{name}"])
         assert (meta.returncode, meta.stdout.split()) == (0, ["440", GID]), (name, meta)
         write = stack.exec(SERVICE, ["sh", "-c", f": > /secrets/a2a-gateway/{name}"])
@@ -223,10 +224,12 @@ def test_a2a_gateway_sees_only_its_own_secrets(stack):
     for container in ("front", "bphome", "project-state", "event-router"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/a2a-gateway"])
         assert proc.returncode != 0, f"{container} mounts a2a-gateway's secrets"
-    # The copy is event-router's token: read by init in both directories, compared here
-    # in memory only.
+    # The copies are event-router's token and authz-broker's pep token: read by init in
+    # both directories, compared here in memory only.
     assert read_secret(stack, "a2a-gateway", "event-router-token") == \
         read_secret(stack, "event-router", "token"), "the copy differs from its source"
+    assert read_secret(stack, "a2a-gateway", "authz-broker-pep-token") == \
+        read_secret(stack, "authz-broker", "pep-token"), "the pep token copy differs from its source"
 
 
 def test_a2a_key_and_token_not_in_any_argv_or_environment(stack):
