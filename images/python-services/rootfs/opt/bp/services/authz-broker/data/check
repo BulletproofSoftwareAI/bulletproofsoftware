@@ -68,7 +68,13 @@ def request(target: tuple[str, int, float], path: str,
         conn.close()
 
 
-def secret(name: str) -> tuple[str | None, str | None]:
+class Refused(Exception):
+    """The secret helper could not hand over a token; the message is the reason."""
+
+
+def read_secret(name: str) -> str:
+    # The value is only ever returned; a failure is raised with its reason, so the reason
+    # never travels with the token.
     helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
     # As in the launcher: the helper gets PATH and the stack's BP_* settings, nothing else.
     helper_env = {k: v for k, v in os.environ.items() if k == "PATH" or k.startswith("BP_")}
@@ -76,11 +82,11 @@ def secret(name: str) -> tuple[str | None, str | None]:
         proc = subprocess.run([helper, "authz-broker", name], capture_output=True, text=True,
                               timeout=5, stdin=subprocess.DEVNULL, env=helper_env)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"cannot run the secret helper: {exc.__class__.__name__}"
+        raise Refused(f"cannot run the secret helper: {exc.__class__.__name__}") from None
     if proc.returncode != 0:
         reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
-        return None, f"the {name} is not usable: {reason}"
-    return proc.stdout.strip(), None
+        raise Refused(f"the {name} is not usable: {reason}")
+    return proc.stdout.strip()
 
 
 def shown(value: object, grammar: re.Pattern[str]) -> str:
@@ -133,9 +139,10 @@ def main() -> int:
     if status != 401:
         return fail(f"the token gate is off: GET {VERIFY} without a token answered {status}")
 
-    pep, reason = secret("pep-token")
-    if pep is None:
-        return fail(reason)
+    try:
+        pep = read_secret("pep-token")
+    except Refused as exc:
+        return fail(str(exc))
     try:
         status, _ = request(target, VERIFY, pep)
     except (OSError, http.client.HTTPException) as exc:
@@ -145,9 +152,10 @@ def main() -> int:
     if status != 403:
         return fail(f"the pep token is not limited to its role: GET {VERIFY} with it answered {status}")
 
-    operator, reason = secret("operator-token")
-    if operator is None:
-        return fail(reason)
+    try:
+        operator = read_secret("operator-token")
+    except Refused as exc:
+        return fail(str(exc))
     try:
         status, body = request((*ENDPOINT, timeout * 4), VERIFY, operator)
     except (OSError, http.client.HTTPException) as exc:
