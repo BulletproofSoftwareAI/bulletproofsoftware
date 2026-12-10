@@ -28,7 +28,7 @@ pin.
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.2.17` | `9b04cf8` | python-services | 1 commit ahead (2026-12-09) |
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
-| authz-broker | bulletproof-authz-broker | `v0.1.0` | `b719344` | python-services | at the pin (2026-12-09) |
+| authz-broker | bulletproof-authz-broker | `v0.2.0` | `bc93c09` | python-services | at the pin (2026-12-10) |
 | compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.13` | `537f143` | workspace | at the pin |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.12` | `aa6c871` | workspace | at the pin |

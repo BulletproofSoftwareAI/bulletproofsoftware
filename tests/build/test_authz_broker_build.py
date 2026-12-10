@@ -1,6 +1,6 @@
 """The authz-broker build inputs (the AAB release, 2026-12-09, for v1.0.4), offline.
 
-- the Dockerfile's AUTHZ_BROKER_COMMIT equals the components.lock commit (tag v0.1.0), the
+- the Dockerfile's AUTHZ_BROKER_COMMIT equals the components.lock commit (tag v0.2.0), the
   lock names the build script, and the runtime stage carries the finished tree, the launcher
   and the admin command;
 - the venv lock is a2a-gateway's (one cooled set for both services): every package pinned by
@@ -44,10 +44,11 @@ POLICY = COMP / f"{NAME}.policy.yaml"
 GATEWAY_REQS = COMP / "a2a-gateway.requirements.txt"
 GATEWAY_RECORD = COMP / "a2a-gateway.wheels.json"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
-LOCK_COMMIT = "b719344f26c894d1cd8935dcb99660fbe02e18e7"
+LOCK_COMMIT = "bc93c0961a96549b7678773570e5f19af1ded671"
 
-# bulletproof-authz-broker's requirements.txt at the lock commit (tag v0.1.0), as uv wrote
-# it: these are its 26 pins (read from the tag's archive on 2026-12-09). A lock bump that
+# bulletproof-authz-broker's requirements.txt at the lock commit (tag v0.2.0), as uv wrote
+# it: these are its 26 pins (read from v0.1.0's archive on 2026-12-09; v0.2.0's file is the
+# same, git diff b719344 bc93c09 -- requirements.txt, 2026-12-10). A lock bump that
 # changes one fails test_component_pins_match_the_lock until this copy and the overrides
 # are reviewed.
 COMPONENT_PINS = {
@@ -82,7 +83,7 @@ def _pin_blocks(path: Path) -> dict[str, tuple[str, list[str]]]:
 def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)[NAME]
     assert (comp.repo, comp.tag, comp.commit) == (
-        "BulletproofSoftwareAI/bulletproof-authz-broker", "v0.1.0", LOCK_COMMIT)
+        "BulletproofSoftwareAI/bulletproof-authz-broker", "v0.2.0", LOCK_COMMIT)
     assert comp.build == f"build/components/{NAME}.sh"
     assert comp.containers == ("python-services",)
     text = DOCKERFILE.read_text()
@@ -161,7 +162,7 @@ def staged_remote(tmp_path):
     remote = Remote(base, "bulletproof-authz-broker", tmp_path / "work")
     w = remote.work
     (w / "src" / "aab").mkdir(parents=True)
-    (w / "src" / "aab" / "__init__.py").write_text('__version__ = "0.1.0"\n')
+    (w / "src" / "aab" / "__init__.py").write_text('__version__ = "0.2.0"\n')
     for d in ("tests", "examples", "integrations", "docs"):
         (w / d).mkdir()
         (w / d / "x.txt").write_text(d + "\n")
@@ -169,12 +170,12 @@ def staged_remote(tmp_path):
         (w / name).write_text(name + "\n")
     subprocess.run(["git", "add", "."], cwd=w, check=True, capture_output=True)
     commit = remote.commit("release")
-    remote.tag("v0.1.0")
+    remote.tag("v0.2.0")
     lock = tmp_path / "components.lock"
     lock.write_text(textwrap.dedent(f"""\
         [components.authz-broker]
         repo = "BulletproofSoftwareAI/bulletproof-authz-broker"
-        tag = "v0.1.0"
+        tag = "v0.2.0"
         commit = "{commit}"
         containers = ["python-services"]
         """))

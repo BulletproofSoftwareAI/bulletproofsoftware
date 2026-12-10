@@ -265,7 +265,8 @@ offline; `tests/container/test_workspace_memory_mcp.py` through the stack.
 
 ## The AAB release (2026-12-09, for v1.0.4): agent authorization
 
-bulletproof-authz-broker (AAB) v0.1.0 is the stack's agent authorization control plane, and
+bulletproof-authz-broker (AAB) v0.2.0 (v0.1.0 at the release's start; v0.2.0 on 2026-12-10 adds
+the operator console) is the stack's agent authorization control plane, and
 a2a-gateway v1.2.17 its policy enforcement point:
 
 | Piece | What it is | Control |
@@ -282,6 +283,8 @@ before authorization; SECURITY.md); the setting binds every agent added later. T
 policy (`build/components/authz-broker.policy.yaml`, `policy_version: "bp-1"`) enrolls no agent
 class, so until the owner enrolls one (`authz-broker-admin enroll`, then `reload`) every decision
 is a deny.
+
+The operator console (v0.2.0, `/console/` on the broker) is not routed, like bpcd's portal and the memory dashboard in release one: no Caddy route and no published port reach it, and the stack does not set `AAB_ADMIN_WRITES`, so its write endpoints answer 403; the operator reads the same data in the container with `docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin` (`feed`, `escalations`, `verify-ledger`, ...), and `tests/container/test_authz_broker.py::test_console_is_served_only_inside_and_admin_writes_are_off` proves both.
 
 memory v1.1.31's MCP server can sign its calls to an AAB-governed gateway
 (`AAB_AGENT_KEY_FILE`, `AAB_AGENT_CLASS`). The stack sets neither: memory has no gateway to

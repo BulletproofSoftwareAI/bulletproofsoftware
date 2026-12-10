@@ -12,6 +12,11 @@
 # to a2a-gateway's releases so both services carry one set. The broker's
 # own test suite at v0.1.0 passes on CPython 3.14 with exactly this set (257 passed,
 # 2 skipped, three runs in a linux python:3.14 container, 2026-12-09).
+# v0.2.0 (2026-12-10) has the same requirements.txt, so every line below stands; its suite
+# passes on exactly this set (309 passed, 2 skipped, three runs in a linux python:3.14
+# container, 2026-12-10; a fourth run failed once in tests/test_federation.py's
+# test_interaction_reconstructable_from_both_ledgers, an upstream flake: the same test passed
+# alone and in the three full runs).
 annotated-doc 0.0.7 0.0.5 a2a-gateway's release (one set for both services); 0.0.7 (2026-11-18) is cooled but not needed
 anyio 4.16.0 4.15.1 a2a-gateway's release (one set for both services)
 certifi 2026.11.20 2026.10.23 a2a-gateway's release (one set for both services); 2026.11.20 is cooled but not needed

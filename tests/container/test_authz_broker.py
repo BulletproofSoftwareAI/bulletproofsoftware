@@ -1,7 +1,7 @@
 """The AAB release (2026-12-09, for v1.0.4): authz-broker in its own container, and
 a2a-gateway v1.2.17 enforcing its decisions.
 
-bulletproof-authz-broker v0.1.0 runs non-root on 127.0.0.1:8440 inside -authz-broker, a
+bulletproof-authz-broker v0.2.0 runs non-root on 127.0.0.1:8440 inside -authz-broker, a
 container of the -python-services image, as its own user 7111 (the image's services table).
 Its gateway, stack-gateway, is the entrypoint and the container's only listener (relay
 :8180, health :8099), accepting only the peers BP_GATEWAY_ALLOW names: a2a-gateway (its
@@ -123,10 +123,10 @@ def test_broker_healthy_and_its_check_is_green(stack):
         0, "healthcheck: ok: authz-broker stack-gateway"), last
     status, text = gateway_health(stack, "/healthz")
     assert status == 200, text
-    assert text.startswith("stack-gateway: ok: authz-broker: authz-broker: ok: version 0.1.0, "
+    assert text.startswith("stack-gateway: ok: authz-broker: authz-broker: ok: version 0.2.0, "
                            "policy bp-1, tokens enforced, ledger verifies ("), text
     assert text.endswith(RELAY_OK), text
-    reason = wait_light(stack, "green", "authz-broker: ok: version 0.1.0")
+    reason = wait_light(stack, "green", "authz-broker: ok: version 0.2.0")
     assert "tokens enforced, ledger verifies" in reason
 
 
@@ -301,3 +301,58 @@ def test_broker_light_red_when_frozen(stack):
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     assert wait_for_body(stack, "/healthz", healthz_answer(LIGHTS)[1]) == healthz_answer(LIGHTS)[1]
+
+
+CONSOLE_PROBE = r"""
+import http.client, json, subprocess
+token = subprocess.run(["/opt/bp/lib/secret", "authz-broker", "operator-token"],
+                       capture_output=True, text=True, check=True).stdout.strip()
+def call(method, path, body=None, auth=True):
+    c = http.client.HTTPConnection("127.0.0.1", 8440, timeout=10)
+    headers = {"Authorization": "Bearer " + token} if auth else {}
+    if body is not None:
+        headers["Content-Type"] = "application/json"
+    c.request(method, path, body=None if body is None else json.dumps(body), headers=headers)
+    r = c.getresponse()
+    data = r.read()
+    return r.status, dict((k.lower(), v) for k, v in r.getheaders()), data
+out = {}
+for name in ("", "console.js", "console.css"):
+    status, headers, data = call("GET", "/console/" + name, auth=False)
+    out["/console/" + name] = {"status": status, "type": headers.get("content-type", ""),
+                               "csp": headers.get("content-security-policy", ""),
+                               "bytes": len(data), "title": b"<title>Authz Broker Console</title>" in data}
+status, _, data = call("GET", "/v1/whoami")
+out["whoami"] = {"status": status, "admin_writes": json.loads(data).get("admin_writes")}
+status, _, data = call("POST", "/v1/agents", {"agent_class": "bp-test-console",
+                                              "identity": "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"})
+out["enroll"] = {"status": status, "body": data.decode()[:300]}
+token = ""
+print(json.dumps(out))
+"""
+
+
+def test_console_is_served_only_inside_and_admin_writes_are_off(stack):
+    """v0.2.0's operator console: its files are in the image (served by the broker on its
+    loopback port), the stack sets no AAB_ADMIN_WRITES so the API's write endpoints answer 403
+    even to the operator token, and the owner's way in, authz-broker-admin, still reads.
+    (That no route or peer outside a2a-gateway and bphome reaches the broker is
+    test_broker_listens_on_loopback_and_only_its_peers_reach_it.)"""
+    stack.wait_healthy()
+    proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", CONSOLE_PROBE])
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    out = json.loads(proc.stdout.strip().splitlines()[-1])
+    page = out["/console/"]
+    assert (page["status"], page["title"]) == (200, True), out
+    assert page["type"].startswith("text/html") and "default-src 'self'" in page["csp"], out
+    for name, kind in (("console.js", "text/javascript"), ("console.css", "text/css")):
+        got = out["/console/" + name]
+        assert got["status"] == 200 and got["type"].startswith(kind) and got["bytes"] > 1000, out
+    assert out["whoami"] == {"status": 200, "admin_writes": False}, out
+    assert out["enroll"]["status"] == 403, out
+    assert "admin writes are disabled" in out["enroll"]["body"], out
+    env = inspect(stack, SERVICE, "{{json .Config.Env}}")
+    assert "AAB_ADMIN_WRITES" not in env, env
+    for command in (["escalations"], ["feed"]):
+        got = stack.exec(SERVICE, [ADMIN, *command])
+        assert got.returncode == 0, (command, got.stderr[-1000:])

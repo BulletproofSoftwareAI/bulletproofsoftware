@@ -135,7 +135,7 @@ class FakeBroker(http.server.BaseHTTPRequestHandler):
         self.seen.append((self.path, auth))
         if self.path == "/health":
             self.reply(200, {"status": "ok", "service": b.get("service", "aab"),
-                             "version": "0.1.0", "node_id": b.get("node_id", NODE_ID),
+                             "version": "0.2.0", "node_id": b.get("node_id", NODE_ID),
                              "policy_version": "bp-1", "ledger": {"seq": 3, "head": "ab" * 32}})
         elif self.path == "/v1/ledger/verify":
             if auth is None and not b.get("gate_off"):
@@ -182,7 +182,7 @@ def test_check_green_only_when_everything_works(broker, secret_helper, run_check
     port, _ = broker
     proc = run_check(port, {"BP_SECRET": str(secret_helper())})
     assert (proc.returncode, proc.stdout) == (0, (
-        "authz-broker: ok: version 0.1.0, policy bp-1, tokens enforced, ledger verifies "
+        "authz-broker: ok: version 0.2.0, policy bp-1, tokens enforced, ledger verifies "
         "(3 records)\n"))
     for token in (PEP, OPERATOR):
         assert token not in proc.stdout + proc.stderr

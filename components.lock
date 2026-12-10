@@ -41,6 +41,7 @@
 # only (build/check_npm_cooldown.py, EXCEPTIONS).
 # Three refs on 2026-12-09 (the AAB release, for v1.0.4): authz-broker v0.1.0 (new component),
 # a2a-gateway v1.2.17 and memory v1.1.31.
+# authz-broker's again on 2026-12-10 (v0.2.0, for v1.0.4): the operator console.
 
 [components.a2a-gateway]
 # 2026-12-09: v1.2.17 (every invoke authorized by authz-broker when AAB_URL is set, fail
@@ -63,12 +64,16 @@ commit = "d9a2ecdfe95d6ea2968c27bb81fdbe8952b80ca7"
 containers = ["node-services"]
 
 [components.authz-broker]
+# 2026-12-10: v0.2.0, the operator console (/console/, static files in the package) and its
+# read API; the admin write endpoints stay off without AAB_ADMIN_WRITES=1, which the stack
+# does not set. requirements.txt is unchanged from v0.1.0 (git diff b719344 bc93c09), so the
+# overrides and the cooled set stand; main is at the tag commit (git ls-remote).
 # 2026-12-09: v0.1.0, the first release: the agent authorization control plane (signed,
 # hash-chained decision ledger; observe -> propose -> enforce). Its venv is the stack's
 # cooled set (authz-broker.overrides); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-authz-broker"
-tag = "v0.1.0"
-commit = "b719344f26c894d1cd8935dcb99660fbe02e18e7"
+tag = "v0.2.0"
+commit = "bc93c0961a96549b7678773570e5f19af1ded671"
 containers = ["python-services"]
 build = "build/components/authz-broker.sh"
 
