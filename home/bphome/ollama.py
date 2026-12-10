@@ -69,7 +69,10 @@ STACK_NAMES: tuple[str, ...] = ("init", "pre-init", "firststart", "postgres", "q
                                 # Marc's ruling (6), 2026-11-20: the one-shot that makes judge/.
                                 "judge-dir",
                                 # The AAB release (2026-12-09): a2a-gateway's decision point.
-                                "authz-broker")
+                                "authz-broker",
+                                # The host-stores profile's relay (opt-in, gap 7a): on internal,
+                                # where this app is, while it runs.
+                                "host-stores")
 
 CONNECT_S = 3.0
 TOTAL_S = 5.0

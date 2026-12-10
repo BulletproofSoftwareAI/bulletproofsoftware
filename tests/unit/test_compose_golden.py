@@ -76,6 +76,10 @@ UPGRADE_SERVICES = {
     "pre-upgrade-event-router", "pre-upgrade-bphome", "pre-upgrade-workspace",
     "pre-upgrade-metrics-engine", "pre-upgrade-runtime-security", "pre-upgrade-compliance",
     "pre-upgrade-memory", "pre-upgrade-authz-broker", "pre-upgrade"}
+# The host-stores profile (memory migration plan, gap 7a): the opt-in relay that publishes
+# Postgres and Qdrant on 127.0.0.1. Profiled, so a plain `docker compose up` never starts it;
+# tests/unit/test_host_stores.py pins its rules.
+HOST_STORE_SERVICES = {"host-stores"}
 # The files `docker compose` reads on its own, next to compose.yaml, when no -f is given.
 OVERRIDE_FILES = ("compose.override.yaml", "compose.override.yml",
                   "docker-compose.override.yaml", "docker-compose.override.yml")
@@ -139,11 +143,14 @@ def test_goldens_cover_every_service_and_no_host_path():
         assert not [p for p in paths if p in text], name
         data = json.loads(text)
         # Exactly these services: a profiled extra one, once pinned, fails here.
-        assert set(data["services"]) == SERVICES | TOOL_SERVICES | UPGRADE_SERVICES, name
+        assert set(data["services"]) == \
+            SERVICES | TOOL_SERVICES | UPGRADE_SERVICES | HOST_STORE_SERVICES, name
         assert {k for k, v in data["services"].items() if v.get("profiles")} == \
-            TOOL_SERVICES | UPGRADE_SERVICES
+            TOOL_SERVICES | UPGRADE_SERVICES | HOST_STORE_SERVICES
         assert all(data["services"][k]["profiles"] == ["tools"] for k in TOOL_SERVICES), name
         assert all(data["services"][k]["profiles"] == ["upgrade"] for k in UPGRADE_SERVICES), name
+        assert all(data["services"][k]["profiles"] == ["host-stores"]
+                   for k in HOST_STORE_SERVICES), name
         assert {k: v["build"]["context"] for k, v in data["services"].items() if "build" in v} == {
             "init": "images/init", "event-router": "images/python-services",
             "memory": "images/node-services", "project-state": "images/workspace",

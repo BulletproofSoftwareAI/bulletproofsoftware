@@ -7,6 +7,7 @@
 ## What works today
 
 - One front door, on `127.0.0.1:8080` (`BP_FRONT_PORT` moves it): a setup page, then sign-in with a password and TOTP, for one admin.
+- Off by default, the profile `host-stores` publishes Postgres and Qdrant on `127.0.0.1` too, for moving an existing memory system in or for jobs on this computer; both still ask for their credentials ([docs/install.md](docs/install.md#reaching-the-stores-from-this-computer-optional)).
 - The home app's pages: Overview (its Memory panel reads memory's dashboard with a read-only token), Project (the current conductor run: its milestones, step, task counts, gates and open decisions), System (a light per service), Terminal (Claude Code in the browser) and Approvals.
 - Memory, Compliance and Documentation open each component's own pages inside the frame, behind the one sign-in: memory's dashboard (read-only) at `/memory/`, compliance's portal at `/compliance/` (step-up codes come from the same authenticator entry as the sign-in) and the docs portal at `/docs/` ([docs/trust.md](docs/trust.md), "W12").
 - Claude Code in the `workspace` container, with the Bulletproof plugins from the stack's own marketplace. governance runs in its root-owned policy mode (`GOVERNANCE_POLICY_DIR` in managed settings).

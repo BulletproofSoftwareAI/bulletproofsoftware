@@ -11,6 +11,10 @@
       "ipam": {},
       "name": "bulletproofsoftware_edge"
     },
+    "host-stores": {
+      "ipam": {},
+      "name": "bulletproofsoftware_host-stores"
+    },
     "install": {
       "internal": true,
       "ipam": {},
@@ -1974,6 +1978,97 @@
         "/tmp"
       ],
       "user": "7200:7200"
+    },
+    "host-stores": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-host-stores",
+      "depends_on": {
+        "postgres": {
+          "condition": "service_healthy",
+          "required": true
+        },
+        "qdrant": {
+          "condition": "service_healthy",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "python3",
+        "-I",
+        "-c",
+        "import asyncio, sys\n\nasync def pipe(src, dst, back):\n    try:\n        while data := await src.read(65536):\n            dst.write(data)\n            await dst.drain()\n        dst.write_eof()\n    except (OSError, RuntimeError):\n        dst.close()\n        back.close()\n\ndef route(host, port):\n    async def one(reader, writer):\n        try:\n            up_reader, up_writer = await asyncio.wait_for(\n                asyncio.open_connection(host, port), 10)\n        except (OSError, TimeoutError):\n            writer.close()\n            return\n        await asyncio.gather(pipe(reader, up_writer, writer),\n                             pipe(up_reader, writer, up_writer))\n        up_writer.close()\n        writer.close()\n    return one\n\nasync def main(listen, routes):\n    servers = []\n    for spec in routes:\n        port, _, target = spec.partition(\"=\")\n        host, _, target_port = target.rpartition(\":\")\n        servers.append(await asyncio.start_server(\n            route(host, int(target_port)), listen, int(port)))\n    await asyncio.gather(*(s.serve_forever() for s in servers))\n\nasyncio.run(main(sys.argv[1], sys.argv[2:]))\n",
+        "0.0.0.0",
+        "5432=postgres:5432",
+        "6333=qdrant:6333"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "python3",
+          "-I",
+          "-c",
+          "import socket\nwith socket.create_connection((\"127.0.0.1\", 5432), 3) as s:\n    s.settimeout(3)\n    s.sendall(b\"\\x00\\x00\\x00\\x08\\x04\\xd2\\x16\\x2f\")\n    assert s.recv(1) in (b\"N\", b\"S\")\nwith socket.create_connection((\"127.0.0.1\", 6333), 3) as s:\n    s.settimeout(3)\n    s.sendall(b\"GET /collections HTTP/1.0\\r\\n\\r\\n\")\n    assert s.recv(16).startswith(b\"HTTP/1.\")\n"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "ports",
+        "profiles",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user"
+      ],
+      "networks": {
+        "host-stores": null,
+        "internal": null
+      },
+      "ports": [
+        {
+          "host_ip": "127.0.0.1",
+          "mode": "ingress",
+          "protocol": "tcp",
+          "published": "15432",
+          "target": 5432
+        },
+        {
+          "host_ip": "127.0.0.1",
+          "mode": "ingress",
+          "protocol": "tcp",
+          "published": "16333",
+          "target": 6333
+        }
+      ],
+      "profiles": [
+        "host-stores"
+      ],
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7201:7201"
     },
     "init": {
       "build": {

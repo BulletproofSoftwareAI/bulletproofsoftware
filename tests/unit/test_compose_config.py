@@ -651,16 +651,22 @@ OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
 NETWORK_MEMBERS = {"install": {"egress", "claude-install"},
                    "agent": {"egress", "workspace", "front", "bphome", "ollama-relay",
                              "memory-mcp"}}
+# The host-stores profile (opt-in, memory migration plan gap 7a): its relay publishes Postgres
+# and Qdrant on 127.0.0.1, so its own network, host-stores, cannot be internal. The network
+# holds the relay alone, which holds no secret, group or volume; a default install has neither
+# (tests/unit/test_host_stores.py pins the rest).
+HOST_STORES = "host-stores"
 
 
 def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
     """Who can reach outside the stack: only the front door (front and bphome), egress and
-    the Ollama relay, through edge. ``raw`` (the
+    the Ollama relay, through edge, and, with its profile, the host-stores relay, through its
+    own network alone. ``raw`` (the
     --no-interpolate model) keeps declared networks no service joins, which the resolved model
     drops: none of them may be anything but internal either."""
     out = []
     for net, spec in sorted(((raw or {}).get("networks") or {}).items()):
-        if net != "edge" and (spec or {}).get("internal") is not True:
+        if net not in ("edge", HOST_STORES) and (spec or {}).get("internal") is not True:
             out.append(f"declared network {net} is not internal")
     nets = cfg.get("networks") or {}
     members: dict[str, set[str]] = {key: set() for key in nets}
@@ -669,6 +675,10 @@ def outside_access_violations(cfg: dict, raw: dict | None = None) -> list[str]:
             members.setdefault(net, set()).add(name)
     for net, who in sorted(members.items()):
         if (nets.get(net) or {}).get("internal") is True:
+            continue
+        if net == HOST_STORES:
+            if who != {HOST_STORES}:
+                out.append(f"{sorted(who)} on {net}, which only the host-stores relay may join")
             continue
         if net != "edge":
             out.append(f"network {net} is not internal")
