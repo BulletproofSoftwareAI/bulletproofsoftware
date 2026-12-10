@@ -273,6 +273,28 @@ docker compose --env-file images.lock --profile host-stores rm --stop --force ho
 
 The relay is removed and the two ports close. A later `up -d` without `--profile host-stores` does not start it again, and does not stop it either while it runs. None of these lines has been recorded from a real run yet.
 
+## Past Claude Code sessions in memory (optional)
+
+Off by default. Memory's past-session tools (`sessions_search`, `sessions_list`, `sessions_read`) can read the Claude Code session files of this computer, so that the Terminal's Claude Code finds what was said in earlier sessions. The override file `compose.sessions.yaml`, in this repository, mounts the folder you name into `memory-mcp`, read-only, at `/sessions`. Nothing else changes: no port, no network, no other container.
+
+It needs a memory release that has the tools. v1.1.31, which this release pins, has none: with the file and no newer memory, the tools do not appear and the folder is not read.
+
+Turn it on. `BP_SESSIONS_DIR` has no default: name the folder, usually `~/.claude/projects` of the user whose sessions you want:
+
+```sh
+BP_SESSIONS_DIR="$HOME/.claude/projects" docker compose --env-file images.lock -f compose.yaml -f compose.sessions.yaml up -d memory-mcp
+```
+
+Compose recreates `memory-mcp` with the mount. Without `BP_SESSIONS_DIR` it stops with `required variable BP_SESSIONS_DIR is missing a value` and changes nothing. A folder that does not exist stops `memory-mcp`'s start; it is not created. The container runs as uid 7501, which must be able to read the files: on Linux they are usually readable by their owner only, so give uid 7501 read access (for example an ACL) or mount a copy it can read. `memory-mcp` turns the tools on only when the mount is read-only.
+
+Turn it off by running the same `up` without the override file:
+
+```sh
+docker compose --env-file images.lock up -d memory-mcp
+```
+
+Compose recreates `memory-mcp` without the mount, and the tools are gone. Every later `up` decides again: one without `-f compose.sessions.yaml` turns it off. None of these lines has been recorded from a real run yet.
+
 ## Upgrade, backup and restore
 
 [backup.md](backup.md) has each command in full: every line you see, and what each refusal means.

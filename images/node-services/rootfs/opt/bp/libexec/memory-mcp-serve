@@ -55,6 +55,15 @@ Ollama constants as /opt/bp/libexec/memory-serve). Not here, on purpose: PROOF_S
 proof engine's key pair and database are memory's, on memory-data, which only memory mounts;
 without it memory starts with no proof engine, as its own docs say) and GOVERNANCE_*.
 
+Past sessions (opt-in, memory migration plan gap 4): compose.sessions.yaml bind-mounts a host
+folder of Claude Code session files at SESSIONS_DIR, /sessions, read-only. Only when that
+folder is there and its mount is read-only does this launcher, at start, add
+SESSIONS_JSONL_DIR=/sessions to memory's environment and SESSION_TOOLS (sessions_search,
+sessions_list, sessions_read: read-only, masked output) to ALLOWED_TOOLS. Without the folder,
+or with a writable mount (logged), nothing changes: memory's default folder is under HOME,
+/nonexistent, so its `jsonl` source reports `unavailable`, and the relay passes no session
+tool. The tools need a memory release that has them: v1.1.31 has none.
+
 Exit codes: 1 a secret is not usable or the listener cannot open (the gateway restarts the
 service with backoff, and the health check reports red meanwhile); 0 on SIGTERM.
 """
@@ -113,10 +122,35 @@ SERVER_ENV = {
                          "CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
     **{f"{var}_FILE": f"{SECRETS}/{name}" for name, var in CREDENTIALS},
 }
+# The opt-in session folder (gap 4; the docstring's "Past sessions").
+SESSIONS_DIR = "/sessions"
+SESSION_TOOLS = ("sessions_search", "sessions_list", "sessions_read")
 
 
 def log(msg: str) -> None:
     print(f"memory-mcp-serve: {msg}", file=sys.stderr, flush=True)
+
+
+def read_only(path: str) -> bool:
+    """Whether the file system mounted at path is read-only (a `:ro` bind mount is)."""
+    return bool(os.statvfs(path).f_flag & os.ST_RDONLY)
+
+
+def sessions_folder() -> str | None:
+    """SESSIONS_DIR when the operator mounted it read-only, else None (a writable mount is
+    logged and left unused)."""
+    if not os.path.isdir(SESSIONS_DIR):
+        return None
+    try:
+        if read_only(SESSIONS_DIR):
+            return SESSIONS_DIR
+    except OSError as exc:
+        log(f"cannot check {SESSIONS_DIR}: {exc.__class__.__name__}; the past-session tools "
+            "stay off")
+        return None
+    log(f"{SESSIONS_DIR} is not mounted read-only, so the past-session tools stay off "
+        "(compose.sessions.yaml mounts it read-only)")
+    return None
 
 
 def read_secret(name: str) -> str | None:
@@ -403,11 +437,17 @@ def handle(conn: socket.socket, sessions: Sessions) -> None:
 
 
 def main() -> int:
+    global ALLOWED_TOOLS, SERVER_ENV
     for name, _ in CREDENTIALS:
         if read_secret(name) is None:
             return 1
     if read_secret("token") is None:
         return 1
+    folder = sessions_folder()
+    if folder is not None:
+        ALLOWED_TOOLS = ALLOWED_TOOLS + SESSION_TOOLS
+        SERVER_ENV = {**SERVER_ENV, "SESSIONS_JSONL_DIR": folder}
+        log(f"past-session tools on, reading {folder} (read-only)")
     sessions = Sessions()
 
     def on_term(signum, frame):

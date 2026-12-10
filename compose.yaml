@@ -691,6 +691,8 @@ services:
   # two store credentials memory needs (shared-secrets), never memory's governance key, so
   # memory starts no governance bridge here. It mounts no volume: the proof engine's state is
   # memory's alone (memory-data), and a session started here runs without the proof engine.
+  # compose.sessions.yaml (opt-in, memory migration plan gap 4) adds one mount: a folder of
+  # Claude Code session files, read-only, at /sessions, for memory's past-session tools.
   memory-mcp:
     <<: *node-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-memory-mcp
