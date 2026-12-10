@@ -60,7 +60,7 @@ import stat
 import sys
 from pathlib import Path
 
-# governance--v0.4.0 guards/ (v0.3.16's but destructive_action_guard.py, whose `git add`
+# governance--v0.4.1 guards/ (v0.4.0's, unchanged; v0.3.16's but destructive_action_guard.py, whose `git add`
 # staging pattern no longer backtracks exponentially and matches the same strings,
 # install_gate_guard.py, whose log file mode is written with stat constants, the same 0640,
 # and telegram_approval.py, not among FILES): the

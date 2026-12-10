@@ -73,7 +73,7 @@ RUN --mount=type=bind,from=bpcomponents,source=runtime-security,target=/tmp/bp-s
 
 # authz-broker at the components.lock commit (tests/build/test_authz_broker_build.py ties
 # this pin to the lock; authz-broker.sh refuses any other staged commit).
-ARG AUTHZ_BROKER_COMMIT=bc93c0961a96549b7678773570e5f19af1ded671
+ARG AUTHZ_BROKER_COMMIT=9f2c655f641ef4d41b4d8b9331330d4e045bd71e
 RUN --mount=type=bind,from=bpcomponents,source=authz-broker,target=/tmp/bp-src/authz-broker \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/authz-broker.sh /tmp/bp-src/authz-broker /opt/bp/authz-broker \

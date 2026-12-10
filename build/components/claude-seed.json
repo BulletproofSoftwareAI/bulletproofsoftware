@@ -1,27 +1,27 @@
 {
   "marketplace": {
     "branch": "main",
-    "commit": "18a2ab05954f82a572d7b809ef6b0948322e067a",
+    "commit": "468e19975d3f1ba379b070c2647099a855a29142",
     "component": "marketplace",
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
   },
   "plugins": [
     {
-      "commit": "aa6c871d6f298f2bc8cd6c658dffe886d32a2759",
+      "commit": "93f87d6d44a20f837f03ed77754c2a5ff4fc5ec6",
       "component": "conductor-kernel",
       "name": "conductor-kernel",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
-      "tag": "conductor-kernel--v0.2.12",
-      "version": "0.2.12"
+      "tag": "conductor-kernel--v0.2.13",
+      "version": "0.2.13"
     },
     {
-      "commit": "537f14338baf11b0742a587e2fec8140769bc698",
+      "commit": "52e8d26a294b879746c057dae31e519eaefcb790",
       "component": "conductor-dev",
       "name": "conductor-dev",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-dev",
-      "tag": "conductor-dev--v1.2.13",
-      "version": "1.2.13"
+      "tag": "conductor-dev--v1.2.14",
+      "version": "1.2.14"
     },
     {
       "commit": "b0f033e500fd4d47ce6e7a24b33967fa26e97fee",
@@ -32,12 +32,12 @@
       "version": "3.9.0"
     },
     {
-      "commit": "b0db429355f7c36f0d7499771d37ae47e7b9afd9",
+      "commit": "1dcc4452d0abcf11c31bf40a8c24efd2e3e81a91",
       "component": "governance",
       "name": "governance",
       "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
-      "tag": "governance--v0.4.0",
-      "version": "0.4.0"
+      "tag": "governance--v0.4.1",
+      "version": "0.4.1"
     },
     {
       "commit": "b5556eda86218baff21c4ef28d5131a78110ca32",

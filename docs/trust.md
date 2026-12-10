@@ -265,8 +265,9 @@ offline; `tests/container/test_workspace_memory_mcp.py` through the stack.
 
 ## The AAB release (2026-12-09, for v1.0.4): agent authorization
 
-bulletproof-authz-broker (AAB) v0.2.0 (v0.1.0 at the release's start; v0.2.0 on 2026-12-10 adds
-the operator console) is the stack's agent authorization control plane, and
+bulletproof-authz-broker (AAB) v0.2.2 (v0.1.0 at the release's start; v0.2.0 on 2026-12-10 adds
+the operator console, v0.2.1 the same day makes ledger reads take the ledger's lock, and
+v0.2.2 orders a reconstructed cross-node trail parents first) is the stack's agent authorization control plane, and
 a2a-gateway v1.2.17 its policy enforcement point:
 
 | Piece | What it is | Control |

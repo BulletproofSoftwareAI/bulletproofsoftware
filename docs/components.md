@@ -28,16 +28,16 @@ pin.
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.2.17` | `9b04cf8` | python-services | 1 commit ahead (2026-12-09) |
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
-| authz-broker | bulletproof-authz-broker | `v0.2.0` | `bc93c09` | python-services | at the pin (2026-12-10) |
+| authz-broker | bulletproof-authz-broker | `v0.2.2` | `9f2c655` | python-services | at the pin (2026-12-10) |
 | compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
-| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.13` | `537f143` | workspace | at the pin |
-| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.12` | `aa6c871` | workspace | at the pin |
+| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.14` | `52e8d26` | workspace | at the pin (2026-12-10) |
+| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.13` | `93f87d6` | workspace | at the pin (2026-12-10) |
 | context-guard | bulletproof-context-guard | `context-guard--v3.9.0` | `b0f033e` | workspace | at the pin |
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
-| governance | bulletproof-governance-plugin | `governance--v0.4.0` | `b0db429` | workspace | at the pin |
+| governance | bulletproof-governance-plugin | `governance--v0.4.1` | `1dcc445` | workspace | at the pin (2026-12-10) |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.6` | `9781142` | browser | 5 commits ahead |
-| marketplace | bulletproof-marketplace | no tag; `main` | `18a2ab0` | workspace | at the pin |
+| marketplace | bulletproof-marketplace | no tag; `main` | `468e199` | workspace | at the pin (2026-12-10) |
 | memory | bulletproof-memory | `v1.1.31` | `5fe4471` | workspace, node-services, python-services | diverged: the pin is on release/1.1.x (v1.1.30 plus the AAB signer); main carries unreleased work (2026-12-09) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |

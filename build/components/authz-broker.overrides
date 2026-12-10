@@ -17,18 +17,27 @@
 # container, 2026-12-10; a fourth run failed once in tests/test_federation.py's
 # test_interaction_reconstructable_from_both_ledgers, an upstream flake: the same test passed
 # alone and in the three full runs).
+# v0.2.1 (2026-12-10) moved five of its own pins past the cooldown; four of them (idna 3.20,
+# opentelemetry-api 1.45.2, uvicorn 0.54.0, uvloop 0.23.0) now equal the stack's, so their
+# lines went (15 -> 11), and fastapi 0.165.0 (2026-11-18) and httpx 0.29.0 (2026-11-26) are
+# cooled but stay on a2a-gateway's releases. Its suite on exactly this set, in a linux
+# python:3.14-slim container on 2026-12-10: 331 passed, 2 skipped in 6 of 8 full runs; the
+# other 2 failed only test_interaction_reconstructable_from_both_ledgers, which also failed
+# 8 of 30 times run alone. That is not a flake but an upstream ordering bug, independent of
+# these pins: reconstruct() sorts steps by (ts, decision_id) (src/aab/federation.py:456), ts
+# has millisecond precision (src/aab/ledger.py:92-94), and two decisions in the same
+# millisecond fall back to the random part of their ids, so a child can sort before its parent.
+# v0.2.2 (2026-12-10) fixes that upstream (steps in causal order, parents first; requirements
+# unchanged from v0.2.1, so every line below stands). Its suite on exactly this set, same
+# container: 334 passed, 2 skipped in 5 of 5 full runs, and that test passed 30 of 30 alone.
 annotated-doc 0.0.7 0.0.5 a2a-gateway's release (one set for both services); 0.0.7 (2026-11-18) is cooled but not needed
 anyio 4.16.0 4.15.1 a2a-gateway's release (one set for both services)
 certifi 2026.11.20 2026.10.23 a2a-gateway's release (one set for both services); 2026.11.20 is cooled but not needed
 click 8.5.1 8.5.0 a2a-gateway's release (one set for both services)
-fastapi 0.166.0 0.162.0 0.166.0 was uploaded 2026-12-09, inside the 14-day cooldown; 0.162.0 is a2a-gateway's cooled release
-httpx 0.29.0 0.28.1 0.29.0 was uploaded 2026-11-26, inside the 14-day cooldown; 0.28.1 is a2a-gateway's cooled release
-idna 3.21 3.20 3.21 was uploaded 2026-12-04, inside the 14-day cooldown
-opentelemetry-api 1.46.1 1.45.2 1.46.1 was uploaded 2026-12-04, inside the 14-day cooldown; 1.45.2 carries the GHSA-mf5v-w3w3-f6cg fix
+fastapi 0.165.0 0.162.0 a2a-gateway's release (one set for both services); 0.165.0 (2026-11-18) is cooled but not needed
+httpx 0.29.0 0.28.1 a2a-gateway's release (one set for both services); 0.29.0 (2026-11-26) is cooled but not needed
 pydantic 2.14.4 2.14.1 a2a-gateway's release (one set for both services); 2.14.4 (2026-11-19) is cooled but not needed
 pydantic-core 2.50.5 2.50.1 pydantic 2.14.1's core, as in a2a-gateway's venv
 pyyaml 6.0.4 6.0.3 a2a-gateway's release (one set for both services); 6.0.4 (2026-11-20) is cooled but not needed
 typing-inspection 0.4.5 0.4.4 a2a-gateway's release (one set for both services)
-uvicorn 0.56.0 0.54.0 0.56.0 was uploaded 2026-12-07, inside the 14-day cooldown
-uvloop 0.24.0 0.23.0 0.24.0 was uploaded 2026-12-08, inside the 14-day cooldown
 websockets 17.4 17.3 a2a-gateway's release (one set for both services)

@@ -42,6 +42,8 @@
 # Three refs on 2026-12-09 (the AAB release, for v1.0.4): authz-broker v0.1.0 (new component),
 # a2a-gateway v1.2.17 and memory v1.1.31.
 # authz-broker's again on 2026-12-10 (v0.2.0, for v1.0.4): the operator console.
+# Five refs again on 2026-12-10 (the suite v1.0.4 pins): authz-broker v0.2.2,
+# conductor-kernel--v0.2.13, conductor-dev--v1.2.14, governance--v0.4.1, and marketplace main.
 
 [components.a2a-gateway]
 # 2026-12-09: v1.2.17 (every invoke authorized by authz-broker when AAB_URL is set, fail
@@ -64,6 +66,16 @@ commit = "d9a2ecdfe95d6ea2968c27bb81fdbe8952b80ca7"
 containers = ["node-services"]
 
 [components.authz-broker]
+# 2026-12-10: v0.2.2 (federation reconstruct() orders a trail's steps causally, parents
+# before children, instead of by millisecond timestamp and then the random part of the
+# decision id; requirements.txt and requirements.in unchanged from v0.2.1, so the
+# overrides and the cooled set stand); main is at the tag commit (git ls-remote).
+# 2026-12-10: v0.2.1 (ledger reads take the ledger's lock, so a read no longer races an
+# append on the shared SQLite connection; its own pins moved past the 14-day cooldown:
+# fastapi 0.165.0, idna 3.20, opentelemetry-api 1.45.2, uvicorn 0.54.0, uvloop 0.23.0).
+# Four of those now equal the stack's cooled set, so authz-broker.overrides drops their
+# lines (15 -> 11); the venv lock and wheel record stand. main is at the tag commit
+# (git ls-remote).
 # 2026-12-10: v0.2.0, the operator console (/console/, static files in the package) and its
 # read API; the admin write endpoints stay off without AAB_ADMIN_WRITES=1, which the stack
 # does not set. requirements.txt is unchanged from v0.1.0 (git diff b719344 bc93c09), so the
@@ -72,8 +84,8 @@ containers = ["node-services"]
 # hash-chained decision ledger; observe -> propose -> enforce). Its venv is the stack's
 # cooled set (authz-broker.overrides); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-authz-broker"
-tag = "v0.2.0"
-commit = "bc93c0961a96549b7678773570e5f19af1ded671"
+tag = "v0.2.2"
+commit = "9f2c655f641ef4d41b4d8b9331330d4e045bd71e"
 containers = ["python-services"]
 build = "build/components/authz-broker.sh"
 
@@ -104,25 +116,32 @@ containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
 [components.conductor-dev]
+# 2026-12-10: conductor-dev--v1.2.14 (adopting or updating existing software defaults to the
+# MINOR tier; schemas/conductor-state.schema.json gains an optional tier_rationale; docs
+# name the BPS.ai Dashboard);
+# main is at the tag commit (git ls-remote).
 # 2026-12-01: conductor-dev--v1.2.13 (the hardening gate works against a stock Code Hardener
 # 0.2.2: API-key auth in v1.2.12, project create sends consent "denied" in v1.2.13); main is
 # at the tag commit (git ls-remote).
 # 2026-11-29: conductor-dev--v1.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-dev"
-tag = "conductor-dev--v1.2.13"
-commit = "537f14338baf11b0742a587e2fec8140769bc698"
+tag = "conductor-dev--v1.2.14"
+commit = "52e8d26a294b879746c057dae31e519eaefcb790"
 containers = ["workspace"]
 
 [components.conductor-kernel]
+# 2026-12-10: conductor-kernel--v0.2.13 (the dashboard-integration skill describes the shipped
+# integration, the BPS.ai Dashboard reading conductor-state.json; docs only, schemas/
+# unchanged); main is at the tag commit (git ls-remote).
 # 2026-12-07: conductor-kernel--v0.2.12 (skill mining's default Qdrant key file is
 # ${HOME}/.bulletproof-memory/.env; the context-management skill names context-guard's plugin
 # tool and state directory; schemas/ unchanged); main is at the tag commit (git ls-remote).
 # 2026-11-29: conductor-kernel--v0.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.2.12"
-commit = "aa6c871d6f298f2bc8cd6c658dffe886d32a2759"
+tag = "conductor-kernel--v0.2.13"
+commit = "93f87d6d44a20f837f03ed77754c2a5ff4fc5ec6"
 containers = ["workspace"]
 
 [components.context-guard]
@@ -163,6 +182,10 @@ containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
+# 2026-12-10: governance--v0.4.1 (change-impact: estate extension points for local API
+# wrappers, ports and files, G8; the ledger CLI accepts the legacy accept name and estate
+# aliases, G9; guards/, requirements.txt and requirements.in unchanged); main is at the tag
+# commit (git ls-remote).
 # 2026-12-07: governance--v0.4.0 (the destructive-action guard's `git add` staging pattern no
 # longer backtracks exponentially; the delegation cap counts per Claude Code session; a uid
 # with no passwd entry no longer crashes it; requirements.txt and requirements.in
@@ -171,8 +194,8 @@ build = "build/components/event-router.sh"
 # accept mcp__bulletproof-memory__* as well as mcp__claude-memory__*; requirements.txt
 # unchanged).
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.4.0"
-commit = "b0db429355f7c36f0d7499771d37ae47e7b9afd9"
+tag = "governance--v0.4.1"
+commit = "1dcc4452d0abcf11c31bf40a8c24efd2e3e81a91"
 containers = ["workspace"]
 build = "build/components/governance.sh"
 
@@ -185,6 +208,8 @@ commit = "9781142159095a960563aaae0429ecb613a5e316"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-10: main after the catalog pin merge (marketplace #23, 468e199: conductor-kernel--v0.2.13,
+# conductor-dev--v1.2.14, governance--v0.4.1); still no release tag.
 # 2026-12-07: main after the catalog pin merge (marketplace #22, 18a2ab0: conductor-kernel--v0.2.12,
 # context-guard--v3.9.0, governance--v0.4.0, bulletproof-orchestrator--v0.3.0,
 # validation-gate--v0.4.0); still no release tag.
@@ -199,7 +224,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "18a2ab05954f82a572d7b809ef6b0948322e067a"
+commit = "468e19975d3f1ba379b070c2647099a855a29142"
 containers = ["workspace"]
 
 [components.memory]
