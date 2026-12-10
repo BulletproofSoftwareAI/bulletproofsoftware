@@ -36,6 +36,10 @@
       "command": null,
       "container_name": "bulletproofsoftware-a2a-gateway",
       "depends_on": {
+        "authz-broker": {
+          "condition": "service_healthy",
+          "required": true
+        },
         "init": {
           "condition": "service_completed_successfully",
           "required": true
@@ -104,6 +108,15 @@
           "volume": {
             "subpath": "a2a-gateway"
           }
+        },
+        {
+          "read_only": true,
+          "source": "authz-broker-data",
+          "target": "/aab",
+          "type": "volume",
+          "volume": {
+            "subpath": "public"
+          }
         }
       ]
     },
@@ -162,6 +175,89 @@
         }
       ]
     },
+    "authz-broker": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-authz-broker",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "BP_GATEWAY_ALLOW": "a2a-gateway,bphome",
+        "BP_GATEWAY_FORWARD": "8180:8440",
+        "BP_SERVICE": "authz-broker"
+      },
+      "group_add": [
+        "7022"
+      ],
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/bp/bin/healthcheck"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-python-services:dev",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "group_add",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "networks": {
+        "internal": null
+      },
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7111:7111",
+      "volumes": [
+        {
+          "source": "authz-broker-data",
+          "target": "/data/authz-broker",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "secrets",
+          "target": "/secrets/authz-broker",
+          "type": "volume",
+          "volume": {
+            "subpath": "authz-broker"
+          }
+        }
+      ]
+    },
     "backup": {
       "cap_drop": [
         "ALL"
@@ -171,6 +267,10 @@
       ],
       "container_name": "bulletproofsoftware-backup",
       "depends_on": {
+        "backup-authz-broker": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "backup-bphome": {
           "condition": "service_completed_successfully",
           "required": true
@@ -255,6 +355,74 @@
         {
           "source": "backups",
           "target": "/backups",
+          "type": "volume"
+        }
+      ]
+    },
+    "backup-authz-broker": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "authz-broker"
+      ],
+      "container_name": "bulletproofsoftware-backup-authz-broker",
+      "depends_on": {
+        "backup-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7111:7111",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "authz-broker-data",
+          "target": "/mnt/volumes/authz-broker-data",
           "type": "volume"
         }
       ]
@@ -1481,6 +1649,12 @@
         },
         {
           "read_only": true,
+          "source": "authz-broker-data",
+          "target": "/mnt/volumes/authz-broker-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
           "source": "compliance-data",
           "target": "/mnt/volumes/compliance-data",
           "type": "volume"
@@ -1893,7 +2067,8 @@
         "7014",
         "7015",
         "7016",
-        "7017"
+        "7017",
+        "7022"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -1989,6 +2164,12 @@
           "read_only": true,
           "source": "runtime-security-data",
           "target": "/mnt/volumes/runtime-security-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "authz-broker-data",
+          "target": "/mnt/volumes/authz-broker-data",
           "type": "volume"
         },
         {
@@ -2749,7 +2930,8 @@
         "7014",
         "7015",
         "7016",
-        "7017"
+        "7017",
+        "7022"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -2847,6 +3029,12 @@
         },
         {
           "read_only": true,
+          "source": "authz-broker-data",
+          "target": "/mnt/volumes/authz-broker-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
           "source": "compliance-data",
           "target": "/mnt/volumes/compliance-data",
           "type": "volume"
@@ -2905,6 +3093,10 @@
       ],
       "container_name": "bulletproofsoftware-pre-upgrade",
       "depends_on": {
+        "pre-upgrade-authz-broker": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "pre-upgrade-bphome": {
           "condition": "service_completed_successfully",
           "required": true
@@ -2994,6 +3186,74 @@
         {
           "source": "state",
           "target": "/state",
+          "type": "volume"
+        }
+      ]
+    },
+    "pre-upgrade-authz-broker": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "export",
+        "authz-broker"
+      ],
+      "container_name": "bulletproofsoftware-pre-upgrade-authz-broker",
+      "depends_on": {
+        "pre-upgrade-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "upgrade"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7111:7111",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "authz-broker-data",
+          "target": "/mnt/volumes/authz-broker-data",
           "type": "volume"
         }
       ]
@@ -3092,6 +3352,12 @@
           "read_only": true,
           "source": "runtime-security-data",
           "target": "/mnt/volumes/runtime-security-data",
+          "type": "volume"
+        },
+        {
+          "read_only": true,
+          "source": "authz-broker-data",
+          "target": "/mnt/volumes/authz-broker-data",
           "type": "volume"
         },
         {
@@ -3990,6 +4256,10 @@
       ],
       "container_name": "bulletproofsoftware-restore",
       "depends_on": {
+        "restore-authz-broker": {
+          "condition": "service_completed_successfully",
+          "required": true
+        },
         "restore-bphome": {
           "condition": "service_completed_successfully",
           "required": true
@@ -4079,6 +4349,73 @@
         {
           "source": "state",
           "target": "/state",
+          "type": "volume"
+        }
+      ]
+    },
+    "restore-authz-broker": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": [
+        "import",
+        "authz-broker"
+      ],
+      "container_name": "bulletproofsoftware-restore-authz-broker",
+      "depends_on": {
+        "restore-begin": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": [
+        "/opt/bp/bin/bp"
+      ],
+      "group_add": [
+        "7020"
+      ],
+      "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "group_add",
+        "image",
+        "network_mode",
+        "profiles",
+        "pull_policy",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user",
+        "volumes"
+      ],
+      "network_mode": "none",
+      "profiles": [
+        "tools"
+      ],
+      "pull_policy": "never",
+      "read_only": true,
+      "restart": "no",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp"
+      ],
+      "user": "7111:7111",
+      "volumes": [
+        {
+          "source": "backups",
+          "target": "/backups",
+          "type": "volume"
+        },
+        {
+          "source": "authz-broker-data",
+          "target": "/mnt/volumes/authz-broker-data",
           "type": "volume"
         }
       ]
@@ -4385,6 +4722,7 @@
         "7015",
         "7016",
         "7017",
+        "7022",
         "7020"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
@@ -5448,6 +5786,9 @@
     },
     "approval-requests": {
       "name": "bulletproofsoftware_approval-requests"
+    },
+    "authz-broker-data": {
+      "name": "bulletproofsoftware_authz-broker-data"
     },
     "backups": {
       "name": "bulletproofsoftware_backups"

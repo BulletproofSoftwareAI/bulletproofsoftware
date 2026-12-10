@@ -283,6 +283,9 @@ def test_shared_secret_copies_match(stack):
         "qdrant/api-key firststart/qdrant-api-key same",
         # Task 2.7, plan Revision 8 call 5: a2a-gateway's copy for its audit sink.
         "event-router/token a2a-gateway/event-router-token same",
+        # The AAB release (2026-12-09): a2a-gateway's copy of authz-broker's pep token, which
+        # it sends to POST /v1/decide.
+        "authz-broker/pep-token a2a-gateway/authz-broker-pep-token same",
         # Task 2.5, plan Revision 8 call 5: the pull from event-router, and the panel's copy.
         "event-router/token metrics-engine/event-router-token same",
         "metrics-engine/api-token bphome/metrics-engine-api-token same",

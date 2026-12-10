@@ -1,0 +1,183 @@
+#!/usr/bin/python3 -I
+"""data/check (authz-broker): does the authorization control plane do its job?
+
+The plan's health contract: exit 0 when the function works, 1 when it is broken, one
+line of reason on stdout. It exercises the service, not a port:
+  1. GET /health answers 200, status "ok", service "aab", and the node id it reports is
+     the one published in /data/authz-broker/public/node-id, the id a2a-gateway pins as
+     AAB_NODE_ID (so the gateway verifies decisions against the key that signs them);
+  2. GET /v1/ledger/verify without a token is refused with 401: the token gate is on;
+  3. the same request with the pep token is refused with 403: a2a-gateway's token holds
+     the pep role only;
+  4. the same request with the operator token answers 200 and the ledger verifies: every
+     record's Ed25519 signature and the whole hash chain (aab/ledger.py verify_records).
+The line it prints when green carries the version, the policy version, the ledger's
+record count and that it verifies; the System light on the home page shows that line.
+The tokens are read only into memory and sent in the Authorization header; they are
+never printed.
+
+Endpoint: the tokens go only to the broker itself, on 127.0.0.1:8440 (ENDPOINT, a
+constant; authz-broker-serve binds the same constant). Nothing in the environment can
+point the check elsewhere, so another listener can never be handed a token.
+
+Environment: BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass
+through), BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 1.5; the ledger check
+reads every record, so it gets four times that).
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import re
+import subprocess
+import sys
+
+ENDPOINT = ("127.0.0.1", 8440)
+VERIFY = "/v1/ledger/verify"
+NODE_ID_FILE = "/data/authz-broker/public/node-id"
+MAX_BODY = 1 << 20
+LIMIT = 10 ** 9
+# What the check prints of the broker's answers, which come after it was sent a token:
+# never the peer's own text. A version only in the grammar of a release version, a policy
+# version only as a short name of letters, digits, dots and dashes, a count only below
+# LIMIT; anything else is a fixed word.
+VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}(?:(?:\.dev|a|b|rc)[0-9]{1,3})?")
+POLICY_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,31}")
+DID_KEY = re.compile(r"did:key:z[1-9A-HJ-NP-Za-km-z]{40,60}")
+
+
+def fail(reason: str) -> int:
+    print(f"authz-broker: {reason}")
+    return 1
+
+
+def request(target: tuple[str, int, float], path: str,
+            token: str | None = None) -> tuple[int, bytes]:
+    host, port, timeout = target
+    headers = {"User-Agent": "bp-check"}
+    if token is not None:
+        headers["Authorization"] = f"Bearer {token}"
+    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    try:
+        conn.request("GET", path, headers=headers)
+        resp = conn.getresponse()
+        return resp.status, resp.read(MAX_BODY)
+    finally:
+        conn.close()
+
+
+class Refused(Exception):
+    """The secret helper could not hand over a token; the message is the reason."""
+
+
+def read_secret(name: str) -> str:
+    # The value is only ever returned; a failure is raised with its reason, so the reason
+    # never travels with the token.
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    # As in the launcher: the helper gets PATH and the stack's BP_* settings, nothing else.
+    helper_env = {k: v for k, v in os.environ.items() if k == "PATH" or k.startswith("BP_")}
+    try:
+        proc = subprocess.run([helper, "authz-broker", name], capture_output=True, text=True,
+                              timeout=5, stdin=subprocess.DEVNULL, env=helper_env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise Refused(f"cannot run the secret helper: {exc.__class__.__name__}") from None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        raise Refused(f"the {name} is not usable: {reason}")
+    return proc.stdout.strip()
+
+
+def shown(value: object, grammar: re.Pattern[str]) -> str:
+    if isinstance(value, str) and grammar.fullmatch(value):
+        return value
+    return "unknown"
+
+
+def count_shown(value: object) -> str:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < LIMIT:
+        return str(value)
+    return "many" if isinstance(value, int) and value > 0 else "invalid"
+
+
+def main() -> int:
+    try:
+        timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "1.5"))
+    except ValueError:
+        return fail("BP_CHECK_REQUEST_TIMEOUT must be a number of seconds")
+    target = (*ENDPOINT, timeout)
+
+    try:
+        status, body = request(target, "/health")
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET /health failed: {exc.__class__.__name__} (is it running?)")
+    if status != 200:
+        return fail(f"GET /health answered {status}")
+    try:
+        health = json.loads(body)
+        if not isinstance(health, dict):
+            raise ValueError
+    except ValueError:
+        return fail("GET /health did not answer JSON")
+    if health.get("status") != "ok" or health.get("service") != "aab":
+        return fail("GET /health is not a healthy authz-broker's")
+    try:
+        with open(NODE_ID_FILE, encoding="ascii") as fh:
+            published = fh.read(256).strip()
+    except (OSError, ValueError) as exc:
+        return fail(f"the published node id is not readable: {exc.__class__.__name__}")
+    if not DID_KEY.fullmatch(published):
+        return fail("the published node id is not a did:key")
+    if health.get("node_id") != published:
+        return fail("the node id GET /health reports is not the published one a2a-gateway pins")
+
+    try:
+        status, _ = request(target, VERIFY)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"unauthenticated GET {VERIFY} failed: {exc.__class__.__name__}")
+    if status != 401:
+        return fail(f"the token gate is off: GET {VERIFY} without a token answered {status}")
+
+    try:
+        pep = read_secret("pep-token")
+    except Refused as exc:
+        return fail(str(exc))
+    try:
+        status, _ = request(target, VERIFY, pep)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET {VERIFY} with the pep token failed: {exc.__class__.__name__}")
+    finally:
+        pep = ""
+    if status != 403:
+        return fail(f"the pep token is not limited to its role: GET {VERIFY} with it answered {status}")
+
+    try:
+        operator = read_secret("operator-token")
+    except Refused as exc:
+        return fail(str(exc))
+    try:
+        status, body = request((*ENDPOINT, timeout * 4), VERIFY, operator)
+    except (OSError, http.client.HTTPException) as exc:
+        return fail(f"GET {VERIFY} with the operator token failed: {exc.__class__.__name__}")
+    finally:
+        operator = ""
+    if status != 200:
+        return fail(f"GET {VERIFY} with the operator token answered {status}")
+    try:
+        result = json.loads(body)
+        if not isinstance(result, dict):
+            raise ValueError
+    except ValueError:
+        return fail(f"GET {VERIFY} did not answer JSON")
+    if result.get("ok") is not True:
+        return fail(f"the decision ledger does not verify (first bad record "
+                    f"{count_shown(result.get('first_bad_seq'))})")
+    print(f"authz-broker: ok: version {shown(health.get('version'), VERSION)}, policy "
+          f"{shown(health.get('policy_version'), POLICY_VERSION)}, tokens enforced, ledger "
+          f"verifies ({count_shown(result.get('count'))} records)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

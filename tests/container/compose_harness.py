@@ -113,6 +113,9 @@ _PORT_LINE_RE = re.compile(r"^(\[[0-9A-Fa-f:]+\]|[0-9]{1,3}(?:\.[0-9]{1,3}){3}):
 SERVICE_COMMANDS: dict[str, str] = {
     "event-router": "/opt/bp/event-router/venv/bin/python3 -I /opt/bp/libexec/event-router-serve",
     "a2a-gateway": "/opt/bp/a2a-gateway/venv/bin/python3 -I /opt/bp/libexec/a2a-gateway-serve",
+    # The AAB release (2026-12-09): the broker's launcher, for its venv's python.
+    "authz-broker": ("/opt/bp/authz-broker/venv/bin/python3 -I "
+                     "/opt/bp/libexec/authz-broker-serve"),
     "egress": "/usr/bin/python3 -I /opt/bp/libexec/egress-proxy",
     "runtime-security": ("/opt/bp/runtime-security/venv/bin/python3 -I "
                          "/opt/bp/libexec/runtime-security-serve"),

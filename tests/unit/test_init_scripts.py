@@ -726,6 +726,8 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       # Task 2.7, plan Revision 8 call 5: a2a-gateway's audit
                                       # token, event-router's.
                                       ["event-router", "token", "a2a-gateway"],
+                                      # The AAB release: the gateway's broker token.
+                                      ["authz-broker", "pep-token", "a2a-gateway"],
                                       # Task 2.5: metrics-engine's pull of the routing log and
                                       # the System view's outcomes panel.
                                       ["event-router", "token", "metrics-engine"],

@@ -1,6 +1,6 @@
 """Task 2.7, plan Revision 8: a2a-gateway in its own container, behind -front.
 
-a2a-gateway v1.2.16 runs non-root (uid 7101, the services table's row) on 127.0.0.1:8100
+a2a-gateway v1.2.17 runs non-root (uid 7101, the services table's row) on 127.0.0.1:8100
 inside -a2a-gateway, a container of the -python-services image. Its gateway,
 stack-gateway, is the entrypoint: it starts a2a-gateway as its one child (Docker's own
 init is PID 1), restarts it with backoff, and is the container's only listener (relay
@@ -54,7 +54,7 @@ LIGHT = re.compile(r'<li class="light" data-light="a2a-gateway" data-state="([a-
 # Caddy's own answers (images/front/rootfs/etc/caddy/Caddyfile): no gateway data in them.
 CADDY_404 = (404, "Not found")
 CADDY_401 = (401, "missing X-API-Key")
-OK = "a2a-gateway: ok: version 1.2.16, API key enforced, 0 agents registered"
+OK = "a2a-gateway: ok: version 1.2.17, API key enforced, 0 agents registered"
 
 
 def read_secret(stack, service: str, name: str) -> str:
@@ -204,16 +204,17 @@ def test_a2a_gateway_runs_as_its_own_user_under_docker_init(stack):
 
 def test_a2a_gateway_sees_only_its_own_secrets(stack):
     """Call 5: exactly one /secrets/<own> per container. a2a-gateway's holds its key and
-    init's copy of event-router's token, both 440 in group 7008 and read-only for the
-    service; event-router's container sees only its own directory, and neither front nor
-    workspace mounts a2a-gateway's."""
+    init's copies of event-router's token and of authz-broker's pep token (the AAB
+    release), all 440 in group 7008 and read-only for the service; event-router's
+    container sees only its own directory, and neither front nor workspace mounts
+    a2a-gateway's."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["a2a-gateway"]), proc
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/a2a-gateway"])
-    assert (proc.returncode, proc.stdout.split()) == (0, ["api-key", "event-router-token"]), \
-        proc.stdout
-    for name in ("api-key", "event-router-token"):
+    assert (proc.returncode, proc.stdout.split()) == \
+        (0, ["api-key", "authz-broker-pep-token", "event-router-token"]), proc.stdout
+    for name in ("api-key", "authz-broker-pep-token", "event-router-token"):
         meta = stack.exec(SERVICE, ["stat", "-c", "%a %g", f"/secrets/a2a-gateway/{name}"])
         assert (meta.returncode, meta.stdout.split()) == (0, ["440", GID]), (name, meta)
         write = stack.exec(SERVICE, ["sh", "-c", f": > /secrets/a2a-gateway/{name}"])
@@ -223,10 +224,12 @@ def test_a2a_gateway_sees_only_its_own_secrets(stack):
     for container in ("front", "bphome", "project-state", "event-router"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/a2a-gateway"])
         assert proc.returncode != 0, f"{container} mounts a2a-gateway's secrets"
-    # The copy is event-router's token: read by init in both directories, compared here
-    # in memory only.
+    # The copies are event-router's token and authz-broker's pep token: read by init in
+    # both directories, compared here in memory only.
     assert read_secret(stack, "a2a-gateway", "event-router-token") == \
         read_secret(stack, "event-router", "token"), "the copy differs from its source"
+    assert read_secret(stack, "a2a-gateway", "authz-broker-pep-token") == \
+        read_secret(stack, "authz-broker", "pep-token"), "the pep token copy differs from its source"
 
 
 def test_a2a_key_and_token_not_in_any_argv_or_environment(stack):
@@ -462,7 +465,7 @@ def test_home_shows_a2a_gateway(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         # One line, the light's name and no reason (Milestone 3 spec, open call 10).
         status, text = stack.http("/healthz")
-        assert (status, text) == healthz_answer(19, ("a2a-gateway",)), text
+        assert (status, text) == healthz_answer(20, ("a2a-gateway",)), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_light_state(stack, "green")

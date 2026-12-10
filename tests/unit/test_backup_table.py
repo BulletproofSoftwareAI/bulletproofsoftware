@@ -150,7 +150,9 @@ def test_the_saved_rows_are_what_the_plan_names():
                      ("metrics-engine", "sqlite", "metrics-engine-data"),
                      ("runtime-security", "sqlite", "runtime-security-data"),
                      ("compliance", "sqlite", "compliance-data"),
-                     ("memory", "sqlite", "memory-data")}
+                     ("memory", "sqlite", "memory-data"),
+                     # The AAB release: the broker's decision ledger.
+                     ("authz-broker", "sqlite", "authz-broker-data")}
     assert {r.service for r in rows() if not r.saved} == {
         "valkey", "firststart", "a2a-gateway", "front", "backup", "docs-portal",
         "memory-setup", "memory-dashboard", "ollama-relay",

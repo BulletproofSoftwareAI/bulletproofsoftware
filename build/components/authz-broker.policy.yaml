@@ -1,0 +1,19 @@
+# The stack's starter policy for authz-broker (the shape `aab init` writes at v0.1.0 and v0.2.0).
+# authz-broker-serve copies it to /data/authz-broker/policy.yaml on the first start only;
+# from then on the file on the authz-broker-data volume is the policy (`aab enroll`,
+# `aab propose --apply` and `aab reload` change it there), and a new image never overwrites it.
+#
+# No agent class is enrolled, so every decision is a deny ("identity not bound to agent
+# class") until an operator enrolls one: a class starts in observe mode (recorded, not
+# blocked), then `aab propose <class>` proposes a grant from what it did.
+policy_version: "bp-1"
+classification_levels: [public, internal, confidential, restricted]
+delegation:
+  capabilities: [a2a.invoke]
+  max_age_s: 3600
+decisions:
+  ttl_s: 60
+identity:
+  audience: aab
+  proof_max_age_s: 300
+agents: {}

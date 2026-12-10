@@ -67,7 +67,9 @@ STACK_NAMES: tuple[str, ...] = ("init", "pre-init", "firststart", "postgres", "q
                                 # F3: memory's MCP server for the terminal.
                                 "memory-mcp",
                                 # Marc's ruling (6), 2026-11-20: the one-shot that makes judge/.
-                                "judge-dir")
+                                "judge-dir",
+                                # The AAB release (2026-12-09): a2a-gateway's decision point.
+                                "authz-broker")
 
 CONNECT_S = 3.0
 TOTAL_S = 5.0

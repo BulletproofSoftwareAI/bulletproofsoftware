@@ -1,0 +1,221 @@
+#!/opt/bp/authz-broker/venv/bin/python3 -I
+"""authz-broker-serve: run bulletproof-authz-broker (AAB) on 127.0.0.1:8440 with its secrets.
+
+Started by /opt/bp/services/authz-broker/run, which the container's gateway runs as its
+one child, as the container's own non-root user (7111). Three secrets, from the
+directory bulletproofsoftware-init wrote under /secrets/authz-broker, each read through
+/opt/bp/lib/secret, which refuses a missing, empty, malformed or known-placeholder value:
+  - authz-broker node-seed: 32 random bytes (base64url), the seed of the node's Ed25519
+    key. It signs every decision and every ledger record; the node's id is its public
+    did:key. The ledger is verified against one key and refuses another
+    (aab/ledger.py, Ledger.__init__), so the seed is never rotated in place.
+  - authz-broker pep-token: the bearer token of the policy enforcement point, role pep
+    only. a2a-gateway sends it (init's copy, shared-secrets
+    "authz-broker pep-token a2a-gateway").
+  - authz-broker operator-token: the owner's token, roles operator, approver and auditor
+    (one owner per stack). Only this container holds it: authz-broker-admin and the
+    service's data/check send it to 127.0.0.1:8440.
+The broker reads its key and its token list from files (AAB_SIGNING_KEY, AAB_TOKENS_FILE,
+aab/server.py app_from_env), once, when the app is built. So the launcher writes the
+key's PEM (mode 0600) and the token list (each token's SHA-256 only, never a token) to a
+private directory on /tmp (a tmpfs, the container's only one), builds the app, and removes
+both before it serves; the key stays in this process's memory only. The values never
+reach an argv or the environment the process was started with.
+
+What the stack does not offer is cleared before the app is built, whatever the start
+environment holds: the credential backend (VAULT_* and AAB_VAULT_*: no secret store is
+attached, so no grant can issue a credential), dev credentials (AAB_ALLOW_DEV_CREDENTIALS),
+the SIEM forwarder (AAB_SIEM_*: no outbound traffic but Ollama, owner ruling 2026-11-15),
+every *_proxy variable and the resolver's own.
+
+The policy (AAB_POLICY, /data/authz-broker/policy.yaml) is the owner's: on the first start
+of an empty volume the launcher copies the image's starter policy there (no agent enrolled,
+so every decision is a deny until the owner enrolls a class), and never overwrites it
+after that. The node's public id is written to /data/authz-broker/public/node-id (0644, in
+a 0755 directory) on every start, from the key: a2a-gateway mounts that directory
+read-only and pins the id as AAB_NODE_ID, so the gateway verifies every decision without
+holding the seed.
+
+Address: always 127.0.0.1:8440 (ENDPOINT, a constant), the one destination its data/check
+and authz-broker-admin send the operator token to; the package is always imported from
+APP_ROOT.
+
+Environment (set by the run script): AAB_LEDGER_PATH, AAB_POLICY and AAB_LEDGER_SYNC for
+the app; BP_SECRET (default /opt/bp/lib/secret; the helper's own variables pass through).
+
+Exit codes: 1 a secret or the policy is not usable (the gateway restarts the service with
+backoff, and its light reports red with the restart count meanwhile); otherwise uvicorn's.
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SERVICE = "authz-broker"
+APP_ROOT = "/opt/bp/authz-broker"
+STARTER_POLICY = f"{APP_ROOT}/etc/policy.yaml"
+DATA = "/data/authz-broker"
+PUBLIC_DIR = f"{DATA}/public"
+NODE_ID_FILE = f"{PUBLIC_DIR}/node-id"
+ENDPOINT = ("127.0.0.1", 8440)
+KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
+# (secret name, token name in the broker's list, roles) for the two bearer tokens.
+TOKENS = (("pep-token", "a2a-gateway", ("pep",)),
+          ("operator-token", "owner", ("operator", "approver", "auditor")))
+# Broker variables the stack never sets: a credential backend, dev credentials, the SIEM
+# forwarder, and the three file paths this launcher sets itself.
+CLEARED_PREFIXES = ("VAULT_", "AAB_VAULT_", "AAB_SIEM_")
+CLEARED = ("AAB_ALLOW_DEV_CREDENTIALS", "AAB_SIGNING_KEY", "AAB_TOKENS_FILE", "AAB_TOKEN",
+           "AAB_URL")
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+
+
+def fail(message: str) -> int:
+    print(f"authz-broker-serve: {message}", file=sys.stderr, flush=True)
+    return 1
+
+
+def read_secret(name: str) -> tuple[str | None, str | None]:
+    """(value, None) or (None, the reason it is not usable)."""
+    helper = os.environ.get("BP_SECRET", "/opt/bp/lib/secret")
+    label = f"{SERVICE}/{name}"
+    # The helper gets PATH and the stack's own BP_* settings, nothing else.
+    helper_env = {k: v for k, v in os.environ.items() if k == "PATH" or k.startswith("BP_")}
+    try:
+        proc = subprocess.run([helper, SERVICE, name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL, env=helper_env)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return None, f"cannot run the secret helper for {label}: {exc.__class__.__name__}"
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        return None, f"{label} is not usable: {reason}"
+    value = proc.stdout.strip()
+    if not KEY_SHAPE.fullmatch(value):
+        return None, f"{label} is not one base64url value"
+    return value, None
+
+
+def seed_bytes(value: str) -> bytes | None:
+    """The 32 bytes a node-seed encodes, or None."""
+    try:
+        raw = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
+    except ValueError:
+        return None
+    return raw if len(raw) == 32 else None
+
+
+def write_private(path: str, data: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as fh:
+        fh.write(data)
+
+
+def publish_node_id(node_id: str) -> None:
+    """Write the public id where a2a-gateway reads it: atomically, 0644 in a 0755 dir."""
+    os.makedirs(PUBLIC_DIR, mode=0o755, exist_ok=True)
+    os.chmod(PUBLIC_DIR, 0o755)
+    tmp = f"{NODE_ID_FILE}.tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(fd, "w", encoding="ascii") as fh:
+        fh.write(node_id + "\n")
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, NODE_ID_FILE)
+
+
+def seed_policy(path: str) -> None:
+    """Copy the image's starter policy to ``path`` unless a policy is already there."""
+    if os.path.lexists(path):
+        return
+    tmp = f"{path}.tmp"
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    shutil.copyfile(STARTER_POLICY, tmp)
+    os.chmod(tmp, 0o640)
+    os.replace(tmp, path)
+
+
+def main() -> int:
+    # First, before any child process exists: what the stack does not offer leaves this
+    # process.
+    for name in [n for n in os.environ
+                 if n.startswith(CLEARED_PREFIXES) or n in CLEARED or n in RESOLVER
+                 or n.lower().endswith("_proxy")]:
+        os.environ.pop(name)
+    policy_path = os.environ.get("AAB_POLICY", "")
+    if not policy_path.startswith(f"{DATA}/") or not os.environ.get("AAB_LEDGER_PATH", "").startswith(f"{DATA}/"):
+        return fail(f"AAB_POLICY and AAB_LEDGER_PATH must be under {DATA} (the run script sets both)")
+
+    values: dict[str, str] = {}
+    for name in ("node-seed", *(t[0] for t in TOKENS)):
+        value, reason = read_secret(name)
+        if value is None:
+            return fail(reason)
+        values[name] = value
+    if len(set(values.values())) != len(values):
+        values.clear()
+        return fail(f"{SERVICE}/node-seed, pep-token and operator-token are not all different; "
+                    f"each must be its own secret")
+    seed = seed_bytes(values.pop("node-seed"))
+    if seed is None:
+        values.clear()
+        return fail(f"{SERVICE}/node-seed does not encode 32 bytes")
+
+    sys.path.insert(0, f"{APP_ROOT}/src")
+    import yaml  # noqa: E402
+    from cryptography.hazmat.primitives.asymmetric import ed25519  # noqa: E402
+
+    from aab.crypto import SigningKey  # noqa: E402
+
+    key = SigningKey(ed25519.Ed25519PrivateKey.from_private_bytes(seed))
+    seed = b""
+    tokens = {"tokens": [{"name": label, "sha256": hashlib.sha256(values[name].encode()).hexdigest(),
+                          "roles": list(roles)} for name, label, roles in TOKENS]}
+    values.clear()
+    try:
+        seed_policy(policy_path)
+        publish_node_id(key.did)
+    except OSError as exc:
+        return fail(f"cannot write under {DATA}: {exc.__class__.__name__} (is the volume mounted?)")
+
+    workdir = tempfile.mkdtemp(prefix="aab-", dir="/tmp")
+    key_path = os.path.join(workdir, "node.pem")
+    tokens_path = os.path.join(workdir, "tokens.yaml")
+    try:
+        write_private(key_path, key.to_pem())
+        write_private(tokens_path, yaml.safe_dump(tokens, sort_keys=False).encode())
+        os.environ["AAB_SIGNING_KEY"] = key_path
+        os.environ["AAB_TOKENS_FILE"] = tokens_path
+        import uvicorn  # noqa: E402
+
+        from aab.server import app_from_env  # noqa: E402
+
+        try:
+            app = app_from_env()
+        except Exception as exc:  # the policy, the ledger or the token list is refused
+            return fail(f"the broker did not start: {exc.__class__.__name__}: {str(exc)[:200]}")
+    finally:
+        for name in ("AAB_SIGNING_KEY", "AAB_TOKENS_FILE"):
+            os.environ.pop(name, None)
+        shutil.rmtree(workdir, ignore_errors=True)
+    uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1], workers=1, proxy_headers=False,
+                server_header=False, log_level="info")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

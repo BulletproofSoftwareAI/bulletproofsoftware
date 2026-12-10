@@ -135,7 +135,7 @@ x-init-base: &init-base
   # chgrp each secret to its service.
   user: "7000:7000"
   group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-              "7011", "7012", "7013", "7014", "7015", "7016", "7017"]
+              "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022"]
   # init touches no service over the network: it generates the secrets the
   # stores read, so it ends before they start. The steps that talk to a store
   # run in firststart, below.
@@ -161,6 +161,7 @@ x-init-base: &init-base
     - {type: volume, source: state, target: /mnt/volumes/state, read_only: true}
     - {type: volume, source: claude-code, target: /mnt/volumes/claude-code, read_only: true}
     - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data, read_only: true}
+    - {type: volume, source: authz-broker-data, target: /mnt/volumes/authz-broker-data, read_only: true}
     - {type: volume, source: compliance-data, target: /mnt/volumes/compliance-data, read_only: true}
     - {type: volume, source: bphome-data, target: /mnt/volumes/bphome-data, read_only: true}
     - {type: volume, source: claude-config, target: /mnt/volumes/claude-config, read_only: true}
@@ -472,8 +473,14 @@ services:
   # 127.0.0.1:8100 inside it, reached only through its gateway's relay on :8180, by front
   # (Caddy's keyed /api/a2a-gateway/ routes); bphome is allowed for the light, as for
   # event-router. It keeps no state on disk (jobs live in
-  # memory), so it has no volume. Its secrets directory holds its API key and init's
-  # copy of event-router's token, for the audit events it sends to event-router:8180.
+  # memory), so it has no volume of its own. Its secrets directory holds its API key and init's
+  # copy of event-router's token, for the audit events it sends to event-router:8180, and
+  # (the AAB release, 2026-12-09) init's copy of authz-broker's pep token: since v1.2.17 every
+  # invoke blocks on the broker's signed decision (authz-broker:8180, AAB_REQUIRED=1,
+  # a2a-gateway-serve). It pins the broker's node id from the broker's public directory
+  # (public/node-id: the did:key, no secret), mounted read-only at /aab, so it verifies each
+  # decision without holding the broker's key; it starts once the broker is healthy, which
+  # is after the broker wrote that file (a subpath must exist when the volume is mounted).
   a2a-gateway:
     <<: *python-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway
@@ -482,7 +489,8 @@ services:
     environment: {BP_SERVICE: a2a-gateway, BP_GATEWAY_FORWARD: "8180:8100", BP_GATEWAY_ALLOW: "front,bphome"}
     volumes:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
-    depends_on: {<<: *after-init}
+      - {type: volume, source: authz-broker-data, target: /aab, read_only: true, volume: {subpath: public}}
+    depends_on: {<<: *after-init, authz-broker: {condition: service_healthy}}
 
   # egress (Task 4.10; spec M4, open call 7, option a): the workspace's one way out, in its own
   # container. Its gateway relays :8180 to the proxy on 127.0.0.1:3128 inside it, for bphome
@@ -517,6 +525,28 @@ services:
     volumes:
       - {type: volume, source: runtime-security-data, target: /data/runtime-security}
       - {type: volume, source: secrets, target: /secrets/runtime-security, read_only: true, volume: {subpath: runtime-security}}
+    depends_on: {<<: *after-init}
+
+  # authz-broker (the AAB release, 2026-12-09, for v1.0.4) in its own container:
+  # bulletproof-authz-broker, the agent authorization control plane, on 127.0.0.1:8440
+  # inside it, reached only through its gateway's relay on :8180, by a2a-gateway (its policy
+  # enforcement point: every invoke asks POST /v1/decide) and by bphome, for its light.
+  # front is not on the list and Caddy has no route to it: everything but /health and the
+  # node's public documents is the operator's, approver's or PEP's, so the owner reaches it
+  # with /opt/bp/libexec/authz-broker-admin in this container (docs/trust.md). Its secrets
+  # directory holds its node key's seed and its two tokens (pep, copied to a2a-gateway;
+  # operator, copied nowhere). Its signed, hash-chained decision ledger, its live policy and
+  # its public directory (the node id a2a-gateway pins) are on authz-broker-data. It makes
+  # no outbound request: no credential backend and no SIEM forwarder (authz-broker-serve).
+  authz-broker:
+    <<: *python-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-authz-broker
+    user: "7111:7111"
+    group_add: ["7022"]
+    environment: {BP_SERVICE: authz-broker, BP_GATEWAY_FORWARD: "8180:8440", BP_GATEWAY_ALLOW: "a2a-gateway,bphome"}
+    volumes:
+      - {type: volume, source: authz-broker-data, target: /data/authz-broker}
+      - {type: volume, source: secrets, target: /secrets/authz-broker, read_only: true, volume: {subpath: authz-broker}}
     depends_on: {<<: *after-init}
 
   # metrics-engine (Task 2.5) in its own container (plan Revision 8): the metrics engine
@@ -648,7 +678,7 @@ services:
         condition: service_completed_successfully
 
   # memory-mcp (F3; plan Task 4.3, "memory's MCP server") in its own container on
-  # -node-services: memory's MCP server for the terminal's Claude Code. memory v1.1.30 speaks
+  # -node-services: memory's MCP server for the terminal's Claude Code. memory v1.1.31 speaks
   # MCP on stdio only, so its launcher (/opt/bp/libexec/memory-mcp-serve) listens on
   # 127.0.0.1:5682 inside it and, for each connection that opens with memory-mcp's token,
   # starts memory's own server with that connection as its stdin and stdout. Reached only
@@ -1242,6 +1272,20 @@ services:
       - {type: volume, source: runtime-security-data, read_only: true, target: /mnt/volumes/runtime-security-data}
     depends_on: {<<: *after-backup-begin}
 
+  # authz-broker's volume as its own uid: its decision ledger, each SQLite database through
+  # SQLite's online backup (the service may be writing), every other file (the live policy, the
+  # public node id) as files. The node key's seed is init's secret, in init's row.
+  backup-authz-broker: &backup-authz-broker
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-backup-authz-broker
+    user: "7111:7111"
+    group_add: ["7020"]
+    command: ["export", "authz-broker"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: authz-broker-data, read_only: true, target: /mnt/volumes/authz-broker-data}
+    depends_on: {<<: *after-backup-begin}
+
   # compliance's volume as its own uid: bpcd's SQLite ledger, its keys and documents, each SQLite database through SQLite's online
   # backup (the service may be writing), every other file as files.
   backup-compliance: &backup-compliance
@@ -1287,6 +1331,7 @@ services:
       backup-workspace: {condition: service_completed_successfully}
       backup-metrics-engine: {condition: service_completed_successfully}
       backup-runtime-security: {condition: service_completed_successfully}
+      backup-authz-broker: {condition: service_completed_successfully}
       backup-compliance: {condition: service_completed_successfully}
       backup-memory: {condition: service_completed_successfully}
 
@@ -1323,7 +1368,7 @@ services:
     user: "7000:7000"
     # Every secret group init has (secret-groups), and the tools' group.
     group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7020"]
+                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7020"]
     command: ["import", "init"]
     volumes:
       - {type: volume, source: backups, target: /backups}
@@ -1412,6 +1457,17 @@ services:
       - {type: volume, source: runtime-security-data, target: /mnt/volumes/runtime-security-data}
     depends_on: {<<: *after-restore-begin}
 
+  restore-authz-broker:
+    <<: *bp-tool
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-authz-broker
+    user: "7111:7111"
+    group_add: ["7020"]
+    command: ["import", "authz-broker"]
+    volumes:
+      - {type: volume, source: backups, target: /backups}
+      - {type: volume, source: authz-broker-data, target: /mnt/volumes/authz-broker-data}
+    depends_on: {<<: *after-restore-begin}
+
   restore-compliance:
     <<: *bp-tool
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-restore-compliance
@@ -1457,6 +1513,7 @@ services:
       restore-workspace: {condition: service_completed_successfully}
       restore-metrics-engine: {condition: service_completed_successfully}
       restore-runtime-security: {condition: service_completed_successfully}
+      restore-authz-broker: {condition: service_completed_successfully}
       restore-compliance: {condition: service_completed_successfully}
       restore-memory: {condition: service_completed_successfully}
 
@@ -1656,6 +1713,7 @@ services:
       - {type: volume, source: bphome-data, read_only: true, target: /mnt/volumes/bphome-data}
       - {type: volume, source: metrics-engine-data, read_only: true, target: /mnt/volumes/metrics-engine-data}
       - {type: volume, source: runtime-security-data, read_only: true, target: /mnt/volumes/runtime-security-data}
+      - {type: volume, source: authz-broker-data, read_only: true, target: /mnt/volumes/authz-broker-data}
       - {type: volume, source: compliance-data, read_only: true, target: /mnt/volumes/compliance-data}
       - {type: volume, source: memory-data, read_only: true, target: /mnt/volumes/memory-data}
       - {type: volume, source: claude-config, read_only: true, target: /mnt/volumes/claude-config}
@@ -1707,6 +1765,7 @@ services:
       - {type: volume, source: work, read_only: true, target: /mnt/volumes/work}
       - {type: volume, source: metrics-engine-data, read_only: true, target: /mnt/volumes/metrics-engine-data}
       - {type: volume, source: runtime-security-data, read_only: true, target: /mnt/volumes/runtime-security-data}
+      - {type: volume, source: authz-broker-data, read_only: true, target: /mnt/volumes/authz-broker-data}
       - {type: volume, source: compliance-data, read_only: true, target: /mnt/volumes/compliance-data}
       - {type: volume, source: memory-data, read_only: true, target: /mnt/volumes/memory-data}
     # Not init: init waits for this backup (Task 8.1, review 1, finding 1).
@@ -1766,6 +1825,12 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-pre-upgrade-runtime-security
     depends_on: {<<: *after-pre-upgrade-begin}
 
+  pre-upgrade-authz-broker:
+    <<: *backup-authz-broker
+    profiles: [upgrade]
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-pre-upgrade-authz-broker
+    depends_on: {<<: *after-pre-upgrade-begin}
+
   pre-upgrade-compliance:
     <<: *backup-compliance
     profiles: [upgrade]
@@ -1798,6 +1863,7 @@ services:
       pre-upgrade-workspace: {condition: service_completed_successfully}
       pre-upgrade-metrics-engine: {condition: service_completed_successfully}
       pre-upgrade-runtime-security: {condition: service_completed_successfully}
+      pre-upgrade-authz-broker: {condition: service_completed_successfully}
       pre-upgrade-compliance: {condition: service_completed_successfully}
       pre-upgrade-memory: {condition: service_completed_successfully}
 
@@ -1839,6 +1905,10 @@ volumes:
   claude-code: {}
   # runtime-security's SQLite databases and reports (Task 2.8).
   runtime-security-data: {}
+  # authz-broker's decision ledger (SQLite), its live policy and its public directory, the node
+  # id a2a-gateway mounts read-only (the AAB release, 2026-12-09). Written by authz-broker only
+  # (7111:7111 0750, volume-owners).
+  authz-broker-data: {}
   # compliance's bpcd: its ledger, keys and documents, and the origin file (Task 2.3).
   compliance-data: {}
   # The home app's data (Task 3.1): the admin record. Written by bphome only.

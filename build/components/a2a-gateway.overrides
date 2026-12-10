@@ -6,4 +6,6 @@
 # Every pin of v1.2.16 has CPython 3.14 wheels for aarch64 and x86_64 and was uploaded on or
 # before 2026-11-01 (checked with build/lock_pypi.py on 2026-11-15 and 2026-11-21). None is
 # changed: v1.2.16 pins opentelemetry-api 1.45.2 itself (GHSA-mf5v-w3w3-f6cg), so the one
-# override of 2026-11-21 (1.45.1 -> 1.45.2) went on 2026-11-28 with the lock bump.
+# override of 2026-11-21 (1.45.1 -> 1.45.2) went on 2026-11-28 with the lock bump. v1.2.17's three
+# new pins (cryptography 50.0.2, cffi 2.1.1, pycparser 3.12) are cooled as they stand (lock
+# re-made 2026-12-09, cutoff 2026-11-25), so the file still changes nothing.

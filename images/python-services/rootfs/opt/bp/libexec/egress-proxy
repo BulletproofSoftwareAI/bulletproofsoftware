@@ -94,7 +94,9 @@ STACK_NAMES = frozenset({"init", "firststart", "postgres", "qdrant", "valkey", "
                          # Marc's ruling (6), 2026-11-20: the one-shot that makes judge/.
                          "judge-dir",
                          # Task 8.1: pre-init, init's twin (the merge of Task 8.2's head).
-                         "pre-init"})
+                         "pre-init",
+                         # The AAB release: the agent authorization broker.
+                         "authz-broker"})
 # This service's own compose name: SELF_NAME.<network> must resolve to egress's own address
 # on that network before a network name learned from a reverse answer is used.
 SELF_NAME = "egress"

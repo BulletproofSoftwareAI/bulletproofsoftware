@@ -57,6 +57,11 @@ CADDYFILE = (Path(__file__).resolve().parents[2] / "images" / "front" / "rootfs"
 AUDIT_URL = "http://event-router:8180/events"
 KEY = "k" * 43
 ROUTER_TOKEN = "r" * 43
+PEP_TOKEN = "p" * 43
+# The did:key of the W3C did:key specification's Ed25519 example: the shape the broker
+# publishes (aab/crypto.py did_key); a fixture, not the stack's.
+NODE_ID = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
+AAB_URL = "http://authz-broker:8180"
 
 
 def free_port() -> int:
@@ -147,17 +152,21 @@ def gateway():
 
 @pytest.fixture
 def secret_helper(tmp_path):
-    """A stand-in for /opt/bp/lib/secret: answers exactly the two secrets the gateway reads,
-    both from its own directory: its key, and init's copy of event-router's token
-    (shared-secrets "event-router token a2a-gateway")."""
-    def make(key: str = KEY, rc: int = 0, stderr: str = "", router_rc: int = 0) -> Path:
-        p = tmp_path / f"secret-{rc}-{router_rc}"
+    """A stand-in for /opt/bp/lib/secret: answers exactly the three secrets the gateway reads,
+    all from its own directory: its key, init's copy of event-router's token
+    (shared-secrets "event-router token a2a-gateway") and init's copy of the authz broker's
+    pep token (shared-secrets "authz-broker pep-token a2a-gateway")."""
+    def make(key: str = KEY, rc: int = 0, stderr: str = "", router_rc: int = 0,
+             pep_rc: int = 0) -> Path:
+        p = tmp_path / f"secret-{rc}-{router_rc}-{pep_rc}"
         p.write_text("#!/bin/sh\n"
                      f"case \"$1 $2\" in\n"
                      f"  'a2a-gateway api-key') printf '%s\\n' '{key}'; "
                      f"printf '%s\\n' '{stderr}' >&2; exit {rc} ;;\n"
                      f"  'a2a-gateway event-router-token') printf '%s\\n' '{ROUTER_TOKEN}'; "
                      f"exit {router_rc} ;;\n"
+                     f"  'a2a-gateway authz-broker-pep-token') printf '%s\\n' '{PEP_TOKEN}'; "
+                     f"exit {pep_rc} ;;\n"
                      "esac\nexit 9\n")
         p.chmod(0o755)
         return p
@@ -177,16 +186,23 @@ def run_script(script: Path, env: dict[str, str]) -> subprocess.CompletedProcess
 SHIPPED_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 8100)\n'
 SHIPPED_APP_ROOT = 'APP_ROOT = "/opt/bp/a2a-gateway"\n'
 SHIPPED_AUDIT_SINK = f'AUDIT_SINK = "{AUDIT_URL}"\n'
+SHIPPED_AUTHZ_BROKER = f'AUTHZ_BROKER = "{AAB_URL}"\n'
+SHIPPED_NODE_ID_FILE = 'NODE_ID_FILE = "/aab/node-id"\n'
 
 
-def copy_at(script: Path, dest: Path, port: int, app_root: Path | None = None) -> Path:
-    """A test copy of ``script`` whose one ENDPOINT line (and APP_ROOT line) names a fake."""
+def copy_at(script: Path, dest: Path, port: int, app_root: Path | None = None,
+            node_id_file: Path | None = None) -> Path:
+    """A test copy of ``script`` whose one ENDPOINT line (and APP_ROOT and NODE_ID_FILE
+    lines) names a fake."""
     text = script.read_text()
     assert text.count(SHIPPED_ENDPOINT) == 1, f"{script.name}'s fixed endpoint line moved"
     text = text.replace(SHIPPED_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n')
     if app_root is not None:
         assert text.count(SHIPPED_APP_ROOT) == 1, f"{script.name}'s fixed app root line moved"
         text = text.replace(SHIPPED_APP_ROOT, f"APP_ROOT = {str(app_root)!r}\n")
+    if node_id_file is not None:
+        assert text.count(SHIPPED_NODE_ID_FILE) == 1, f"{script.name}'s node id line moved"
+        text = text.replace(SHIPPED_NODE_ID_FILE, f"NODE_ID_FILE = {str(node_id_file)!r}\n")
     dest.write_text(text)
     dest.chmod(0o755)
     return dest
@@ -374,7 +390,9 @@ def test_check_and_launcher_have_one_fixed_endpoint():
     The check reads only BP_SECRET (where the secret helper is) and BP_CHECK_REQUEST_TIMEOUT;
     the launcher only BP_SECRET. The launcher's app root and the audit sink, where the
     event-router token goes, are constants too: the launcher WRITES the sink's URL for the
-    app (and the two secrets and the executor); it reads no variable that could choose it."""
+    app (and the two secrets and the executor); it reads no variable that could choose it.
+    So is the authz broker's address, where the pep token goes (v1.2.17, AAB_URL), and the
+    file its node id is read from."""
     check = CHECK.read_text()
     assert check.count(SHIPPED_ENDPOINT) == 1
     assert env_reads(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_reads(check)
@@ -384,8 +402,12 @@ def test_check_and_launcher_have_one_fixed_endpoint():
     assert serve.count(SHIPPED_APP_ROOT) == 1 and serve.count(SHIPPED_AUDIT_SINK) == 1
     assert env_reads(serve) == ["BP_SECRET"], env_reads(serve)
     assert env_writes(serve) == ["A2A_AUDIT_EVENT_ROUTER_TOKEN", "A2A_AUDIT_EVENT_ROUTER_URL",
-                                 "A2A_INVOKER_EXECUTOR", "API_KEYS"], env_writes(serve)
+                                 "A2A_INVOKER_EXECUTOR", "AAB_NODE_ID", "AAB_PEP_TOKEN",
+                                 "AAB_REQUIRED", "AAB_URL", "API_KEYS"], env_writes(serve)
     assert 'os.environ["A2A_AUDIT_EVENT_ROUTER_URL"] = AUDIT_SINK' in serve
+    assert 'os.environ["AAB_URL"] = AUTHZ_BROKER' in serve
+    assert 'os.environ["AAB_REQUIRED"] = "1"' in serve
+    assert serve.count(SHIPPED_AUTHZ_BROKER) == 1 and serve.count(SHIPPED_NODE_ID_FILE) == 1
     assert "sys.path.insert(0, APP_ROOT)" in serve
     assert "uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1]," in serve
     for text in (check, serve):
@@ -425,7 +447,8 @@ async def app(scope, receive, send):
         return
     names = ("API_KEYS", "ELEVATED_API_KEYS", "A2A_AUDIT_EVENT_ROUTER_TOKEN",
              "A2A_INVOKER_TEMPLATE", "A2A_INVOKER_EXECUTOR", "A2A_GATEWAY_ENV_FILE",
-             "A2A_REGISTRY_PATH")
+             "A2A_REGISTRY_PATH", "AAB_URL", "AAB_NODE_ID", "AAB_PEP_TOKEN", "AAB_REQUIRED",
+             "AAB_DELEGATION_CHAIN")
     sent = await audit() if scope["path"] == "/audit" else None
     body = json.dumps({"env": {n: os.environ.get(n) for n in names},
                        "audit_url_at_import": AUDIT_URL_AT_IMPORT,
@@ -448,10 +471,16 @@ def fake_app(tmp_path) -> Path:
     return root
 
 
-def start_serve(fake_app: Path, helper: Path, port: int, extra: dict[str, str] | None = None):
-    """The launcher, as a copy whose ENDPOINT is ``port`` and whose APP_ROOT is the fake app.
+def start_serve(fake_app: Path, helper: Path, port: int, extra: dict[str, str] | None = None,
+                node_id: str | None = NODE_ID):
+    """The launcher, as a copy whose ENDPOINT is ``port``, whose APP_ROOT is the fake app and
+    whose NODE_ID_FILE is a file holding ``node_id`` (none when it is None): the broker's
+    public node id, as the read-only mount of its public directory holds it.
     The start environment has no audit URL: the launcher's AUDIT_SINK is the one source."""
-    serve = copy_at(SERVE, fake_app.parent / f"serve-{port}", port, fake_app)
+    node_file = fake_app.parent / f"node-id-{port}"
+    if node_id is not None:
+        node_file.write_text(node_id + "\n")
+    serve = copy_at(SERVE, fake_app.parent / f"serve-{port}", port, fake_app, node_file)
     env = {"PATH": os.environ["PATH"], "BP_SECRET": str(helper),
            "A2A_REGISTRY_PATH": "/opt/bp/a2a-gateway/registry/capabilities.yaml",
            **(extra or {})}
@@ -482,7 +511,9 @@ def test_launcher_hands_the_secrets_to_the_app_in_process_only(fake_app, secret_
         # Values a careless start environment might carry; the launcher clears them.
         "API_KEYS": "changeme", "ELEVATED_API_KEYS": "changeme", "A2A_INVOKER_TEMPLATE": "sh -c x",
         "A2A_INVOKER_EXECUTOR": "echo", "A2A_GATEWAY_ENV_FILE": "/tmp/.env",
-        "A2A_AUDIT_EVENT_ROUTER_TOKEN": "changeme"})
+        "A2A_AUDIT_EVENT_ROUTER_TOKEN": "changeme", "AAB_URL": "http://127.0.0.1:1",
+        "AAB_NODE_ID": "did:key:zEXAMPLE", "AAB_PEP_TOKEN": "changeme", "AAB_REQUIRED": "0",
+        "AAB_DELEGATION_CHAIN": "[]"})
     try:
         seen = wait_get(port, proc)
     finally:
@@ -492,11 +523,16 @@ def test_launcher_hands_the_secrets_to_the_app_in_process_only(fake_app, secret_
         "API_KEYS": KEY, "ELEVATED_API_KEYS": None, "A2A_AUDIT_EVENT_ROUTER_TOKEN": ROUTER_TOKEN,
         "A2A_INVOKER_TEMPLATE": None, "A2A_INVOKER_EXECUTOR": "subprocess",
         "A2A_GATEWAY_ENV_FILE": None,
-        "A2A_REGISTRY_PATH": "/opt/bp/a2a-gateway/registry/capabilities.yaml"}
+        "A2A_REGISTRY_PATH": "/opt/bp/a2a-gateway/registry/capabilities.yaml",
+        # v1.2.17's authorization: the broker's container, its pinned public id, the pep
+        # token, and required (fail closed), whatever the start environment held.
+        "AAB_URL": AAB_URL, "AAB_NODE_ID": NODE_ID, "AAB_PEP_TOKEN": PEP_TOKEN,
+        "AAB_REQUIRED": "1", "AAB_DELEGATION_CHAIN": None}
     # The audit sink's URL is read at import, so it must be set before the app loads.
     assert seen["audit_url_at_import"] == AUDIT_URL
     assert KEY not in " ".join(seen["argv"]) and ROUTER_TOKEN not in " ".join(seen["argv"])
-    assert KEY not in out and ROUTER_TOKEN not in out
+    assert PEP_TOKEN not in " ".join(seen["argv"])
+    assert KEY not in out and ROUTER_TOKEN not in out and PEP_TOKEN not in out
 
 
 @pytest.mark.parametrize("helper_args, needle", [
@@ -507,6 +543,8 @@ def test_launcher_hands_the_secrets_to_the_app_in_process_only(fake_app, secret_
                        "usable: exit code 4"),
     ({"key": "two,keys"}, "a2a-gateway-serve: the a2a-gateway api-key secret is not one "
                           "base64url key"),
+    ({"pep_rc": 5}, "a2a-gateway-serve: the a2a-gateway authz-broker-pep-token secret is not "
+                    "usable: exit code 5"),
 ])
 def test_launcher_refuses_to_start_without_usable_secrets(fake_app, secret_helper, helper_args,
                                                           needle):
@@ -515,7 +553,28 @@ def test_launcher_refuses_to_start_without_usable_secrets(fake_app, secret_helpe
     out, _ = proc.communicate(timeout=30)
     assert proc.returncode == 1
     assert out.strip().splitlines()[-1] == needle
-    assert KEY not in out and ROUTER_TOKEN not in out
+    assert KEY not in out and ROUTER_TOKEN not in out and PEP_TOKEN not in out
+
+
+@pytest.mark.parametrize("node_id, needle", [
+    (None, "is not readable: FileNotFoundError"),
+    ("", "is not a did:key"),
+    ("did:web:example.invalid", "is not a did:key"),
+    ("did:key:z6Mk" + "0" * 44, "is not a did:key"),
+])
+def test_launcher_refuses_to_start_without_the_broker_s_node_id(fake_app, secret_helper,
+                                                                node_id, needle):
+    """AAB_NODE_ID pins the key every decision must verify against: without the broker's
+    published did:key the gateway does not start (its light goes red), rather than run with
+    authorization it cannot verify."""
+    port = free_port()
+    proc = start_serve(fake_app, secret_helper(), port, node_id=node_id)
+    out, _ = proc.communicate(timeout=30)
+    assert proc.returncode == 1
+    last = out.strip().splitlines()[-1]
+    assert last.startswith("a2a-gateway-serve: the authz broker's node id ("), last
+    assert last.endswith(needle), last
+    assert PEP_TOKEN not in out
 
 
 def test_launcher_listens_only_on_loopback_8100():
@@ -631,6 +690,12 @@ def test_the_service_reads_only_its_own_secrets_directory():
     serve = SERVE.read_text()
     assert 'read_secret("a2a-gateway", "api-key")' in serve
     assert 'read_secret("a2a-gateway", "event-router-token")' in serve
+    assert 'read_secret("a2a-gateway", "authz-broker-pep-token")' in serve
+    assert 'read_secret("authz-broker"' not in serve
+    # The broker's address is a constant (its container's relay), and its node id comes
+    # from the read-only mount of its public directory, never from its secrets.
+    assert serve.count(SHIPPED_AUTHZ_BROKER) == 1 and serve.count(SHIPPED_NODE_ID_FILE) == 1
+    assert "/secrets/authz-broker" not in serve
     assert 'read_secret("event-router"' not in serve
     for script in (RUN, SERVE, CHECK):
         text = script.read_text()
@@ -793,13 +858,14 @@ MODE_CASES = [
 
 
 def secrets_dir(tmp_path: Path, odd: str, kind: str, mode: int) -> Path:
-    """/secrets as init leaves it for a2a-gateway (both files 0440), except ``odd``, which
-    is written as ``kind`` with ``mode``. Returns the root for BP_SECRETS_DIR."""
+    """/secrets as init leaves it for a2a-gateway (its three files 0440), except ``odd``,
+    which is written as ``kind`` with ``mode``. Returns the root for BP_SECRETS_DIR."""
     root = tmp_path / "secrets"
     d = root / "a2a-gateway"
     d.mkdir(parents=True)
     d.chmod(0o750)
-    for name, value in (("api-key", KEY), ("event-router-token", ROUTER_TOKEN)):
+    for name, value in (("api-key", KEY), ("event-router-token", ROUTER_TOKEN),
+                        ("authz-broker-pep-token", PEP_TOKEN)):
         path = d / name
         if name != odd or kind == "file":
             path.write_text(value + "\n")
@@ -837,13 +903,14 @@ def test_check_sends_the_key_only_under_the_mode_rule(gateway, tmp_path, run_che
         assert KEY not in FakeGateway.seen_keys
 
 
-@pytest.mark.parametrize("name", ["api-key", "event-router-token"])
+@pytest.mark.parametrize("name", ["api-key", "event-router-token", "authz-broker-pep-token"])
 @pytest.mark.parametrize("kind, mode, refused", MODE_CASES)
-def test_launcher_reads_both_secrets_only_under_the_mode_rule(fake_app, tmp_path, name, kind,
-                                                              mode, refused):
-    """The launcher reads its key and its copy of the audit token through the real
-    /opt/bp/lib/secret: either one under a mode, type or link the reader refuses stops the
-    start with the reader's reason; at 0640 and 0440 the app starts with both values."""
+def test_launcher_reads_its_secrets_only_under_the_mode_rule(fake_app, tmp_path, name, kind,
+                                                             mode, refused):
+    """The launcher reads its key, its copy of the audit token and its copy of the broker's
+    pep token through the real /opt/bp/lib/secret: any one under a mode, type or link the
+    reader refuses stops the start with the reader's reason; at 0640 and 0440 the app
+    starts with all three values."""
     root = secrets_dir(tmp_path, name, kind, mode)
     port = free_port()
     proc = start_serve(fake_app, INIT_SECRET, port, {
@@ -854,15 +921,15 @@ def test_launcher_reads_both_secrets_only_under_the_mode_rule(fake_app, tmp_path
         finally:
             proc.terminate()
             out, _ = proc.communicate(timeout=15)
-        assert (seen["env"]["API_KEYS"], seen["env"]["A2A_AUDIT_EVENT_ROUTER_TOKEN"]) == (
-            KEY, ROUTER_TOKEN)
+        assert (seen["env"]["API_KEYS"], seen["env"]["A2A_AUDIT_EVENT_ROUTER_TOKEN"],
+                seen["env"]["AAB_PEP_TOKEN"]) == (KEY, ROUTER_TOKEN, PEP_TOKEN)
     else:
         out, _ = proc.communicate(timeout=30)
         assert proc.returncode == 1, out
         assert out.strip().splitlines()[-1] == (
             f"a2a-gateway-serve: the a2a-gateway {name} secret is not usable: "
             f"{refused.format(name=name)}"), out
-    assert KEY not in out and ROUTER_TOKEN not in out
+    assert KEY not in out and ROUTER_TOKEN not in out and PEP_TOKEN not in out
 
 
 # --- the way in: the front door's route --------------------------------------------

@@ -267,7 +267,8 @@ def backup(stack) -> str:
     assert ("bp backup: saved: init (secrets), postgres (postgres-data), qdrant (qdrant-data), "
             "event-router (event-router-data), bphome (bphome-data), workspace (work), "
             "metrics-engine (metrics-engine-data), runtime-security (runtime-security-data), "
-            "compliance (compliance-data), memory (memory-data)") in text
+            "authz-broker (authz-broker-data), compliance (compliance-data), memory (memory-data)"
+            ) in text
     assert "bp backup: not saved: valkey (valkey-data): " in text
     assert "holds every secret of this install and is not encrypted" in text
     return wrote.group(1)
@@ -416,8 +417,8 @@ def _roundtrip(a, stack_factory, measure_files, router_rows, journal_mode, holde
     text = one.stderr.decode()
     assert ("bp restore: restored: init (secrets), event-router (event-router-data), "
             "bphome (bphome-data), workspace (work), metrics-engine (metrics-engine-data), "
-            "runtime-security (runtime-security-data), compliance (compliance-data), "
-            "memory (memory-data)") in text, text
+            "runtime-security (runtime-security-data), authz-broker (authz-broker-data), "
+            "compliance (compliance-data), memory (memory-data)") in text, text
     assert "bp restore: fresh, and loaded next: postgres (postgres-data), qdrant (qdrant-data)" \
         in text
     # Printed by the restore service itself, which compose run shows (review 1, finding 7).

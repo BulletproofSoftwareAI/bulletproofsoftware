@@ -41,7 +41,7 @@ DOCKERFILE = REPO / "images" / "python-services" / "Dockerfile"
 STAGED = REPO / ".build" / "components" / "memory"
 STAGED_REQS = STAGED / "packages" / "dashboard" / "app" / "requirements.txt"
 
-# packages/dashboard/app/requirements.txt at v1.1.30 (unchanged since v1.1.29): eight
+# packages/dashboard/app/requirements.txt at v1.1.31 (unchanged since v1.1.29): eight
 # version-only pins.
 COMPONENT_PINS = {
     "fastapi": "0.165.0", "uvicorn": "0.54.0", "httpx": "0.28.1", "jinja2": "3.1.6",

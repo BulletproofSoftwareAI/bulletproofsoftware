@@ -26,8 +26,9 @@ pin.
 
 | Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-28 |
 |---|---|---|---|---|---|
-| a2a-gateway | bulletproof-a2a-gateway | `v1.2.16` | `a56f46c` | python-services | 2 commits ahead |
+| a2a-gateway | bulletproof-a2a-gateway | `v1.2.17` | `9b04cf8` | python-services | 1 commit ahead (2026-12-09) |
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
+| authz-broker | bulletproof-authz-broker | `v0.2.0` | `bc93c09` | python-services | at the pin (2026-12-10) |
 | compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.13` | `537f143` | workspace | at the pin |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.12` | `aa6c871` | workspace | at the pin |
@@ -37,7 +38,7 @@ pin.
 | governance | bulletproof-governance-plugin | `governance--v0.4.0` | `b0db429` | workspace | at the pin |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.6` | `9781142` | browser | 5 commits ahead |
 | marketplace | bulletproof-marketplace | no tag; `main` | `18a2ab0` | workspace | at the pin |
-| memory | bulletproof-memory | `v1.1.30` | `8aee2ba` | workspace, node-services, python-services | diverged: the pin is on release/1.1.x; main 21 ahead, 1 behind (2026-12-07) |
+| memory | bulletproof-memory | `v1.1.31` | `5fe4471` | workspace, node-services, python-services | diverged: the pin is on release/1.1.x (v1.1.30 plus the AAB signer); main carries unreleased work (2026-12-09) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
 | process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.7` | `0baeea1` | workspace | 2 commits ahead |
@@ -50,14 +51,15 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
 ## How each one runs at `main`
 
 - **Services with a container of their own.** `compose.yaml` has a service, named after the
-  component, for a2a-gateway, event-router, runtime-security, metrics-engine, compliance and
-  docs-portal (all from the `python-services` image) and for memory (from `node-services`,
+  component, for a2a-gateway, authz-broker, event-router, runtime-security, metrics-engine,
+  compliance and docs-portal (all from the `python-services` image) and for memory (from `node-services`,
   with `memory-setup` from the same image and `memory-dashboard` from `python-services`).
   Each has a build script `build/components/<name>.sh` (memory's dashboard has
   `build/components/memory-dashboard.sh`) and a service directory under
   `images/<image>/rootfs/opt/bp/services/`. The front door
   (`images/front/rootfs/etc/caddy/Caddyfile`) routes paths under `/api/<component>/` for
-  a2a-gateway (its keyed routes only), event-router, runtime-security, metrics-engine and
+  a2a-gateway (its keyed routes only; authz-broker has no route: docs/trust.md), event-router,
+  runtime-security, metrics-engine and
   compliance (`readyz` and `v1/summary` only), and, since the owner's ruling W12, three full
   views inside the frame: the memory dashboard at `/memory/*`, compliance's portal at
   `/compliance/*` and docs-portal at `/docs/*` (`/docs/`, `/docs/healthz` and `/docs/p/*`).

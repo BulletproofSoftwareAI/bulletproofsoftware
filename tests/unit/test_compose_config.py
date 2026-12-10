@@ -53,7 +53,9 @@ SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "e
             "a2a-gateway", "project-state", "runtime-security", "metrics-engine", "compliance",
             "docs-portal", "memory", "memory-setup", "memory-dashboard", "memory-mcp",
             "ollama-relay", "bphome", "front", "egress", "claude-install", "workspace",
-            "judge-dir"}
+            "judge-dir",
+            # The AAB release (v1.0.4): the agent authorization broker, in its own container.
+            "authz-broker"}
 ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup", "claude-install", "judge-dir"}
 # init and its twin pre-init (Task 8.1, review 1, finding 1): one block, two commands
 # (init_twin_violations); what a rule says of init's mounts and groups holds for both.
@@ -99,6 +101,8 @@ VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:100
 SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                "event-router": "event-router", "a2a-gateway": "a2a-gateway",
                "runtime-security": "runtime-security",
+               # The AAB release: the broker's node seed and its two tokens (group 7022).
+               "authz-broker": "authz-broker",
                "metrics-engine": "metrics-engine", "compliance": "compliance",
                "docs-portal": "docs-portal",
                "bphome": "bphome", "project-state": "project-state", "firststart": "firststart",
@@ -1065,8 +1069,9 @@ def test_the_audit_token_is_copied_from_event_router_to_a2a_gateway():
     there, so a2a-gateway still mounts only its own directory and has only its own group.
     event-router's gateway lets a2a-gateway through (REACH)."""
     assert ["event-router", "token"] in read_table("secrets")
+    # The AAB release adds the gateway's one other copy: the broker's pep token.
     assert [r for r in read_table("shared-secrets") if r[2] == "a2a-gateway"] == [
-        ["event-router", "token", "a2a-gateway"]]
+        ["event-router", "token", "a2a-gateway"], ["authz-broker", "pep-token", "a2a-gateway"]]
     # Task 2.5 adds the one other copy of event-router's token, metrics-engine's.
     assert [r for r in read_table("shared-secrets") if r[0] == "event-router"] == [
         ["event-router", "token", "a2a-gateway"], ["event-router", "token", "metrics-engine"]]
@@ -1403,11 +1408,14 @@ def test_no_tmpfs_is_exec():
 SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "runtime-security": "7102",
                 "metrics-engine": "7103", "compliance": "7104", "docs-portal": "7105",
                 "memory": "7500", "memory-dashboard": "7106", "bphome": "7108",
-                "ollama-relay": "7109", "egress": "7110", "memory-mcp": "7501"}
+                "ollama-relay": "7109", "egress": "7110", "memory-mcp": "7501",
+                # The AAB release: the broker, 7111 (services table), on 8440.
+                "authz-broker": "7111"}
 LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security": 8093,
                   "metrics-engine": 8086, "compliance": 8740, "docs-portal": 8094,
                   "memory": 5681, "memory-dashboard": 8092, "bphome": 8001,
-                  "ollama-relay": 11434, "egress": 3128, "memory-mcp": 5682}
+                  "ollama-relay": 11434, "egress": 3128, "memory-mcp": 5682,
+                  "authz-broker": 8440}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. A component task adds its callers (Task 2.7 adds a2a-gateway to event-router,
 # Task 2.4 adds event-router to its targets).
@@ -1440,7 +1448,12 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # already has its own route out on edge (Task 3.3), so the relay gives it nothing new. front
 # was named here while the home app ran in front's container; Caddy relays nothing to egress,
 # so since the merge of Milestone 3 front is not on the list (docs/m4-test-rules.md).
+# authz-broker (the AAB release): a2a-gateway, its one policy enforcement point, which asks
+# it for a decision before every invoke, and bphome, which reads its health for the light.
+# front is not on the list: Caddy routes none of its paths; the operator uses
+# authz-broker-admin inside the container (docs/trust.md).
 REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
+         "authz-broker": ["a2a-gateway", "bphome"],
          "a2a-gateway": ["front", "bphome"], "runtime-security": ["front", "bphome"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
@@ -1549,6 +1562,11 @@ def test_one_service_per_container():
                     # docs-portal's DOCS_ROOT (Task 2.10): the work volume, read-only, whole.
                     assert (vol["target"], vol.get("read_only"), vol.get("volume")) == \
                         (WORK_READERS[name], True, None), (name, vol)
+                elif vol.get("source") == "authz-broker-data" and name == "a2a-gateway":
+                    # The AAB release: the gateway reads the broker's published node id, the
+                    # public/ folder alone, read-only, never the seed or the ledger.
+                    assert (vol["target"], vol.get("read_only"), vol.get("volume")) == \
+                        ("/aab", True, {"subpath": "public"}), (name, vol)
                 elif vol.get("source") != "secrets":
                     assert vol["source"] == f"{name}-data" and vol["target"] == f"/data/{name}", \
                         (name, vol)
@@ -1668,6 +1686,8 @@ VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
                        ("backups", _MARK)],
     "restore-compliance": [("compliance-data", "bp restore puts bpcd's ledger, keys and documents back, as uid 7104"),
                        ("backups", _MARK)],
+    "restore-authz-broker": [("authz-broker-data", "bp restore puts the broker's decision ledger and policy back, as uid 7111"),
+                       ("backups", _MARK)],
     "restore-memory": [("memory-data", "bp restore puts the proof engine's database and key pair back, as uid 7500"),
                        ("backups", _MARK)],
     # The backups volume: the archives and, during a run, the parts.
@@ -1681,6 +1701,7 @@ VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
     "backup-metrics-engine": [("backups", _PART)],
     "backup-runtime-security": [("backups", _PART)],
     "backup-compliance": [("backups", _PART)],
+    "backup-authz-broker": [("backups", _PART)],
     "backup-memory": [("backups", _PART)],
     "backup": [("backups", "writes the archive from the parts and removes them")],
     "restore-begin": [("backups", "unpacks the checked archive into the backups volume")],
@@ -1710,6 +1731,7 @@ VOLUME_WRITER_EXCEPTIONS: dict[str, list[tuple[str, str]]] = {
     "pre-upgrade-metrics-engine": [("backups", _PART)],
     "pre-upgrade-runtime-security": [("backups", _PART)],
     "pre-upgrade-compliance": [("backups", _PART)],
+    "pre-upgrade-authz-broker": [("backups", _PART)],
     "pre-upgrade-memory": [("backups", _PART)],
     "pre-upgrade": [("backups", "writes pre-upgrade-<old>.tar.zst from the parts"),
                     ("state", "records /state/pre-upgrade/<old>, the backup firststart needs "
@@ -2235,7 +2257,8 @@ def test_the_fingerprint_s_volumes_are_mounted_where_init_mounts_them():
     assert set(covered) == {
         r.target for r in rows if r.kind in ("files", "sqlite") and r.target != "secrets"}
     assert set(covered) == {"event-router-data", "bphome-data", "work", "metrics-engine-data",
-                            "runtime-security-data", "compliance-data", "memory-data"}
+                            "runtime-security-data", "compliance-data", "memory-data",
+                            "authz-broker-data"}
     cfg = upgrading()
     begin, init = services(cfg)["pre-upgrade-begin"], services(cfg)["init"]
     assert begin["user"].split(":")[0] == init["user"].split(":")[0] == "7000"
@@ -2586,7 +2609,11 @@ DEPENDS = {
     "event-router": {"init": DONE},
     # No volume, and it calls nothing at start: its audit events go to event-router per
     # invocation (Task 2.7), so it does not wait for it.
-    "a2a-gateway": {"init": DONE},
+    # The AAB release: every invoke asks the broker first, fail-closed (AAB_REQUIRED=1),
+    # and the node id it checks comes from the broker's volume, so it waits for it healthy.
+    "a2a-gateway": {"init": DONE, "authz-broker": HEALTHY},
+    # The AAB release: its SQLite ledger and policy on its own volume, nothing else at start.
+    "authz-broker": {"init": DONE},
     # runtime-security (Task 2.8): its SQLite databases on its own volume, nothing else at
     # start (no store, so no first-start step and no wait for firststart).
     "runtime-security": {"init": DONE},
@@ -2797,7 +2824,7 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                                                                 "metrics-engine", "compliance",
                                                                 "docs-portal", "memory-dashboard",
                                                                 "bphome", "ollama-relay",
-                                                                "egress"}
+                                                                "egress", "authz-broker"}
     assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup",
                                                              "memory-mcp"}
     assert set(role_containers(base())["workspace"]) == {"project-state", "claude-install",
@@ -3021,7 +3048,9 @@ def test_scripts_take_secrets_only_from_their_own_files():
 VOLUMES = {"secrets", "postgres-data", "qdrant-data", "valkey-data", "event-router-data",
            "metrics-engine-data", "memory-data", "work", "state", "runtime-security-data",
            "compliance-data", "bphome-data", "backups", "claude-code", "claude-config", "workspace-home",
-           "approval-decisions", "approval-requests", "step-up", "settings"}
+           "approval-decisions", "approval-requests", "step-up", "settings",
+           # The AAB release: the broker's ledger, policy and published node id.
+           "authz-broker-data"}
 
 
 def volume_violations(cfg: dict, raw: dict) -> list[str]:

@@ -127,15 +127,15 @@ NO_DATA = {"egress"}
 
 
 def volume_owners() -> dict[str, str]:
-    """Every volume of the stack (all 20, main's claude-code of Task 4.1, pull request 47's
+    """Every volume of the stack (all 21, main's claude-code of Task 4.1, pull request 47's
     approval-decisions of Task 5.2, train 1's claude-config and workspace-home (M4 slice
-    S9) and approval-requests (Task 4.5), and W12's step-up and settings included:
-    tests/unit/test_compose_config.py pins the table to compose.yaml's volumes), each with the
-    owner it is read as."""
+    S9) and approval-requests (Task 4.5), W12's step-up and settings, and the AAB release's
+    authz-broker-data included: tests/unit/test_compose_config.py pins the table to
+    compose.yaml's volumes), each with the owner it is read as."""
     rows = [line.split() for line in VOLUME_OWNERS_TABLE.read_text().splitlines()
             if line.strip() and not line.lstrip().startswith("#")]
     owners = {row[0]: f"{row[1]}:{row[2]}" for row in rows}
-    assert len(owners) == 20, owners
+    assert len(owners) == 21, owners
     # W12c and W12 (2026-11-23): the two shares bphome (7108) writes.
     assert (owners.get("step-up"), owners.get("settings")) == ("7108:7018", "7108:7019"), owners
     return owners
@@ -467,7 +467,7 @@ def test_downgrade_refused_and_data_untouched(stack_factory, previous_image):
     image: pre-init, the first one-shot, refuses before it touches anything, with one line
     naming both versions and what to do, and nothing else starts, because everything waits
     for it (the stores directly, everything else through init). Every volume of the stack,
-    all 20, is as it was, byte for byte and to the nanosecond of every entry's modification
+    all 21, is as it was, byte for byte and to the nanosecond of every entry's modification
     time (review 1, finding 8), and this build starts on it again."""
     stack = stack_factory()
     stack.wait_healthy()

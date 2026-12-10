@@ -368,7 +368,8 @@ def test_existing_containers_gained_no_route_to_egress(stack):
              "    print('no answer')\n")
     # Milestone 2's containers off edge too (the merge of main into the M4 head).
     for container in ("event-router", "a2a-gateway", "project-state", "runtime-security",
-                      "metrics-engine", "compliance", "docs-portal", "memory", "memory-dashboard"):
+                      "metrics-engine", "compliance", "docs-portal", "memory", "memory-dashboard",
+                      "authz-broker"):
         proc = stack.exec(container, ["/usr/bin/python3", "-I", "-c", probe])
         assert (proc.returncode, proc.stdout.strip()) == (0, "no answer"), (container, proc)
     peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"

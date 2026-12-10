@@ -62,7 +62,9 @@ PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_INPUT=1 "$PY" -I -m pip install --no-cach
   -r "$B/components/a2a-gateway.requirements.txt"
 PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY" -I -m pip check
 PIP_DISABLE_PIP_VERSION_CHECK=1 "$PY" -I -m pip uninstall --yes pip
-left=$(find "$DEST/venv" \( -name 'pip' -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name 'setuptools*' \) -print)
+# setuptools by its own names, not by prefix: cffi (cryptography needs it, since v1.2.17)
+# ships cffi/setuptools_ext.py, its own build helper, which is not setuptools.
+left=$(find "$DEST/venv" \( -name 'pip' -o -name 'pip[0-9]*' -o -name 'pip-*' -o -name setuptools -o -name 'setuptools-*' -o -name pkg_resources -o -name _distutils_hack -o -name '*.whl' \) -print)
 [ -z "$left" ] || die "pip is still in the venv: $left"
 
 cp -R "$SRC/src" "$DEST/src"
