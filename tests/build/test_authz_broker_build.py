@@ -1,12 +1,12 @@
 """The authz-broker build inputs (the AAB release, 2026-12-09, for v1.0.4), offline.
 
-- the Dockerfile's AUTHZ_BROKER_COMMIT equals the components.lock commit (tag v0.2.0), the
+- the Dockerfile's AUTHZ_BROKER_COMMIT equals the components.lock commit (tag v0.2.1), the
   lock names the build script, and the runtime stage carries the finished tree, the launcher
   and the admin command;
 - the venv lock is a2a-gateway's (one cooled set for both services): every package pinned by
   version and SHA-256, the same 26 pins and hashes, and the same wheel record, which proves
   the 14-day cooldown;
-- the reviewed overrides move exactly the broker's 15 pins that differ from that set, so
+- the reviewed overrides move exactly the broker's 11 pins that differ from that set, so
   build/check_component_pins.py passes on the component's own requirements.txt (copied
   below) and fails when one of them moves;
 - build/stage_component.py stages only the listed files; the stack's starter policy loads
@@ -44,29 +44,29 @@ POLICY = COMP / f"{NAME}.policy.yaml"
 GATEWAY_REQS = COMP / "a2a-gateway.requirements.txt"
 GATEWAY_RECORD = COMP / "a2a-gateway.wheels.json"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
-LOCK_COMMIT = "bc93c0961a96549b7678773570e5f19af1ded671"
+LOCK_COMMIT = "a7a6ace711db4281a124787cbe18a635f9919319"
 
-# bulletproof-authz-broker's requirements.txt at the lock commit (tag v0.2.0), as uv wrote
-# it: these are its 26 pins (read from v0.1.0's archive on 2026-12-09; v0.2.0's file is the
-# same, git diff b719344 bc93c09 -- requirements.txt, 2026-12-10). A lock bump that
+# bulletproof-authz-broker's requirements.txt at the lock commit (tag v0.2.1), as uv wrote
+# it: these are its 26 pins (read from the tag's file on 2026-12-10; v0.2.1 moved fastapi,
+# idna, opentelemetry-api, uvicorn and uvloop past the 14-day cooldown). A lock bump that
 # changes one fails test_component_pins_match_the_lock until this copy and the overrides
 # are reviewed.
 COMPONENT_PINS = {
     "annotated-doc": "0.0.7", "annotated-types": "0.8.0", "anyio": "4.16.0",
     "certifi": "2026.11.20", "cffi": "2.1.1", "click": "8.5.1", "cryptography": "50.0.2",
-    "fastapi": "0.166.0", "h11": "0.16.0", "httpcore": "1.0.9", "httptools": "0.9.0",
-    "httpx": "0.29.0", "idna": "3.21", "opentelemetry-api": "1.46.1", "pycparser": "3.12",
+    "fastapi": "0.165.0", "h11": "0.16.0", "httpcore": "1.0.9", "httptools": "0.9.0",
+    "httpx": "0.29.0", "idna": "3.20", "opentelemetry-api": "1.45.2", "pycparser": "3.12",
     "pydantic": "2.14.4", "pydantic-core": "2.50.5", "python-dotenv": "1.2.4",
     "pyyaml": "6.0.4", "starlette": "1.10.0", "typing-extensions": "4.16.0",
-    "typing-inspection": "0.4.5", "uvicorn": "0.56.0", "uvloop": "0.24.0",
+    "typing-inspection": "0.4.5", "uvicorn": "0.54.0", "uvloop": "0.23.0",
     "watchfiles": "1.3.0", "websockets": "17.4",
 }
-# The 15 overrides: the six pins uploaded inside the 14-day cooldown on 2026-12-09, and the
-# nine that follow so the two services share one set.
+# The 11 overrides: the broker's own releases that differ from a2a-gateway's, moved so the
+# two services share one set (v0.2.0's six cooldown overrides: v0.2.1 pins four of them at
+# the stack's versions, and fastapi 0.165.0 and httpx 0.29.0 are cooled but not needed).
 OVERRIDDEN = {
-    "fastapi": ("0.166.0", "0.162.0"), "httpx": ("0.29.0", "0.28.1"), "idna": ("3.21", "3.20"),
-    "opentelemetry-api": ("1.46.1", "1.45.2"), "uvicorn": ("0.56.0", "0.54.0"),
-    "uvloop": ("0.24.0", "0.23.0"), "annotated-doc": ("0.0.7", "0.0.5"),
+    "fastapi": ("0.165.0", "0.162.0"), "httpx": ("0.29.0", "0.28.1"),
+    "annotated-doc": ("0.0.7", "0.0.5"),
     "anyio": ("4.16.0", "4.15.1"), "certifi": ("2026.11.20", "2026.10.23"),
     "click": ("8.5.1", "8.5.0"), "pydantic": ("2.14.4", "2.14.1"), "pyyaml": ("6.0.4", "6.0.3"),
     "typing-inspection": ("0.4.5", "0.4.4"), "websockets": ("17.4", "17.3"),
@@ -83,7 +83,7 @@ def _pin_blocks(path: Path) -> dict[str, tuple[str, list[str]]]:
 def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)[NAME]
     assert (comp.repo, comp.tag, comp.commit) == (
-        "BulletproofSoftwareAI/bulletproof-authz-broker", "v0.2.0", LOCK_COMMIT)
+        "BulletproofSoftwareAI/bulletproof-authz-broker", "v0.2.1", LOCK_COMMIT)
     assert comp.build == f"build/components/{NAME}.sh"
     assert comp.containers == ("python-services",)
     text = DOCKERFILE.read_text()
@@ -141,7 +141,7 @@ def test_component_pins_match_the_lock(tmp_path):
     proc = subprocess.run([sys.executable, "-I", str(BUILD / "check_component_pins.py"), str(req),
                            str(REQS), str(OVERRIDES)], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
-    assert ("26 component pins match the lock (15 reviewed overrides, 26 locked packages)"
+    assert ("26 component pins match the lock (11 reviewed overrides, 26 locked packages)"
             in proc.stdout)
 
 
@@ -162,7 +162,7 @@ def staged_remote(tmp_path):
     remote = Remote(base, "bulletproof-authz-broker", tmp_path / "work")
     w = remote.work
     (w / "src" / "aab").mkdir(parents=True)
-    (w / "src" / "aab" / "__init__.py").write_text('__version__ = "0.2.0"\n')
+    (w / "src" / "aab" / "__init__.py").write_text('__version__ = "0.2.1"\n')
     for d in ("tests", "examples", "integrations", "docs"):
         (w / d).mkdir()
         (w / d / "x.txt").write_text(d + "\n")
@@ -170,12 +170,12 @@ def staged_remote(tmp_path):
         (w / name).write_text(name + "\n")
     subprocess.run(["git", "add", "."], cwd=w, check=True, capture_output=True)
     commit = remote.commit("release")
-    remote.tag("v0.2.0")
+    remote.tag("v0.2.1")
     lock = tmp_path / "components.lock"
     lock.write_text(textwrap.dedent(f"""\
         [components.authz-broker]
         repo = "BulletproofSoftwareAI/bulletproof-authz-broker"
-        tag = "v0.2.0"
+        tag = "v0.2.1"
         commit = "{commit}"
         containers = ["python-services"]
         """))

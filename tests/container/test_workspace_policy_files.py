@@ -411,11 +411,12 @@ def test_the_governance_venv_keeps_portalocker_3_2_0(image):
 
 
 # The governance release the policy directory and the #35 wrappers need (components.lock tag
-# governance--v0.4.0, and the marketplace commit whose catalogue pins it; 9e 2026-11-23,
+# governance--v0.4.1, and the marketplace commit whose catalogue pins it; 9e 2026-11-23,
 # 2026-11-24 for 0.3.14: git's global options, release checklist row G2; 2026-11-28 for 0.3.15,
 # its guards unchanged; 2026-11-29 for 0.3.16, both memory prefixes; 2026-12-07 for 0.4.0,
-# the staging pattern's ReDoS fix and the per-session delegation cap).
-GOVERNANCE_VERSION = "0.4.0"
+# the staging pattern's ReDoS fix and the per-session delegation cap; 2026-12-10 for 0.4.1,
+# change-impact's estate extension points, guards/ unchanged).
+GOVERNANCE_VERSION = "0.4.1"
 CATALOGUE = "/opt/bp/claude-seed/marketplace/.claude-plugin/marketplace.json"
 
 
