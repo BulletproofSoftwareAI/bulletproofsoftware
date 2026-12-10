@@ -42,7 +42,7 @@
 # Three refs on 2026-12-09 (the AAB release, for v1.0.4): authz-broker v0.1.0 (new component),
 # a2a-gateway v1.2.17 and memory v1.1.31.
 # authz-broker's again on 2026-12-10 (v0.2.0, for v1.0.4): the operator console.
-# Five refs again on 2026-12-10 (the suite v1.0.4 pins): authz-broker v0.2.1,
+# Five refs again on 2026-12-10 (the suite v1.0.4 pins): authz-broker v0.2.2,
 # conductor-kernel--v0.2.13, conductor-dev--v1.2.14, governance--v0.4.1, and marketplace main.
 
 [components.a2a-gateway]
@@ -66,6 +66,10 @@ commit = "d9a2ecdfe95d6ea2968c27bb81fdbe8952b80ca7"
 containers = ["node-services"]
 
 [components.authz-broker]
+# 2026-12-10: v0.2.2 (federation reconstruct() orders a trail's steps causally, parents
+# before children, instead of by millisecond timestamp and then the random part of the
+# decision id; requirements.txt and requirements.in unchanged from v0.2.1, so the
+# overrides and the cooled set stand); main is at the tag commit (git ls-remote).
 # 2026-12-10: v0.2.1 (ledger reads take the ledger's lock, so a read no longer races an
 # append on the shared SQLite connection; its own pins moved past the 14-day cooldown:
 # fastapi 0.165.0, idna 3.20, opentelemetry-api 1.45.2, uvicorn 0.54.0, uvloop 0.23.0).
@@ -80,8 +84,8 @@ containers = ["node-services"]
 # hash-chained decision ledger; observe -> propose -> enforce). Its venv is the stack's
 # cooled set (authz-broker.overrides); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-authz-broker"
-tag = "v0.2.1"
-commit = "a7a6ace711db4281a124787cbe18a635f9919319"
+tag = "v0.2.2"
+commit = "9f2c655f641ef4d41b4d8b9331330d4e045bd71e"
 containers = ["python-services"]
 build = "build/components/authz-broker.sh"
 

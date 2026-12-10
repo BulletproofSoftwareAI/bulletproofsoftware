@@ -1,4 +1,4 @@
-# The stack's starter policy for authz-broker (the shape `aab init` writes at v0.1.0, v0.2.0 and v0.2.1).
+# The stack's starter policy for authz-broker (the shape `aab init` writes at v0.1.0, v0.2.0, v0.2.1 and v0.2.2).
 # authz-broker-serve copies it to /data/authz-broker/policy.yaml on the first start only;
 # from then on the file on the authz-broker-data volume is the policy (`aab enroll`,
 # `aab propose --apply` and `aab reload` change it there), and a new image never overwrites it.
