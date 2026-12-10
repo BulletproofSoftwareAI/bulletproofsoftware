@@ -300,7 +300,7 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
     # by design, M4 slice S9), so wait for the exact answer with memory red: waiting for a 503
     # passed at once on the stale answer (container suite m38-s44). From then on it must
     # read exactly that, never 200 and never the whole stack's answer.
-    red = healthz_answer(19, ("memory",))
+    red = healthz_answer(20, ("memory",))
     wait_for(lambda: stack.http("/healthz") == red, 60, "/healthz naming memory")
 
     stack.compose("start", "memory-setup", check=True)
@@ -315,7 +315,7 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
     while time.monotonic() < deadline:
         # Memory still red and nothing else changed: 503 naming memory and the terminal (amber
         # by design). One clause, which fails on 200, on the whole stack's answer
-        # (healthz_answer(19)) and on any other light going red (review 44-m38, Low 3).
+        # (healthz_answer(20)) and on any other light going red (review 44-m38, Low 3).
         answer = stack.http("/healthz")
         assert answer == red, answer[1]
         time.sleep(3)
@@ -326,7 +326,7 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
              "memory-setup to finish")
     assert inspect(stack, "memory-setup", "{{.State.ExitCode}}") == "0", stack.logs("memory-setup")
     assert "memory-setup: qdrant: set up" in stack.logs("memory-setup")
-    wait_for(lambda: stack.http("/healthz") == healthz_answer(19), 120,
+    wait_for(lambda: stack.http("/healthz") == healthz_answer(20), 120,
              "/healthz to be the whole stack's answer again")
 
 
@@ -385,10 +385,10 @@ def test_memory_refuses_placeholder(stack):
     # The home app collects the lights on its own clock: its /healthz follows a moment later.
     # A whole test stack already answers 503 (the terminal is amber by design), so wait for
     # the exact answer with memory red, not for a 503 (container suite m38-s44).
-    wait_for(lambda: stack.http("/healthz") == healthz_answer(19, ("memory",)), 60,
+    wait_for(lambda: stack.http("/healthz") == healthz_answer(20, ("memory",)), 60,
              "/healthz naming memory")
     # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
-    assert stack.http("/healthz") == healthz_answer(19, ("memory",))
+    assert stack.http("/healthz") == healthz_answer(20, ("memory",))
 
     proc = stack.run("init", ["-c", WRITE_SECRET], entrypoint="sh",
                      stdin=secrets.token_urlsafe(32) + "\n")

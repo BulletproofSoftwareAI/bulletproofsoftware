@@ -347,7 +347,7 @@ def test_first_start_resumes_after_kill(stack_factory, tmp_path):
                 stack._front = None
             time.sleep(2)
         assert statuses and 200 not in statuses, statuses
-        assert bodies[-1] == healthz_answer(19, ("first-start", "memory", "memory-mcp",
+        assert bodies[-1] == healthz_answer(20, ("first-start", "memory", "memory-mcp",
                                                  "memory-dashboard"))[1], \
             bodies[-3:]
         assert_closed(stack, "firststart was killed")
