@@ -1,0 +1,893 @@
+"""bulletproof-install.sh: the top-level picker (reset plan section 3; Marc's decisions 10.3 and
+10.4, and the recommended set of 2026-12-11 that adds Code Hardener and Compliance).
+
+Offline: claude, git and docker are stubs on PATH that record every call, so these tests run in
+CI with no Docker daemon, no network and no Claude Code. Each test gets its own HOME, BP_HOME,
+stack folder and Claude config folder. The script runs under /bin/dash when there is one (the
+CI runner's /bin/sh), so it is checked as POSIX sh, not as bash.
+
+Covered: every tool alone; a pair with a soft link and the same tool without its partner; the
+conductor-dev -> conductor-kernel pull-in; all; the recommended set (which holds a tool that
+cannot install yet); --add and --remove (with and without --purge, a plugin, the dashboard, and
+a refusal); an unknown tool; no terminal and no flags; the checklist on a real pseudo-terminal;
+--dry-run; a commit that does not match the catalog; a broken catalog.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import pty
+import select
+import shutil
+import stat
+import subprocess
+import time
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "bulletproof-install.sh"
+CATALOG = json.loads((ROOT / "catalog.json").read_text())
+TOOLS = {t["name"]: t for t in CATALOG["tools"]}
+AVAILABLE = [t["name"] for t in CATALOG["tools"] if t["status"] == "available"]
+COMING_SOON = [t["name"] for t in CATALOG["tools"] if t["status"] == "coming-soon"]
+LINKS = [(t["name"], link) for t in CATALOG["tools"] for link in t.get("optional_links", [])]
+# What the curl stub serves as a tool's release install script.
+DOWNLOAD = 'echo "install.sh ran in $(pwd) AGENTDR_HOME=${AGENTDR_HOME-}" >>"$STUB_LOG"\n'
+BUNDLED = set(TOOLS["dashboard"]["bundles"])
+SHELL = "/bin/dash" if Path("/bin/dash").is_file() else "/bin/sh"
+
+# The stubs log one line per call: "<tool> | <cwd> | <args>".
+CLAUDE_STUB = r"""#!/bin/sh
+printf 'claude | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
+case "$*" in
+    "$STUB_FAIL") exit 1 ;;
+    "plugin marketplace list --json")
+        if [ -f "$STUB_DIR/marketplaces.json" ]; then cat "$STUB_DIR/marketplaces.json"; else echo '[]'; fi ;;
+    "plugin marketplace add "*)
+        printf '[{"name": "bulletproof", "source": "github", "repo": "%s"}]\n' "$4" >"$STUB_DIR/marketplaces.json" ;;
+esac
+exit 0
+"""
+
+GIT_STUB = r"""#!/bin/sh
+dir=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -c) shift 2 ;;
+        -C) dir=$2; shift 2 ;;
+        *) break ;;
+    esac
+done
+case $1 in
+    clone)
+        printf 'git | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
+        ref= url= dest=
+        shift
+        while [ "$#" -gt 0 ]; do
+            case $1 in
+                --branch) ref=$2; shift 2 ;;
+                --depth) shift 2 ;;
+                --*) shift ;;
+                *) if [ -z "$url" ]; then url=$1; else dest=$1; fi; shift ;;
+            esac
+        done
+        mkdir -p "$dest/.git"
+        sha=$(awk -v k="$url $ref" '$1 " " $2 == k { print $3 }' "$STUB_DIR/shas")
+        printf '%s\n' "${sha:-0000000000000000000000000000000000000000}" >"$dest/.git/stub-sha"
+        printf 'echo "install.sh ran in $(pwd) AGENTDR_HOME=${AGENTDR_HOME-}" >>"$STUB_LOG"\n' >"$dest/install.sh"
+        printf '# example\nEXAMPLE_SETTING=1\nA2A_AUDIT_EVENT_ROUTER_URL=http://localhost:8085/events\n' >"$dest/.env.example"
+        ;;
+    rev-parse) cat "$dir/.git/stub-sha" ;;
+    *) echo "git stub: unexpected $*" >&2; exit 1 ;;
+esac
+"""
+
+CURL_STUB = r"""#!/bin/sh
+printf 'curl | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
+out=
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        -o) out=$2; shift 2 ;;
+        *) shift ;;
+    esac
+done
+cp "$STUB_DIR/download" "$out"
+"""
+
+DOCKER_STUB = r"""#!/bin/sh
+printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
+case "$*" in
+    "$STUB_FAIL") exit 1 ;;
+    "compose version") echo "Docker Compose version v2.stub" ;;
+    *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
+    *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
+    "volume ls -q --filter label=com.docker.compose.project=proj")
+        echo proj_data
+        [ -z "${STUB_EXTRA_VOLUME-}" ] || echo "$STUB_EXTRA_VOLUME" ;;
+    "inspect --format {{index .Config.Labels \"com.docker.compose.project\"}} c1") echo proj ;;
+    "inspect --format "*) echo "proj_data /data"; echo "other_work /work" ;;
+    "volume inspect --format "*proj_data) echo proj ;;
+    "volume inspect --format "*) echo someone-else ;;
+    "cp c1:/data -") echo "tar of /data" ;;
+    *"--profile tools run --rm backup") echo "bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume" ;;
+    *"--profile tools run --rm -T archive get bp-1.4.0-20261118T110640Z.tar.zst") echo "the archive" ;;
+esac
+exit 0
+"""
+
+
+class World:
+    def __init__(self, tmp: Path):
+        self.tmp = tmp
+        self.home = tmp / "home"
+        self.bp = tmp / "bp"
+        self.stack = tmp / "stack"
+        self.claude = tmp / "claude"
+        self.stub = tmp / "stub"
+        self.bin = tmp / "bin"
+        self.log = tmp / "calls.log"
+        for d in (self.home, self.stack, self.claude, self.stub, self.bin):
+            d.mkdir(parents=True)
+        for name, body in (("claude", CLAUDE_STUB), ("git", GIT_STUB), ("docker", DOCKER_STUB),
+                           ("curl", CURL_STUB)):
+            p = self.bin / name
+            p.write_text(body)
+            p.chmod(0o755)
+        lines = []
+        for t in CATALOG["tools"]:
+            if "repo" in t:
+                lines.append(f"https://github.com/{t['repo']}.git {t['ref']} {t['commit']}\n")
+        (self.stub / "shas").write_text("".join(lines))
+        # The real catalog, except that a release install script's checksum is the one of what
+        # the curl stub serves (test_a_download_that_is_not_the_catalogs_is_refused uses the
+        # real catalog).
+        (self.stub / "download").write_text(DOWNLOAD)
+        served = hashlib.sha256(DOWNLOAD.encode()).hexdigest()
+        cat = json.loads(json.dumps(CATALOG))
+        for t in cat["tools"]:
+            if "script" in t.get("install", {}):
+                t["install"]["sha256"] = served
+        self.catalog = tmp / "catalog.json"
+        self.catalog.write_text(json.dumps(cat))
+        (self.stack / "compose.yaml").write_text("services: {}\n")
+        (self.stack / "images.lock").write_text("BP_INIT_IMAGE=stub\n")
+        (self.stack / "codehardener-setup.sh").write_text(
+            'echo "codehardener-setup ran in $(pwd)" >>"$STUB_LOG"\n')
+        (self.stack / "codehardener.bps.yaml").write_text("services: {}\n")
+        self.log.write_text("")
+
+    def env(self, **extra) -> dict:
+        env = {
+            "PATH": f"{self.bin}:/usr/bin:/bin",
+            "HOME": str(self.home),
+            "BP_HOME": str(self.bp),
+            "BP_STACK_DIR": str(self.stack),
+            "CLAUDE_CONFIG_DIR": str(self.claude),
+            "TMPDIR": str(self.tmp),
+            "STUB_LOG": str(self.log),
+            "STUB_DIR": str(self.stub),
+            "STUB_FAIL": "none",
+            "BP_CATALOG": str(self.catalog),
+            "LC_ALL": "C",
+        }
+        env.update(extra)
+        return env
+
+    def run(self, *args: str, stdin=subprocess.DEVNULL, **extra) -> subprocess.CompletedProcess:
+        return subprocess.run([SHELL, str(SCRIPT), *args], capture_output=True, text=True,
+                              stdin=stdin, env=self.env(**extra), timeout=60)
+
+    def calls(self) -> list[str]:
+        # "docker compose version" is the preflight's probe, not a change.
+        return [ln for ln in self.log.read_text().splitlines()
+                if ln and not ln.endswith("| compose version")]
+
+    def installed(self) -> list[str]:
+        f = self.bp / "installed"
+        return f.read_text().split() if f.exists() else []
+
+    def tool_dir(self, tool: str) -> Path:
+        return self.bp / "tools" / f"bp-{tool}"
+
+    def env_file(self, tool: str) -> Path:
+        return Path(TOOLS[tool]["env_file"].replace("{dir}", str(self.tool_dir(tool))))
+
+
+def env_values(path: Path) -> dict:
+    out = {}
+    for ln in path.read_text().splitlines():
+        if "=" in ln and not ln.startswith("#"):
+            k, v = ln.split("=", 1)
+            out[k] = v
+    return out
+
+
+def links_block(path: Path) -> list[str]:
+    lines = path.read_text().splitlines()
+    begin = [i for i, ln in enumerate(lines) if ln.startswith("# >>> bulletproof-install links")]
+    if not begin:
+        return []
+    end = lines.index("# <<< bulletproof-install links")
+    return lines[begin[0] + 1:end]
+
+
+@pytest.fixture
+def world(tmp_path):
+    return World(tmp_path)
+
+
+def ok(proc: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
+    assert proc.returncode == 0, f"exit {proc.returncode}\nstdout:\n{proc.stdout}\nstderr:\n{proc.stderr}"
+    return proc
+
+
+# --- the script itself ----------------------------------------------------------------------
+
+def test_shellcheck_is_clean_as_posix_sh():
+    if shutil.which("shellcheck") is None:
+        pytest.fail("shellcheck is not installed (CI's runner has it)")
+    proc = subprocess.run(["shellcheck", "--shell=sh", str(SCRIPT)], capture_output=True, text=True)
+    assert proc.returncode == 0, proc.stdout
+
+
+def test_dash_parses_it():
+    if not Path("/bin/dash").is_file():
+        pytest.skip("no /bin/dash here (CI's runner has it)")
+    subprocess.run(["/bin/dash", "-n", str(SCRIPT)], check=True)
+
+
+def test_the_catalog_holds_marcs_recommended_set_and_the_one_plugin_dependency():
+    assert CATALOG["profiles"]["recommended"] == [
+        "conductor-kernel", "conductor-dev", "governance", "validation-gate", "context-guard",
+        "memory", "dashboard", "codehardener", "compliance"]
+    plugin_deps = {t["name"]: t.get("requires", []) for t in CATALOG["tools"] if t["kind"] == "plugin"}
+    assert {k: v for k, v in plugin_deps.items() if v} == {"conductor-dev": ["conductor-kernel"]}
+    assert "authz-broker" in COMING_SOON and "compliance" in COMING_SOON
+    assert CATALOG["contract"] == "catalog/v1-draft"
+    for t in CATALOG["tools"]:
+        assert t["description"] and len(t["description"]) <= 60, t["name"]
+        if t.get("repo"):
+            assert len(t["commit"]) == 40 and t["ref"] == "v" + t["version"], t["name"]
+        if t["status"] == "available" and t["kind"] != "plugin":
+            assert t["install"]["command"], t["name"]
+    assert len(TOOLS["agentdr"]["install"]["sha256"]) == 64
+    for tool, link in LINKS:
+        assert link["tool"] in TOOLS and link["without"], tool
+        assert set(link.get("env", [])) == set(link.get("set", {})) | {c[0] for c in link.get("copy", [])}
+
+
+def test_help_and_list_need_no_terminal(world):
+    assert "--remove TOOL" in ok(world.run("--help")).stdout
+    out = ok(world.run("--list")).stdout
+    rows = {ln[2:].split()[0]: ln for ln in out.splitlines()[1:]}
+    assert list(rows) == list(TOOLS)
+    for tid, t in TOOLS.items():
+        assert t["description"] in rows[tid]
+        assert rows[tid].startswith("*") == (tid in CATALOG["profiles"]["recommended"])
+        assert ("coming soon" in rows[tid]) == (t["status"] == "coming-soon")
+    assert world.calls() == []
+
+
+# --- one tool, alone ------------------------------------------------------------------------
+
+@pytest.mark.parametrize("tool", AVAILABLE)
+def test_every_tool_installs_alone(world, tool):
+    proc = ok(world.run("--tools", tool, "--yes"))
+    t = TOOLS[tool]
+    want = [*t.get("requires", []), tool]
+    assert world.installed() == want
+    calls = world.calls()
+    if t["kind"] == "plugin":
+        assert "claude | " + str(ROOT) + " | plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace" in calls
+        assert calls[-1].endswith(f"plugin install {t['plugin']}@bulletproof")
+    elif t["kind"] == "stack":
+        assert calls[-2:] == [f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env pull",
+                              f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env up -d"]
+    elif tool == "codehardener":
+        assert any("compose --env-file images.lock --env-file tools.env up -d" in c for c in calls)
+        assert calls[-1] == f"codehardener-setup ran in {world.stack}"
+    else:
+        d = world.tool_dir(tool)
+        if "script" in t["install"]:
+            assert f"curl | {d} | -fsSL -o {d}/install.sh.part {t['install']['script']}" in calls
+            assert not any(c.startswith("git | ") for c in calls)
+        else:
+            assert any(c.startswith("git | ") and f"--branch {t['ref']} https://github.com/{t['repo']}.git" in c
+                       for c in calls)
+            assert (d / ".git").is_dir()
+        step = t["install"]["steps"][0]
+        if step[0] == "docker":
+            assert calls[-1] == f"docker | {d} | {' '.join(step[1:])}"
+        else:
+            assert calls[-1].startswith(f"install.sh ran in {d}")
+        if tool == "agentdr":
+            assert calls[-1].endswith(f"AGENTDR_HOME={d}/run")
+        for key in t.get("secrets", []):
+            f = world.env_file(tool)
+            assert stat.S_IMODE(f.stat().st_mode) == 0o600
+            value = env_values(f)[key]
+            assert len(value) == 64 and value not in proc.stdout + proc.stderr
+        if t.get("env_example"):
+            assert env_values(world.env_file(tool))["EXAMPLE_SETTING"] == "1"
+    assert "Installed: " + tool in proc.stdout or tool in proc.stdout
+
+
+@pytest.mark.parametrize("tool", COMING_SOON)
+def test_a_coming_soon_tool_cannot_be_picked(world, tool):
+    proc = world.run("--tools", tool, "--yes")
+    assert proc.returncode == 2
+    assert f"{tool} is coming soon and cannot be installed yet: {TOOLS[tool]['reason']}" in proc.stderr
+    assert world.calls() == [] and world.installed() == []
+
+
+def test_a_tool_alone_says_which_feature_its_missing_partner_turns_off(world):
+    proc = ok(world.run("--tools", "metrics-engine", "--yes"))
+    assert "metrics-engine without event-router: metrics-engine takes pushed events only" in proc.stdout
+    assert links_block(world.env_file("metrics-engine")) == []
+
+
+# --- a pair with a soft link ----------------------------------------------------------------
+
+def test_a_pair_is_wired_together_and_the_token_is_never_printed(world):
+    proc = ok(world.run("--tools", "metrics-engine,event-router", "--yes"))
+    assert world.installed() == ["metrics-engine", "event-router"]
+    token = env_values(world.env_file("event-router"))["EVENT_ROUTER_TOKEN"]
+    assert links_block(world.env_file("metrics-engine")) == [
+        "EVENT_ROUTER_URL=http://host.docker.internal:8085", f"EVENT_ROUTER_TOKEN={token}"]
+    assert token not in proc.stdout + proc.stderr
+    assert "metrics-engine without event-router" not in proc.stdout
+    # Both .env files were written before either tool started.
+    calls = world.calls()
+    starts = [i for i, c in enumerate(calls) if c.endswith("compose up -d --build")]
+    clones = [i for i, c in enumerate(calls) if c.startswith("git | ")]
+    assert len(starts) == 2 and max(clones) < min(starts)
+
+
+def test_a_link_into_the_dashboard_stack_is_reported_not_wired(world):
+    proc = ok(world.run("--tools", "agentdr,dashboard,event-router", "--yes"))
+    assert "event-router" not in world.installed()
+    assert "Provided by the dashboard stack: event-router" in proc.stdout
+    assert "agentdr is not wired to event-router, which runs inside the dashboard stack" in proc.stdout
+    assert links_block(world.env_file("agentdr")) == []
+
+
+# --- hard dependency ------------------------------------------------------------------------
+
+def test_conductor_dev_pulls_in_the_kernel_first(world):
+    ok(world.run("--tools", "conductor-dev", "--yes"))
+    installs = [c.rsplit(" ", 1)[-1] for c in world.calls() if "plugin install" in c]
+    assert installs == ["conductor-kernel@bulletproof", "conductor-dev@bulletproof"]
+    assert world.installed() == ["conductor-kernel", "conductor-dev"]
+
+
+# --- all, and the recommended set -----------------------------------------------------------
+
+def test_all_installs_every_available_tool(world):
+    proc = ok(world.run("--profile", "all", "--yes"))
+    own = [t for t in AVAILABLE if t not in BUNDLED]
+    assert sorted(world.installed()) == sorted(own)
+    assert f"Not installable yet, so not in 'all': {' '.join(COMING_SOON)}" in proc.stdout
+    for t in BUNDLED:
+        assert not world.tool_dir(t).exists(), t
+    # A second run has nothing left to do.
+    world.log.write_text("")
+    assert "Nothing to install." in ok(world.run("--profile", "all", "--yes")).stdout
+    assert world.calls() == []
+
+
+def test_the_recommended_set_fails_clearly_while_compliance_cannot_install(world):
+    proc = world.run("--profile", "recommended", "--yes")
+    assert proc.returncode == 1
+    assert "the recommended set includes compliance (Compliance), which cannot be installed yet" in proc.stderr
+    rest = [t for t in CATALOG["profiles"]["recommended"] if t != "compliance"]
+    hint = f"sh bulletproof-install.sh --tools {','.join(rest)} --yes"
+    assert hint in proc.stderr
+    assert world.calls() == [] and world.installed() == []
+    ok(world.run("--tools", ",".join(rest), "--yes"))
+    assert world.installed() == [t for t in rest if t not in BUNDLED]
+
+
+# --- add and remove -------------------------------------------------------------------------
+
+def test_add_installs_the_partner_and_rewires_and_restarts_the_tool_already_there(world):
+    ok(world.run("--tools", "metrics-engine", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", "event-router", "--yes"))
+    token = env_values(world.env_file("event-router"))["EVENT_ROUTER_TOKEN"]
+    assert f"EVENT_ROUTER_TOKEN={token}" in links_block(world.env_file("metrics-engine"))
+    assert world.calls()[-1] == f"docker | {world.tool_dir('metrics-engine')} | compose up -d"
+    assert "links in" in proc.stdout and token not in proc.stdout + proc.stderr
+    assert "already installed; nothing to add" in ok(world.run("--add", "event-router", "--yes")).stdout
+
+
+def test_remove_backs_up_first_keeps_data_and_unwires_the_neighbour(world):
+    ok(world.run("--tools", "metrics-engine,event-router", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "event-router", "--yes"))
+    er, me = world.tool_dir("event-router"), world.tool_dir("metrics-engine")
+    calls = world.calls()
+    assert calls[0] == f"docker | {er} | compose stop"
+    copy = [i for i, c in enumerate(calls) if c.endswith("| cp c1:/data -")]
+    assert len(copy) == 1
+    assert calls.index(f"docker | {er} | compose down") > copy[0]
+    assert calls[-1] == f"docker | {me} | compose up -d"
+    backups = list((world.bp / "backups").glob("event-router-*/proj_data.tar"))
+    assert len(backups) == 1 and backups[0].read_text() == "tar of /data\n"
+    # Only the tool's own volume is backed up, not one another project mounted into it.
+    assert not list((world.bp / "backups").glob("*/other_work.tar"))
+    assert links_block(world.env_file("metrics-engine")) == []
+    assert world.installed() == ["metrics-engine"] and er.is_dir()
+    assert "metrics-engine without event-router" in proc.stdout
+
+
+def test_purging_a_service_keeps_its_secrets_in_the_backup(world):
+    ok(world.run("--tools", "event-router", "--yes"))
+    token = env_values(world.env_file("event-router"))["EVENT_ROUTER_TOKEN"]
+    proc = ok(world.run("--remove", "event-router", "--purge", "--yes"))
+    saved = list((world.bp / "backups").glob("event-router-*/settings/.env"))
+    assert len(saved) == 1 and env_values(saved[0])["EVENT_ROUTER_TOKEN"] == token
+    assert stat.S_IMODE(saved[0].stat().st_mode) == 0o600
+    assert not world.tool_dir("event-router").exists() and token not in proc.stdout + proc.stderr
+
+
+def test_purge_is_refused_when_no_container_is_left_to_back_up_from(world):
+    ok(world.run("--tools", "agent-economics", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--remove", "agent-economics", "--purge", "--yes", STUB_NO_CONTAINERS="1")
+    assert proc.returncode == 1
+    assert "no container is left that mounts proj_data, so --purge would delete it unsaved" in proc.stderr
+    assert not any(c.endswith("down -v") or c.endswith("compose down") for c in world.calls())
+    assert world.calls()[-1].endswith("compose start")
+    assert "agent-economics" in world.installed() and world.tool_dir("agent-economics").is_dir()
+    # Without --purge the volumes stay, so the removal goes ahead.
+    ok(world.run("--remove", "agent-economics", "--yes", STUB_NO_CONTAINERS="1"))
+    assert world.calls()[-1].endswith("compose down")
+
+
+def test_purge_is_refused_when_one_volume_has_no_container_left(world):
+    # agent-economics' Postgres volume is mounted by its postgres container only; if that one
+    # is gone, the volume is still the project's and must not be deleted unsaved.
+    ok(world.run("--tools", "agent-economics", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--remove", "agent-economics", "--purge", "--yes", STUB_EXTRA_VOLUME="proj_pgdata")
+    assert proc.returncode == 1
+    assert "no container is left that mounts proj_pgdata" in proc.stderr
+    assert not any(c.endswith("down -v") for c in world.calls())
+    assert "agent-economics" in world.installed()
+    proc = ok(world.run("--remove", "agent-economics", "--yes", STUB_EXTRA_VOLUME="proj_pgdata"))
+    assert "kept, not backed up (no container mounts it): proj_pgdata" in proc.stdout
+    assert world.calls()[-1].endswith("compose down")
+
+
+def test_a_leftover_folder_that_is_not_a_checkout_is_refused(world):
+    world.tool_dir("event-router").mkdir(parents=True)
+    proc = world.run("--tools", "event-router", "--yes")
+    assert proc.returncode == 1 and "exists but is not a checkout" in proc.stderr
+    assert world.calls() == []
+
+
+def test_purging_codehardener_keeps_the_env_of_its_compose_folder_in_the_backup(world):
+    # Code Hardener's .env lives in its compose folder beside the stack, not in a tool folder.
+    ok(world.run("--tools", "codehardener", "--yes"))
+    ch = world.stack / "codehardener-0.2.2"
+    ch.mkdir()
+    (ch / ".env").write_text("CH_DB_PASSWORD=kept-for-the-restore\n")
+    world.log.write_text("")
+    ok(world.run("--remove", "codehardener", "--purge", "--yes"))
+    saved = list((world.bp / "backups").glob("codehardener-*/settings/compose/.env"))
+    assert len(saved) == 1 and saved[0].read_text() == "CH_DB_PASSWORD=kept-for-the-restore\n"
+    assert stat.S_IMODE(saved[0].stat().st_mode) == 0o600
+    calls = world.calls()
+    assert calls[-1] == f"docker | {ch} | compose -p bulletproofsoftware-codehardener down -v"
+    assert world.installed() == ["dashboard"]
+
+
+def test_a_release_file_codehardener_needs_is_checked_before_any_change(world):
+    (world.stack / "codehardener.bps.yaml").unlink()
+    proc = world.run("--tools", "codehardener", "--yes")
+    assert proc.returncode == 1
+    assert f"codehardener needs codehardener.bps.yaml in {world.stack}" in proc.stderr
+    assert world.calls() == [] and world.installed() == []
+    # A removal runs none of them, so it does not need them.
+    (world.stack / "codehardener.bps.yaml").write_text("services: {}\n")
+    ok(world.run("--tools", "codehardener", "--yes"))
+    (world.stack / "codehardener.bps.yaml").unlink()
+    (world.stack / "codehardener-setup.sh").unlink()
+    (world.stack / "codehardener-0.2.2").mkdir()
+    ok(world.run("--remove", "codehardener", "--yes"))
+    assert world.installed() == ["dashboard"]
+
+
+# --- the dashboard's "Not installed" lights: tools.env ----------------------------------------
+
+# Every tool the dashboard could be told about: one the user could have picked. The stack itself,
+# Code Hardener (whose light reads its pairing key) and a coming-soon tool (nobody could pick it,
+# and the stack may run it) are never named.
+NAMEABLE = [t["name"] for t in CATALOG["tools"]
+            if t["status"] == "available" and t["kind"] != "stack" and not t.get("self_detected")]
+
+
+def not_installed(world) -> list[str]:
+    lines = [ln for ln in (world.stack / "tools.env").read_text().splitlines()
+             if ln.startswith("BP_TOOLS_NOT_INSTALLED=")]
+    assert len(lines) == 1
+    value = lines[0].split("=", 1)[1]
+    return value.split(",") if value else []
+
+
+def stack_up(world) -> str:
+    return f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env up -d"
+
+
+def test_tools_env_names_every_tool_left_out_before_the_dashboard_starts(world):
+    assert "codehardener" not in NAMEABLE and "dashboard" not in NAMEABLE
+    # The stack runs authz-broker and compliance; neither can be picked yet, so neither is named
+    # (a down broker must stay red, not turn grey).
+    assert "authz-broker" not in NAMEABLE and "compliance" not in NAMEABLE
+    ok(world.run("--tools", "dashboard,memory,governance", "--yes"))
+    left_out = [t for t in NAMEABLE if t not in ("memory", "governance")]
+    assert not_installed(world) == left_out
+    # The bundled tools the user did not pick are named even though the stack runs them.
+    assert {"event-router", "metrics-engine", "docs-portal"} <= set(left_out)
+    # Written once, before the stack started: no second start for it.
+    assert world.calls().count(stack_up(world)) == 1
+    assert "Code Hardener" not in (world.stack / "tools.env").read_text()
+
+
+def test_tools_env_is_written_only_with_the_dashboard(world):
+    ok(world.run("--tools", "governance", "--yes"))
+    assert not (world.stack / "tools.env").exists()
+
+
+def test_add_and_remove_keep_tools_env_current(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    assert "event-router" in not_installed(world) and "agentdr" in not_installed(world)
+
+    # A tool the stack runs: --add only counts it in, and the dashboard restarts to read that.
+    world.log.write_text("")
+    proc = ok(world.run("--add", "event-router", "--yes"))
+    assert "event-router" not in not_installed(world)
+    assert world.calls() == [stack_up(world)]
+    assert world.installed() == ["dashboard"]
+    assert "Now counted as installed" in proc.stdout
+    listed = [ln for ln in ok(world.run("--list")).stdout.splitlines() if " event-router " in ln]
+    assert listed and "in dashboard" in listed[0]
+    ok(world.run("--add", "event-router", "--yes"))
+    assert "event-router" not in not_installed(world)
+
+    # Removing it counts it out again; nothing is stopped or deleted.
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "event-router", "--yes"))
+    assert "event-router" in not_installed(world)
+    assert world.calls() == [stack_up(world)]
+    assert "keeps running inside the dashboard stack" in proc.stdout
+    listed = [ln for ln in ok(world.run("--list")).stdout.splitlines() if " event-router " in ln]
+    assert "left out" in listed[0]
+
+    # --purge would delete the stack's data, so it is refused for a tool the stack runs.
+    ok(world.run("--add", "event-router", "--yes"))
+    proc = world.run("--remove", "event-router", "--purge", "--yes")
+    assert proc.returncode == 1 and "--remove dashboard --purge" in proc.stderr
+    assert "event-router" not in not_installed(world)
+
+    # A tool installed on its own: the same list follows --add and --remove.
+    ok(world.run("--add", "agentdr", "--yes"))
+    assert "agentdr" not in not_installed(world)
+    ok(world.run("--remove", "agentdr", "--yes"))
+    assert "agentdr" in not_installed(world)
+    assert stack_up(world) in world.calls()
+
+
+def test_counting_a_stack_tool_in_asks_first(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--add", "event-router")
+    assert proc.returncode == 2 and "add --yes to go ahead" in proc.stderr
+    assert "event-router" in not_installed(world) and world.calls() == []
+
+
+def test_a_failed_install_records_no_pick(world):
+    proc = world.run("--tools", "dashboard,memory", "--yes",
+                     STUB_FAIL="compose --env-file images.lock --env-file tools.env up -d")
+    assert proc.returncode == 1
+    picks = world.bp / "picked-in-dashboard"
+    assert not picks.exists() or "memory" not in picks.read_text().split()
+
+
+def test_a_failed_dashboard_restart_does_not_stop_a_removal_halfway(world):
+    ok(world.run("--tools", "dashboard,agentdr", "--yes"))
+    proc = world.run("--remove", "agentdr", "--purge", "--yes",
+                     STUB_FAIL="compose --env-file images.lock --env-file tools.env up -d")
+    assert proc.returncode == 1
+    assert "starting the stack again failed" in proc.stderr
+    assert world.installed() == ["dashboard"] and not world.tool_dir("agentdr").exists()
+    assert "agentdr" in not_installed(world)
+
+
+def test_a_dry_run_says_what_tools_env_would_say_and_writes_nothing(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    before = (world.stack / "tools.env").read_text()
+    world.log.write_text("")
+    proc = ok(world.run("--add", "memory", "--yes", "--dry-run"))
+    assert "would write" in proc.stdout and "tools.env" in proc.stdout
+    assert (world.stack / "tools.env").read_text() == before and world.calls() == []
+
+
+def test_removing_the_dashboard_drops_the_picks_among_what_it_ran(world):
+    ok(world.run("--tools", "dashboard,memory", "--yes"))
+    assert "memory" not in not_installed(world)
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert world.installed() == []
+    assert (world.bp / "picked-in-dashboard").read_text().split() == []
+    ok(world.run("--tools", "dashboard", "--yes"))
+    assert "memory" in not_installed(world)
+
+
+def test_remove_with_purge_deletes_the_volumes_after_the_backup(world):
+    ok(world.run("--tools", "markdown-for-agents", "--yes"))
+    world.log.write_text("")
+    ok(world.run("--remove", "markdown-for-agents", "--purge", "--yes"))
+    d = world.tool_dir("markdown-for-agents")
+    calls = world.calls()
+    copy = [i for i, c in enumerate(calls) if c.endswith("| cp c1:/data -")]
+    assert copy and copy[0] < calls.index(f"docker | {d} | compose down -v")
+    assert not d.exists() and world.installed() == []
+
+
+def test_remove_a_plugin_backs_up_its_data_and_keeps_it_unless_purged(world):
+    ok(world.run("--tools", "governance", "--yes"))
+    data = world.claude / "plugins" / "data" / "governance-bulletproof"
+    data.mkdir(parents=True)
+    (data / "audit.jsonl").write_text("{}\n")
+    ok(world.run("--remove", "governance", "--yes"))
+    assert world.calls()[-1].endswith("plugin uninstall --keep-data governance@bulletproof")
+    assert len(list((world.bp / "backups").glob("governance-*/governance-bulletproof.tar"))) == 1
+    ok(world.run("--tools", "governance", "--yes"))
+    ok(world.run("--remove", "governance", "--purge", "--yes"))
+    assert world.calls()[-1].endswith("plugin uninstall governance@bulletproof")
+
+
+def test_remove_the_dashboard_uses_the_stacks_own_tools_profile_backup(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "dashboard", "--yes"))
+    assert world.calls() == [
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env --profile tools run --rm backup",
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env down"]
+    assert "Backup: the stack's backups volume" in proc.stdout
+    assert not (world.bp / "backups").exists()
+
+
+def test_purging_the_dashboard_copies_its_archive_out_before_the_volume_goes(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    world.log.write_text("")
+    ok(world.run("--remove", "dashboard", "--purge", "--yes"))
+    name = "bp-1.4.0-20261118T110640Z.tar.zst"
+    assert world.calls() == [
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env --profile tools run --rm backup",
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env --profile tools run --rm -T archive get {name}",
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env down -v"]
+    kept = list((world.bp / "backups").glob(f"dashboard-*/{name}"))
+    assert len(kept) == 1 and kept[0].read_text() == "the archive\n"
+    assert stat.S_IMODE(kept[0].stat().st_mode) == 0o600
+    # A failed backup removes nothing.
+    ok(world.run("--tools", "dashboard", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--remove", "dashboard", "--purge", "--yes",
+                     STUB_FAIL="compose --env-file images.lock --env-file tools.env --profile tools run --rm backup")
+    assert proc.returncode == 1 and "the stack's backup failed; nothing was removed" in proc.stderr
+    assert not any(c.endswith("down -v") for c in world.calls()) and "dashboard" in world.installed()
+
+
+def test_remove_refuses_a_tool_another_needs_and_a_failed_backup_removes_nothing(world):
+    ok(world.run("--tools", "conductor-dev,metrics-engine", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--remove", "conductor-kernel", "--yes")
+    assert proc.returncode == 1 and "conductor-kernel is needed by conductor-dev" in proc.stderr
+    assert world.calls() == []
+    proc = world.run("--remove", "metrics-engine", "--yes", STUB_FAIL="cp c1:/data -")
+    assert proc.returncode == 1 and "the backup failed" in proc.stderr
+    calls = world.calls()
+    assert calls[-1].endswith("compose start") and not any(c.endswith("compose down") for c in calls)
+    assert "metrics-engine" in world.installed()
+
+
+def test_remove_of_something_not_installed_is_a_no_op(world):
+    assert "not installed; nothing to remove" in ok(world.run("--remove", "agentdr", "--yes")).stdout
+
+
+# --- errors ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("args", [("--tools", "memory,nope", "--yes"), ("--add", "nope", "--yes"),
+                                  ("--remove", "nope", "--yes")])
+def test_an_unknown_tool_is_a_clear_error_and_changes_nothing(world, args):
+    proc = world.run(*args)
+    assert proc.returncode == 2
+    assert "unknown tool 'nope'. The tools are: conductor-kernel conductor-dev" in proc.stderr
+    assert "process-knowledge-mcp (see --list)" in proc.stderr
+    assert world.calls() == [] and world.installed() == []
+
+
+def test_no_terminal_and_no_flags_is_a_clear_error_not_a_hang(world):
+    start = time.monotonic()
+    proc = world.run()
+    assert time.monotonic() - start < 30
+    assert proc.returncode == 2
+    assert "no options and no terminal to show the checklist on" in proc.stderr
+    assert "--tools a,b,c or --profile recommended|all, and add --yes" in proc.stderr
+    assert world.calls() == []
+
+
+def test_a_change_without_a_terminal_needs_yes(world):
+    proc = world.run("--tools", "governance")
+    assert proc.returncode == 2 and "add --yes to go ahead" in proc.stderr
+    assert world.calls() == [] and world.installed() == []
+
+
+@pytest.mark.parametrize("args,message", [
+    (("--purge",), "--purge goes with --remove only"),
+    (("--tools", "memory", "--remove", "memory"), "--remove cannot be combined with --tools"),
+    (("--profile", "some"), "unknown profile 'some'"),
+    (("--bogus",), "unknown option '--bogus'"),
+    (("--tools",), "--tools needs a value"),
+])
+def test_bad_command_lines(world, args, message):
+    proc = world.run(*args)
+    assert proc.returncode == 2 and message in proc.stderr
+
+
+def test_dry_run_changes_nothing_and_prints_every_command(world):
+    proc = ok(world.run("--profile", "all", "--dry-run"))
+    assert world.calls() == [] and not world.bp.exists()
+    assert "would run (in " in proc.stdout and "plugin install conductor-dev@bulletproof" in proc.stdout
+    assert "Dry run: nothing was changed." in proc.stdout
+
+
+def test_a_commit_that_is_not_the_catalogs_is_refused(world):
+    (world.stub / "shas").write_text("")
+    proc = world.run("--tools", "event-router", "--yes")
+    assert proc.returncode == 1
+    assert f"not the catalog's {TOOLS['event-router']['commit']}: not used" in proc.stderr
+    assert not world.tool_dir("event-router").exists() and world.installed() == []
+
+
+def test_a_download_that_is_not_the_catalogs_is_refused(world):
+    proc = world.run("--tools", "agentdr", "--yes", BP_CATALOG=str(ROOT / "catalog.json"))
+    assert proc.returncode == 1
+    assert f"not the catalog's {TOOLS['agentdr']['install']['sha256']}: not used" in proc.stderr
+    assert not (world.tool_dir("agentdr") / "install.sh").exists() and world.installed() == []
+
+
+def test_a_failed_install_keeps_what_came_before(world):
+    proc = world.run("--tools", "governance,context-guard", "--yes",
+                     STUB_FAIL="plugin install context-guard@bulletproof")
+    assert proc.returncode == 1 and "context-guard: 'claude plugin install' failed" in proc.stderr
+    assert world.installed() == ["governance"]
+
+
+def test_a_marketplace_of_the_same_name_from_elsewhere_is_not_re_pointed(world):
+    (world.stub / "marketplaces.json").write_text(
+        '[{"name": "bulletproof", "source": "directory", "path": "/somewhere"}]')
+    proc = world.run("--tools", "governance", "--yes")
+    assert proc.returncode == 1 and "would re-point it" in proc.stderr
+    assert not any("marketplace add" in c or "plugin install" in c for c in world.calls())
+
+
+def test_a_broken_catalog_is_named(world, tmp_path):
+    bad = tmp_path / "bad.json"
+    bad.write_text('{"catalog": "x", "tools": [ }')
+    proc = world.run("--list", BP_CATALOG=str(bad))
+    assert proc.returncode == 1 and "is not valid JSON: " in proc.stderr
+    worse = dict(CATALOG, tools=[dict(TOOLS["conductor-dev"], requires=["ghost"])], profiles={})
+    bad.write_text(json.dumps(worse))
+    proc = world.run("--list", BP_CATALOG=str(bad))
+    assert proc.returncode == 1 and "conductor-dev requires ghost, which is not in the catalog" in proc.stderr
+    bad.write_text('{"contract": "x", "contract": "y"}')
+    proc = world.run("--list", BP_CATALOG=str(bad))
+    assert proc.returncode == 1 and "the key contract appears twice in one object" in proc.stderr
+
+
+def test_the_json_reader_takes_the_escapes_a_cli_may_print(world):
+    (world.stub / "marketplaces.json").write_text(
+        '[{"name": "other", "note": "a\\nb \\u00e9 \\t"}, '
+        '{"name": "bulletproof", "repo": "BulletproofSoftwareAI/bulletproof-marketplace"}]')
+    ok(world.run("--tools", "governance", "--yes"))
+    calls = world.calls()
+    assert any(c.endswith("plugin marketplace update bulletproof") for c in calls)
+    assert not any("marketplace add" in c for c in calls)
+
+
+# --- the checklist, on a real pseudo-terminal -----------------------------------------------
+
+class Tty:
+    def __init__(self, world: World):
+        master, slave = pty.openpty()
+        self.master = master
+        self.proc = subprocess.Popen([SHELL, str(SCRIPT)], stdin=slave, stdout=slave, stderr=slave,
+                                     env=world.env(TERM="dumb"), close_fds=True)
+        os.close(slave)
+        self.out = ""
+
+    def until(self, text: str, timeout: float = 30) -> str:
+        end = time.monotonic() + timeout
+        while text not in self.out:
+            left = end - time.monotonic()
+            if left <= 0:
+                raise AssertionError(f"never saw {text!r}; screen:\n{self.out}")
+            ready, _, _ = select.select([self.master], [], [], left)
+            if ready:
+                try:
+                    chunk = os.read(self.master, 65536).decode(errors="replace")
+                except OSError:
+                    chunk = ""
+                if not chunk:
+                    raise AssertionError(f"ended before {text!r}; screen:\n{self.out}")
+                self.out += chunk
+        seen, self.out = self.out, self.out[self.out.index(text) + len(text):]
+        return seen
+
+    def send(self, line: str) -> None:
+        os.write(self.master, (line + "\n").encode())
+
+    def finish(self) -> int:
+        try:
+            while True:
+                ready, _, _ = select.select([self.master], [], [], 30)
+                if not ready:
+                    break
+                chunk = os.read(self.master, 65536)
+                if not chunk:
+                    break
+                self.out += chunk.decode(errors="replace")
+        except OSError:
+            pass
+        rc = self.proc.wait(timeout=30)
+        os.close(self.master)
+        return rc
+
+
+def number_of(tool: str) -> int:
+    return list(TOOLS).index(tool) + 1
+
+
+def test_the_checklist_ticks_the_recommended_set_and_will_not_drop_compliance_silently(world):
+    tty = Tty(world)
+    screen = tty.until("> ")
+    for tid, t in TOOLS.items():
+        box = "[x]" if tid in CATALOG["profiles"]["recommended"] else (" - " if t["status"] == "coming-soon" else "[ ]")
+        assert f"  {box} {number_of(tid):2d}  {t['title']}" in screen, tid
+    tty.send("")
+    screen = tty.until("> ")
+    assert "Compliance is ticked but cannot be installed yet" in screen
+    tty.send(str(number_of("compliance")))
+    screen = tty.until("> ")
+    assert f"   -  {number_of('compliance'):2d}  Compliance" in screen
+    tty.send("")
+    tty.until("[Y/n] ")
+    tty.send("y")
+    assert tty.finish() == 0, tty.out
+    rest = [t for t in CATALOG["profiles"]["recommended"] if t not in BUNDLED and t != "compliance"]
+    assert world.installed() == rest
+
+
+def test_the_checklist_toggles_with_dependencies_and_q_changes_nothing(world):
+    tty = Tty(world)
+    tty.until("> ")
+    tty.send("n")
+    tty.until("> ")
+    tty.send(str(number_of("conductor-dev")))
+    screen = tty.until("> ")
+    assert f"[x] {number_of('conductor-kernel'):2d}" in screen and f"[x] {number_of('conductor-dev'):2d}" in screen
+    tty.send(str(number_of("conductor-kernel")))
+    screen = tty.until("> ")
+    assert f"[ ] {number_of('conductor-dev'):2d}" in screen
+    tty.send(f"{number_of('authz-broker')} 99 x")
+    screen = tty.until("> ")
+    assert "'x' is not a number in the list." in screen
+    tty.send("q")
+    assert tty.finish() == 0
+    assert world.calls() == [] and world.installed() == []

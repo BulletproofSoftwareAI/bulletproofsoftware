@@ -1,0 +1,1415 @@
+#!/bin/sh
+# bulletproof-install.sh: install any one Bulletproof tool, any few of them, or all of them.
+#
+#   sh bulletproof-install.sh                          a checklist; the recommended set is ticked
+#   sh bulletproof-install.sh --tools memory,governance --yes
+#   sh bulletproof-install.sh --profile recommended --yes      (or --profile all)
+#   sh bulletproof-install.sh --add agentdr            install one more tool and wire it in
+#   sh bulletproof-install.sh --remove agentdr         back it up, then remove it (data kept)
+#   sh bulletproof-install.sh --list                   every tool, one line each
+#
+# It only orchestrates: each tool still installs on its own, and this script runs that tool's
+# own install. The tools and how each installs come from catalog.json beside this script (a
+# local draft of catalog/v1; BP_CATALOG names another file):
+#   - a plugin installs from the Bulletproof plugin marketplace (claude plugin install);
+#   - a service is cloned from its own repository at the release the catalog names, checked
+#     against the commit the catalog names, and started by its own install command or compose
+#     file, in BP_HOME/tools/bp-<tool> (BP_HOME defaults to ~/.bulletproof);
+#   - the dashboard is this release's own compose stack, started beside this script
+#     (BP_STACK_DIR, default this script's folder, with compose.yaml and BP_STACK_ENV_FILE,
+#     default images.lock).
+# A hard dependency installs with the tool that needs it (conductor-dev needs conductor-kernel).
+# A soft link wires two tools together only when both are installed; a missing partner turns a
+# feature off and never fails the install. Secrets it generates are written to the tool's own
+# .env (mode 0600) and never printed.
+#
+# Needs: a POSIX shell, awk, sed, od, tar; claude for plugins; git and docker (with compose) for
+# services; curl for a tool installed by its release's own script (AgentDR). Nothing else.
+#
+# Exit codes: 0 done (or nothing to do); 1 a step failed, or --profile recommended holds a tool
+# that cannot be installed yet (its message says which); 2 the command line is wrong (unknown
+# option or tool, a tool named that cannot be installed yet, or no terminal to ask on).
+set -eu
+
+PROG=bulletproof-install
+TAB=$(printf '\t')
+HERE=$(cd "$(dirname "$0")" && pwd)
+CATALOG=${BP_CATALOG:-$HERE/catalog.json}
+BP_HOME=${BP_HOME:-${HOME:?HOME is not set}/.bulletproof}
+STACK_DIR=${BP_STACK_DIR:-$HERE}
+STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
+CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+STATE=$BP_HOME/installed
+PICKS=$BP_HOME/picked-in-dashboard
+TOOLS_ENV=$STACK_DIR/tools.env
+LINK_BEGIN='# >>> bulletproof-install links: written by bulletproof-install.sh, which replaces this block'
+LINK_END='# <<< bulletproof-install links'
+
+say() { printf '%s\n' "$*"; }
+warn() { printf '%s: %s\n' "$PROG" "$*" >&2; }
+die() {
+    printf '%s: %s\n' "$PROG" "$*" >&2
+    exit 1
+}
+usage_error() {
+    printf '%s: %s\n' "$PROG" "$*" >&2
+    printf "Run 'sh bulletproof-install.sh --help' for the options.\n" >&2
+    exit 2
+}
+
+usage() {
+    cat <<'EOF'
+Usage: sh bulletproof-install.sh [options]
+
+With no options it shows a checklist of the tools, one line each, with the recommended set
+ticked, and installs what you tick. That needs a terminal; scripts use --tools or --profile.
+
+  --tools a,b,c        install these tools (and what they need)
+  --profile NAME       install a set: recommended or all
+  --add TOOL           install one more tool and wire it to the tools already installed
+  --remove TOOL        back up TOOL, then remove it; its data is kept
+  --purge              with --remove: also delete its data (after the backup)
+  --list               list every tool in the catalog and exit
+  --dry-run            print what would run, change nothing
+  --yes, -y            do not ask before changing anything (needed without a terminal)
+  --help, -h           this text
+
+Environment: BP_HOME (default ~/.bulletproof), BP_CATALOG (default catalog.json beside this
+script), BP_STACK_DIR and BP_STACK_ENV_FILE (the dashboard stack: default this script's
+folder and images.lock).
+EOF
+}
+
+# ---------------------------------------------------------------------------------------------
+# A JSON reader in awk: prints one "path<TAB>value" line per scalar, with paths such as
+# tools.3.id, and "path.#<TAB>count" for every array. Strict: anything it does not understand
+# is an error, never a guess, and a key given twice in one object is refused. In a string,
+# \" \\ and \/ are read as themselves, \b \f \n \r and \t as a space (output is one line per
+# value), and \uXXXX is kept as written; a raw control character is refused.
+# shellcheck disable=SC2016
+JSON_AWK='
+function fail(m) { printf "%s at character %d\n", m, p > "/dev/stderr"; bad = 1; exit 1 }
+function skip() { while (p <= n && index(" \t\r\n", substr(s, p, 1)) > 0) p++ }
+function str(   out, c, e) {
+    p++
+    out = ""
+    while (p <= n) {
+        c = substr(s, p, 1)
+        if (c == "\"") { p++; return out }
+        if (c == "\\") {
+            e = substr(s, p + 1, 1)
+            if (e == "\"" || e == "\\" || e == "/") { out = out e; p += 2; continue }
+            if (index("bfnrt", e) > 0) { out = out " "; p += 2; continue }
+            if (e == "u" && substr(s, p + 2, 4) ~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) {
+                out = out substr(s, p, 6); p += 6; continue
+            }
+            fail("an unsupported escape \\" e " in a string")
+        }
+        if (c == "\n" || c == "\t" || c == "\r") fail("a control character in a string")
+        out = out c
+        p++
+    }
+    fail("a string that never ends")
+}
+function val(path,   c) {
+    skip()
+    if (p > n) fail("the text ends where a value should be")
+    c = substr(s, p, 1)
+    if (c == "{") obj(path)
+    else if (c == "[") arr(path)
+    else if (c == "\"") emit(path, str())
+    else if (substr(s, p, 4) == "true") { p += 4; emit(path, "true") }
+    else if (substr(s, p, 5) == "false") { p += 5; emit(path, "false") }
+    else if (substr(s, p, 4) == "null") { p += 4; emit(path, "") }
+    else if (match(substr(s, p), /^-?[0-9]+(\.[0-9]+)?([eE][-+]?[0-9]+)?/)) {
+        emit(path, substr(s, p, RLENGTH)); p += RLENGTH
+    }
+    else fail("an unexpected character")
+}
+function obj(path,   k, c) {
+    p++
+    skip()
+    if (substr(s, p, 1) == "}") { p++; return }
+    while (1) {
+        skip()
+        if (substr(s, p, 1) != "\"") fail("a key was expected")
+        k = str()
+        if (k !~ /^[A-Za-z0-9_-]+$/) fail("a key holds a character other than letters, digits, - and _")
+        if (((path == "") ? k : (path "." k)) in seen) fail("the key " k " appears twice in one object")
+        seen[(path == "") ? k : (path "." k)] = 1
+        skip()
+        if (substr(s, p, 1) != ":") fail("a colon was expected")
+        p++
+        val((path == "") ? k : (path "." k))
+        skip()
+        c = substr(s, p, 1)
+        if (c == ",") { p++; continue }
+        if (c == "}") { p++; return }
+        fail("a comma or } was expected")
+    }
+}
+function arr(path,   i, c) {
+    p++
+    skip()
+    i = 0
+    if (substr(s, p, 1) == "]") { p++; emit(((path == "") ? "" : (path ".")) "#", 0); return }
+    while (1) {
+        val((path == "") ? i : (path "." i))
+        i++
+        skip()
+        c = substr(s, p, 1)
+        if (c == ",") { p++; continue }
+        if (c == "]") { p++; emit(((path == "") ? "" : (path ".")) "#", i); return }
+        fail("a comma or ] was expected")
+    }
+}
+function emit(path, v) { print path "\t" v }
+{ s = s $0 "\n" }
+END {
+    if (bad) exit 1
+    n = length(s); p = 1
+    val("")
+    skip()
+    if (p <= n) fail("text after the end of the document")
+}'
+
+json_flatten() { LC_ALL=C awk "$JSON_AWK" "$@"; }
+
+# ---------------------------------------------------------------------------------------------
+# Reading the flattened catalog ($FLAT).
+
+# cat_get PATH: the value at PATH; status 1 when there is none.
+cat_get() {
+    awk -F "$TAB" -v k="$1" '$1 == k { sub(/^[^\t]*\t/, ""); print; f = 1; exit } END { exit f ? 0 : 1 }' "$FLAT"
+}
+# cat_list PATH: the values of the array at PATH, one per line, in order.
+cat_list() {
+    awk -F "$TAB" -v k="$1" 'index($1, k ".") == 1 { r = substr($1, length(k) + 2); if (r ~ /^[0-9]+$/) { sub(/^[^\t]*\t/, ""); print } }' "$FLAT"
+}
+# cat_map PATH: the "key<TAB>value" pairs of the object at PATH.
+cat_map() {
+    awk -F "$TAB" -v k="$1" 'index($1, k ".") == 1 { r = substr($1, length(k) + 2); if (r !~ /\./) print r "\t" $2 }' "$FLAT"
+}
+# tool_idx ID: the tool's index in tools; status 1 for an unknown id.
+tool_idx() {
+    awk -F "$TAB" -v id="$1" '$1 ~ /^tools\.[0-9]+\.name$/ && $2 == id { split($1, a, "."); print a[2]; f = 1; exit } END { exit f ? 0 : 1 }' "$FLAT"
+}
+# tf ID FIELD: a field of a tool ("" when it has none).
+tf() { cat_get "tools.$(tool_idx "$1").$2" || true; }
+tf_list() { cat_list "tools.$(tool_idx "$1").$2"; }
+tool_dir() { printf '%s/tools/bp-%s' "$BP_HOME" "$1"; }
+
+# expand TEXT ID: TEXT with {dir}, {stack} and {stack_env} filled in for tool ID.
+expand() {
+    X_TEXT=$1 X_DIR=$(tool_dir "$2") X_STACK=$STACK_DIR X_ENV=$STACK_ENV awk 'BEGIN {
+        t = ENVIRON["X_TEXT"]
+        t = rep(t, "{dir}", ENVIRON["X_DIR"]); t = rep(t, "{stack_env}", ENVIRON["X_ENV"])
+        t = rep(t, "{stack}", ENVIRON["X_STACK"]); print t }
+        function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }'
+}
+
+load_catalog() {
+    [ -f "$CATALOG" ] || die "no catalog at $CATALOG: download catalog.json from the same release as this script, or set BP_CATALOG"
+    TMP=$(mktemp -d "${TMPDIR:-/tmp}/bulletproof-install.XXXXXX")
+    trap 'rm -f "$TMP"/*; rmdir "$TMP" 2>/dev/null || true' EXIT
+    FLAT=$TMP/catalog.flat
+    if ! json_flatten "$CATALOG" >"$FLAT" 2>"$TMP/json.err"; then
+        die "$CATALOG is not valid JSON: $(cat "$TMP/json.err")"
+    fi
+    check_catalog
+}
+
+# check_catalog: refuse a catalog this script would misread, naming the first problem.
+check_catalog() {
+    cat_get contract >/dev/null || die "catalog: no \"contract\" field"
+    MP_NAME=$(cat_get marketplace.name) || die "catalog: no marketplace.name"
+    MP_REPO=$(cat_get marketplace.repo) || die "catalog: no marketplace.repo"
+    ALL_IDS=$(awk -F "$TAB" '$1 ~ /^tools\.[0-9]+\.name$/ { print $2 }' "$FLAT")
+    [ -n "$ALL_IDS" ] || die "catalog: no tools"
+    c_dup=$(printf '%s\n' "$ALL_IDS" | sort | uniq -d | head -n 1)
+    [ -z "$c_dup" ] || die "catalog: the tool id $c_dup appears twice"
+    for c_id in $ALL_IDS; do
+        case $c_id in
+            *[!a-z0-9-]* | -*) die "catalog: the tool id '$c_id' may hold only a-z, 0-9 and -" ;;
+        esac
+        c_kind=$(tf "$c_id" kind)
+        c_status=$(tf "$c_id" status)
+        if [ -z "$(tf "$c_id" title)" ] || [ -z "$(tf "$c_id" description)" ]; then
+            die "catalog: $c_id needs a title and a description"
+        fi
+        case $c_status in
+            available) ;;
+            coming-soon) [ -n "$(tf "$c_id" reason)" ] || die "catalog: $c_id is coming soon but gives no reason" ;;
+            *) die "catalog: $c_id has status '$c_status', not available or coming-soon" ;;
+        esac
+        case $c_kind in
+            plugin | service | stack) ;;
+            *) die "catalog: $c_id has kind '$c_kind', not plugin, service or stack" ;;
+        esac
+        for c_req in $(tf_list "$c_id" requires); do
+            tool_idx "$c_req" >/dev/null || die "catalog: $c_id requires $c_req, which is not in the catalog"
+        done
+        for c_b in $(tf_list "$c_id" bundles); do
+            tool_idx "$c_b" >/dev/null || die "catalog: $c_id bundles $c_b, which is not in the catalog"
+        done
+        tf_list "$c_id" install.files >"$TMP/files"
+        while IFS= read -r c_f; do
+            case $c_f in
+                '' | .* | *[!A-Za-z0-9._-]*) die "catalog: $c_id's install.files names '$c_f', which is not a plain file name" ;;
+            esac
+        done <"$TMP/files"
+        [ "$c_status" = available ] || continue
+        case $c_kind in
+            plugin) [ -n "$(tf "$c_id" plugin)" ] || die "catalog: the plugin $c_id names no plugin" ;;
+            service | stack)
+                [ -n "$(tf "$c_id" install.steps.#)" ] || die "catalog: $c_id has no install steps"
+                [ -n "$(tf "$c_id" install.cwd)" ] || die "catalog: $c_id has no install.cwd"
+                [ -n "$(tf "$c_id" compose.dir)" ] || die "catalog: $c_id has no compose.dir"
+                if [ -n "$(tf "$c_id" repo)" ]; then
+                    printf '%s' "$(tf "$c_id" commit)" | grep -Eq '^[0-9a-f]{40}$' ||
+                        die "catalog: $c_id's commit is not a 40-character commit id"
+                    [ -n "$(tf "$c_id" ref)" ] || die "catalog: $c_id has a repo but no ref"
+                fi
+                if [ -n "$(tf "$c_id" install.script)" ]; then
+                    printf '%s' "$(tf "$c_id" install.sha256)" | grep -Eq '^[0-9a-f]{64}$' ||
+                        die "catalog: $c_id's install.script has no 64-character install.sha256"
+                fi
+                ;;
+        esac
+    done
+    for c_id in $(cat_list profiles.recommended); do
+        tool_idx "$c_id" >/dev/null || die "catalog: the recommended set names $c_id, which is not in the catalog"
+    done
+    all_links >"$TMP/links"
+    while IFS="$TAB" read -r c_t c_p c_path; do
+        tool_idx "$c_p" >/dev/null || die "catalog: $c_t has an optional link to $c_p, which is not in the catalog"
+        cat_get "$c_path.without" >/dev/null || die "catalog: $c_t's optional link to $c_p does not say what is off without it"
+    done <"$TMP/links"
+}
+
+# all_links: one "tool<TAB>partner<TAB>path" line per optional link, in catalog order, where
+# path is the link's place in the catalog (tools.N.optional_links.M).
+all_links() {
+    awk -F "$TAB" '
+        $1 ~ /^tools\.[0-9]+\.name$/ { split($1, a, "."); name[a[2]] = $2 }
+        $1 ~ /^tools\.[0-9]+\.optional_links\.[0-9]+\.tool$/ {
+            split($1, a, "."); n++; ti[n] = a[2]; pa[n] = $2; at[n] = "tools." a[2] ".optional_links." a[4]
+        }
+        END { for (i = 1; i <= n; i++) print name[ti[i]] "\t" pa[i] "\t" at[i] }' "$FLAT"
+}
+
+# ---------------------------------------------------------------------------------------------
+# What is installed. $BP_HOME/installed holds one tool id per line: the tools this script
+# installed on their own. A tool the dashboard stack runs is "in dashboard", derived from the
+# dashboard's own entry. $BP_HOME/picked-in-dashboard holds the ones of those the user picked:
+# the others were left out, and the dashboard shows them as "Not installed" (tools.env). A dry
+# run works on copies and never writes either file.
+
+load_state() {
+    WSTATE=$TMP/state WPICKS=$TMP/picks
+    if [ -f "$STATE" ]; then cp "$STATE" "$WSTATE"; else : >"$WSTATE"; fi
+    if [ -f "$PICKS" ]; then cp "$PICKS" "$WPICKS"; else : >"$WPICKS"; fi
+}
+is_installed() { grep -qx "$1" "$WSTATE"; }
+is_picked() { grep -qx "$1" "$WPICKS"; }
+# is_present ID: installed on its own, or picked while the dashboard stack runs it.
+is_present() { is_installed "$1" || { in_dashboard "$1" && is_picked "$1"; }; }
+pick_add() {
+    is_picked "$1" || printf '%s\n' "$1" >>"$WPICKS"
+    save_picks
+}
+pick_del() {
+    grep -vx "$1" "$WPICKS" >"$WPICKS.new" || true
+    mv "$WPICKS.new" "$WPICKS"
+    save_picks
+}
+save_picks() {
+    [ "$DRY" = 1 ] && return 0
+    mkdir -p "$BP_HOME"
+    chmod 700 "$BP_HOME"
+    cp "$WPICKS" "$PICKS.new"
+    mv "$PICKS.new" "$PICKS"
+}
+state_add() {
+    is_installed "$1" || printf '%s\n' "$1" >>"$WSTATE"
+    save_state
+}
+state_del() {
+    grep -vx "$1" "$WSTATE" >"$WSTATE.new" || true
+    mv "$WSTATE.new" "$WSTATE"
+    save_state
+}
+save_state() {
+    [ "$DRY" = 1 ] && return 0
+    mkdir -p "$BP_HOME"
+    chmod 700 "$BP_HOME"
+    cp "$WSTATE" "$STATE.new"
+    mv "$STATE.new" "$STATE"
+}
+in_list() {
+    case " $2 " in
+        *" $1 "*) return 0 ;;
+    esac
+    return 1
+}
+# in_dashboard ID [SET]: ID is one of the dashboard's bundled services and the dashboard is
+# installed (or in SET, a space-separated list of ids about to be installed).
+in_dashboard() {
+    tool_idx dashboard >/dev/null 2>&1 || return 1
+    if is_installed dashboard || in_list dashboard "${2-}"; then
+        in_list "$1" "$(tf_list dashboard bundles | tr '\n' ' ')"
+    else
+        return 1
+    fi
+}
+status_of() {
+    if is_installed "$1"; then
+        echo installed
+    elif is_present "$1"; then
+        echo "in dashboard"
+    elif in_dashboard "$1"; then
+        echo "left out"
+    elif [ "$(tf "$1" status)" = coming-soon ]; then
+        echo "coming soon"
+    else
+        echo available
+    fi
+}
+
+# ---------------------------------------------------------------------------------------------
+# Running commands. Every command that changes something goes through run_in, so --dry-run
+# prints exactly what a real run would do.
+
+show_cmd() {
+    sc_out=
+    for sc_a in "$@"; do
+        case $sc_a in
+            '' | *[!A-Za-z0-9_./:=@,+%-]*) sc_a="'$(printf '%s' "$sc_a" | sed "s/'/'\\\\''/g")'" ;;
+        esac
+        sc_out="$sc_out $sc_a"
+    done
+    printf '%s' "${sc_out# }"
+}
+# run_in DIR CMD...: run CMD in DIR (or print it, for a dry run).
+run_in() {
+    ri_dir=$1
+    shift
+    if [ "$DRY" = 1 ]; then
+        printf '  would run (in %s): %s\n' "$ri_dir" "$(show_cmd "$@")"
+        return 0
+    fi
+    printf '  running (in %s): %s\n' "$ri_dir" "$(show_cmd "$@")"
+    (cd "$ri_dir" && "$@")
+}
+
+random_hex() { od -An -tx1 -N32 /dev/urandom | tr -d ' \n'; }
+
+# env_value FILE KEY: the last value FILE assigns to KEY ("" when none).
+env_value() {
+    [ -f "$1" ] || return 0
+    K="$2" awk 'BEGIN { k = ENVIRON["K"] "=" } index($0, k) == 1 { v = substr($0, length(k) + 1) } END { print v }' "$1"
+}
+# set_env_value FILE KEY VALUE: replace every KEY= line of FILE with one KEY=VALUE at the end.
+# The value travels in the environment, never on a command line or in the output.
+set_env_value() {
+    (
+        umask 077
+        K="$2" V="$3" awk 'BEGIN { k = ENVIRON["K"] "=" } index($0, k) != 1 { print } END { print k ENVIRON["V"] }' "$1" >"$1.new"
+        mv "$1.new" "$1"
+    )
+}
+
+# ---------------------------------------------------------------------------------------------
+# Installing.
+
+check_command() {
+    command -v "$1" >/dev/null 2>&1 && return 0
+    if [ "$DRY" = 1 ]; then
+        warn "$1 is not on PATH (a real run stops here): $2"
+        return 0
+    fi
+    die "$1 is not on PATH: $2"
+}
+
+# release_files IDS: the release files each tool's install runs (catalog install.files) are in
+# its install folder, checked before any change. An install needs them; a removal does not.
+release_files() {
+    for rf_id in $1; do
+        rf_cwd=$(expand "$(tf "$rf_id" install.cwd)" "$rf_id")
+        for rf_f in $(tf_list "$rf_id" install.files); do
+            [ -f "$rf_cwd/$rf_f" ] ||
+                die "$rf_id needs $rf_f in $rf_cwd: download it from the same release as this script (docs/install.md); nothing was changed"
+        done
+    done
+}
+
+# preflight IDS: everything the tools about to be installed need, checked before any change.
+preflight() {
+    pf_plugin=0 pf_docker=0 pf_git=0 pf_stack=0 pf_curl=0
+    for pf_id in $1; do
+        case $(tf "$pf_id" kind) in
+            plugin) pf_plugin=1 ;;
+            service) pf_docker=1 ;;
+            stack) pf_docker=1 pf_stack=1 ;;
+        esac
+        if [ -n "$(tf "$pf_id" install.script)" ]; then
+            pf_curl=1
+        elif [ -n "$(tf "$pf_id" repo)" ]; then
+            pf_git=1
+        fi
+    done
+    [ "$pf_curl" = 0 ] || check_command curl "a tool's own install script is downloaded from its release with curl"
+    [ "$pf_plugin" = 0 ] || check_command claude "plugins install with Claude Code's own 'claude plugin install'; install Claude Code first"
+    [ "$pf_git" = 0 ] || check_command git "services are fetched from their own repositories with git"
+    if [ "$pf_docker" = 1 ]; then
+        check_command docker "services run with Docker and its compose plugin"
+        if [ "$DRY" = 0 ]; then
+            docker compose version >/dev/null 2>&1 || die "'docker compose' does not work here: install Docker's compose plugin"
+        fi
+    fi
+    if [ "$pf_stack" = 1 ]; then
+        for pf_f in compose.yaml "$STACK_ENV"; do
+            [ -f "$STACK_DIR/$pf_f" ] ||
+                die "the dashboard needs $pf_f in $STACK_DIR: download compose.yaml and images.lock from the same release as this script (docs/install.md), or set BP_STACK_DIR (and BP_STACK_ENV_FILE=dev.env in a checkout)"
+        done
+    fi
+}
+
+# ensure_marketplace: the Bulletproof marketplace is configured, from the catalog's source.
+ensure_marketplace() {
+    [ "${MP_READY:-0}" = 1 ] && return 0
+    MP_READY=1
+    if [ "$DRY" = 1 ]; then
+        printf '  would add the %s marketplace (%s) unless it is configured, or else update it\n' "$MP_NAME" "$MP_REPO"
+        return 0
+    fi
+    claude plugin marketplace list --json >"$TMP/mp.json" 2>"$TMP/mp.err" ||
+        die "'claude plugin marketplace list --json' failed: $(head -n 3 "$TMP/mp.err")"
+    json_flatten "$TMP/mp.json" >"$TMP/mp.flat" 2>/dev/null ||
+        die "'claude plugin marketplace list --json' printed something that is not JSON"
+    mp_repo=$(N="$MP_NAME" awk -F "$TAB" '
+        $1 ~ /^[0-9]+\.name$/ && $2 == ENVIRON["N"] { split($1, a, "."); i = a[1]; found = 1 }
+        { v[$1] = $2 }
+        END { if (found) print ((i ".repo") in v) ? v[i ".repo"] : "(a source that is not a GitHub repository)" }' "$TMP/mp.flat")
+    if [ -z "$mp_repo" ]; then
+        run_in "$HERE" claude plugin marketplace add "$MP_REPO" || die "adding the $MP_NAME marketplace failed"
+    elif [ "$mp_repo" = "$MP_REPO" ]; then
+        run_in "$HERE" claude plugin marketplace update "$MP_NAME" || die "updating the $MP_NAME marketplace failed"
+    else
+        die "a marketplace named $MP_NAME is already configured from $mp_repo, not $MP_REPO. Adding this one would re-point it, so nothing was changed; remove that one first (claude plugin marketplace remove $MP_NAME) if you mean to"
+    fi
+}
+
+sha256_of() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        sha256sum "$1" | cut -d' ' -f1
+    else
+        shasum -a 256 "$1" | cut -d' ' -f1
+    fi
+}
+
+# fetch_script ID: the tool's own install script from its release, checked against the
+# catalog's sha256, into the tool's folder.
+fetch_script() {
+    fsc_url=$(tf "$1" install.script)
+    fsc_sum=$(tf "$1" install.sha256)
+    fsc_dir=$(tool_dir "$1")
+    fsc_file=$fsc_dir/${fsc_url##*/}
+    if [ "$DRY" = 1 ]; then
+        printf '  would download %s into %s and check its sha256 is %s\n' "$fsc_url" "$fsc_dir" "$fsc_sum"
+        return 0
+    fi
+    if [ -f "$fsc_file" ] && [ "$(sha256_of "$fsc_file")" = "$fsc_sum" ]; then
+        say "  $1: ${fsc_url##*/} is already in $fsc_dir (sha256 checked)"
+        return 0
+    fi
+    mkdir -p "$fsc_dir"
+    chmod 700 "$BP_HOME"
+    run_in "$fsc_dir" curl -fsSL -o "$fsc_file.part" "$fsc_url" || die "$1: downloading $fsc_url failed"
+    fsc_got=$(sha256_of "$fsc_file.part")
+    if [ "$fsc_got" != "$fsc_sum" ]; then
+        rm -f "$fsc_file.part"
+        die "$1: the sha256 of $fsc_url is $fsc_got, not the catalog's $fsc_sum: not used"
+    fi
+    mv "$fsc_file.part" "$fsc_file"
+    say "  $1: ${fsc_url##*/} checked (sha256 $fsc_sum)"
+}
+
+# fetch_source ID: the tool's repository at the catalog's ref, checked against its commit
+# (or, for a tool installed by its release's own script, that script).
+fetch_source() {
+    if [ -n "$(tf "$1" install.script)" ]; then
+        fetch_script "$1"
+        return 0
+    fi
+    fs_repo=$(tf "$1" repo)
+    [ -n "$fs_repo" ] || return 0
+    fs_ref=$(tf "$1" ref)
+    fs_sha=$(tf "$1" commit)
+    fs_dir=$(tool_dir "$1")
+    if [ "$DRY" = 0 ] && [ -e "$fs_dir" ] && [ ! -d "$fs_dir/.git" ]; then
+        die "$1: $fs_dir exists but is not a checkout of $fs_repo; move it away and run this again"
+    fi
+    if [ "$DRY" = 0 ] && [ -d "$fs_dir/.git" ]; then
+        fs_have=$(git -C "$fs_dir" rev-parse HEAD 2>/dev/null || echo unknown)
+        if [ "$fs_have" = "$fs_sha" ]; then
+            say "  $1: $fs_repo $fs_ref is already in $fs_dir"
+            return 0
+        fi
+        die "$1: $fs_dir is at commit $fs_have, not $fs_sha ($fs_ref). This script does not upgrade a tool yet: keep the version you have, or move that folder away (its .env holds the tool's secrets) and run this again"
+    fi
+    if [ "$DRY" = 0 ]; then
+        mkdir -p "$BP_HOME/tools"
+        chmod 700 "$BP_HOME"
+        if [ -e "$fs_dir.part" ]; then
+            rm -rf "$fs_dir.part"
+        fi
+    fi
+    run_in "$BP_HOME" git -c advice.detachedHead=false clone --quiet --depth 1 --branch "$fs_ref" \
+        "https://github.com/$fs_repo.git" "$fs_dir.part" || die "$1: cloning $fs_repo at $fs_ref failed"
+    if [ "$DRY" = 1 ]; then
+        printf '  would check that %s is commit %s\n' "$fs_ref" "$fs_sha"
+        return 0
+    fi
+    fs_got=$(git -C "$fs_dir.part" rev-parse HEAD 2>/dev/null || echo unknown)
+    if [ "$fs_got" != "$fs_sha" ]; then
+        rm -rf "$fs_dir.part"
+        die "$1: $fs_repo $fs_ref is commit $fs_got, not the catalog's $fs_sha: not used"
+    fi
+    mv "$fs_dir.part" "$fs_dir"
+    say "  $1: $fs_repo $fs_ref checked (commit $fs_sha)"
+}
+
+# prepare_env ID: the tool's .env exists (from its example, when it names one) and holds a
+# random value for every secret the catalog lists that is missing or empty. Never printed.
+prepare_env() {
+    pe_file=$(tf "$1" env_file)
+    [ -n "$pe_file" ] || return 0
+    pe_file=$(expand "$pe_file" "$1")
+    pe_secrets=$(tf_list "$1" secrets | tr '\n' ' ')
+    if [ "$DRY" = 1 ]; then
+        printf '  would make sure %s exists (mode 0600)%s\n' "$pe_file" "${pe_secrets:+ with a random ${pe_secrets% } (not shown)}"
+        return 0
+    fi
+    if [ ! -f "$pe_file" ]; then
+        mkdir -p "$(dirname "$pe_file")"
+        pe_example=$(tf "$1" env_example)
+        [ -z "$pe_example" ] || pe_example=$(expand "$pe_example" "$1")
+        (
+            umask 077
+            if [ -n "$pe_example" ] && [ -f "$pe_example" ]; then
+                cp "$pe_example" "$pe_file"
+            else
+                : >"$pe_file"
+            fi
+        )
+    fi
+    chmod 600 "$pe_file"
+    for pe_key in $pe_secrets; do
+        if [ -z "$(env_value "$pe_file" "$pe_key")" ]; then
+            set_env_value "$pe_file" "$pe_key" "$(random_hex)"
+            say "  $1: wrote a random $pe_key to $pe_file (not shown)"
+        fi
+    done
+}
+
+# run_steps ID: the tool's own install steps, in its folder, with its environment.
+run_steps() {
+    rs_id=$1
+    rs_i=$(tool_idx "$rs_id")
+    rs_cwd=$(expand "$(cat_get "tools.$rs_i.install.cwd")" "$rs_id")
+    rs_env=$(cat_map "tools.$rs_i.install.env")
+    rs_n=$(cat_get "tools.$rs_i.install.steps.#")
+    rs_k=0
+    if [ "$DRY" = 0 ] && [ ! -d "$rs_cwd" ]; then
+        die "$rs_id: its install folder $rs_cwd does not exist"
+    fi
+    while [ "$rs_k" -lt "$rs_n" ]; do
+        set --
+        if [ -n "$rs_env" ]; then
+            set -- env
+            while IFS="$TAB" read -r rs_ek rs_ev; do
+                set -- "$@" "$rs_ek=$(expand "$rs_ev" "$rs_id")"
+            done <<EOF
+$rs_env
+EOF
+        fi
+        while IFS= read -r rs_a; do
+            set -- "$@" "$(expand "$rs_a" "$rs_id")"
+        done <<EOF
+$(cat_list "tools.$rs_i.install.steps.$rs_k")
+EOF
+        run_in "$rs_cwd" "$@" || return 1
+        rs_k=$((rs_k + 1))
+    done
+}
+
+# compose_in ID ARGS...: docker compose <the tool's compose.args> ARGS, in its compose folder.
+# With CI_CAPTURE=1 it runs quietly (also in a dry run) so its output can be read.
+compose_in() {
+    ci_id=$1
+    shift
+    ci_i=$(tool_idx "$ci_id")
+    ci_dir=$(expand "$(cat_get "tools.$ci_i.compose.dir")" "$ci_id")
+    ci_pre=$(cat_list "tools.$ci_i.compose.args" | while IFS= read -r ci_a; do expand "$ci_a" "$ci_id"; done)
+    ci_n=$#
+    set -- "$@" docker compose
+    while IFS= read -r ci_a; do
+        [ -z "$ci_a" ] || set -- "$@" "$ci_a"
+    done <<EOF
+$ci_pre
+EOF
+    # Move the caller's ARGS from the front to the end.
+    while [ "$ci_n" -gt 0 ]; do
+        set -- "$@" "$1"
+        shift
+        ci_n=$((ci_n - 1))
+    done
+    if [ "${CI_CAPTURE:-0}" = 1 ]; then
+        (cd "$ci_dir" && "$@")
+    else
+        run_in "$ci_dir" "$@"
+    fi
+}
+
+# ---------------------------------------------------------------------------------------------
+# Soft links. A link's env is written into the tool's .env, in one marked block, only while
+# its partner is installed on its own; copy pairs copy a value (a token) from the partner's
+# .env. Without the partner the block loses those lines and the feature stays off.
+
+# link_block ID PLANNED: the lines the tool's block should hold.
+link_block() {
+    all_links >"$TMP/links.lb"
+    while IFS="$TAB" read -r lb_t lb_p lb_at; do
+        if [ "$lb_t" = "$1" ]; then
+            if { is_installed "$lb_p" || in_list "$lb_p" "$2"; } && ! in_dashboard "$lb_p" "$2"; then
+                cat_map "$lb_at.set" | while IFS="$TAB" read -r lb_k lb_v; do
+                    [ -z "$lb_k" ] || printf '%s=%s\n' "$lb_k" "$(expand "$lb_v" "$lb_p")"
+                done
+                lb_pf=$(expand "$(tf "$lb_p" env_file)" "$lb_p")
+                lb_c=0
+                lb_cn=$(cat_get "$lb_at.copy.#" || echo 0)
+                while [ "$lb_c" -lt "$lb_cn" ]; do
+                    lb_to=$(cat_get "$lb_at.copy.$lb_c.0")
+                    lb_from=$(cat_get "$lb_at.copy.$lb_c.1")
+                    lb_val=$(env_value "$lb_pf" "$lb_from")
+                    if [ -n "$lb_val" ]; then
+                        printf '%s=%s\n' "$lb_to" "$lb_val"
+                    elif [ "$DRY" = 0 ]; then
+                        warn "$1: $lb_p's .env has no $lb_from yet, so $lb_to is not wired"
+                    fi
+                    lb_c=$((lb_c + 1))
+                done
+            fi
+        fi
+    done <"$TMP/links.lb"
+}
+
+# has_env_links ID: some link writes into this tool's .env.
+has_env_links() {
+    awk -F "$TAB" -v i="$(tool_idx "$1")" '
+        index($1, "tools." i ".optional_links.") == 1 && $1 ~ /\.(set\.[^.]+|copy\.#)$/ { f = 1 }
+        END { exit f ? 0 : 1 }' "$FLAT"
+}
+
+# wire ID PLANNED: bring the tool's links block up to date. WIRE_CHANGED is 1 when it changed.
+# The values are never printed, only the names of the settings.
+wire() {
+    WIRE_CHANGED=0
+    has_env_links "$1" || return 0
+    w_file=$(tf "$1" env_file)
+    [ -n "$w_file" ] || return 0
+    w_file=$(expand "$w_file" "$1")
+    w_new=$(link_block "$1" "$2")
+    w_keys=$(printf '%s\n' "$w_new" | sed -n 's/=.*//p' | tr '\n' ' ')
+    w_keys=${w_keys% }
+    w_old=
+    if [ -f "$w_file" ]; then
+        w_old=$(B="$LINK_BEGIN" E="$LINK_END" awk '$0 == ENVIRON["E"] { on = 0 } on { print } $0 == ENVIRON["B"] { on = 1 }' "$w_file")
+    fi
+    [ "$w_old" = "$w_new" ] && return 0
+    WIRE_CHANGED=1
+    if [ "$DRY" = 1 ]; then
+        printf '  would set the links in %s to: %s\n' "$w_file" "${w_keys:-nothing}"
+        return 0
+    fi
+    if [ ! -f "$w_file" ]; then
+        mkdir -p "$(dirname "$w_file")"
+        (umask 077 && : >"$w_file")
+    fi
+    (
+        umask 077
+        B="$LINK_BEGIN" E="$LINK_END" awk '$0 == ENVIRON["B"] { skip = 1 } !skip { print } $0 == ENVIRON["E"] { skip = 0 }' "$w_file" >"$w_file.new"
+        if [ -n "$w_new" ]; then
+            printf '%s\n%s\n%s\n' "$LINK_BEGIN" "$w_new" "$LINK_END" >>"$w_file.new"
+        fi
+        mv "$w_file.new" "$w_file"
+    )
+    chmod 600 "$w_file"
+    say "  $1: links in $w_file now set: ${w_keys:-nothing}"
+}
+
+# rewire_installed: re-wire every tool installed before this run and restart the ones whose
+# links changed, so they read the new .env.
+rewire_installed() {
+    # Tool ids hold no spaces, and the loop body must not read the state file as its stdin.
+    # shellcheck disable=SC2013
+    for rw_id in $(cat "$WSTATE"); do
+        in_list "$rw_id" "${FRESH:-}" && continue
+        wire "$rw_id" ""
+        if [ "$WIRE_CHANGED" = 1 ]; then
+            compose_in "$rw_id" up -d || warn "$rw_id: restarting it with its new links failed; run 'docker compose up -d' in its folder"
+        fi
+    done
+}
+
+# degraded SET: one line per soft link whose partner is not in SET (or runs inside the
+# dashboard stack, out of reach of a tool beside it).
+degraded() {
+    all_links >"$TMP/links.dg"
+    while IFS="$TAB" read -r dg_t dg_p dg_at; do
+        if in_list "$dg_t" "$1"; then
+            dg_w=$(cat_get "$dg_at.without")
+            if ! in_list "$dg_p" "$1"; then
+                printf '  %s without %s: %s\n' "$dg_t" "$dg_p" "$dg_w"
+            elif in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" && has_env_links "$dg_t"; then
+                printf '  %s is not wired to %s, which runs inside the dashboard stack: %s\n' "$dg_t" "$dg_p" "$dg_w"
+            fi
+        fi
+    done <"$TMP/links.dg"
+}
+
+# with_deps IDS: IDS plus everything they need, dependencies first.
+wd_add() {
+    in_list "$1" "$wd_out" && return 0
+    in_list "$1" "$wd_seen" && die "catalog: a dependency cycle through $1"
+    wd_seen="$wd_seen $1"
+    for wd_r in $(tf_list "$1" requires); do
+        wd_add "$wd_r"
+    done
+    wd_out="$wd_out $1"
+}
+with_deps() {
+    wd_out=
+    for wd_id in $1; do
+        wd_seen=
+        wd_add "$wd_id"
+    done
+    printf '%s' "${wd_out# }"
+}
+
+check_known() {
+    tool_idx "$1" >/dev/null ||
+        usage_error "unknown tool '$1'. The tools are: $(printf '%s' "$ALL_IDS" | tr '\n' ' ') (see --list)"
+}
+
+# check_ids IDS: every id is in the catalog and can be installed.
+check_ids() {
+    for ck_id in $1; do
+        check_known "$ck_id"
+        if [ "$(tf "$ck_id" status)" = coming-soon ]; then
+            usage_error "$ck_id is coming soon and cannot be installed yet: $(tf "$ck_id" reason)"
+        fi
+    done
+}
+
+# blocked IDS: the ids that cannot be installed yet (coming soon).
+blocked() {
+    for bl_id in $1; do
+        [ "$(tf "$bl_id" status)" = coming-soon ] && printf '%s ' "$bl_id"
+    done
+    return 0
+}
+
+# confirm QUESTION: yes with --yes or a dry run; ask on a terminal; refuse without one.
+confirm() {
+    if [ "$YES" = 1 ] || [ "$DRY" = 1 ]; then
+        return 0
+    fi
+    [ -t 0 ] || usage_error "there is no terminal to ask on, so nothing was changed: add --yes to go ahead"
+    printf '%s [Y/n] ' "$1"
+    IFS= read -r cf_answer || cf_answer=n
+    case $cf_answer in
+        '' | y | Y | yes | YES | Yes) return 0 ;;
+    esac
+    say "Nothing was changed."
+    exit 0
+}
+
+install_tools() {
+    it_want=$(with_deps "$1")
+    it_new='' it_have='' it_bundled='' it_own=''
+    for it_id in $it_want; do
+        if is_present "$it_id"; then
+            it_have="$it_have $it_id"
+        else
+            it_new="$it_new $it_id"
+        fi
+    done
+    for it_id in $it_new; do
+        if in_dashboard "$it_id" "$it_new"; then
+            it_bundled="$it_bundled $it_id"
+        else
+            it_own="$it_own $it_id"
+        fi
+    done
+    it_own=${it_own# }
+    it_after="$(tr '\n' ' ' <"$WSTATE") $it_own $it_bundled"
+
+    [ -z "$it_have" ] || say "Already installed:$it_have"
+    [ -z "$it_bundled" ] || say "Provided by the dashboard stack:$it_bundled"
+    if [ -z "$it_own" ]; then
+        if [ -z "$it_bundled" ]; then
+            say "Nothing to install."
+            return 0
+        fi
+        confirm "Count$it_bundled as installed (the dashboard restarts to show it)?"
+        for it_id in $it_bundled; do
+            pick_add "$it_id"
+        done
+        sync_tools_env
+        say "Now counted as installed (the dashboard no longer shows them as Not installed):$it_bundled"
+        return 0
+    fi
+    say "To install: $it_own"
+    it_deg=$(degraded "$it_after")
+    if [ -n "$it_deg" ]; then
+        say "Soft links whose partner is not installed (the install still succeeds):"
+        say "$it_deg"
+    fi
+    preflight "$it_own"
+    release_files "$it_own"
+    confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
+
+    FRESH=$it_own
+    # The dashboard reads tools.env when it starts, so it is written first, with the tools about
+    # to be installed counted in (run_steps: every compose command of the stack names it).
+    if in_list dashboard "$it_own"; then
+        write_tools_env "$it_own $it_bundled" || :
+    fi
+    # Fetch every source and write every .env first, so a link can copy a partner's token
+    # before either tool starts.
+    for it_id in $it_own; do
+        fetch_source "$it_id"
+        prepare_env "$it_id"
+    done
+    for it_id in $it_own; do
+        wire "$it_id" "$it_own"
+    done
+    for it_id in $it_own; do
+        say "Installing $it_id ($(tf "$it_id" title))"
+        case $(tf "$it_id" kind) in
+            plugin)
+                ensure_marketplace
+                run_in "$HERE" claude plugin install "$(tf "$it_id" plugin)@$MP_NAME" ||
+                    die "$it_id: 'claude plugin install' failed. What installed before it is kept; run the same command again to go on"
+                ;;
+            *)
+                run_steps "$it_id" ||
+                    die "$it_id: its install failed. What installed before it is kept; run the same command again to go on"
+                ;;
+        esac
+        state_add "$it_id"
+        it_note=$(tf "$it_id" note)
+        [ -z "$it_note" ] || say "  $it_id: $(expand "$it_note" "$it_id")"
+    done
+    rewire_installed
+    for it_id in $it_bundled; do
+        pick_add "$it_id"
+    done
+    sync_tools_env
+    if [ "$DRY" = 1 ]; then
+        say "Dry run: nothing was changed."
+    else
+        say "Installed: $it_own"
+    fi
+}
+
+# not_installed_ids [ASSUMED]: the tools the dashboard shows as "Not installed", comma-separated:
+# every tool the user could have picked (status available) that is not present (nor in ASSUMED,
+# the ones about to be installed), except a stack and a tool the dashboard detects on its own
+# (catalog "self_detected"). A coming-soon tool was never left out: nobody could pick it, and
+# the stack may run it anyway, so naming it would grey a container that runs.
+not_installed_ids() {
+    ni_out=
+    for ni_id in $ALL_IDS; do
+        [ "$(tf "$ni_id" status)" = available ] || continue
+        [ "$(tf "$ni_id" kind)" != stack ] || continue
+        [ -z "$(tf "$ni_id" self_detected)" ] || continue
+        is_present "$ni_id" && continue
+        in_list "$ni_id" "${1-}" && continue
+        { is_picked "$ni_id" && in_dashboard "$ni_id" "${1-}"; } && continue
+        ni_out="$ni_out,$ni_id"
+    done
+    printf '%s' "${ni_out#,}"
+}
+
+# write_tools_env [ASSUMED]: write tools.env beside the stack's files, which every compose
+# command of the dashboard names: BP_TOOLS_NOT_INSTALLED, the tools left out. Returns 1 when the
+# file already said that.
+write_tools_env() {
+    we_ids=$(not_installed_ids "${1-}")
+    we_line="BP_TOOLS_NOT_INSTALLED=$we_ids"
+    if [ -f "$TOOLS_ENV" ] && grep -qxF "$we_line" "$TOOLS_ENV"; then
+        return 1
+    fi
+    if [ "$DRY" = 1 ]; then
+        printf '  would write %s: %s\n' "$TOOLS_ENV" "$we_line"
+        return 0
+    fi
+    {
+        printf '# Written by bulletproof-install.sh, which rewrites it: the tools this install left out,\n'
+        printf '# shown as "Not installed" on the dashboard. Every compose command of the stack names it:\n'
+        printf '# docker compose --env-file %s --env-file tools.env ...\n' "$STACK_ENV"
+        printf '%s\n' "$we_line"
+    } >"$TOOLS_ENV.new"
+    mv "$TOOLS_ENV.new" "$TOOLS_ENV"
+    say "  wrote $TOOLS_ENV: ${we_ids:-no tool is left out}"
+}
+
+# sync_tools_env: while the dashboard is installed, bring tools.env up to date and, when it
+# changed, start the stack again so the dashboard reads it (compose recreates the home app only).
+sync_tools_env() {
+    is_installed dashboard || return 0
+    write_tools_env || return 0
+    compose_in dashboard up -d && return 0
+    warn "dashboard: tools.env is up to date, but starting the stack again failed, so its lights still show the old list: run 'docker compose --env-file $STACK_ENV --env-file tools.env up -d' in $STACK_DIR"
+    EXIT_CODE=1
+}
+
+# backup_volumes ID DIR: stop the tool, then copy every volume of its compose project into
+# DIR/<volume>.tar with docker cp from a container that mounts it (no image needed). The
+# project's volumes come from Docker itself (its compose project label), not from the
+# containers, so one whose container is gone is still seen: --purge, which deletes them all,
+# is refused unless every one was copied. On a failure the tool is started again and nothing
+# is removed.
+backup_volumes() {
+    compose_in "$1" stop || die "$1: stopping it for the backup failed; nothing was removed"
+    if [ "$DRY" = 1 ]; then
+        printf '  would copy each volume of %s into %s\n' "$1" "$2"
+        return 0
+    fi
+    CI_CAPTURE=1 compose_in "$1" config --format json >"$TMP/config.json" 2>/dev/null ||
+        bv_fail "$1" "'docker compose config' failed, so its project and volumes are unknown"
+    json_flatten "$TMP/config.json" >"$TMP/config.flat" 2>/dev/null ||
+        bv_fail "$1" "'docker compose config' printed something that is not JSON"
+    bv_proj=$(awk -F "$TAB" '$1 == "name" { print $2; exit }' "$TMP/config.flat")
+    [ -n "$bv_proj" ] || bv_fail "$1" "'docker compose config' names no project"
+    docker volume ls -q --filter "label=com.docker.compose.project=$bv_proj" >"$TMP/volumes" ||
+        bv_fail "$1" "listing the volumes of $bv_proj failed"
+    bv_ids=$(CI_CAPTURE=1 compose_in "$1" ps -a -q) || bv_fail "$1" "listing its containers failed"
+    bv_n=0
+    for bv_c in $bv_ids; do
+        docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}{{end}}' "$bv_c" >"$TMP/mounts" ||
+            bv_fail "$1" "reading the mounts of $bv_c failed"
+        while read -r bv_v bv_dest; do
+            [ -n "$bv_v" ] || continue
+            [ -e "$2/$bv_v.tar" ] && continue
+            grep -qxF "$bv_v" "$TMP/volumes" || continue
+            (umask 077 && docker cp "$bv_c:$bv_dest" - >"$2/$bv_v.tar") || bv_fail "$1" "copying volume $bv_v failed"
+            say "  backed up volume $bv_v ($bv_dest) to $2/$bv_v.tar"
+            bv_n=$((bv_n + 1))
+        done <"$TMP/mounts"
+    done
+    bv_missing=
+    while IFS= read -r bv_v; do
+        [ -z "$bv_v" ] || [ -e "$2/$bv_v.tar" ] || bv_missing="$bv_missing $bv_v"
+    done <"$TMP/volumes"
+    if [ -n "$bv_missing" ] && [ "$PURGE" = 1 ]; then
+        bv_fail "$1" "no container is left that mounts$bv_missing, so --purge would delete it unsaved. Start the tool once (docker compose up -d in $(expand "$(tf "$1" compose.dir)" "$1")) and run this again, or remove without --purge"
+    fi
+    say "  $1: $bv_n volume(s) backed up"
+    [ -z "$bv_missing" ] || say "  $1: kept, not backed up (no container mounts it):$bv_missing"
+}
+make_backup_dir() {
+    [ "$DRY" = 0 ] || return 0
+    mkdir -p "$1"
+    chmod 700 "$BP_HOME" "$BP_HOME/backups" "$1"
+}
+
+# backup_settings ID DIR: copy every .env in the tool's folder, and the .env of its compose
+# folder when that lies elsewhere (the secrets its kept or backed up data needs: a restored
+# database opens only with its own password), into DIR/settings/.
+backup_settings() {
+    bs_dir=$(tool_dir "$1")
+    bs_cdir=$(expand "$(tf "$1" compose.dir)" "$1")
+    case $bs_cdir in "$bs_dir" | "$bs_dir"/*) bs_cdir= ;; esac
+    if [ "$DRY" = 1 ]; then
+        printf '  would copy each .env in %s%s into %s/settings\n' "$bs_dir" "${bs_cdir:+ and $bs_cdir/.env}" "$2"
+        return 0
+    fi
+    bs_n=0
+    : >"$TMP/envs"
+    [ ! -d "$bs_dir" ] || find "$bs_dir" -name .git -prune -o -type f -name .env -print >"$TMP/envs"
+    [ -z "$bs_cdir" ] || [ ! -f "$bs_cdir/.env" ] || printf '%s\n' "$bs_cdir/.env" >>"$TMP/envs"
+    while IFS= read -r bs_f; do
+        case $bs_f in
+            "$bs_dir"/*) bs_rel=${bs_f#"$bs_dir"/} ;;
+            *) bs_rel=compose/.env ;;
+        esac
+        (umask 077 && mkdir -p "$2/settings/$(dirname "$bs_rel")" && cp "$bs_f" "$2/settings/$bs_rel") ||
+            bv_fail "$1" "copying $bs_f failed"
+        bs_n=$((bs_n + 1))
+    done <"$TMP/envs"
+    say "  $1: $bs_n settings file(s) with its secrets backed up to $2/settings (mode 0600)"
+}
+
+# backup_stack ID DIR: the stack's own backup (README, "Backup, restore, status and doctor"):
+# every volume and secret of the install, into its backups volume. With --purge that volume is
+# deleted too, so the archive is first copied out into DIR with the stack's own `archive get`.
+backup_stack() {
+    if [ "$DRY" = 1 ]; then
+        compose_in "$1" --profile tools run --rm backup
+        [ "$PURGE" = 0 ] || printf '  would copy the archive out with: docker compose ... --profile tools run --rm -T archive get <archive> into %s\n' "$2"
+        return 0
+    fi
+    CI_CAPTURE=1 compose_in "$1" --profile tools run --rm backup >"$TMP/backup.out" 2>&1 || {
+        cat "$TMP/backup.out"
+        die "$1: the stack's backup failed; nothing was removed"
+    }
+    cat "$TMP/backup.out"
+    if [ "$PURGE" = 0 ]; then
+        rm_bdir="the stack's backups volume"
+        return 0
+    fi
+    bs_archive=$(sed -n 's/^bp backup: wrote \([^ /]*\) .*/\1/p' "$TMP/backup.out" | tail -n 1)
+    [ -n "$bs_archive" ] || die "$1: the stack's backup did not name its archive, so it cannot be kept outside the volume --purge deletes; nothing was removed"
+    make_backup_dir "$2"
+    say "  copying $bs_archive out of the backups volume into $2"
+    # The archive holds every secret of the install: mode 0600, like the settings copies.
+    if ! (umask 077 && CI_CAPTURE=1 compose_in "$1" --profile tools run --rm -T archive get "$bs_archive" >"$2/$bs_archive") ||
+        [ ! -s "$2/$bs_archive" ]; then
+        die "$1: copying the archive out of the backups volume failed; nothing was removed"
+    fi
+}
+
+bv_fail() {
+    compose_in "$1" start >/dev/null 2>&1 || true
+    die "$1: the backup failed ($2); it was started again and nothing was removed"
+}
+
+remove_tool() {
+    rm_id=$1
+    check_known "$rm_id"
+    if in_dashboard "$rm_id" && ! is_installed "$rm_id"; then
+        [ "$PURGE" = 0 ] ||
+            die "$rm_id runs inside the dashboard stack and its data is the stack's: --remove dashboard --purge deletes it with the stack; nothing was changed"
+        if ! is_picked "$rm_id"; then
+            say "$rm_id is not installed (the dashboard already shows it as Not installed); nothing to remove."
+            return 0
+        fi
+        confirm "Count $rm_id as not installed (its container keeps running; the dashboard restarts to show it)?"
+        pick_del "$rm_id"
+        sync_tools_env
+        say "$rm_id now counts as not installed. Its container keeps running inside the dashboard stack, with its data; --remove dashboard removes the stack."
+        return 0
+    fi
+    if ! is_installed "$rm_id"; then
+        say "$rm_id is not installed; nothing to remove."
+        return 0
+    fi
+    rm_users=
+    # shellcheck disable=SC2013
+    for rm_o in $(cat "$WSTATE"); do
+        in_list "$rm_id" "$(tf_list "$rm_o" requires | tr '\n' ' ')" && rm_users="$rm_users $rm_o"
+    done
+    [ -z "$rm_users" ] || die "$rm_id is needed by$rm_users: remove$rm_users first; nothing was changed"
+    rm_kind=$(tf "$rm_id" kind)
+    rm_bdir=$BP_HOME/backups/$rm_id-$(date -u +%Y%m%dT%H%M%SZ)
+    if [ "$PURGE" = 1 ]; then
+        say "Removing $rm_id and deleting its data, after a backup"
+    else
+        say "Removing $rm_id; its data is kept. A backup is taken first"
+    fi
+    [ "$rm_kind" != stack ] || say "The dashboard stack also runs: $(tf_list "$rm_id" bundles | tr '\n' ' ')"
+    preflight "$rm_id"
+    confirm "Remove $rm_id?"
+    case $rm_kind in
+        plugin)
+            rm_plugin=$(tf "$rm_id" plugin)
+            rm_data=$CLAUDE_DIR/plugins/data/$rm_plugin-$MP_NAME
+            if [ -d "$rm_data" ]; then
+                make_backup_dir "$rm_bdir"
+                run_in "$CLAUDE_DIR/plugins/data" tar -cf "$rm_bdir/$rm_plugin-$MP_NAME.tar" "$rm_plugin-$MP_NAME" ||
+                    die "$rm_id: backing up $rm_data failed; nothing was removed"
+            else
+                say "  $rm_id has no data folder ($rm_data); there is nothing to back up"
+            fi
+            if [ "$PURGE" = 1 ]; then
+                run_in "$HERE" claude plugin uninstall "$rm_plugin@$MP_NAME" || die "$rm_id: 'claude plugin uninstall' failed"
+            else
+                run_in "$HERE" claude plugin uninstall --keep-data "$rm_plugin@$MP_NAME" || die "$rm_id: 'claude plugin uninstall' failed"
+            fi
+            ;;
+        *)
+            if [ "$(tf "$rm_id" backup)" = tools-profile ]; then
+                # Its compose commands name tools.env, so it has to be there.
+                write_tools_env || :
+                backup_stack "$rm_id" "$rm_bdir"
+            else
+                make_backup_dir "$rm_bdir"
+                backup_volumes "$rm_id" "$rm_bdir"
+                backup_settings "$rm_id" "$rm_bdir"
+            fi
+            if [ "$PURGE" = 1 ]; then
+                compose_in "$rm_id" down -v || die "$rm_id: 'docker compose down -v' failed"
+            else
+                compose_in "$rm_id" down || die "$rm_id: 'docker compose down' failed"
+            fi
+            ;;
+    esac
+    state_del "$rm_id"
+    if [ "$rm_kind" = stack ]; then
+        # What the stack ran goes with it, and so do the picks among it.
+        for rm_b in $(tf_list "$rm_id" bundles); do
+            pick_del "$rm_b"
+        done
+    fi
+    if [ -n "$(tf "$rm_id" repo)$(tf "$rm_id" install.script)" ]; then
+        rm_dir=$(tool_dir "$rm_id")
+        if [ "$PURGE" = 0 ]; then
+            say "  kept $rm_dir: its .env holds the secrets of the kept data"
+        elif [ "$DRY" = 1 ]; then
+            printf '  would delete %s\n' "$rm_dir"
+        elif [ -d "$rm_dir" ]; then
+            rm -rf "$rm_dir"
+            say "  deleted $rm_dir"
+        fi
+    fi
+    FRESH=
+    rewire_installed
+    sync_tools_env
+    rm_deg=$(degraded "$(tr '\n' ' ' <"$WSTATE")")
+    if [ -n "$rm_deg" ]; then
+        say "Soft links whose partner is not installed:"
+        say "$rm_deg"
+    fi
+    if [ "$DRY" = 1 ]; then
+        say "Dry run: nothing was changed."
+    else
+        say "Removed $rm_id. Backup: $rm_bdir"
+    fi
+}
+
+list_tools() {
+    lt_rec=$(cat_list profiles.recommended | tr '\n' ' ')
+    say "Bulletproof tools (* = in the recommended set). Install: --tools a,b,c, --profile recommended|all, or no option for a checklist."
+    for lt_id in $ALL_IDS; do
+        lt_mark=' '
+        in_list "$lt_id" "$lt_rec" && lt_mark='*'
+        lt_extra=
+        lt_req=$(tf_list "$lt_id" requires | tr '\n' ' ')
+        [ -z "$lt_req" ] || lt_extra=" (needs ${lt_req% })"
+        if [ "$(tf "$lt_id" status)" = coming-soon ]; then
+            lt_extra="$lt_extra (coming soon: $(tf "$lt_id" reason))"
+        fi
+        printf '%s %-22s %-13s %s%s\n' "$lt_mark" "$lt_id" "$(status_of "$lt_id")" "$(tf "$lt_id" description)" "$lt_extra"
+    done
+}
+
+# ---------------------------------------------------------------------------------------------
+# The checklist. The recommended set starts ticked, including a recommended tool that cannot
+# be installed yet: that one can be unticked, and the list will not install while it is ticked,
+# so it is never dropped without the user seeing why.
+
+recommended_sel() {
+    for rs_id in $(cat_list profiles.recommended); do
+        is_present "$rs_id" || printf ' %s' "$rs_id"
+    done
+}
+
+picker() {
+    pk_sel=$(recommended_sel)
+    pk_msg=
+    while :; do
+        say ""
+        say "Bulletproof: tick the tools to install. Each installs on its own; any mix works."
+        pk_n=0
+        for pk_id in $ALL_IDS; do
+            pk_n=$((pk_n + 1))
+            pk_line=$(tf "$pk_id" description)
+            if is_installed "$pk_id"; then
+                pk_box='[=]' pk_line="installed: $pk_line"
+            elif is_present "$pk_id"; then
+                pk_box='[=]' pk_line="in the dashboard: $pk_line"
+            elif in_list "$pk_id" "$pk_sel"; then
+                pk_box='[x]'
+            elif [ "$(tf "$pk_id" status)" = coming-soon ]; then
+                pk_box=' - '
+            else
+                pk_box='[ ]'
+            fi
+            [ "$(tf "$pk_id" status)" = available ] || pk_line="coming soon: $pk_line"
+            if in_dashboard "$pk_id" && ! is_present "$pk_id"; then
+                pk_line="runs in the dashboard, left out: $pk_line"
+            fi
+            pk_req=$(tf_list "$pk_id" requires | tr '\n' ' ')
+            [ -z "$pk_req" ] || pk_line="$pk_line (needs ${pk_req% })"
+            printf '  %s %2d  %-20s %s\n' "$pk_box" "$pk_n" "$(tf "$pk_id" title)" "$pk_line"
+        done
+        say "Type numbers to tick or untick (e.g. 3 7), a = all, n = none, r = recommended,"
+        say "Enter = install the ticked tools, q = quit."
+        [ -z "$pk_msg" ] || say "$pk_msg"
+        pk_msg=
+        printf '> '
+        IFS= read -r pk_in || {
+            say ""
+            die "the input ended before a choice was made; nothing was changed"
+        }
+        case $pk_in in
+            '')
+                pk_block=$(blocked "$pk_sel")
+                if [ -n "$pk_block" ]; then
+                    for pk_id in $pk_block; do
+                        pk_msg="$pk_msg$(tf "$pk_id" title) is ticked but cannot be installed yet: $(tf "$pk_id" reason). Untick it (its number) to install the others. "
+                    done
+                    continue
+                fi
+                break
+                ;;
+            q | Q)
+                say "Nothing was changed."
+                exit 0
+                ;;
+            a | A)
+                pk_sel=
+                for pk_id in $ALL_IDS; do
+                    [ "$(tf "$pk_id" status)" = available ] && ! is_present "$pk_id" && pk_sel="$pk_sel $pk_id"
+                done
+                ;;
+            n | N) pk_sel= ;;
+            r | R) pk_sel=$(recommended_sel) ;;
+            *)
+                for pk_tok in $(printf '%s' "$pk_in" | tr ',' ' '); do
+                    case $pk_tok in
+                        *[!0-9]*)
+                            pk_msg="'$pk_tok' is not a number in the list."
+                            continue
+                            ;;
+                    esac
+                    pk_id=
+                    [ "$pk_tok" -lt 1 ] || pk_id=$(printf '%s\n' "$ALL_IDS" | sed -n "${pk_tok}p")
+                    if [ -z "$pk_id" ]; then
+                        pk_msg="$pk_tok is not a number in the list."
+                    elif is_present "$pk_id"; then
+                        pk_msg="$(tf "$pk_id" title) is already installed (--remove $pk_id removes it)."
+                    elif in_list "$pk_id" "$pk_sel"; then
+                        # Untick it and everything ticked that needs it.
+                        pk_new=
+                        for pk_o in $pk_sel; do
+                            [ "$pk_o" = "$pk_id" ] && continue
+                            in_list "$pk_id" "$(with_deps "$pk_o")" && continue
+                            pk_new="$pk_new $pk_o"
+                        done
+                        pk_sel=$pk_new
+                    elif [ "$(tf "$pk_id" status)" = coming-soon ]; then
+                        pk_msg="$(tf "$pk_id" title) is coming soon: $(tf "$pk_id" reason)."
+                    else
+                        for pk_o in $(with_deps "$pk_id"); do
+                            in_list "$pk_o" "$pk_sel" || is_present "$pk_o" || pk_sel="$pk_sel $pk_o"
+                        done
+                    fi
+                done
+                ;;
+        esac
+    done
+    if [ -z "$pk_sel" ]; then
+        say "Nothing is ticked; nothing was changed."
+        exit 0
+    fi
+    PICKED=$pk_sel
+}
+
+# ---------------------------------------------------------------------------------------------
+# The command line.
+
+EXIT_CODE=0
+ACTION='' ACTION_FLAG='' TOOLS_ARG='' PROFILE='' TARGET='' YES=0 PURGE=0 DRY=0
+set_action() {
+    if [ -n "$ACTION" ] && [ "$ACTION_FLAG" != "$2" ]; then
+        usage_error "$2 cannot be combined with $ACTION_FLAG"
+    fi
+    ACTION=$1 ACTION_FLAG=$2
+}
+need_value() {
+    [ "$2" -ge 2 ] || usage_error "$1 needs a value"
+}
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --tools) need_value "$1" "$#"; set_action install --tools; TOOLS_ARG=$2; shift ;;
+        --tools=*) set_action install --tools; TOOLS_ARG=${1#*=} ;;
+        --profile) need_value "$1" "$#"; set_action install --profile; PROFILE=$2; shift ;;
+        --profile=*) set_action install --profile; PROFILE=${1#*=} ;;
+        --add) need_value "$1" "$#"; set_action add --add; TARGET=$2; shift ;;
+        --add=*) set_action add --add; TARGET=${1#*=} ;;
+        --remove) need_value "$1" "$#"; set_action remove --remove; TARGET=$2; shift ;;
+        --remove=*) set_action remove --remove; TARGET=${1#*=} ;;
+        --purge) PURGE=1 ;;
+        --list) set_action list --list ;;
+        --dry-run) DRY=1 ;;
+        --yes | -y) YES=1 ;;
+        -h | --help)
+            usage
+            exit 0
+            ;;
+        *) usage_error "unknown option '$1'" ;;
+    esac
+    shift
+done
+[ "$PURGE" = 0 ] || [ "$ACTION" = remove ] || usage_error "--purge goes with --remove only"
+
+load_catalog
+load_state
+
+case $ACTION in
+    list) list_tools ;;
+    install)
+        if [ -n "$PROFILE" ]; then
+            case $PROFILE in
+                recommended)
+                    TOOLS=$(cat_list profiles.recommended | tr '\n' ' ')
+                    BLOCKED=$(blocked "$TOOLS")
+                    if [ -n "$BLOCKED" ]; then
+                        REST=
+                        for p_id in $TOOLS; do
+                            in_list "$p_id" "$BLOCKED" || REST="$REST,$p_id"
+                        done
+                        for p_id in $BLOCKED; do
+                            warn "the recommended set includes $p_id ($(tf "$p_id" title)), which cannot be installed yet: $(tf "$p_id" reason)"
+                        done
+                        die "nothing was changed. To install the rest of the recommended set now: sh bulletproof-install.sh --tools ${REST#,} --yes"
+                    fi
+                    ;;
+                all)
+                    TOOLS=
+                    for p_id in $ALL_IDS; do
+                        [ "$(tf "$p_id" status)" = available ] && TOOLS="$TOOLS $p_id"
+                    done
+                    BLOCKED=$(blocked "$ALL_IDS")
+                    [ -z "$BLOCKED" ] || say "Not installable yet, so not in 'all': ${BLOCKED% } (--list says why)"
+                    ;;
+                *) usage_error "unknown profile '$PROFILE': use recommended or all" ;;
+            esac
+        else
+            TOOLS=$(printf '%s' "$TOOLS_ARG" | tr ',' ' ')
+            [ -n "$(printf '%s' "$TOOLS" | tr -d ' ')" ] || usage_error "--tools needs at least one tool, e.g. --tools memory,governance"
+        fi
+        check_ids "$TOOLS"
+        install_tools "$TOOLS"
+        ;;
+    add)
+        check_ids "$TARGET"
+        if is_present "$TARGET"; then
+            say "$TARGET is already installed; nothing to add."
+            exit 0
+        fi
+        install_tools "$TARGET"
+        ;;
+    remove) remove_tool "$TARGET" ;;
+    '')
+        [ -t 0 ] || usage_error "no options and no terminal to show the checklist on, so nothing was changed. Pick tools with --tools a,b,c or --profile recommended|all, and add --yes (--list shows the tools)"
+        picker
+        install_tools "$PICKED"
+        ;;
+esac
+exit "$EXIT_CODE"

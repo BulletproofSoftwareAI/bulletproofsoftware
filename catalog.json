@@ -1,0 +1,558 @@
+{
+  "contract": "catalog/v1-draft",
+  "about": "The tools bulletproof-install.sh offers. A local draft kept beside the script, in the field names of the catalog/v1 draft (bulletproof-marketplace PR #24), until catalog/v1 is published there. Plugins install from the marketplace below, at the release it pins. Services install from their own repository at the commit named here, by their own install command or compose file.",
+  "marketplace": {
+    "name": "bulletproof",
+    "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
+  },
+  "profiles": {
+    "recommended": [
+      "conductor-kernel",
+      "conductor-dev",
+      "governance",
+      "validation-gate",
+      "context-guard",
+      "memory",
+      "dashboard",
+      "codehardener",
+      "compliance"
+    ]
+  },
+  "tools": [
+    {
+      "name": "conductor-kernel",
+      "kind": "plugin",
+      "title": "Conductor kernel",
+      "description": "Phase-gated workflow kernel: risk tiers, gates, audit trail",
+      "status": "available",
+      "plugin": "conductor-kernel"
+    },
+    {
+      "name": "conductor-dev",
+      "kind": "plugin",
+      "title": "Conductor",
+      "description": "/conductor-dev:conduct runs intent to verified release",
+      "status": "available",
+      "plugin": "conductor-dev",
+      "requires": [
+        "conductor-kernel"
+      ],
+      "optional_links": [
+        {
+          "tool": "codehardener",
+          "without": "the conductor's hardening step stops with a message that Code Hardener is not reachable"
+        }
+      ]
+    },
+    {
+      "name": "governance",
+      "kind": "plugin",
+      "title": "Governance",
+      "description": "Approval gates, audit trail and guard hooks",
+      "status": "available",
+      "plugin": "governance"
+    },
+    {
+      "name": "validation-gate",
+      "kind": "plugin",
+      "title": "Validation gate",
+      "description": "A judge model tries to disprove every done-claim",
+      "status": "available",
+      "plugin": "validation-gate"
+    },
+    {
+      "name": "context-guard",
+      "kind": "plugin",
+      "title": "Context guard",
+      "description": "Context-window monitor with tiered warnings",
+      "status": "available",
+      "plugin": "context-guard"
+    },
+    {
+      "name": "orchestrator",
+      "kind": "plugin",
+      "title": "Orchestrator",
+      "description": "Scout, verifier and worker subagents with citations",
+      "status": "available",
+      "plugin": "bulletproof-orchestrator"
+    },
+    {
+      "name": "memory",
+      "kind": "service",
+      "title": "Memory",
+      "description": "Tiered agent memory over MCP, with its own dashboard",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-memory",
+      "ref": "v1.1.29",
+      "commit": "5e26dd26f6c03e5f11f943cc11a067cfc0625255",
+      "version": "1.1.29",
+      "install": {
+        "command": "bash install.sh",
+        "cwd": "{dir}",
+        "steps": [
+          [
+            "bash",
+            "install.sh"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}",
+        "args": []
+      }
+    },
+    {
+      "name": "event-router",
+      "kind": "service",
+      "title": "Event router",
+      "description": "Event bus with a dead-letter queue",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-event-router",
+      "ref": "v1.1.4",
+      "commit": "c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d",
+      "version": "1.1.4",
+      "env_file": "{dir}/.env",
+      "env_example": "{dir}/.env.example",
+      "secrets": [
+        "EVENT_ROUTER_TOKEN"
+      ],
+      "install": {
+        "command": "docker compose up -d --build",
+        "cwd": "{dir}",
+        "steps": [
+          [
+            "docker",
+            "compose",
+            "up",
+            "-d",
+            "--build"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}",
+        "args": []
+      }
+    },
+    {
+      "name": "metrics-engine",
+      "kind": "service",
+      "title": "Metrics engine",
+      "description": "Outcome metrics and predictive scaling from events",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-metrics-engine",
+      "ref": "v1.3.1",
+      "commit": "a91adeda3a105ee33f15d68281a3727917f777f2",
+      "version": "1.3.1",
+      "env_file": "{dir}/.env",
+      "secrets": [
+        "METRICS_API_TOKEN"
+      ],
+      "install": {
+        "command": "docker compose up -d --build",
+        "cwd": "{dir}",
+        "steps": [
+          [
+            "docker",
+            "compose",
+            "up",
+            "-d",
+            "--build"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}",
+        "args": []
+      },
+      "optional_links": [
+        {
+          "tool": "event-router",
+          "env": [
+            "EVENT_ROUTER_URL",
+            "EVENT_ROUTER_TOKEN"
+          ],
+          "set": {
+            "EVENT_ROUTER_URL": "http://host.docker.internal:8085"
+          },
+          "copy": [
+            [
+              "EVENT_ROUTER_TOKEN",
+              "EVENT_ROUTER_TOKEN"
+            ]
+          ],
+          "without": "metrics-engine takes pushed events only (pull ingest off)"
+        }
+      ]
+    },
+    {
+      "name": "a2a-gateway",
+      "kind": "service",
+      "title": "A2A gateway",
+      "description": "Authenticated, audited agent-to-agent calls",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-a2a-gateway",
+      "ref": "v1.2.17",
+      "commit": "9b04cf85fbce094a44594ffd84b5ddd48671bdb0",
+      "version": "1.2.17",
+      "env_file": "{dir}/.env",
+      "env_example": "{dir}/.env.example",
+      "secrets": [
+        "API_KEYS"
+      ],
+      "install": {
+        "command": "docker compose up -d --wait",
+        "cwd": "{dir}",
+        "steps": [
+          [
+            "docker",
+            "compose",
+            "up",
+            "-d",
+            "--wait"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}",
+        "args": []
+      },
+      "optional_links": [
+        {
+          "tool": "event-router",
+          "env": [
+            "A2A_AUDIT_EVENT_ROUTER_URL",
+            "A2A_AUDIT_EVENT_ROUTER_TOKEN"
+          ],
+          "set": {
+            "A2A_AUDIT_EVENT_ROUTER_URL": "http://host.docker.internal:8085/events"
+          },
+          "copy": [
+            [
+              "A2A_AUDIT_EVENT_ROUTER_TOKEN",
+              "EVENT_ROUTER_TOKEN"
+            ]
+          ],
+          "without": "the gateway's invocation audit events reach no event router"
+        },
+        {
+          "tool": "authz-broker",
+          "without": "the gateway asks no broker for a decision before an invocation"
+        }
+      ]
+    },
+    {
+      "name": "agentdr",
+      "kind": "service",
+      "title": "AgentDR",
+      "description": "Detection and response for AI agents",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-agentdr",
+      "ref": "v0.3.0",
+      "commit": "a11c999f0126f7df7387f078d279570ff74cea42",
+      "version": "0.3.0",
+      "env_file": "{dir}/run/.env",
+      "install": {
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentdr/releases/download/v0.3.0/install.sh",
+        "sha256": "b39053b89da1d478a2ea34ebf62bbf4b955a0204224eb54952d681d53ec334f1",
+        "command": "sh install.sh",
+        "cwd": "{dir}",
+        "env": {
+          "AGENTDR_HOME": "{dir}/run"
+        },
+        "steps": [
+          [
+            "sh",
+            "install.sh"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}/run",
+        "args": []
+      },
+      "optional_links": [
+        {
+          "tool": "event-router",
+          "env": [
+            "AGENTDR_ROUTER_URL",
+            "AGENTDR_ROUTER_TOKEN"
+          ],
+          "set": {
+            "AGENTDR_ROUTER_URL": "http://host.docker.internal:8085"
+          },
+          "copy": [
+            [
+              "AGENTDR_ROUTER_TOKEN",
+              "EVENT_ROUTER_TOKEN"
+            ]
+          ],
+          "without": "AgentDR ingests over its own API only"
+        },
+        {
+          "tool": "authz-broker",
+          "without": "AgentDR alerts only: it pulls no broker decisions"
+        }
+      ]
+    },
+    {
+      "name": "runtime-security",
+      "kind": "service",
+      "title": "Runtime security",
+      "description": "Agent identity, behaviour monitoring, SOC 2 evidence",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-runtime-security",
+      "ref": "v2.0.10",
+      "commit": "d8cd7af6611e3898905f890f9e9f0bcaa826d150",
+      "version": "2.0.10",
+      "env_file": "{dir}/.env",
+      "env_example": "{dir}/.env.example",
+      "secrets": [
+        "RUNTIME_SECURITY_JWT_SECRET",
+        "RUNTIME_SECURITY_ADMIN_TOKEN"
+      ],
+      "install": {
+        "command": "docker compose up -d --build --wait",
+        "cwd": "{dir}",
+        "steps": [
+          [
+            "docker",
+            "compose",
+            "up",
+            "-d",
+            "--build",
+            "--wait"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}",
+        "args": []
+      }
+    },
+    {
+      "name": "agent-economics",
+      "kind": "service",
+      "title": "Agent economics",
+      "description": "Cost metering, budgets and model routing",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-agent-economics",
+      "ref": "v1.1.7",
+      "commit": "d9a2ecdfe95d6ea2968c27bb81fdbe8952b80ca7",
+      "version": "1.1.7",
+      "env_file": "{dir}/.env",
+      "env_example": "{dir}/.env.example",
+      "secrets": [
+        "ECONOMICS_DB_PASSWORD",
+        "ECONOMICS_JWT_SECRET"
+      ],
+      "install": {
+        "command": "docker compose up -d --build --wait",
+        "cwd": "{dir}",
+        "steps": [
+          [
+            "docker",
+            "compose",
+            "up",
+            "-d",
+            "--build",
+            "--wait"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}",
+        "args": []
+      },
+      "optional_links": [
+        {
+          "tool": "event-router",
+          "env": [
+            "EVENT_ROUTER_URL",
+            "EVENT_ROUTER_TOKEN"
+          ],
+          "set": {
+            "EVENT_ROUTER_URL": "http://host.docker.internal:8085"
+          },
+          "copy": [
+            [
+              "EVENT_ROUTER_TOKEN",
+              "EVENT_ROUTER_TOKEN"
+            ]
+          ],
+          "without": "agent-economics emits no events"
+        }
+      ]
+    },
+    {
+      "name": "markdown-for-agents",
+      "kind": "service",
+      "title": "Markdown for agents",
+      "description": "Turns web pages and documents into clean Markdown",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-markdown-for-agents",
+      "ref": "v1.1.6",
+      "commit": "9781142159095a960563aaae0429ecb613a5e316",
+      "version": "1.1.6",
+      "install": {
+        "command": "docker compose up -d --build",
+        "cwd": "{dir}",
+        "steps": [
+          [
+            "docker",
+            "compose",
+            "up",
+            "-d",
+            "--build"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}",
+        "args": []
+      }
+    },
+    {
+      "name": "docs-portal",
+      "kind": "service",
+      "title": "Docs portal",
+      "description": "Browse and PDF-export project documentation",
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-docs-portal",
+      "ref": "v0.2.10",
+      "commit": "93858ba5c27344b68b823e56e65a3549fbdcc0f2",
+      "version": "0.2.10",
+      "env_file": "{dir}/.env",
+      "secrets": [
+        "DOCS_PORTAL_TOKEN"
+      ],
+      "install": {
+        "command": "docker compose up -d --build",
+        "cwd": "{dir}",
+        "steps": [
+          [
+            "docker",
+            "compose",
+            "up",
+            "-d",
+            "--build"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}",
+        "args": []
+      },
+      "note": "it lists the folders beside its own checkout until DOCS_HOST_ROOT in {dir}/.env names your projects folder; then run: cd {dir} && docker compose up -d"
+    },
+    {
+      "name": "dashboard",
+      "kind": "stack",
+      "title": "Dashboard",
+      "description": "BPS.ai home: front door, setup page, terminal, lights",
+      "status": "available",
+      "bundles": [
+        "memory",
+        "event-router",
+        "metrics-engine",
+        "a2a-gateway",
+        "runtime-security",
+        "docs-portal"
+      ],
+      "install": {
+        "command": "docker compose --env-file {stack_env} --env-file tools.env pull && docker compose --env-file {stack_env} --env-file tools.env up -d",
+        "cwd": "{stack}",
+        "steps": [
+          [
+            "docker",
+            "compose",
+            "--env-file",
+            "{stack_env}",
+            "--env-file",
+            "tools.env",
+            "pull"
+          ],
+          [
+            "docker",
+            "compose",
+            "--env-file",
+            "{stack_env}",
+            "--env-file",
+            "tools.env",
+            "up",
+            "-d"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{stack}",
+        "args": [
+          "--env-file",
+          "{stack_env}",
+          "--env-file",
+          "tools.env"
+        ]
+      },
+      "backup": "tools-profile",
+      "note": "open http://localhost:8080 to set it up (docs/install.md, step 3)"
+    },
+    {
+      "name": "codehardener",
+      "kind": "service",
+      "title": "Code Hardener",
+      "description": "Self-hosted security and quality scanning",
+      "status": "available",
+      "requires": [
+        "dashboard"
+      ],
+      "requires_why": "its one-command install, codehardener-setup.sh, runs beside the dashboard stack and refuses to run without it",
+      "self_detected": "the dashboard sees it by the read key its pairing writes, so tools.env never names it",
+      "install": {
+        "command": "sh codehardener-setup.sh",
+        "cwd": "{stack}",
+        "files": [
+          "codehardener-setup.sh",
+          "codehardener.bps.yaml"
+        ],
+        "steps": [
+          [
+            "sh",
+            "codehardener-setup.sh"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{stack}/codehardener-0.2.2",
+        "args": [
+          "-p",
+          "bulletproofsoftware-codehardener"
+        ]
+      }
+    },
+    {
+      "name": "compliance",
+      "kind": "plugin",
+      "title": "Compliance",
+      "description": "Control-mapped compliance evidence for every build",
+      "status": "coming-soon",
+      "plugin": "bulletproof-compliance",
+      "reason": "the plugin the marketplace pins (0.1.0.dev15) needs the bpc client installed by hand; the release that bundles bpc is in progress"
+    },
+    {
+      "name": "authz-broker",
+      "kind": "service",
+      "title": "Authz broker",
+      "description": "Agent authorization and a signed decision ledger",
+      "status": "coming-soon",
+      "reason": "its one-command install is being added"
+    },
+    {
+      "name": "process-knowledge-mcp",
+      "kind": "service",
+      "title": "Process knowledge",
+      "description": "MCP server over a process-knowledge collection",
+      "status": "coming-soon",
+      "reason": "Qdrant, the ingest and the MCP registration are three separate steps today"
+    }
+  ]
+}
