@@ -24,7 +24,7 @@
 # .env (mode 0600) and never printed.
 #
 # Needs: a POSIX shell, awk, sed, od, tar; claude for plugins; git and docker (with compose) for
-# services. Nothing else.
+# services; curl for a tool installed by its release's own script (AgentDR). Nothing else.
 #
 # Exit codes: 0 done (or nothing to do); 1 a step failed, or --profile recommended holds a tool
 # that cannot be installed yet (its message says which); 2 the command line is wrong (unknown
@@ -872,6 +872,11 @@ backup_volumes() {
         return 0
     fi
     bv_ids=$(CI_CAPTURE=1 compose_in "$1" ps -a -q) || bv_fail "$1" "listing its containers failed"
+    # The volumes are found through the tool's containers. With none left (removed outside this
+    # script) nothing can be backed up, so --purge, which deletes the volumes, is refused.
+    if [ -z "$bv_ids" ] && [ "$PURGE" = 1 ]; then
+        die "$1 has no containers, so its volumes cannot be backed up and --purge would delete them unsaved; nothing was removed. Start it once (docker compose up -d in $(expand "$(tf "$1" compose.dir)" "$1")) and run this again, or remove without --purge"
+    fi
     bv_n=0
     for bv_c in $bv_ids; do
         bv_proj=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$bv_c") ||
@@ -938,7 +943,8 @@ backup_stack() {
     [ -n "$bs_archive" ] || die "$1: the stack's backup did not name its archive, so it cannot be kept outside the volume --purge deletes; nothing was removed"
     make_backup_dir "$2"
     say "  copying $bs_archive out of the backups volume into $2"
-    if ! CI_CAPTURE=1 compose_in "$1" --profile tools run --rm -T archive get "$bs_archive" >"$2/$bs_archive" ||
+    # The archive holds every secret of the install: mode 0600, like the settings copies.
+    if ! (umask 077 && CI_CAPTURE=1 compose_in "$1" --profile tools run --rm -T archive get "$bs_archive" >"$2/$bs_archive") ||
         [ ! -s "$2/$bs_archive" ]; then
         die "$1: copying the archive out of the backups volume failed; nothing was removed"
     fi

@@ -103,7 +103,7 @@ printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
-    *" ps -a -q") echo c1 ;;
+    *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     "inspect --format {{index .Config.Labels \"com.docker.compose.project\"}} c1") echo proj ;;
     "inspect --format "*) echo "proj_data /data"; echo "other_work /work" ;;
     "volume inspect --format "*proj_data) echo proj ;;
@@ -429,6 +429,19 @@ def test_purging_a_service_keeps_its_secrets_in_the_backup(world):
     assert not world.tool_dir("event-router").exists() and token not in proc.stdout + proc.stderr
 
 
+def test_purge_is_refused_when_no_container_is_left_to_back_up_from(world):
+    ok(world.run("--tools", "agent-economics", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--remove", "agent-economics", "--purge", "--yes", STUB_NO_CONTAINERS="1")
+    assert proc.returncode == 1
+    assert "has no containers, so its volumes cannot be backed up" in proc.stderr
+    assert not any(c.endswith("down -v") or c.endswith("compose down") for c in world.calls())
+    assert "agent-economics" in world.installed() and world.tool_dir("agent-economics").is_dir()
+    # Without --purge the volumes stay, so the removal goes ahead.
+    ok(world.run("--remove", "agent-economics", "--yes", STUB_NO_CONTAINERS="1"))
+    assert world.calls()[-1].endswith("compose down")
+
+
 def test_a_leftover_folder_that_is_not_a_checkout_is_refused(world):
     world.tool_dir("event-router").mkdir(parents=True)
     proc = world.run("--tools", "event-router", "--yes")
@@ -482,6 +495,7 @@ def test_purging_the_dashboard_copies_its_archive_out_before_the_volume_goes(wor
         f"docker | {world.stack} | compose --env-file images.lock down -v"]
     kept = list((world.bp / "backups").glob(f"dashboard-*/{name}"))
     assert len(kept) == 1 and kept[0].read_text() == "the archive\n"
+    assert stat.S_IMODE(kept[0].stat().st_mode) == 0o600
     # A failed backup removes nothing.
     ok(world.run("--tools", "dashboard", "--yes"))
     world.log.write_text("")
