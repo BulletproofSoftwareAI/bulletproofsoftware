@@ -158,7 +158,7 @@ def test_setup_connects_code_hardener_and_the_conductor_scans_through_it(paired)
     deadline = time.monotonic() + 120
     while True:
         status, page = stack.http("/codehardener")
-        if status == 200 and "not connected" not in page and "f2-sample" in page:
+        if status == 200 and "Not installed" not in page and "f2-sample" in page:
             break
         if time.monotonic() > deadline:
             main = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", page.partition("<main")[2]))

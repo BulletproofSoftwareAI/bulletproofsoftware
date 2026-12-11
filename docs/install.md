@@ -95,7 +95,7 @@ You see `codehardener-setup.sh: OK` and `codehardener.bps.yaml: OK`. Then, with 
 sh bulletproof-install.sh --add codehardener
 ```
 
-It checks that both files are in the folder, then runs `codehardener-setup.sh` for you. To run that step by hand instead, run the script itself; it does the same:
+It asks before it changes anything (`--yes` answers for you, and is needed without a terminal). It checks that both files are in the folder, then runs `codehardener-setup.sh` for you. Code Hardener needs the stack, so if `bulletproof-install.sh` has no record of installing the stack, it first pulls and starts the stack as step 2 does. To run only the setup by hand instead, run the script itself:
 
 ```sh
 sh codehardener-setup.sh
@@ -126,7 +126,7 @@ A `down` of the stack without `-v` (a restart, an upgrade) needs nothing: Code H
 (cd codehardener-0.2.2 && docker compose -p bulletproofsoftware-codehardener down)
 ```
 
-Otherwise Docker keeps the stack's `work` volume, which Code Hardener still uses, and the `down -v` leaves your projects behind. Once the stack is back up, run `sh codehardener-setup.sh` again: it starts Code Hardener and gives the new stack its keys. (`bulletproof-install.sh --add codehardener` changes nothing once Code Hardener is installed, so running the setup again is always the script itself. The Code Hardener page says the same when its key stops working.)
+Otherwise Docker keeps the stack's `work` volume, which Code Hardener still uses, and the `down -v` leaves your projects behind. Once the stack is back up, run `sh codehardener-setup.sh` again: it starts Code Hardener and gives the new stack its keys. (Once `bulletproof-install.sh` has installed Code Hardener, `--add codehardener` changes nothing, so running the setup again is always the script itself. The Code Hardener page says the same when its key stops working.)
 
 ## In the Terminal
 
