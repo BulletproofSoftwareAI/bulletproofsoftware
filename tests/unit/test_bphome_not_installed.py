@@ -3,8 +3,9 @@
 Each Bulletproof tool installs on its own, so a dashboard may run beside any subset of them.
 A light that belongs to a tool (lights.LightSpec.tool) reads "Not installed" when its source
 finds that tool not there, from what is actually present: the host configured for its
-container (probes.tool_host, BP_HOST_<LIGHT> set empty) or, for Code Hardener, the read key
-its pairing writes (tests/unit/test_bphome_codehardener.py). These tests pin the rules:
+container (its id in BP_TOOLS_NOT_INSTALLED, which compose.yaml passes to the home app from
+the env file or the shell; probes.not_installed) or, for Code Hardener, the read key its pairing
+writes (tests/unit/test_bphome_codehardener.py). These tests pin the rules:
 
   - a tool that is not installed is never red or amber, on the light or on its panel;
   - /healthz does not count it, the bar does not count it, and bp status does not fail on it;
@@ -12,8 +13,10 @@ its pairing writes (tests/unit/test_bphome_codehardener.py). These tests pin the
   - its light and its panel show the one line that adds it:
     "Not installed — add it with bulletproof-install.sh --add <tool>";
   - a tool that is installed and down is still red, and counted;
-  - only the configuration says "not installed": a host that does not answer is red, and a
-    light of the dashboard's own (no tool) that says "not installed" is red.
+  - only the setting says "not installed": a container that does not answer is red, an id
+    the setting names that is no light's tool changes nothing, and a light of the dashboard's
+    own (no tool) that says "not installed" is red;
+  - the setting chooses no address: compose passes it through, and nothing else.
 
 Every tool is covered alone, and all of them at once.
 """
@@ -24,6 +27,7 @@ import asyncio
 import html as htmllib
 import io
 import re
+import socket
 import sys
 from pathlib import Path
 
@@ -33,6 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from test_bphome import STACK, Fake, home, lights_of, run_round, secrets_dir  # noqa: E402,F401
 from test_bphome_look import themes  # noqa: E402
+from test_compose_config import DEV_ENV, config, services  # noqa: E402
 
 from bphome import app as home_app  # noqa: E402
 from bphome import codehardener, health, probes, status  # noqa: E402
@@ -65,7 +70,8 @@ def add_line(tool: str) -> str:
 
 def not_installed(names) -> dict[str, dict[str, Result]]:
     """Each light's answer as its source gives it for a tool that is not installed."""
-    return {name: {name: Result(ABSENT, probes.not_installed_reason(name))} for name in names}
+    return {name: {name: Result(ABSENT, probes.not_installed_reason(
+        name, lights_module.BY_NAME[name].tool))} for name in names}
 
 
 def set_absent(fakes, names) -> None:
@@ -146,8 +152,7 @@ def test_each_tool_not_installed_is_grey_uncounted_and_shows_how_to_add_it(home,
     code, lines = bp_status(collector, clock)
     assert code == 0
     for name in names:
-        assert f"{name}: absent (not installed: {probes.host_variable(name)} is set empty)" \
-            in lines
+        assert f"{name}: absent (not installed: BP_TOOLS_NOT_INSTALLED names {tool})" in lines
 
 
 def test_all_tools_not_installed_leaves_the_dashboard_green(home):
@@ -247,17 +252,21 @@ def test_a_light_not_installed_is_not_turned_amber_by_what_it_needs(home):
 # --- where presence comes from -----------------------------------------------------------
 
 
-def test_tool_host_is_the_configured_host_or_not_installed():
-    assert probes.host_variable("event-router") == "BP_HOST_EVENT_ROUTER"
-    assert probes.host_variable("memory-dashboard") == "BP_HOST_MEMORY_DASHBOARD"
-    assert probes.tool_host("event-router", {}) == "event-router"
-    assert probes.tool_host("event-router", {"BP_HOST_EVENT_ROUTER": "router.tools"}) \
-        == "router.tools"
-    for empty in ("", "  "):
-        assert probes.tool_host("event-router", {"BP_HOST_EVENT_ROUTER": empty}) is None
-    for bad in ("router tools", "http://router", "router:8099", "-router", "a/b", "é"):
-        with pytest.raises(probes.Unconfigured):
-            probes.tool_host("event-router", {"BP_HOST_EVENT_ROUTER": bad})
+# The tools whose containers this stack runs: their lights are read through a gateway, so
+# compose passes each one's setting to the home app (Code Hardener's light reads its key).
+STACK_TOOLS = sorted({spec.tool for spec in LIGHTS
+                      if spec.tool and spec.name not in probes.OWN_PROBES})
+
+
+def test_not_installed_reads_the_tool_ids():
+    assert probes.not_installed({}) == frozenset()
+    assert probes.not_installed({"BP_TOOLS_NOT_INSTALLED": ""}) == frozenset()
+    assert probes.not_installed({"BP_TOOLS_NOT_INSTALLED": "memory"}) == {"memory"}
+    assert probes.not_installed({"BP_TOOLS_NOT_INSTALLED": " Memory, event-router  authz-broker,"}) \
+        == {"memory", "event-router", "authz-broker"}
+    # Anything that is not a tool id is left out; it never widens what is grey.
+    assert probes.not_installed({"BP_TOOLS_NOT_INSTALLED": "memory:8099,../x,-a,*,memory"}) \
+        == {"memory"}
 
 
 def sources_for(secrets_dir, environ, memory=None):
@@ -269,38 +278,71 @@ def answers(source) -> dict[str, Result]:
     return asyncio.run(source.fn())
 
 
-def test_default_sources_take_presence_from_the_configured_hosts(secrets_dir):
-    every = {probes.host_variable(name): "" for name in TOOL_LIGHTS if name != "codehardener"}
+def test_default_sources_take_presence_from_the_setting(secrets_dir):
+    every = {"BP_TOOLS_NOT_INSTALLED": ",".join(STACK_TOOLS)}
     sources = sources_for(secrets_dir, every, memory=MemoryCache())
-    for name in TOOL_LIGHTS:
-        if name == "codehardener":
-            continue
-        assert answers(sources[name]) == {name: Result(
-            ABSENT, f"{name}: not installed: {probes.host_variable(name)} is set empty")}
-    # The panels that read a container that is not installed are not asked at all.
+    for tool in STACK_TOOLS:
+        for name in TOOLS[tool]:
+            assert answers(sources[name]) == {name: Result(
+                ABSENT, f"{name}: not installed: BP_TOOLS_NOT_INSTALLED names {tool}")}
+    # The panels that read a container of a tool that is not installed are not asked at all.
     assert "metrics-outcomes" not in sources and "memory-panel" not in sources
     # Installed (unset): every source is there, the panels' too, as before.
     installed = sources_for(secrets_dir, {}, memory=MemoryCache())
     assert set(installed) - set(sources) == {"metrics-outcomes", "memory-panel"}
+    # One tool named touches its own lights and panels only.
+    memory_only = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED": "memory"},
+                              memory=MemoryCache())
+    assert set(installed) - set(memory_only) == {"memory-panel"}
+    for name in TOOLS["memory"]:
+        assert answers(memory_only[name])[name].state == ABSENT, name
 
 
-def test_a_configured_host_that_does_not_answer_is_red_not_absent(secrets_dir):
-    """Only the configuration says "not installed": a container that is configured and
-    gone (stopped, removed, a name that does not resolve) is down."""
-    sources = sources_for(secrets_dir, {"BP_HOST_EVENT_ROUTER": "bp-not-running.invalid"})
+def test_an_id_that_is_no_light_s_tool_changes_nothing(secrets_dir):
+    """A tool the dashboard shows no light for (here one the catalog may offer), a typo, and
+    Code Hardener (whose light reads its pairing key, not this setting) leave every source
+    as it is installed."""
+    installed = sources_for(secrets_dir, {}, memory=MemoryCache())
+    named = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED": "agentdr,memroy,codehardener"},
+                        memory=MemoryCache())
+    assert set(named) == set(installed)
+    for key in named:
+        assert named[key].fn.__qualname__ == installed[key].fn.__qualname__, key
+
+
+def test_an_installed_tool_whose_container_does_not_answer_is_red_not_absent(secrets_dir,
+                                                                           monkeypatch):
+    """Only the setting says "not installed": a container that is installed and gone
+    (stopped, removed, not answering) is down."""
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    port = sock.getsockname()[1]
+    sock.close()  # nothing listens there now
+    monkeypatch.setattr(probes, "gateway_target", lambda service: ("127.0.0.1", port))
+    sources = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED": "memory"})
     collector = Collector([sources["event-router"]], SecretStore(secrets_dir))
     asyncio.run(collector.run_round())
     entry = collector.entries["event-router"]
-    assert entry.state == "red" and entry.reason.startswith("event-router: not reachable: ")
+    assert (entry.state, entry.reason) == ("red",
+                                           "event-router: not reachable: connection refused")
 
 
-def test_a_host_that_is_not_a_host_name_is_red_with_the_fix(secrets_dir):
-    sources = sources_for(secrets_dir, {"BP_HOST_COMPLIANCE": "compliance:8099"})
-    result = answers(sources["compliance"])["compliance"]
-    assert result.state == "red"
-    assert result.reason == "compliance: BP_HOST_COMPLIANCE is not a host name"
-    assert result.fix == ("Set BP_HOST_COMPLIANCE to the host name of the compliance container, "
-                          "or set it empty if compliance is not installed")
+def test_compose_passes_the_setting_and_nothing_else(tmp_path):
+    """compose.yaml hands bphome BP_TOOLS_NOT_INSTALLED, empty unless the env file or the
+    shell sets it. No address or other value comes from it."""
+    env = services(config("compose.yaml"))["bphome"]["environment"]
+    assert env == {"BP_SERVICE": "bphome", "BP_GATEWAY_FORWARD": "8180:8001",
+                   "BP_GATEWAY_ALLOW": "front", "BP_TOOLS_NOT_INSTALLED": ""}
+    assert probes.not_installed(env) == frozenset()
+    # From the shell that runs compose.
+    shell = services(config("compose.yaml", BP_TOOLS_NOT_INSTALLED="memory"))["bphome"]
+    assert shell["environment"]["BP_TOOLS_NOT_INSTALLED"] == "memory"
+    # From an env file, as an install writes one.
+    env_file = tmp_path / "tools.env"
+    env_file.write_text((REPO_ROOT / DEV_ENV).read_text()
+                        + "\nBP_TOOLS_NOT_INSTALLED=event-router,metrics-engine\n")
+    from_file = services(config("compose.yaml", env_file=env_file))["bphome"]["environment"]
+    assert probes.not_installed(from_file) == {"event-router", "metrics-engine"}
 
 
 # --- the look ----------------------------------------------------------------------------

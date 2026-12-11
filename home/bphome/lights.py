@@ -22,12 +22,13 @@ which is red when it is installed and does not answer (codehardener.py).
 ``tool`` names the Bulletproof tool a light belongs to, as the installer's ``--add`` takes it
 (each tool installs on its own, and the user picks which tools to install). A light with a
 tool may read "Not installed" (ABSENT, grey): its source found that tool not there, from what
-is actually present (the host configured for it, probes.tool_host, or the key its pairing
-writes, codehardener.py), never from a list of picks. A light that is not installed is never
-red or amber, /healthz does not count it, ``bp status`` does not fail on it, and NEEDS does
-not follow it; it shows the one line that adds the tool (add_line). A light with no tool is the dashboard's own (its stores,
-its front door, its terminal) and is always there: a source that says one of those is not
-installed is turned red (app.view).
+the install set up (BP_TOOLS_NOT_INSTALLED, which compose passes to the home app,
+probes.not_installed, or the key Code Hardener's pairing writes, codehardener.py), never
+from a list kept here. A light that is not installed is never red or amber, /healthz does
+not count it, ``bp status`` does not fail on it, and NEEDS does not follow it; it shows the
+one line that adds the tool (add_line). A light with no tool is the dashboard's own (its
+stores, its front door, its terminal) and is always there: a source that says one of those
+is not installed is turned red (app.view).
 
 ``NEEDS`` says which lights need which: while a needed light is amber, a light that is
 green on its own check reads amber too, with the needed light's fix line (health.py).
