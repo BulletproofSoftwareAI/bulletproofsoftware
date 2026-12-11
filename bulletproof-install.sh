@@ -26,9 +26,9 @@
 # Needs: a POSIX shell, awk, sed, od, tar; claude for plugins; git and docker (with compose) for
 # services. Nothing else.
 #
-# Exit codes: 0 done (or nothing to do); 1 a step failed, or a tool asked for cannot be
-# installed yet (its message says which); 2 the command line is wrong (unknown option or tool,
-# or no terminal to ask on).
+# Exit codes: 0 done (or nothing to do); 1 a step failed, or --profile recommended holds a tool
+# that cannot be installed yet (its message says which); 2 the command line is wrong (unknown
+# option or tool, a tool named that cannot be installed yet, or no terminal to ask on).
 set -eu
 
 PROG=bulletproof-install
@@ -81,8 +81,9 @@ EOF
 # ---------------------------------------------------------------------------------------------
 # A JSON reader in awk: prints one "path<TAB>value" line per scalar, with paths such as
 # tools.3.id, and "path.#<TAB>count" for every array. Strict: anything it does not understand
-# is an error, never a guess. Strings may not hold control characters or escapes other than
-# \" \\ and \/ (the catalog needs none of the others).
+# is an error, never a guess, and a key given twice in one object is refused. In a string,
+# \" \\ and \/ are read as themselves, \b \f \n \r and \t as a space (output is one line per
+# value), and \uXXXX is kept as written; a raw control character is refused.
 # shellcheck disable=SC2016
 JSON_AWK='
 function fail(m) { printf "%s at character %d\n", m, p > "/dev/stderr"; bad = 1; exit 1 }
@@ -96,7 +97,11 @@ function str(   out, c, e) {
         if (c == "\\") {
             e = substr(s, p + 1, 1)
             if (e == "\"" || e == "\\" || e == "/") { out = out e; p += 2; continue }
-            fail("unsupported escape \\" e " in a string")
+            if (index("bfnrt", e) > 0) { out = out " "; p += 2; continue }
+            if (e == "u" && substr(s, p + 2, 4) ~ /^[0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f][0-9A-Fa-f]$/) {
+                out = out substr(s, p, 6); p += 6; continue
+            }
+            fail("an unsupported escape \\" e " in a string")
         }
         if (c == "\n" || c == "\t" || c == "\r") fail("a control character in a string")
         out = out c
@@ -128,6 +133,8 @@ function obj(path,   k, c) {
         if (substr(s, p, 1) != "\"") fail("a key was expected")
         k = str()
         if (k !~ /^[A-Za-z0-9_-]+$/) fail("a key holds a character other than letters, digits, - and _")
+        if (((path == "") ? k : (path "." k)) in seen) fail("the key " k " appears twice in one object")
+        seen[(path == "") ? k : (path "." k)] = 1
         skip()
         if (substr(s, p, 1) != ":") fail("a colon was expected")
         p++
@@ -496,6 +503,9 @@ fetch_source() {
     fs_ref=$(tf "$1" ref)
     fs_sha=$(tf "$1" commit)
     fs_dir=$(tool_dir "$1")
+    if [ "$DRY" = 0 ] && [ -e "$fs_dir" ] && [ ! -d "$fs_dir/.git" ]; then
+        die "$1: $fs_dir exists but is not a checkout of $fs_repo; move it away and run this again"
+    fi
     if [ "$DRY" = 0 ] && [ -d "$fs_dir/.git" ]; then
         fs_have=$(git -C "$fs_dir" rev-parse HEAD 2>/dev/null || echo unknown)
         if [ "$fs_have" = "$fs_sha" ]; then
@@ -880,6 +890,60 @@ backup_volumes() {
     done
     say "  $1: $bv_n volume(s) backed up"
 }
+make_backup_dir() {
+    [ "$DRY" = 0 ] || return 0
+    mkdir -p "$1"
+    chmod 700 "$BP_HOME" "$BP_HOME/backups" "$1"
+}
+
+# backup_settings ID DIR: copy every .env in the tool's folder (the secrets its kept or backed
+# up data needs: a restored database opens only with its own password) into DIR/settings/.
+backup_settings() {
+    bs_dir=$(tool_dir "$1")
+    if [ "$DRY" = 1 ]; then
+        printf '  would copy each .env in %s into %s/settings\n' "$bs_dir" "$2"
+        return 0
+    fi
+    [ -d "$bs_dir" ] || return 0
+    bs_n=0
+    find "$bs_dir" -name .git -prune -o -type f -name .env -print >"$TMP/envs"
+    while IFS= read -r bs_f; do
+        bs_rel=${bs_f#"$bs_dir"/}
+        (umask 077 && mkdir -p "$2/settings/$(dirname "$bs_rel")" && cp "$bs_f" "$2/settings/$bs_rel") ||
+            bv_fail "$1" "copying $bs_f failed"
+        bs_n=$((bs_n + 1))
+    done <"$TMP/envs"
+    say "  $1: $bs_n settings file(s) with its secrets backed up to $2/settings (mode 0600)"
+}
+
+# backup_stack ID DIR: the stack's own backup (README, "Backup, restore, status and doctor"):
+# every volume and secret of the install, into its backups volume. With --purge that volume is
+# deleted too, so the archive is first copied out into DIR with the stack's own `archive get`.
+backup_stack() {
+    if [ "$DRY" = 1 ]; then
+        compose_in "$1" --profile tools run --rm backup
+        [ "$PURGE" = 0 ] || printf '  would copy the archive out with: docker compose ... --profile tools run --rm -T archive get <archive> into %s\n' "$2"
+        return 0
+    fi
+    CI_CAPTURE=1 compose_in "$1" --profile tools run --rm backup >"$TMP/backup.out" 2>&1 || {
+        cat "$TMP/backup.out"
+        die "$1: the stack's backup failed; nothing was removed"
+    }
+    cat "$TMP/backup.out"
+    if [ "$PURGE" = 0 ]; then
+        rm_bdir="the stack's backups volume"
+        return 0
+    fi
+    bs_archive=$(sed -n 's/^bp backup: wrote \([^ /]*\) .*/\1/p' "$TMP/backup.out" | tail -n 1)
+    [ -n "$bs_archive" ] || die "$1: the stack's backup did not name its archive, so it cannot be kept outside the volume --purge deletes; nothing was removed"
+    make_backup_dir "$2"
+    say "  copying $bs_archive out of the backups volume into $2"
+    if ! CI_CAPTURE=1 compose_in "$1" --profile tools run --rm -T archive get "$bs_archive" >"$2/$bs_archive" ||
+        [ ! -s "$2/$bs_archive" ]; then
+        die "$1: copying the archive out of the backups volume failed; nothing was removed"
+    fi
+}
+
 bv_fail() {
     compose_in "$1" start >/dev/null 2>&1 || true
     die "$1: the backup failed ($2); it was started again and nothing was removed"
@@ -911,16 +975,12 @@ remove_tool() {
     [ "$rm_kind" != stack ] || say "The dashboard stack also runs: $(tf_list "$rm_id" bundles | tr '\n' ' ')"
     preflight "$rm_id"
     confirm "Remove $rm_id?"
-    if [ "$DRY" = 0 ]; then
-        mkdir -p "$rm_bdir"
-        chmod 700 "$BP_HOME" "$BP_HOME/backups" "$rm_bdir"
-    fi
-
     case $rm_kind in
         plugin)
             rm_plugin=$(tf "$rm_id" plugin)
             rm_data=$CLAUDE_DIR/plugins/data/$rm_plugin-$MP_NAME
             if [ -d "$rm_data" ]; then
+                make_backup_dir "$rm_bdir"
                 run_in "$CLAUDE_DIR/plugins/data" tar -cf "$rm_bdir/$rm_plugin-$MP_NAME.tar" "$rm_plugin-$MP_NAME" ||
                     die "$rm_id: backing up $rm_data failed; nothing was removed"
             else
@@ -934,13 +994,11 @@ remove_tool() {
             ;;
         *)
             if [ "$(tf "$rm_id" backup)" = tools-profile ]; then
-                # The stack's own backup (README, "Backup, restore, status and doctor"): every
-                # volume and secret of the install, into its backups volume.
-                compose_in "$rm_id" --profile tools run --rm backup ||
-                    die "$rm_id: the stack's backup failed; nothing was removed"
-                rm_bdir="the stack's backups volume"
+                backup_stack "$rm_id" "$rm_bdir"
             else
+                make_backup_dir "$rm_bdir"
                 backup_volumes "$rm_id" "$rm_bdir"
+                backup_settings "$rm_id" "$rm_bdir"
             fi
             if [ "$PURGE" = 1 ]; then
                 compose_in "$rm_id" down -v || die "$rm_id: 'docker compose down -v' failed"

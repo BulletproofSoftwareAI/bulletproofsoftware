@@ -42,8 +42,8 @@ sh bulletproof-install.sh --remove agentdr
 
 `--add` installs the tool, re-wires its links, and restarts any neighbour whose links changed. `--remove` takes a backup first, and a failed backup removes nothing. The backup depends on the kind of tool:
 
-- for the dashboard, the stack's own `--profile tools run --rm backup` (below);
-- for a service, a copy of each of its own volumes into `~/.bulletproof/backups/<tool>-<time>/`;
+- for the dashboard, the stack's own `--profile tools run --rm backup` (below). With `--purge`, which deletes the backups volume too, the archive is first copied out into `~/.bulletproof/backups/dashboard-<time>/` with `archive get`;
+- for a service, a copy of each of its own volumes and of each `.env` in its folder (the secrets its data needs; mode 0600) into `~/.bulletproof/backups/<tool>-<time>/`;
 - for a plugin, its data folder.
 
 It then removes the tool and keeps its data and its `.env` (add `--purge` to delete them after the backup), then un-wires its neighbours. It refuses to remove a tool that another installed tool needs.

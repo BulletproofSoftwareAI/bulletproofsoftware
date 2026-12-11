@@ -109,7 +109,8 @@ case "$*" in
     "volume inspect --format "*proj_data) echo proj ;;
     "volume inspect --format "*) echo someone-else ;;
     "cp c1:/data -") echo "tar of /data" ;;
-    *"--profile tools run --rm backup") echo "bp backup: wrote bp-stub.tar.zst" ;;
+    *"--profile tools run --rm backup") echo "bp backup: wrote bp-1.4.0-20261118T110640Z.tar.zst (48211 bytes) to the backups volume" ;;
+    *"--profile tools run --rm -T archive get bp-1.4.0-20261118T110640Z.tar.zst") echo "the archive" ;;
 esac
 exit 0
 """
@@ -418,6 +419,23 @@ def test_remove_backs_up_first_keeps_data_and_unwires_the_neighbour(world):
     assert "metrics-engine without event-router" in proc.stdout
 
 
+def test_purging_a_service_keeps_its_secrets_in_the_backup(world):
+    ok(world.run("--tools", "event-router", "--yes"))
+    token = env_values(world.env_file("event-router"))["EVENT_ROUTER_TOKEN"]
+    proc = ok(world.run("--remove", "event-router", "--purge", "--yes"))
+    saved = list((world.bp / "backups").glob("event-router-*/settings/.env"))
+    assert len(saved) == 1 and env_values(saved[0])["EVENT_ROUTER_TOKEN"] == token
+    assert stat.S_IMODE(saved[0].stat().st_mode) == 0o600
+    assert not world.tool_dir("event-router").exists() and token not in proc.stdout + proc.stderr
+
+
+def test_a_leftover_folder_that_is_not_a_checkout_is_refused(world):
+    world.tool_dir("event-router").mkdir(parents=True)
+    proc = world.run("--tools", "event-router", "--yes")
+    assert proc.returncode == 1 and "exists but is not a checkout" in proc.stderr
+    assert world.calls() == []
+
+
 def test_remove_with_purge_deletes_the_volumes_after_the_backup(world):
     ok(world.run("--tools", "markdown-for-agents", "--yes"))
     world.log.write_text("")
@@ -450,6 +468,27 @@ def test_remove_the_dashboard_uses_the_stacks_own_tools_profile_backup(world):
         f"docker | {world.stack} | compose --env-file images.lock --profile tools run --rm backup",
         f"docker | {world.stack} | compose --env-file images.lock down"]
     assert "Backup: the stack's backups volume" in proc.stdout
+    assert not (world.bp / "backups").exists()
+
+
+def test_purging_the_dashboard_copies_its_archive_out_before_the_volume_goes(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    world.log.write_text("")
+    ok(world.run("--remove", "dashboard", "--purge", "--yes"))
+    name = "bp-1.4.0-20261118T110640Z.tar.zst"
+    assert world.calls() == [
+        f"docker | {world.stack} | compose --env-file images.lock --profile tools run --rm backup",
+        f"docker | {world.stack} | compose --env-file images.lock --profile tools run --rm -T archive get {name}",
+        f"docker | {world.stack} | compose --env-file images.lock down -v"]
+    kept = list((world.bp / "backups").glob(f"dashboard-*/{name}"))
+    assert len(kept) == 1 and kept[0].read_text() == "the archive\n"
+    # A failed backup removes nothing.
+    ok(world.run("--tools", "dashboard", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--remove", "dashboard", "--purge", "--yes",
+                     STUB_FAIL="compose --env-file images.lock --profile tools run --rm backup")
+    assert proc.returncode == 1 and "the stack's backup failed; nothing was removed" in proc.stderr
+    assert not any(c.endswith("down -v") for c in world.calls()) and "dashboard" in world.installed()
 
 
 def test_remove_refuses_a_tool_another_needs_and_a_failed_backup_removes_nothing(world):
@@ -555,6 +594,19 @@ def test_a_broken_catalog_is_named(world, tmp_path):
     bad.write_text(json.dumps(worse))
     proc = world.run("--list", BP_CATALOG=str(bad))
     assert proc.returncode == 1 and "conductor-dev requires ghost, which is not in the catalog" in proc.stderr
+    bad.write_text('{"contract": "x", "contract": "y"}')
+    proc = world.run("--list", BP_CATALOG=str(bad))
+    assert proc.returncode == 1 and "the key contract appears twice in one object" in proc.stderr
+
+
+def test_the_json_reader_takes_the_escapes_a_cli_may_print(world):
+    (world.stub / "marketplaces.json").write_text(
+        '[{"name": "other", "note": "a\\nb \\u00e9 \\t"}, '
+        '{"name": "bulletproof", "repo": "BulletproofSoftwareAI/bulletproof-marketplace"}]')
+    ok(world.run("--tools", "governance", "--yes"))
+    calls = world.calls()
+    assert any(c.endswith("plugin marketplace update bulletproof") for c in calls)
+    assert not any("marketplace add" in c for c in calls)
 
 
 # --- the checklist, on a real pseudo-terminal -----------------------------------------------
