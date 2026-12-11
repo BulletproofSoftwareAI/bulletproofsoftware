@@ -123,10 +123,10 @@ def test_broker_healthy_and_its_check_is_green(stack):
         0, "healthcheck: ok: authz-broker stack-gateway"), last
     status, text = gateway_health(stack, "/healthz")
     assert status == 200, text
-    assert text.startswith("stack-gateway: ok: authz-broker: authz-broker: ok: version 0.2.0, "
+    assert text.startswith("stack-gateway: ok: authz-broker: authz-broker: ok: version 0.2.2, "
                            "policy bp-1, tokens enforced, ledger verifies ("), text
     assert text.endswith(RELAY_OK), text
-    reason = wait_light(stack, "green", "authz-broker: ok: version 0.2.0")
+    reason = wait_light(stack, "green", "authz-broker: ok: version 0.2.2")
     assert "tokens enforced, ledger verifies" in reason
 
 
