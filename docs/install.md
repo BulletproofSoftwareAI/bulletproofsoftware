@@ -95,7 +95,9 @@ You see `codehardener-setup.sh: OK` and `codehardener.bps.yaml: OK`. Then, with 
 sh bulletproof-install.sh --add codehardener
 ```
 
-It asks before it changes anything (`--yes` answers for you, and is needed without a terminal). It checks that both files are in the folder, then runs `codehardener-setup.sh` for you. Code Hardener needs the stack, so if `bulletproof-install.sh` has no record of installing the stack, it first pulls and starts the stack as step 2 does. To run only the setup by hand instead, run the script itself:
+It asks before it changes anything (`--yes` answers for you, and is needed without a terminal). It checks that both files are in the folder, then runs `codehardener-setup.sh` for you. Use it when `bulletproof-install.sh` installed the stack. If you started the stack by hand as in step 2, run the setup script itself instead: the installer has no record of a stack it did not install, so it would set the stack up again in its own way before adding Code Hardener.
+
+The setup script by hand:
 
 ```sh
 sh codehardener-setup.sh
