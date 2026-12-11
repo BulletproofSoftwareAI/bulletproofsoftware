@@ -248,6 +248,53 @@ If the server's install uses another port (`BP_FRONT_PORT`), put that port last,
 
 If port 8080 of your computer is taken, ssh says `Address already in use`. Use another local port, for example `-L 18080:127.0.0.1:8080`, and open http://localhost:18080. The page accepts `localhost` on any port. A name of the server or its address in the browser does not work: the front door answers only to `localhost`, `127.0.0.1`, `::1` and its own container name, `front`.
 
+## Reaching the stores from this computer (optional)
+
+Off by default. Postgres and Qdrant sit on the stack's internal network and nothing on this computer reaches them. To move an existing memory system into the stack, or to run a job on this computer against the stores (a mirror, a backup tool), turn on the profile `host-stores`. It starts one more container, `bulletproofsoftware-host-stores`, a relay that publishes the two stores on `127.0.0.1` only:
+
+| Store | Address on this computer | Moved by |
+|---|---|---|
+| Postgres | `127.0.0.1:15432` | `BP_POSTGRES_HOST_PORT` |
+| Qdrant (HTTP API) | `127.0.0.1:16333` | `BP_QDRANT_HOST_PORT` |
+
+The two variables move the port only. The address is always `127.0.0.1`: a value with an address in it, such as `0.0.0.0:15432`, makes compose stop with `invalid IP address`. Set them in the shell, as in "Your own settings" above. The relay checks no credential and holds none: Postgres still asks for a password and Qdrant for its API key, exactly as inside the stack. Qdrant's gRPC port is not relayed.
+
+Turn it on:
+
+```sh
+docker compose --env-file images.lock --profile host-stores up -d
+```
+
+Compose creates `bulletproofsoftware-host-stores` and its network and leaves the running containers as they are. Its health check is green once both stores answer through it. Turn it off again:
+
+```sh
+docker compose --env-file images.lock --profile host-stores rm --stop --force host-stores
+```
+
+The relay is removed and the two ports close. A later `up -d` without `--profile host-stores` does not start it again, and does not stop it either while it runs. None of these lines has been recorded from a real run yet.
+
+## Past Claude Code sessions in memory (optional)
+
+Off by default. Memory's past-session tools (`sessions_search`, `sessions_list`, `sessions_read`) can read the Claude Code session files of this computer, so that the Terminal's Claude Code finds what was said in earlier sessions. The override file `compose.sessions.yaml`, in this repository, mounts the folder you name into `memory-mcp`, read-only, at `/sessions`. Nothing else changes: no port, no network, no other container.
+
+It needs a memory release that has the tools. v1.1.31, which this release pins, has none: with the file and no newer memory, the tools do not appear and the folder is not read.
+
+Turn it on. `BP_SESSIONS_DIR` has no default: name the folder, usually `~/.claude/projects` of the user whose sessions you want:
+
+```sh
+BP_SESSIONS_DIR="$HOME/.claude/projects" docker compose --env-file images.lock -f compose.yaml -f compose.sessions.yaml up -d memory-mcp
+```
+
+Compose recreates `memory-mcp` with the mount. Without `BP_SESSIONS_DIR` it stops with `required variable BP_SESSIONS_DIR is missing a value` and changes nothing. A folder that does not exist stops `memory-mcp`'s start; it is not created. The container runs as uid 7501, which must be able to read the files: on Linux they are usually readable by their owner only, so give uid 7501 read access (for example an ACL) or mount a copy it can read. `memory-mcp` turns the tools on only when the mount is read-only.
+
+Turn it off by running the same `up` without the override file:
+
+```sh
+docker compose --env-file images.lock up -d memory-mcp
+```
+
+Compose recreates `memory-mcp` without the mount, and the tools are gone. Every later `up` decides again: one without `-f compose.sessions.yaml` turns it off. None of these lines has been recorded from a real run yet.
+
 ## Upgrade, backup and restore
 
 [backup.md](backup.md) has each command in full: every line you see, and what each refusal means.

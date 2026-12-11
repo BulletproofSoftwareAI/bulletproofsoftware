@@ -105,12 +105,13 @@ def test_the_variables_match_compose_yaml():
     # variable is ever shared.
     # Task 8.2: the tools profile's one-shots (bp backup, restore, doctor) run the init
     # image too, read once more in the x-bp-tool-base anchor (before the services) that
-    # every one of them merges.
+    # every one of them merges. The host-stores profile's relay (opt-in, gap 7a), right after
+    # front, runs the init image's python3, so BP_INIT_IMAGE is read once more there.
     assert lines == [f"image: ${{{var}:?{COMPOSE_MESSAGE}}}"
                      for var in ("BP_PYTHON_SERVICES_IMAGE", "BP_INIT_IMAGE",
                                  "BP_NODE_SERVICES_IMAGE", "BP_INIT_IMAGE", "BP_INIT_IMAGE",
                                  "BP_WORKSPACE_IMAGE", "BP_WORKSPACE_IMAGE", "BP_INIT_IMAGE",
-                                 "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE")]
+                                 "BP_WORKSPACE_IMAGE", "BP_FRONT_IMAGE", "BP_INIT_IMAGE")]
     tools = text.split("\nx-bp-tool-base: &bp-tool-base\n", 1)[1].split("\nx-bp-tool:", 1)[0]
     assert f"image: ${{BP_INIT_IMAGE:?{COMPOSE_MESSAGE}}}" in tools and "build:" not in tools
     # firststart's line carries the anchor restore-store-steps merges (Task 8.1, review 2).

@@ -56,7 +56,7 @@ GOOD = b"bp-memory-mcp/1 " + TOKEN.encode() + b"\n"
 REFUSED_BODY = b"bp-memory-mcp: refused\n"
 ALLOWED = ["memory_recall", "memory_store", "memory_forget"]
 STAND_IN_TOOLS = ["memory_recall", "memory_organize", "memory_store", "memory_prune",
-                  "memory_forget"]
+                  "memory_forget", "sessions_search", "sessions_list", "sessions_read"]
 
 
 def rpc(msg_id, method: str, params: dict | None = None) -> bytes:
@@ -100,9 +100,20 @@ def free_port() -> int:
 # --- the launcher, as a process ----------------------------------------------------------
 
 
+# The serve fixture's variants (indirect parametrization): the default has no session folder
+# (SESSIONS_DIR points at a path that does not exist, whatever the test host has at /sessions).
+SESSIONS_READ_ONLY = "read-only"   # a folder there, and read_only() reports its mount read-only
+SESSIONS_WRITABLE = "writable"     # a folder there, on this host's writable temporary folder
+SESSION_TOOLS = ["sessions_search", "sessions_list", "sessions_read"]
+
+
 @pytest.fixture
-def serve(tmp_path):
+def serve(tmp_path, request):
     """memory-mcp-serve on a free loopback port, with a stand-in reader and node."""
+    variant = getattr(request, "param", None)
+    sessions = tmp_path / ("sessions" if variant else "no-sessions")
+    if variant:
+        sessions.mkdir()
     helper = tmp_path / "secret"
     helper.write_text(textwrap.dedent(f"""\
         #!{sys.executable}
@@ -151,6 +162,9 @@ def serve(tmp_path):
         m.PREFACE_TIMEOUT_S = 2.0
         m.MAX_SESSIONS = 2
         m.KEEPALIVE_S = 0.5
+        m.SESSIONS_DIR = {str(sessions)!r}
+        if {variant == SESSIONS_READ_ONLY!r}:
+            m.read_only = lambda path: path == m.SESSIONS_DIR
         sys.exit(m.main())
         """))
     # -B, as every child Python of this file: loading the image's scripts writes no bytecode
@@ -304,6 +318,65 @@ def test_the_relay_lists_and_calls_only_the_allowed_tools(serve):
                                            "memory_recall", "memory_recall"]
 
 
+def session_exchange(port: int) -> dict:
+    return answers(exchange(port, GOOD + b"".join([
+        rpc(1, "tools/list"),
+        call(2, "sessions_read", {"session_id": "s1"}),
+        call(3, "sessions_search", {"query": "x", "include_all_projects": True}),
+        call(4, "memory_recall", {"query": "env"}),
+    ])))
+
+
+def test_without_the_session_folder_no_session_tool_and_no_setting(serve):
+    """Gap 4, off (the default: no compose.sessions.yaml, so no /sessions): memory gets no
+    SESSIONS_JSONL_DIR, tools/list shows no session tool and the relay refuses each one."""
+    by_id = session_exchange(serve)
+    assert [t["name"] for t in by_id[1]["result"]["tools"]] == ALLOWED
+    for refused in (2, 3):
+        assert by_id[refused]["error"]["code"] == -32602, by_id[refused]
+    assert "SESSIONS_JSONL_DIR" not in by_id[4]["result"]["env"]
+
+
+@pytest.mark.parametrize("serve", [SESSIONS_WRITABLE], indirect=True)
+def test_a_writable_session_folder_leaves_the_tools_off(serve):
+    """The negative control: a folder at SESSIONS_DIR on a writable mount (this host's own
+    temporary folder, checked with the real statvfs) turns nothing on."""
+    by_id = session_exchange(serve)
+    assert [t["name"] for t in by_id[1]["result"]["tools"]] == ALLOWED
+    for refused in (2, 3):
+        assert by_id[refused]["error"]["code"] == -32602, by_id[refused]
+    assert "SESSIONS_JSONL_DIR" not in by_id[4]["result"]["env"]
+
+
+@pytest.mark.parametrize("serve", [SESSIONS_READ_ONLY], indirect=True)
+def test_a_read_only_session_folder_turns_on_the_three_tools_and_the_setting(serve, tmp_path):
+    by_id = session_exchange(serve)
+    assert [t["name"] for t in by_id[1]["result"]["tools"]] == ALLOWED + SESSION_TOOLS
+    for passed in (2, 3):
+        assert "result" in by_id[passed], by_id[passed]
+    env = by_id[4]["result"]["env"]
+    assert env["SESSIONS_JSONL_DIR"] == str(tmp_path / "sessions")
+    # Still nothing else: the organize and prune tools stay refused.
+    got = answers(exchange(serve, GOOD + call(5, "memory_organize", {"operation": "prune"})))
+    assert got[5]["error"]["code"] == -32602
+
+
+def test_the_session_folder_check(tmp_path, monkeypatch):
+    m = load(SERVE, "memory_mcp_serve_sessions")
+    monkeypatch.setattr(m, "SESSIONS_DIR", str(tmp_path / "absent"))
+    assert m.sessions_folder() is None
+    monkeypatch.setattr(m, "SESSIONS_DIR", str(tmp_path))
+    assert m.read_only(str(tmp_path)) is False          # this host's temporary folder
+    assert m.sessions_folder() is None
+    monkeypatch.setattr(m, "read_only", lambda path: True)
+    assert m.sessions_folder() == str(tmp_path)
+
+    def broken(path):
+        raise PermissionError(path)
+    monkeypatch.setattr(m, "read_only", broken)
+    assert m.sessions_folder() is None
+
+
 def test_the_relay_sends_a_keepalive_and_drops_the_terminal_s(serve):
     """The gateway closes a relay with nothing on it for 300 s: memory-mcp-serve sends an
     empty line every KEEPALIVE_S (0.5 s here), and drops the client's (the stand-in node
@@ -332,6 +405,9 @@ def test_the_launcher_s_constants():
     assert m.SERVER_ENV["QDRANT_URL"] == "http://qdrant:6333"
     assert m.SERVER_ENV["CLAUDE_MEMORY_PG_HOST"] == "postgres"
     assert m.ALLOWED_TOOLS == tuple(ALLOWED) and m.FORGET_MAX_IDS == 5
+    # Gap 4: the opt-in session folder and the three tools it lets through (none by default).
+    assert m.SESSIONS_DIR == "/sessions" and m.SESSION_TOOLS == tuple(SESSION_TOOLS)
+    assert "SESSIONS_JSONL_DIR" not in m.SERVER_ENV
     assert m.KEEPALIVE_S == 60.0 and load(CLIENT, "bp_memory_mcp_consts").KEEPALIVE_S == 60.0
     assert m.KEEPALIVE_S * 4 < 300  # the gateway's IDLE_TIMEOUT_S
     text = SERVE.read_text()

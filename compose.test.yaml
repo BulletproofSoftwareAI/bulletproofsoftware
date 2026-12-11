@@ -102,6 +102,13 @@ services:
     pull_policy: never
   pre-upgrade:
     pull_policy: never
+  # The host-stores profile (opt-in, gap 7a): the relay on the init image, and random loopback
+  # ports, as the front door's below, so a test stack never collides with an install.
+  host-stores:
+    pull_policy: never
+    ports: !override
+      - "127.0.0.1::5432"
+      - "127.0.0.1::6333"
   judge-dir:
     pull_policy: never
   event-router:

@@ -107,7 +107,8 @@ def test_a_block_holds_every_network_the_test_stacks_declare():
     stack must address fits in one block."""
     config = regen.compose_model(("compose.yaml", "compose.test.yaml", FIXTURES.name))
     names = ch.addressable_networks(config)
-    assert names == ["agent", "edge", "install", "internal", "work"]
+    # host-stores: the opt-in profile's network (gap 7a), rendered with every profile.
+    assert names == ["agent", "edge", "host-stores", "install", "internal", "work"]
     slots = 2 ** (ch.NETWORK_PREFIX - ch.STACK_BLOCK_PREFIX)
     assert len(config["networks"]) <= slots
 
