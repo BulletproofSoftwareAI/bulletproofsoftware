@@ -22,9 +22,12 @@ from .sanitize import sanitize
 
 CAP_S = 4.0
 INTERVAL_S = 10.0
-# "absent": the source found its tool not installed (lights.ABSENT; only a light that belongs
-# to a tool may say so, app.view).
-STATES = ("green", "amber", "red", "absent")
+STATES = ("green", "amber", "red")
+# "absent": the tool is not installed (lights.ABSENT). Only a source made to decide that
+# (Source.decides_presence: the setting's own source and Code Hardener's key check) may say
+# it; from any other source, a gateway's answer included, it is an unknown state and red, so
+# a service that is installed and down can never drop out of /healthz by saying it.
+ABSENT = "absent"
 
 
 class ProbeError(Exception):
@@ -54,6 +57,8 @@ class Source:
     fn: Callable[[], Awaitable[dict[str, Result]]]
     # This source's own cap in seconds; None is the collector's.
     cap: float | None = None
+    # Whether this source may report ABSENT (above).
+    decides_presence: bool = False
 
 
 def describe(exc: BaseException) -> str:
@@ -98,7 +103,8 @@ class Collector:
             result = got.get(name) if isinstance(got, dict) else None
             if not isinstance(result, Result):
                 out[name] = Result("red", f"{name}: the source {source.key} reported nothing for it")
-            elif result.state not in STATES:
+            elif result.state not in STATES and not (result.state == ABSENT
+                                                      and source.decides_presence):
                 out[name] = Result("red", f"{name}: the source {source.key} reported an unknown "
                                           f"state")
             else:

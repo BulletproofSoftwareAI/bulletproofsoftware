@@ -24,6 +24,7 @@ Every tool is covered alone, and all of them at once.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import html as htmllib
 import io
 import re
@@ -42,7 +43,7 @@ from test_compose_config import DEV_ENV, config, services  # noqa: E402
 from bphome import app as home_app  # noqa: E402
 from bphome import codehardener, health, probes, status  # noqa: E402
 from bphome import lights as lights_module  # noqa: E402
-from bphome.collector import Collector, Result  # noqa: E402
+from bphome.collector import Collector, Result, Source  # noqa: E402
 from bphome.lights import ABSENT, LIGHTS  # noqa: E402
 from bphome.memory import MemoryCache  # noqa: E402
 from bphome.project import ProjectCache  # noqa: E402
@@ -77,6 +78,16 @@ def not_installed(names) -> dict[str, dict[str, Result]]:
 def set_absent(fakes, names) -> None:
     for name, answer in not_installed(names).items():
         fakes[name].answer = answer
+
+
+@pytest.fixture
+def app_home(home):
+    """test_bphome's app, whose fake sources stand in for the sources that decide presence
+    (probes.absent_source, Code Hardener's): each may report "not installed"."""
+    client, collector, clock, fakes = home
+    collector.sources = [dataclasses.replace(source, decides_presence=True)
+                         for source in collector.sources]
+    return client, collector, clock, fakes
 
 
 def bp_status(collector, clock) -> tuple[int, list[str]]:
@@ -124,8 +135,8 @@ def test_the_tools_are_the_optional_services_and_code_hardener():
 
 
 @pytest.mark.parametrize("tool", sorted(TOOLS))
-def test_each_tool_not_installed_is_grey_uncounted_and_shows_how_to_add_it(home, tool):
-    client, collector, clock, fakes = home
+def test_each_tool_not_installed_is_grey_uncounted_and_shows_how_to_add_it(app_home, tool):
+    client, collector, clock, fakes = app_home
     names = TOOLS[tool]
     set_absent(fakes, names)
     run_round(collector)
@@ -155,8 +166,8 @@ def test_each_tool_not_installed_is_grey_uncounted_and_shows_how_to_add_it(home,
         assert f"{name}: absent (not installed: BP_TOOLS_NOT_INSTALLED names {tool})" in lines
 
 
-def test_all_tools_not_installed_leaves_the_dashboard_green(home):
-    client, collector, clock, fakes = home
+def test_all_tools_not_installed_leaves_the_dashboard_green(app_home):
+    client, collector, clock, fakes = app_home
     set_absent(fakes, [n for n in TOOL_LIGHTS if n != "codehardener"])
     fakes["codehardener"].answer = {"codehardener": Result(ABSENT, codehardener.NOT_INSTALLED)}
     run_round(collector)
@@ -183,8 +194,8 @@ def test_all_tools_not_installed_leaves_the_dashboard_green(home):
 
 
 @pytest.mark.parametrize("tool", sorted(TOOLS))
-def test_a_tool_installed_and_down_is_still_red(home, tool):
-    client, collector, clock, fakes = home
+def test_a_tool_installed_and_down_is_still_red(app_home, tool):
+    client, collector, clock, fakes = app_home
     names = TOOLS[tool]
     for name in names:
         fakes[name].answer = {name: Result("red", f"{name}: not reachable: connection refused")}
@@ -204,10 +215,10 @@ def test_a_tool_installed_and_down_is_still_red(home, tool):
     assert bp_status(collector, clock)[0] == 1
 
 
-def test_a_light_of_the_dashboard_s_own_cannot_be_not_installed(home):
+def test_a_light_of_the_dashboard_s_own_cannot_be_not_installed(app_home):
     """Only a tool is optional: a source that says a store is not installed is wrong, and
     the light reads red, counted, with its own fix line."""
-    client, collector, _, fakes = home
+    client, collector, _, fakes = app_home
     fakes["valkey"].answer = {"valkey": Result(ABSENT, "valkey: not installed")}
     run_round(collector)
     light = lights_of(client.get("/system").text)["valkey"]
@@ -220,11 +231,67 @@ def test_a_light_of_the_dashboard_s_own_cannot_be_not_installed(home):
     assert r.status_code == 503 and r.text.endswith("not healthy: valkey\n")
 
 
+def test_only_a_source_that_decides_presence_may_say_not_installed(secrets_dir):
+    """A service's gateway (or any other source) that answers "absent" is an unknown state and
+    red: a tool that is installed and down never drops out of /healthz by saying it."""
+    gateway = probes.gateway_source(SecretStore(secrets_dir), "memory")
+    assert gateway.decides_presence is False
+    assert probes.absent_source("memory", "memory: not installed").decides_presence is True
+    assert codehardener.codehardener_source(SecretStore(secrets_dir),
+                                            codehardener.CodeHardenerCache()).decides_presence
+
+    async def says_absent():
+        return {"memory": Result(ABSENT, "memory: child exited 1")}
+
+    collector = Collector([Source("memory", ("memory",), says_absent)], SecretStore(secrets_dir))
+    asyncio.run(collector.run_round())
+    entry = collector.entries["memory"]
+    assert (entry.state, entry.reason) == ("red", "memory: the source memory reported an "
+                                                  "unknown state")
+    light = next(v for v in home_app.view(collector, entry.checked_at) if v["name"] == "memory")
+    assert light["counted"] and not light["healthy"] and light["add"] is None
+    # The same answer from a source that decides presence is "Not installed".
+    allowed = Collector([Source("memory", ("memory",), says_absent, decides_presence=True)],
+                        SecretStore(secrets_dir))
+    asyncio.run(allowed.run_round())
+    assert allowed.entries["memory"].state == ABSENT
+
+
+def test_a_gateway_that_answers_absent_reads_red(secrets_dir):
+    """The real gateway source, end to end: its entry says "absent"; the light is red."""
+    import http.server
+    import json
+    import threading
+
+    class Gateway(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):  # noqa: N802
+            body = json.dumps({"schema": probes.SERVICES_SCHEMA, "services": [
+                {"name": "memory", "state": "absent", "reason": "memory: child exited 1"}]})
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(body.encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Gateway)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        source = probes.gateway_source(SecretStore(secrets_dir), "memory", "127.0.0.1",
+                                       server.server_address[1])
+        collector = Collector([source], SecretStore(secrets_dir))
+        asyncio.run(collector.run_round())
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert collector.entries["memory"].state == "red"
+
+
 # --- NEEDS -------------------------------------------------------------------------------
 
 
-def test_a_light_not_installed_turns_nothing_amber(home, monkeypatch):
-    client, collector, _, fakes = home
+def test_a_light_not_installed_turns_nothing_amber(app_home, monkeypatch):
+    client, collector, _, fakes = app_home
     # valkey needs event-router; event-router is not installed: valkey stays green.
     monkeypatch.setattr(lights_module, "NEEDS", {"valkey": ("event-router",)})
     set_absent(fakes, ["event-router"])
@@ -234,10 +301,10 @@ def test_a_light_not_installed_turns_nothing_amber(home, monkeypatch):
     assert client.get("/healthz").status_code == 200
 
 
-def test_a_light_not_installed_is_not_turned_amber_by_what_it_needs(home):
+def test_a_light_not_installed_is_not_turned_amber_by_what_it_needs(app_home):
     """The real table: memory needs the user's Ollama. With memory not installed, an amber
     Ollama leaves memory grey, and /healthz still answers 200."""
-    client, collector, _, fakes = home
+    client, collector, _, fakes = app_home
     assert lights_module.NEEDS == {"memory": ("ollama",)}
     set_absent(fakes, TOOLS["memory"])
     fakes["ollama"].answer = {"ollama": Result("amber", health.NOT_SET, health.FIX_ADDRESS)}

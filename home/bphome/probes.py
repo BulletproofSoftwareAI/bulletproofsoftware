@@ -278,7 +278,7 @@ def absent_source(light: str, reason: str) -> Source:
     async def probe() -> dict[str, Result]:
         return {light: Result(ABSENT, reason)}
 
-    return Source(light, (light,), probe)
+    return Source(light, (light,), probe, decides_presence=True)
 
 
 def gateway_source(store, service: str, host: str | None = None,

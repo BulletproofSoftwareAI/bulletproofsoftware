@@ -447,6 +447,9 @@ def test_lights_outside_the_stack_do_not_set_the_bar(home):
     # light that follows it: test_bphome_health.py. Every tool that is not installed:
     # test_bphome_not_installed.py.)
     client, collector, _, fakes = home
+    # As Code Hardener's own source, this fake may say "not installed" (collector.ABSENT).
+    collector.sources = [Source(s.key, s.lights, s.fn, s.cap, decides_presence=True)
+                         if s.key == "codehardener" else s for s in collector.sources]
     for state, reason in (("absent", "codehardener: not installed: there is no read key"),
                           ("red", "codehardener: GET /health answered HTTP 502")):
         fakes["codehardener"].answer = {"codehardener": Result(state, reason)}

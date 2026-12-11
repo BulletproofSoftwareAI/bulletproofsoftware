@@ -273,7 +273,9 @@ def codehardener_source(store, cache: CodeHardenerCache, clock=time.time, host: 
             result = down(f"the summary could not be read: {exc.__class__.__name__}")
         return {LIGHT: result}
 
-    return Source(LIGHT, (LIGHT,), probe)
+    # It decides presence (collector.ABSENT): without the pairing's key, Code Hardener is not
+    # installed beside this stack.
+    return Source(LIGHT, (LIGHT,), probe, decides_presence=True)
 
 
 # --- the view and the panel --------------------------------------------------------------
