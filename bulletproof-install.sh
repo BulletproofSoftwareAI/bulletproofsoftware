@@ -756,7 +756,7 @@ with_deps() {
 
 check_known() {
     tool_idx "$1" >/dev/null ||
-        usage_error "unknown tool '$1'. The tools are: $(printf '%s' "$ALL_IDS" | tr '\n' ' ')(see --list)"
+        usage_error "unknown tool '$1'. The tools are: $(printf '%s' "$ALL_IDS" | tr '\n' ' ') (see --list)"
 }
 
 # check_ids IDS: every id is in the catalog and can be installed.
@@ -862,38 +862,49 @@ install_tools() {
     fi
 }
 
-# backup_volumes ID DIR: stop the tool, then copy each named volume its own compose project
-# made into DIR/<volume>.tar with docker cp (no image needed). On a failure the tool is
-# started again and nothing is removed.
+# backup_volumes ID DIR: stop the tool, then copy every volume of its compose project into
+# DIR/<volume>.tar with docker cp from a container that mounts it (no image needed). The
+# project's volumes come from Docker itself (its compose project label), not from the
+# containers, so one whose container is gone is still seen: --purge, which deletes them all,
+# is refused unless every one was copied. On a failure the tool is started again and nothing
+# is removed.
 backup_volumes() {
     compose_in "$1" stop || die "$1: stopping it for the backup failed; nothing was removed"
     if [ "$DRY" = 1 ]; then
         printf '  would copy each volume of %s into %s\n' "$1" "$2"
         return 0
     fi
+    CI_CAPTURE=1 compose_in "$1" config --format json >"$TMP/config.json" 2>/dev/null ||
+        bv_fail "$1" "'docker compose config' failed, so its project and volumes are unknown"
+    json_flatten "$TMP/config.json" >"$TMP/config.flat" 2>/dev/null ||
+        bv_fail "$1" "'docker compose config' printed something that is not JSON"
+    bv_proj=$(awk -F "$TAB" '$1 == "name" { print $2; exit }' "$TMP/config.flat")
+    [ -n "$bv_proj" ] || bv_fail "$1" "'docker compose config' names no project"
+    docker volume ls -q --filter "label=com.docker.compose.project=$bv_proj" >"$TMP/volumes" ||
+        bv_fail "$1" "listing the volumes of $bv_proj failed"
     bv_ids=$(CI_CAPTURE=1 compose_in "$1" ps -a -q) || bv_fail "$1" "listing its containers failed"
-    # The volumes are found through the tool's containers. With none left (removed outside this
-    # script) nothing can be backed up, so --purge, which deletes the volumes, is refused.
-    if [ -z "$bv_ids" ] && [ "$PURGE" = 1 ]; then
-        die "$1 has no containers, so its volumes cannot be backed up and --purge would delete them unsaved; nothing was removed. Start it once (docker compose up -d in $(expand "$(tf "$1" compose.dir)" "$1")) and run this again, or remove without --purge"
-    fi
     bv_n=0
     for bv_c in $bv_ids; do
-        bv_proj=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$bv_c") ||
-            bv_fail "$1" "reading container $bv_c failed"
         docker inspect --format '{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}{{end}}' "$bv_c" >"$TMP/mounts" ||
             bv_fail "$1" "reading the mounts of $bv_c failed"
         while read -r bv_v bv_dest; do
             [ -n "$bv_v" ] || continue
             [ -e "$2/$bv_v.tar" ] && continue
-            bv_owner=$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$bv_v" 2>/dev/null || true)
-            [ "$bv_owner" = "$bv_proj" ] || continue
-            docker cp "$bv_c:$bv_dest" - >"$2/$bv_v.tar" || bv_fail "$1" "copying volume $bv_v failed"
+            grep -qx "$bv_v" "$TMP/volumes" || continue
+            (umask 077 && docker cp "$bv_c:$bv_dest" - >"$2/$bv_v.tar") || bv_fail "$1" "copying volume $bv_v failed"
             say "  backed up volume $bv_v ($bv_dest) to $2/$bv_v.tar"
             bv_n=$((bv_n + 1))
         done <"$TMP/mounts"
     done
+    bv_missing=
+    while IFS= read -r bv_v; do
+        [ -z "$bv_v" ] || [ -e "$2/$bv_v.tar" ] || bv_missing="$bv_missing $bv_v"
+    done <"$TMP/volumes"
+    if [ -n "$bv_missing" ] && [ "$PURGE" = 1 ]; then
+        bv_fail "$1" "no container is left that mounts$bv_missing, so --purge would delete it unsaved. Start the tool once (docker compose up -d in $(expand "$(tf "$1" compose.dir)" "$1")) and run this again, or remove without --purge"
+    fi
     say "  $1: $bv_n volume(s) backed up"
+    [ -z "$bv_missing" ] || say "  $1: kept, not backed up (no container mounts it):$bv_missing"
 }
 make_backup_dir() {
     [ "$DRY" = 0 ] || return 0

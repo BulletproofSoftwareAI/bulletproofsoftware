@@ -104,6 +104,10 @@ case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
+    *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
+    "volume ls -q --filter label=com.docker.compose.project=proj")
+        echo proj_data
+        [ -z "${STUB_EXTRA_VOLUME-}" ] || echo "$STUB_EXTRA_VOLUME" ;;
     "inspect --format {{index .Config.Labels \"com.docker.compose.project\"}} c1") echo proj ;;
     "inspect --format "*) echo "proj_data /data"; echo "other_work /work" ;;
     "volume inspect --format "*proj_data) echo proj ;;
@@ -434,11 +438,27 @@ def test_purge_is_refused_when_no_container_is_left_to_back_up_from(world):
     world.log.write_text("")
     proc = world.run("--remove", "agent-economics", "--purge", "--yes", STUB_NO_CONTAINERS="1")
     assert proc.returncode == 1
-    assert "has no containers, so its volumes cannot be backed up" in proc.stderr
+    assert "no container is left that mounts proj_data, so --purge would delete it unsaved" in proc.stderr
     assert not any(c.endswith("down -v") or c.endswith("compose down") for c in world.calls())
+    assert world.calls()[-1].endswith("compose start")
     assert "agent-economics" in world.installed() and world.tool_dir("agent-economics").is_dir()
     # Without --purge the volumes stay, so the removal goes ahead.
     ok(world.run("--remove", "agent-economics", "--yes", STUB_NO_CONTAINERS="1"))
+    assert world.calls()[-1].endswith("compose down")
+
+
+def test_purge_is_refused_when_one_volume_has_no_container_left(world):
+    # agent-economics' Postgres volume is mounted by its postgres container only; if that one
+    # is gone, the volume is still the project's and must not be deleted unsaved.
+    ok(world.run("--tools", "agent-economics", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--remove", "agent-economics", "--purge", "--yes", STUB_EXTRA_VOLUME="proj_pgdata")
+    assert proc.returncode == 1
+    assert "no container is left that mounts proj_pgdata" in proc.stderr
+    assert not any(c.endswith("down -v") for c in world.calls())
+    assert "agent-economics" in world.installed()
+    proc = ok(world.run("--remove", "agent-economics", "--yes", STUB_EXTRA_VOLUME="proj_pgdata"))
+    assert "kept, not backed up (no container mounts it): proj_pgdata" in proc.stdout
     assert world.calls()[-1].endswith("compose down")
 
 
@@ -530,7 +550,7 @@ def test_an_unknown_tool_is_a_clear_error_and_changes_nothing(world, args):
     proc = world.run(*args)
     assert proc.returncode == 2
     assert "unknown tool 'nope'. The tools are: conductor-kernel conductor-dev" in proc.stderr
-    assert "(see --list)" in proc.stderr
+    assert "process-knowledge-mcp (see --list)" in proc.stderr
     assert world.calls() == [] and world.installed() == []
 
 
