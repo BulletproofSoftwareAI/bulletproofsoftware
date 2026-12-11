@@ -44,8 +44,6 @@
 # authz-broker's again on 2026-12-10 (v0.2.0, for v1.0.4): the operator console.
 # Five refs again on 2026-12-10 (the suite v1.0.4 pins): authz-broker v0.2.2,
 # conductor-kernel--v0.2.13, conductor-dev--v1.2.14, governance--v0.4.1, and marketplace main.
-# Two refs again on 2026-12-11 (bulletproof-compliance's first stable release): compliance
-# v0.1.0 and marketplace main.
 
 [components.a2a-gateway]
 # 2026-12-09: v1.2.17 (every invoke authorized by authz-broker when AAB_URL is set, fail
@@ -92,12 +90,6 @@ containers = ["python-services"]
 build = "build/components/authz-broker.sh"
 
 [components.compliance]
-# 2026-12-11: v0.1.0, the first stable release (`bpc report`; the plugin installs bpc on first
-# use from the tag's own source, plugin/bpc.lock; bpcd hardening from compliance's first CodeQL
-# scan: log values escaped, blob and document paths kept beneath their directories; the default
-# control set maps to OWASP ASVS 5.0). pyproject.toml's requirements are unchanged since
-# v0.1.0.dev11 (its package data adds build_controls.json). main is at the tag commit
-# (git ls-remote).
 # 2026-11-28: v0.1.0.dev15 (one-machine compose, setup pinned to dev14; no code change); main
 # 6ebdf327607a is ahead of the tag (git ls-remote).
 # main is at the tag commit (2026-11-23). Its only tags are .dev pre-releases; v0.1.0.dev14 is
@@ -118,8 +110,8 @@ build = "build/components/authz-broker.sh"
 # refs/tags/v0.1.0.dev14^{} is this commit (74d6417; dev13 was 2e5ef70).
 # bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.1.0"
-commit = "79ca2913b348937d37f5d393d500b28f3480f7e3"
+tag = "v0.1.0.dev15"
+commit = "3f0af924345a06d4e4b67f2c8dd2485c41af6969"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
@@ -216,9 +208,6 @@ commit = "9781142159095a960563aaae0429ecb613a5e316"
 containers = ["browser"]
 
 [components.marketplace]
-# 2026-12-11: main after the catalog pin merge (marketplace #25, 62811bf: bulletproof-compliance
-# v0.1.0, whose plugin installs bpc on first use; only that entry's description, ref and sha
-# changed from 468e199); still no release tag.
 # 2026-12-10: main after the catalog pin merge (marketplace #23, 468e199: conductor-kernel--v0.2.13,
 # conductor-dev--v1.2.14, governance--v0.4.1); still no release tag.
 # 2026-12-07: main after the catalog pin merge (marketplace #22, 18a2ab0: conductor-kernel--v0.2.12,
@@ -235,7 +224,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "62811bf4dbe35b9fd88df4a405f1a9e4853b5485"
+commit = "468e19975d3f1ba379b070c2647099a855a29142"
 containers = ["workspace"]
 
 [components.memory]
