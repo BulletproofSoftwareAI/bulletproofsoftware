@@ -42,7 +42,7 @@ sh bulletproof-install.sh --add agentdr
 sh bulletproof-install.sh --remove agentdr
 ```
 
-`--add` installs the tool, re-wires its links, and restarts any neighbour whose links changed. `--remove` takes a backup first, and a failed backup removes nothing. The backup depends on the kind of tool:
+`--add` installs the tool, re-wires its links, and restarts any neighbour whose links changed. `--add` of a tool that is already installed sets it up again, so the line the dashboard shows for a tool it does not see always does something: with the dashboard installed, it brings `tools.env` up to date and starts the stack with it (`docker compose ... up -d`, which recreates only what changed), and for Code Hardener it runs `codehardener-setup.sh` again, which keeps what works. Without the dashboard, any other tool that is already installed is left as it is. On a stack you started by hand as in step 2, the script finds it running (by its compose project, `bulletproofsoftware`) and counts it as installed, with every tool it runs, instead of pulling and starting it a second way. `--remove` takes a backup first, and a failed backup removes nothing. The backup depends on the kind of tool:
 
 - for the dashboard, the stack's own `--profile tools run --rm backup` (below). With `--purge`, which deletes the backups volume too, the archive is first copied out into `~/.bulletproof/backups/dashboard-<time>/` with `archive get`;
 - for a service, a copy of each of its own volumes and of each `.env` in its folder (the secrets its data needs; mode 0600) into `~/.bulletproof/backups/<tool>-<time>/`;
@@ -138,7 +138,7 @@ You see `codehardener-setup.sh: OK` and `codehardener.bps.yaml: OK`. Then, with 
 sh codehardener-setup.sh
 ```
 
-If `bulletproof-install.sh` installed your stack, `sh bulletproof-install.sh --add codehardener` does the same. It asks before it changes anything (`--yes` answers for you, and is needed without a terminal), checks that both files are in the folder, then runs `codehardener-setup.sh`. Do not use it on a stack you started by hand as in step 2. The installer has no record of that stack, so it would set the stack up again in its own way, and the dashboard would then show the tools it did not install as "Not installed".
+`sh bulletproof-install.sh --add codehardener`, the line the Code Hardener page shows, does the same. It asks before it changes anything (`--yes` answers for you, and is needed without a terminal), checks that both files are in the folder, then runs `codehardener-setup.sh`. On a stack you started by hand as in step 2, it first counts that stack as installed, with every tool it runs, and does not pull its images again. Its last step, `docker compose --env-file images.lock --env-file tools.env up -d`, recreates only the dashboard's home app, so that it reads the new `tools.env`.
 
 Either way, the setup downloads Code Hardener 0.2.2's source release from GitHub and checks it against the digest written in the script. It writes Code Hardener's own settings file, `codehardener-0.2.2/.env`, with random passwords (mode 0600, never printed). It starts Code Hardener, applies its database migrations, and connects it to the stack. The first run pulls Code Hardener's scanner image, about 12 GB. Each step prints one `codehardener-setup:` line, and the last ones read:
 
@@ -165,7 +165,7 @@ A `down` of the stack without `-v` (a restart, an upgrade) needs nothing: Code H
 (cd codehardener-0.2.2 && docker compose -p bulletproofsoftware-codehardener down)
 ```
 
-Otherwise Docker keeps the stack's `work` volume, which Code Hardener still uses, and the `down -v` leaves your projects behind. Once the stack is back up, run `sh codehardener-setup.sh` again: it starts Code Hardener and gives the new stack its keys. Until then the Code Hardener page says "Not installed", because the stack's keys went with its volumes. Run the script itself here, not `bulletproof-install.sh --add codehardener`: once the installer has installed Code Hardener, `--add` changes nothing.
+Otherwise Docker keeps the stack's `work` volume, which Code Hardener still uses, and the `down -v` leaves your projects behind. Once the stack is back up, run `sh codehardener-setup.sh` again: it starts Code Hardener and gives the new stack its keys. Until then the Code Hardener page says "Not installed", because the stack's keys went with its volumes. The line that page shows, `sh bulletproof-install.sh --add codehardener`, does the same: for a Code Hardener the installer already installed, it starts the stack and runs the setup again.
 
 ## In the Terminal
 

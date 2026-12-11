@@ -5,6 +5,7 @@
 #   sh bulletproof-install.sh --tools memory,governance --yes
 #   sh bulletproof-install.sh --profile recommended --yes      (or --profile all)
 #   sh bulletproof-install.sh --add agentdr            install one more tool and wire it in
+#                                                      (one already installed: set it up again)
 #   sh bulletproof-install.sh --remove agentdr         back it up, then remove it (data kept)
 #   sh bulletproof-install.sh --list                   every tool, one line each
 #
@@ -66,7 +67,9 @@ ticked, and installs what you tick. That needs a terminal; scripts use --tools o
 
   --tools a,b,c        install these tools (and what they need)
   --profile NAME       install a set: recommended or all
-  --add TOOL           install one more tool and wire it to the tools already installed
+  --add TOOL           install one more tool and wire it to the tools already installed;
+                       for one already installed, set it up again (the dashboard shows this
+                       command for any tool it does not see)
   --remove TOOL        back up TOOL, then remove it; its data is kept
   --purge              with --remove: also delete its data (after the backup)
   --list               list every tool in the catalog and exit
@@ -374,6 +377,62 @@ status_of() {
     else
         echo available
     fi
+}
+
+# A dashboard stack started by hand (docs/install.md, step 2) runs in STACK_DIR with no record
+# here. Setting it up again would pull and start it a second way and name every tool it runs as
+# "Not installed", so a tool that needs it, or that it runs, counts it as installed instead.
+
+# stack_project: the stack's compose project: COMPOSE_PROJECT_NAME, else compose.yaml's name,
+# else the folder's name as compose makes it (lower case; a-z, 0-9, - and _ only).
+stack_project() {
+    if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
+        printf '%s' "$COMPOSE_PROJECT_NAME"
+        return 0
+    fi
+    sp_name=$(sed -n 's/^name:[[:space:]]*["'"'"']\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p' "$STACK_DIR/compose.yaml" 2>/dev/null | head -n 1)
+    [ -n "$sp_name" ] || sp_name=$(basename "$STACK_DIR")
+    printf '%s' "$sp_name" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cd 'a-z0-9_-'
+}
+
+# stack_running: a container of the stack's compose project is running (read-only: docker ps).
+stack_running() {
+    command -v docker >/dev/null 2>&1 || return 1
+    [ -f "$STACK_DIR/compose.yaml" ] || return 1
+    sr_proj=$(stack_project)
+    [ -n "$sr_proj" ] || return 1
+    sr_ids=$(docker ps -q --filter "label=com.docker.compose.project=$sr_proj" 2>/dev/null) || return 1
+    [ -n "$sr_ids" ]
+}
+
+# adopt_stack IDS: when IDS (with what they need) holds the dashboard or a tool it runs, the
+# dashboard is not installed by this script, and its stack is running, count the stack as
+# installed with every tool it runs picked: that is what its lights show with no tools.env.
+# Only the working copies change here; save_adopted writes them once the user has said yes.
+adopt_stack() {
+    ADOPTED=0
+    tool_idx dashboard >/dev/null 2>&1 || return 0
+    is_installed dashboard && return 0
+    as_bundles=$(tf_list dashboard bundles | tr '\n' ' ')
+    as_hit=0
+    for as_id in $(with_deps "$1"); do
+        if [ "$as_id" = dashboard ] || in_list "$as_id" "$as_bundles"; then
+            as_hit=1
+        fi
+    done
+    [ "$as_hit" = 1 ] || return 0
+    stack_running || return 0
+    say "The dashboard stack ($(stack_project)) is already running, started without this script: it counts as installed, with every tool it runs (${as_bundles% }), and is not set up again."
+    printf 'dashboard\n' >>"$WSTATE"
+    for as_id in $as_bundles; do
+        is_picked "$as_id" || printf '%s\n' "$as_id" >>"$WPICKS"
+    done
+    ADOPTED=1
+}
+save_adopted() {
+    [ "${ADOPTED:-0}" = 1 ] || return 0
+    save_state
+    save_picks
 }
 
 # ---------------------------------------------------------------------------------------------
@@ -859,13 +918,15 @@ install_tools() {
     [ -z "$it_have" ] || say "Already installed:$it_have"
     [ -z "$it_bundled" ] || say "Provided by the dashboard stack:$it_bundled"
     if [ -z "$it_own" ]; then
-        if [ -z "$it_bundled" ]; then
+        if [ -z "$it_bundled" ] && [ "${ADOPTED:-0}" = 0 ]; then
             say "Nothing to install."
             return 0
         fi
+        [ "${ADOPTED:-0}" = 0 ] || it_bundled="${it_bundled:- dashboard}"
         confirm "Count$it_bundled as installed (the dashboard restarts to show it)?"
+        save_adopted
         for it_id in $it_bundled; do
-            pick_add "$it_id"
+            [ "$it_id" = dashboard ] || pick_add "$it_id"
         done
         sync_tools_env
         say "Now counted as installed (the dashboard no longer shows them as Not installed):$it_bundled"
@@ -880,6 +941,7 @@ install_tools() {
     preflight "$it_own"
     release_files "$it_own"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
+    save_adopted
 
     FRESH=$it_own
     # The dashboard reads tools.env when it starts, so it is written first, with the tools about
@@ -922,6 +984,54 @@ install_tools() {
         say "Dry run: nothing was changed."
     else
         say "Installed: $it_own"
+    fi
+}
+
+# repair_tool ID: --add of a tool that is already installed. For a tool it does not see, the
+# dashboard shows one line, "--add ID", and it cannot tell a tool that was never installed from
+# one it no longer sees: after a down -v of the stack, Code Hardener's pairing key went with the
+# stack's volumes, and its page reads "Not installed". So --add sets the tool up again instead of
+# stopping at "already installed":
+#   - with the dashboard installed, tools.env is brought up to date and the stack is started
+#     with it (docker compose up -d starts what is stopped and recreates only what changed), so
+#     every light reads the current list;
+#   - a tool the dashboard detects on its own (catalog self_detected: Code Hardener) runs its own
+#     install again, which keeps what works and redoes what does not (codehardener-setup.sh
+#     keeps a key that works and pairs again when the stack has none).
+# Without the dashboard, a tool the dashboard does not detect has no light to put right, and
+# nothing is changed.
+repair_tool() {
+    rp_id=$1
+    rp_self=$(tf "$rp_id" self_detected)
+    rp_dash=0
+    is_installed dashboard && rp_dash=1
+    if [ "$rp_dash" = 0 ] && [ -z "$rp_self" ]; then
+        say "$rp_id is already installed; nothing to add."
+        return 0
+    fi
+    say "$rp_id is already installed; setting it up again, so the dashboard sees it:"
+    [ "$rp_dash" = 0 ] || say "  dashboard: bring $TOOLS_ENV up to date and start the stack with it"
+    [ -z "$rp_self" ] || say "  $rp_id: run its own install again ($(tf "$rp_id" install.command)), which keeps what works"
+    rp_need=
+    [ "$rp_dash" = 0 ] || rp_need=dashboard
+    [ -z "$rp_self" ] || rp_need="$rp_need $rp_id"
+    preflight "$rp_need"
+    [ -z "$rp_self" ] || release_files "$rp_id"
+    confirm "Set $rp_id up again?"
+    save_adopted
+    if [ "$rp_dash" = 1 ]; then
+        write_tools_env || :
+        compose_in dashboard up -d ||
+            die "dashboard: starting the stack failed; nothing else was changed. Run 'docker compose --env-file $STACK_ENV --env-file tools.env up -d' in $STACK_DIR to see why"
+    fi
+    if [ -n "$rp_self" ]; then
+        run_steps "$rp_id" ||
+            die "$rp_id: its install failed; run the same command again to go on"
+    fi
+    if [ "$DRY" = 1 ]; then
+        say "Dry run: nothing was changed."
+    else
+        say "Set up again: $rp_id"
     fi
 }
 
@@ -1395,20 +1505,23 @@ case $ACTION in
             [ -n "$(printf '%s' "$TOOLS" | tr -d ' ')" ] || usage_error "--tools needs at least one tool, e.g. --tools memory,governance"
         fi
         check_ids "$TOOLS"
+        adopt_stack "$TOOLS"
         install_tools "$TOOLS"
         ;;
     add)
         check_ids "$TARGET"
+        adopt_stack "$TARGET"
         if is_present "$TARGET"; then
-            say "$TARGET is already installed; nothing to add."
-            exit 0
+            repair_tool "$TARGET"
+        else
+            install_tools "$TARGET"
         fi
-        install_tools "$TARGET"
         ;;
     remove) remove_tool "$TARGET" ;;
     '')
         [ -t 0 ] || usage_error "no options and no terminal to show the checklist on, so nothing was changed. Pick tools with --tools a,b,c or --profile recommended|all, and add --yes (--list shows the tools)"
         picker
+        adopt_stack "$PICKED"
         install_tools "$PICKED"
         ;;
 esac
