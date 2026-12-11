@@ -15,7 +15,7 @@ The release also carries `bulletproof-install.sh` and `catalog.json` (reset plan
 sh bulletproof-install.sh
 ```
 
-You see a numbered checklist, one line per tool, with the recommended set ticked: Conductor (kernel and dev), Governance, Validation gate, Context guard, Memory, Dashboard, Code Hardener and Compliance. Type numbers to tick or untick, then press Enter. Tools marked `coming soon` cannot be installed yet. Compliance is one of them, and it is ticked anyway, because it belongs in the default set. While it is ticked, Enter does not install anything; it tells you why and asks you to untick it. Without a terminal (a script, CI), name the tools instead:
+You see a numbered checklist, one line per tool, with the recommended set ticked: Conductor (kernel and dev), Governance, Validation gate, Context guard, Memory, Dashboard, Code Hardener and Compliance. Type numbers to tick or untick, then press Enter. Tools marked `coming soon` cannot be installed yet. Compliance installs as a Claude Code plugin; the plugin installs its `bpc` client the first time a session starts. Without a terminal (a script, CI), name the tools instead:
 
 ```sh
 sh bulletproof-install.sh --tools memory,governance --yes
@@ -23,7 +23,7 @@ sh bulletproof-install.sh --profile all --yes
 sh bulletproof-install.sh --list
 ```
 
-`--profile recommended` stops with a message naming Compliance until Compliance can be installed, and prints the `--tools` command that installs the rest of the set. With no options and no terminal, it stops at once and tells you to use `--tools` or `--profile` with `--yes`. `--dry-run` prints every command it would run and changes nothing.
+`--profile recommended --yes` installs that same ticked set. If the recommended set ever holds a tool marked `coming soon`, it stops with a message naming that tool and prints the `--tools` command that installs the rest of the set. With no options and no terminal, it stops at once and tells you to use `--tools` or `--profile` with `--yes`. `--dry-run` prints every command it would run and changes nothing.
 
 How each tool installs:
 

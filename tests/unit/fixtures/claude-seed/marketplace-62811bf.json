@@ -68,13 +68,13 @@
     },
     {
       "name": "bulletproof-compliance",
-      "description": "Compliance evidence: records Claude Code sessions and tool use in your team's bulletproof-compliance server, plus MCP tools for audit logs, evidence and approval gates (needs the bpc client on PATH).",
+      "description": "Compliance evidence: records Claude Code sessions and tool use in your team's bulletproof-compliance server, plus MCP tools for audit logs, evidence and approval gates (installs the bpc client on first use).",
       "source": {
         "source": "git-subdir",
         "url": "https://github.com/BulletproofSoftwareAI/bulletproof-compliance.git",
         "path": "plugin",
-        "ref": "v0.1.0.dev15",
-        "sha": "3f0af924345a06d4e4b67f2c8dd2485c41af6969"
+        "ref": "v0.1.0",
+        "sha": "79ca2913b348937d37f5d393d500b28f3480f7e3"
       }
     }
   ]

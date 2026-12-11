@@ -1,5 +1,5 @@
 #!/bin/sh
-# compliance: bulletproof-compliance's server, bpcd (v0.1.0.dev15), on 127.0.0.1:8740,
+# compliance: bulletproof-compliance's server, bpcd (v0.1.0), on 127.0.0.1:8740,
 # started (and restarted) by stack-gateway, the entrypoint of compliance's own container
 # (plan Revision 8, call 1), as uid 7104.
 # First /opt/bp/libexec/compliance-init sets bpcd up from compliance's own secret files, on
@@ -15,7 +15,7 @@
 # Timestamping is off (bpcd.json tsa_url ""), and with no GitHub token in its environment it
 # starts no GitHub sync: it makes no outbound request (owner ruling, 2026-11-17).
 # Inside the home app's frame (the owner's rulings W12 and W12c, 2026-11-23; bpc/server/frame.py
-# at v0.1.0.dev14 and dev15), every setting on this command line, none in bpcd.json:
+# at v0.1.0.dev14, dev15 and v0.1.0), every setting on this command line, none in bpcd.json:
 #   --base-path /compliance   the front door serves the portal under /compliance/ and strips
 #                             it (the Caddyfile); bpcd writes it into its links, redirects and
 #                             cookie Path;
