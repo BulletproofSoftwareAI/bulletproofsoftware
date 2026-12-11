@@ -7,8 +7,9 @@ to /secrets/bphome/codehardener-read-key, sent as "Authorization: ApiKey <key>" 
 only. Here a local HTTP server stands in for that API (as test_bphome_memory.py's does for
 memory's dashboard), so the three states are pinned without a stack:
 
-  - not installed: no key file; the view and the panel say Code hardener is not connected
-    and show the one command that installs it; the light is amber; nothing is asked;
+  - not installed: no key file (its pairing writes it); the light, the view and the panel read
+    "Not installed" in grey, never amber or red, and show the one command that adds it;
+    nothing is asked;
   - not reachable: the key is there and a request fails; the reason names the request and
     its HTTP status or the kind of error, never a trace; the light is red;
   - live: Code Hardener's own figures and newest scans, escaped; the light is green.
@@ -260,19 +261,23 @@ def test_not_installed_says_so_and_shows_the_one_command(secrets_dir, api, capsy
     home.round()
     light = home.light()
     assert (light.state, light.reason, light.fix) == (
-        "amber", "codehardener: not installed: Code hardener is not connected",
-        "To install Code hardener, run sh codehardener-setup.sh from the release")
+        "absent", "codehardener: not installed: there is no read key from Code hardener's "
+                  "pairing (codehardener-read-key)", None)
     assert FakeCodeHardener.seen == []  # without the key nothing is asked
     for page in (home.view(), home.panel()):
         text = text_of(page)
         assert 'data-state="absent"' in page
-        assert "Not connected" in text
-        assert "Code hardener is not connected to this dashboard." in text
-        assert "<code>sh codehardener-setup.sh</code>" in page
-        for word in (*SAMPLE_WORDS, "Not installed in this build", "Traceback"):
-            assert word not in text, word
+        assert '<span class="dot" data-state="absent"' in page
+        assert "Not installed — add it with bulletproof-install.sh --add codehardener" in text
+        assert "<code>bulletproof-install.sh --add codehardener</code>" in page
+        for word in (*SAMPLE_WORDS, "Not installed in this build", "Not connected", "Traceback",
+                     'data-state="amber"', 'data-state="red"', "Fix:"):
+            assert word not in page, word
     system = home.client.get("/system").text
-    assert 'data-light="codehardener" data-state="amber"' in system
+    row = re.search(r'<li class="light" data-light="codehardener".*?</li>', system, re.S).group(0)
+    assert 'data-state="absent"' in row and "Not installed" in row
+    assert "<code>bulletproof-install.sh --add codehardener</code>" in row
+    assert "Fix:" not in row and "Last good" not in row
     # Outside the stack: /healthz never names it.
     assert "codehardener" not in home.client.get("/healthz").text
     assert_no_key(home, capsys)

@@ -11,6 +11,8 @@
 </dl>
 {% elif o.state == "empty" %}
 <p class="lead">{{ o.line }}</p>
+{% elif o.state == "absent" %}
+<p class="lead"><span class="add">{{ o.add.lead }} <code>{{ o.add.command }}</code></span></p>
 {% elif o.state == "checking" %}
 <p class="lead">Asking metrics-engine for the outcomes.</p>
 {% else %}

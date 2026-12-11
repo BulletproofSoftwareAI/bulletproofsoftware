@@ -22,7 +22,9 @@ from .sanitize import sanitize
 
 CAP_S = 4.0
 INTERVAL_S = 10.0
-STATES = ("green", "amber", "red")
+# "absent": the source found its tool not installed (lights.ABSENT; only a light that belongs
+# to a tool may say so, app.view).
+STATES = ("green", "amber", "red", "absent")
 
 
 class ProbeError(Exception):

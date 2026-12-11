@@ -22,14 +22,15 @@ collector asks every 10 s like any source and the pages render from its cache; n
 written to disk.
 
 The source fills one light, LIGHT, and the cache the view and the panel show:
-  - amber, "not installed", when the key's file is not there: the view and the panel say Code
-    hardener is not connected, and show the one command that installs it (INSTALL_COMMAND);
+  - "Not installed" (lights.ABSENT, grey) when the key's file is not there: Code Hardener's
+    pairing writes it, so without it Code Hardener is not installed beside this stack. Nothing
+    is asked; the view and the panel show the one line that adds it (lights.add_line);
   - red when the key is there and anything fails: the key cannot be read, no answer, a status
     but 200 (the reason gives it), an answer of the wrong shape, or one that holds a credential;
     the reason names the request and the status or the kind of error, never a trace;
   - green when /health and the summary both answer 200 and the summary has its shape.
 The light is outside the stack (stack=False, as the user's Ollama's): Code Hardener is its own
-product, so /healthz does not count it.
+product, so /healthz does not count it, installed or not.
 
 Only numbers, the quality verdict and each newest scan's project name, status and time are
 kept from the summary. Every string is untrusted text: checked, redacted of every current
@@ -48,6 +49,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from .collector import ProbeError, Result, Source, describe
+from .lights import ABSENT, BY_NAME, absent_view
 from .memory import holds_credential
 from .project import text as clean_text
 from .secrets import Absent
@@ -73,10 +75,8 @@ SEVERITIES = (("critical", "Critical", "crit"), ("high", "High", "high"),
 LEVELS = {"excellent": "excellent", "good": "good", "moderate": "moderate", "poor": "poor",
           "critical": "critical", "unknown": None}
 INSTALL_COMMAND = "sh codehardener-setup.sh"
-NOT_CONNECTED = "Code hardener is not connected to this dashboard."
-INSTALL_LINE = "To install it, run this one command from the release:"
-NOT_INSTALLED = f"{LIGHT}: not installed: Code hardener is not connected"
-INSTALL_FIX = f"To install Code hardener, run {INSTALL_COMMAND} from the release"
+NOT_INSTALLED = (f"{LIGHT}: not installed: there is no read key from Code hardener's pairing "
+                 f"({KEY_FILE})")
 KEY_REFUSED = "Code hardener refused the home app's read key"
 KEY_UNUSABLE = "the home app's read key for Code hardener cannot be used"
 # A key Code Hardener refuses, or one this app cannot read: the containers may well be running;
@@ -225,7 +225,7 @@ def codehardener_source(store, cache: CodeHardenerCache, clock=time.time, host: 
         try:
             key = store.read(KEY_FILE)
         except Absent:
-            return Result("amber", NOT_INSTALLED, INSTALL_FIX)
+            return Result(ABSENT, NOT_INSTALLED)
         except ProbeError as exc:
             return Result("red", f"{LIGHT}: {KEY_UNUSABLE}: {exc}", REPAIR_FIX)
         auth = (("Authorization", f"ApiKey {key}"),)
@@ -288,9 +288,8 @@ def panel_view(entry, cache: CodeHardenerCache, now: float, when) -> dict:
                 "line": f"No answer from the check of Code hardener for "
                         f"{int(now - entry.checked_at)} s.",
                 "last_good": when(cache.fetched_at), "fix": STALE_FIX}
-    if entry.state == "amber":
-        return {"state": "absent", "word": "Not connected", "dot": "amber",
-                "line": NOT_CONNECTED, "install": INSTALL_LINE, "command": INSTALL_COMMAND}
+    if entry.state == ABSENT:
+        return absent_view(BY_NAME[LIGHT].tool)
     if entry.state != "green":
         word = ("Refused" if KEY_REFUSED in entry.reason else
                 "Key unusable" if KEY_UNUSABLE in entry.reason else "Not reachable")

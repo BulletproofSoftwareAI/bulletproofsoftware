@@ -14,13 +14,14 @@ One line per light, in the page's order:
 
     <name>: <colour> (<reason>)
 
-``colour`` is the light's state (green, amber or red; "checking" or "stale" cannot follow a
-round that has just run, and are printed as they are if they ever do). ``reason`` is the
+``colour`` is the light's state (green, amber or red, or absent for a tool that is not
+installed; "checking" or "stale" cannot follow a round that has just run, and are printed as
+they are if they ever do). ``reason`` is the
 light's own reason line without its leading name. The reasons are sanitized by the
 collector, as on the page, and hold no credential.
 
-Exit codes: 0 every light is green; 1 one is not; 2 not called as the usage says, or the
-round could not be run.
+Exit codes: 0 every light is green, or absent (a tool that is not installed is no fault);
+1 one is not; 2 not called as the usage says, or the round could not be run.
 """
 
 from __future__ import annotations
@@ -35,6 +36,7 @@ from typing import Callable, TextIO
 from . import health
 from .collector import Collector
 from .health import Light
+from .lights import ABSENT
 
 NAME = "bp"
 USAGE = (f"usage: {NAME} status\n"
@@ -84,4 +86,4 @@ def main(argv: list[str], stdout: TextIO, stderr: TextIO,
         return 2
     for light in lights:
         print(line(light), file=stdout)
-    return 0 if all(light.state == "green" for light in lights) else 1
+    return 0 if all(light.state in ("green", ABSENT) for light in lights) else 1

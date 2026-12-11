@@ -1619,7 +1619,8 @@ def test_no_secret_in_argv_environment_or_logs(fresh, capfd):
                        SITE_KEY.decode()):
             assert secret not in text, (where, secret[:4])
     # No module of the home app starts a process, sets an environment variable or reads a
-    # value from one beyond the two folders serve() and the probes are told about.
+    # value from one beyond the two folders serve() and the probes are told about, and the
+    # hosts of the tools' containers (probes.tool_host, BP_HOST_<LIGHT>).
     for path in sorted((REPO_ROOT / "home" / "bphome").glob("*.py")):
         tree = ast.parse(path.read_text())
         imported = {alias.name.split(".")[0] for node in ast.walk(tree)

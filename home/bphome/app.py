@@ -106,9 +106,11 @@ from .codehardener import panel_view as codehardener_view
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
                    LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
-from .lights import BY_NAME, LIGHTS, WORDS
+from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view
+from .memory import HOST as MEMORY_LIGHT
 from .memory import MemoryCache
 from .memory import panel_view as memory_panel_view
+from .outcomes import HOST as OUTCOMES_LIGHT
 from .outcomes import KEY as OUTCOMES_KEY
 from .outcomes import OutcomesCache, panel_view
 from .project import BAND_ENTRY, ProjectCache, band_view
@@ -340,12 +342,15 @@ def when(t: float | None) -> str:
 
 
 def view(collector: Collector, now: float) -> list[dict]:
-    """Each light as the page shows it, computed now from the cache."""
+    """Each light as the page shows it, computed now from the cache. A tool's light that is
+    not installed carries ``add``, the line that adds the tool (lights.add_view), and no
+    fix: nothing is wrong. A light of the dashboard's own (no tool) is always installed, so
+    a source that says otherwise reads red."""
     out = []
     for spec in LIGHTS:
         entry = collector.entries.get(spec.name)
         light = {"name": spec.name, "label": spec.label, "checked": None, "last_good": None,
-                 "fix": None}
+                 "fix": None, "add": None}
         if entry is None:
             light.update(state="checking", reason=f"{spec.name}: no result yet")
         elif now - entry.checked_at > STALE_AFTER_S:
@@ -353,6 +358,14 @@ def view(collector: Collector, now: float) -> list[dict]:
                          reason=f"{spec.name}: no result for {int(now - entry.checked_at)} s",
                          checked=when(entry.checked_at), last_good=when(entry.last_good_at),
                          fix=STALE_FIX)
+        elif entry.state == ABSENT and spec.tool is not None:
+            light.update(state=ABSENT, reason=entry.reason, checked=when(entry.checked_at),
+                         add=add_view(spec.tool))
+        elif entry.state == ABSENT:
+            light.update(state="red", checked=when(entry.checked_at),
+                         reason=f"{spec.name}: reported not installed, but it is part of the "
+                                f"dashboard itself", last_good=when(entry.last_good_at),
+                         fix=spec.fix)
         else:
             light.update(state=entry.state, reason=entry.reason, checked=when(entry.checked_at))
             if entry.state != "green":
@@ -361,6 +374,18 @@ def view(collector: Collector, now: float) -> list[dict]:
         out.append(light)
     # Task 3.5: what /healthz counts, and amber for a light whose service needs an amber one.
     return health.finish(out)
+
+
+def absent_panel(collector: Collector, light: str, now: float, **empty) -> dict | None:
+    """What a panel that reads ``light``'s container shows when that tool is not installed
+    (lights.absent_view, with ``empty``: the panel's other fields, empty), from the light's
+    fresh result; None while it is installed."""
+    entry = collector.entries.get(light)
+    tool = BY_NAME[light].tool
+    if entry is None or tool is None or entry.state != ABSENT \
+            or now - entry.checked_at > STALE_AFTER_S:
+        return None
+    return {**empty, **absent_view(tool)}
 
 
 class FormRefused(Exception):
@@ -662,7 +687,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def overview(request: Request) -> HTMLResponse:
         band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
                          BY_NAME["project-state"].fix)
-        mem = memory_panel_view(memory, clock(), when) if memory is not None else None
+        # A tool that is not installed: its panel says so and how to add it, never red.
+        mem = (absent_panel(collector, MEMORY_LIGHT, clock(), notes=())
+               or (memory_panel_view(memory, clock(), when) if memory is not None else None))
         ch = codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
                                when)
         waiting = await asyncio.to_thread(approvals.pending)
@@ -766,8 +793,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/system")
     async def system(request: Request) -> HTMLResponse:
-        panel = panel_view(collector.entries.get(OUTCOMES_KEY),
-                           collector.entries.get("metrics-engine"), outcomes, clock(), when)
+        panel = (absent_panel(collector, OUTCOMES_LIGHT, clock(), note=None, checked=None)
+                 or panel_view(collector.entries.get(OUTCOMES_KEY),
+                               collector.entries.get(OUTCOMES_LIGHT), outcomes, clock(), when))
         return page("system.html", "/system", "System", request=request, outcomes=panel,
                     sample=PREVIEW)
 

@@ -106,6 +106,12 @@ An amber Ollama light means one of these:
 
 The light turns "Healthy" again within about 10 seconds of the fix, without a restart. When a service that needs Ollama is part of the stack, its light is amber with the same line for as long as the Ollama light is, unless that service is down itself, which stays "Down" with its own reason.
 
+### A tool that is not installed
+
+Each Bulletproof tool installs on its own, so the dashboard may run beside only some of them. The light of a tool that is not installed is grey and reads "Not installed", with one line: "Not installed — add it with `bulletproof-install.sh --add <tool>`". So does the panel that shows that tool (Memory, Code hardener, Compliance, Documentation, and the System view's task outcomes). It is never "Down" or "Degraded": `/healthz` and the bar's count leave it out, `bp status` does not fail on it, and no other light turns amber because of it.
+
+The dashboard decides from what is there, not from a list of picks. Code Hardener is installed when its pairing has written the dashboard's read key. A tool's service container is installed unless its host variable in the `bphome` container's environment is set empty: `BP_HOST_<LIGHT>`, the light's name in capitals with `_` for `-` (for example `BP_HOST_EVENT_ROUTER=` for "Event router"; memory has four: `BP_HOST_MEMORY`, `BP_HOST_MEMORY_MCP`, `BP_HOST_MEMORY_DASHBOARD`, `BP_HOST_OLLAMA_RELAY`). Unset, the light asks the container by its compose name; set to a host name, it asks that host. A tool that is configured and does not answer is "Down", as before. The lights of the dashboard's own containers (first start, the stores, the outbound proxy, project state, the dashboard, the front door and the terminal) have no such variable: they are always installed.
+
 ### The terminal
 
 "Terminal" in the navigation opens a terminal in the browser tab: a bash shell, as the user `bp`, in `/work`, inside the `bulletproofsoftware-workspace` container, where Claude Code is installed. Its screen is Ghostty's terminal engine (ghostty-web), and its page is the home app's own and needs the same sign-in; only the terminal's byte stream comes from the workspace container. If the tab loses its connection, the page says "The terminal is not connected." with a Reconnect button. The shell ends with the connection: Reconnect (or a reload) opens a new shell in `/work`, so keep work that must survive a reload in files under `/work`.

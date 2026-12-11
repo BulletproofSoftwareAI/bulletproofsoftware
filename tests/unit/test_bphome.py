@@ -441,12 +441,13 @@ def test_a_source_that_omits_a_light_marks_it_red(home):
 
 
 def test_lights_outside_the_stack_do_not_set_the_bar(home):
-    # An install without the optional Code Hardener (its light amber, "not installed"), or with
+    # An install without the optional Code Hardener (its light grey, "Not installed"), or with
     # it down (red), is a healthy stack: the bar's dot and count are the stack's alone. The
     # light is still shown, with its own state. (An amber Ollama is felt through memory, a stack
-    # light that follows it: test_bphome_health.py.)
+    # light that follows it: test_bphome_health.py. Every tool that is not installed:
+    # test_bphome_not_installed.py.)
     client, collector, _, fakes = home
-    for state, reason in (("amber", "codehardener: not installed: Code hardener is not connected"),
+    for state, reason in (("absent", "codehardener: not installed: there is no read key"),
                           ("red", "codehardener: GET /health answered HTTP 502")):
         fakes["codehardener"].answer = {"codehardener": Result(state, reason)}
         run_round(collector)
@@ -1421,7 +1422,7 @@ def test_default_sources_cover_every_light(secrets_dir):
                                         "ollama", "codehardener", "metrics-outcomes"}
     band = next(s for s in sources if s.key == BAND_ENTRY)
     assert band.lights == (BAND_ENTRY,)
-    assert set(WORDS) == {"green", "amber", "red", "checking", "stale"}
+    assert set(WORDS) == {"green", "amber", "red", "checking", "stale", "absent"}
 
 
 # --- Task 2.11: an out-of-memory service (Review Focus 4) -----------------------------------

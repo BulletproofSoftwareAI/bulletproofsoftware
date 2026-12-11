@@ -31,6 +31,16 @@ view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.p
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
+
+A tool's service container (a light with a ``tool``, lights.py) may not be installed: each
+tool installs on its own. Where its light asks is configured, never listed: the variable
+BP_HOST_<LIGHT> (tool_host) in the home app's environment. Unset, it is the light's compose
+name, the container compose.yaml runs; set to a host name, the light asks that host (a tool
+run from its own compose project); set empty, the tool is not installed and the light reads
+"Not installed" (grey) without asking anything, and the panel that reads that container
+(the Memory panel, the task-outcomes panel) is not asked either. A container that is
+configured and does not answer stays red: only the configuration says "not installed",
+never a failed request.
 """
 
 from __future__ import annotations
@@ -38,18 +48,20 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
+from typing import Mapping
 
 import pg8000.exceptions
 import pg8000.native
 
 from .collector import ProbeError, Result, Source
-from .lights import LIGHTS
+from .lights import ABSENT, BY_NAME, LIGHTS
 
-__all__ = ["FRONT_HEALTH", "ProbeError", "SELF", "default_sources", "firststart_source",
-           "front_source",
-           "gateway_source", "gateway_target", "postgres_source", "qdrant_source",
-           "valkey_source"]
+__all__ = ["FRONT_HEALTH", "ProbeError", "SELF", "absent_source", "default_sources",
+           "firststart_source", "front_source",
+           "gateway_source", "gateway_target", "host_variable", "postgres_source",
+           "qdrant_source", "tool_host", "valkey_source"]
 
 TIMEOUT_S = 3.5
 MAX_RESPONSE = 65536
@@ -242,6 +254,64 @@ def gateway_target(service: str) -> tuple[str, int]:
     return service, GATEWAY_HEALTH_PORT
 
 
+# --- where a tool's container answers, or that it is not installed ------------------------
+
+HOST_PREFIX = "BP_HOST_"
+# A host name as Docker's DNS and compose take it: letters, digits, dots and hyphens.
+HOST_NAME = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9])?")
+
+
+class Unconfigured(Exception):
+    """The tool's host variable holds something that is not a host name."""
+
+
+def host_variable(light: str) -> str:
+    """The variable that says where a tool's light asks: BP_HOST_<LIGHT>, upper case, with
+    each hyphen an underscore (BP_HOST_EVENT_ROUTER)."""
+    return HOST_PREFIX + light.upper().replace("-", "_")
+
+
+def tool_host(light: str, environ: Mapping[str, str]) -> str | None:
+    """Where the container of a tool's light answers: the light's compose name when its
+    variable is unset, the host name it holds when it holds one, None when it is set empty
+    (the tool is not installed). Unconfigured for any other value: a typo must not read as
+    "not installed"."""
+    value = environ.get(host_variable(light))
+    if value is None:
+        return light
+    value = value.strip()
+    if not value:
+        return None
+    if not HOST_NAME.fullmatch(value):
+        raise Unconfigured
+    return value
+
+
+def not_installed_reason(light: str) -> str:
+    return f"{light}: not installed: {host_variable(light)} is set empty"
+
+
+def absent_source(light: str, reason: str) -> Source:
+    """The light of a tool that is not installed: "Not installed" every round, nothing asked."""
+
+    async def probe() -> dict[str, Result]:
+        return {light: Result(ABSENT, reason)}
+
+    return Source(light, (light,), probe)
+
+
+def unconfigured_source(light: str) -> Source:
+    """The light of a tool whose host variable is not a host name: red, with the fix."""
+    variable = host_variable(light)
+
+    async def probe() -> dict[str, Result]:
+        return {light: Result("red", f"{light}: {variable} is not a host name",
+                              f"Set {variable} to the host name of the {light} container, or "
+                              f"set it empty if {light} is not installed")}
+
+    return Source(light, (light,), probe)
+
+
 def gateway_source(store, service: str, host: str | None = None,
                    port: int = GATEWAY_HEALTH_PORT) -> Source:
     """The light of one service container: its gateway's GET /healthz/services, whose one
@@ -366,18 +436,24 @@ def front_source(store, host: str = FRONT_HEALTH[0], port: int = FRONT_HEALTH[1]
 
 
 def default_sources(store, project, outcomes=None, memory=None,
-                    codehardener=None) -> list[Source]:
+                    codehardener=None, environ: Mapping[str, str] | None = None) -> list[Source]:
     """One source per light: the stores' and the front door's own probes, the Ollama check
     on the stored address (health.py), Code Hardener's own API (codehardener.py, which fills
     ``codehardener``, a CodeHardenerCache), and a gateway source for every other light, each
-    service container by its compose name (the app's own on loopback). Then the sources that
-    are no light's: the band's summary request to the exporter (project.py), the System
-    view's task-outcomes panel (outcomes.py) and, with ``memory`` (a MemoryCache), the Memory
-    panel's source (Task 2.2, M11)."""
+    service container by its compose name (the app's own on loopback), or by the host its
+    BP_HOST_<LIGHT> names; a tool's light whose variable is set empty is "Not installed"
+    (tool_host). Then the sources that are no light's: the band's summary request to the
+    exporter (project.py), the System view's task-outcomes panel (outcomes.py) and, with
+    ``memory`` (a MemoryCache), the Memory panel's source (Task 2.2, M11); the last two only
+    while the container they read (metrics-engine, memory-dashboard) is installed.
+    ``environ`` is the home app's environment unless one is given."""
     from . import health
     from .codehardener import CodeHardenerCache, codehardener_source
+    from .memory import HOST as MEMORY_HOST
+    from .outcomes import HOST as OUTCOMES_HOST
     from .outcomes import OutcomesCache, outcomes_source
     from .project import band_source
+    env = os.environ if environ is None else environ
     outcomes = outcomes if outcomes is not None else OutcomesCache()
     codehardener = codehardener if codehardener is not None else CodeHardenerCache()
     own = {"first-start": firststart_source(),
@@ -386,16 +462,30 @@ def default_sources(store, project, outcomes=None, memory=None,
            "front": front_source(store), "ollama": health.ollama_source(),
            "codehardener": codehardener_source(store, codehardener)}
     assert set(own) == set(OWN_PROBES)
+    hosts: dict[str, str | None] = {}
     sources = []
     for spec in LIGHTS:
         if spec.name in own:
             sources.append(own[spec.name])
-        else:
-            host, port = gateway_target(spec.name)
-            sources.append(gateway_source(store, spec.name, host, port))
+            continue
+        host, port = gateway_target(spec.name)
+        if spec.tool is not None:
+            try:
+                host = hosts[spec.name] = tool_host(spec.name, env)
+            except Unconfigured:
+                sources.append(unconfigured_source(spec.name))
+                hosts[spec.name] = None
+                continue
+            if host is None:
+                sources.append(absent_source(spec.name, not_installed_reason(spec.name)))
+                continue
+        sources.append(gateway_source(store, spec.name, host, port))
     sources.append(band_source(store, project))
-    sources.append(outcomes_source(store, outcomes))
-    if memory is not None:
+    # The panels' own requests go to the same host as their container's light, on its relay.
+    assert BY_NAME[OUTCOMES_HOST].tool and BY_NAME[MEMORY_HOST].tool
+    if hosts[OUTCOMES_HOST] is not None:
+        sources.append(outcomes_source(store, outcomes, host=hosts[OUTCOMES_HOST]))
+    if memory is not None and hosts[MEMORY_HOST] is not None:
         from .memory import memory_source
-        sources.append(memory_source(store, memory))
+        sources.append(memory_source(store, memory, host=hosts[MEMORY_HOST]))
     return sources

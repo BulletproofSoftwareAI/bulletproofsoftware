@@ -154,6 +154,11 @@ h1,h2,h3,p{margin:0}
 .empty p{max-width:46ch}
 /* a live panel: its service's light in full, then what is still to come */
 .dot[data-state="checking"],.dot[data-state="stale"]{background:transparent;border:1.5px solid var(--idle)}
+/* a tool that is not installed: a solid grey dot (checking and stale are hollow), a grey word,
+   and the one line that adds it; never the colours of a fault */
+.dot[data-state="absent"]{background:var(--idle);border:0}
+.word[data-state="absent"]{font-size:12.5px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--idle-wash);color:var(--ink-2)}
+.add{color:var(--ink-2);overflow-wrap:anywhere}
 .live{display:flex;flex-direction:column;gap:6px;font-size:13.5px;color:var(--ink-2);min-width:0}
 .live p{margin:0;overflow-wrap:anywhere}
 .live .word{font-size:12.5px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--idle-wash);color:var(--ink-2);white-space:nowrap}
@@ -188,6 +193,16 @@ h1,h2,h3,p{margin:0}
 .light:not([data-state="green"]){grid-column:1 / -1;border-color:var(--line);order:-1}
 .light[data-state="red"]{border-left:4px solid var(--fail)}
 .light[data-state="amber"]{border-left:4px solid var(--hold)}
+/* a light that is not installed is no fault: it keeps its place, after the others */
+.light[data-state="absent"]{grid-column:auto;order:1;border-style:dashed;border-color:var(--line)}
+.light[data-state="absent"] .dot{background:var(--idle)}
+.light[data-state="absent"] .word{background:var(--idle-wash);color:var(--ink-2)}
+.light .add{grid-column:2 / -1;font-size:12.5px;min-width:0}
+.lights.compact .light[data-state="absent"]{grid-template-columns:auto minmax(0,1fr)}
+/* a short cell beside a taller grey one keeps its name and word at the top */
+.lights.compact .light[data-state="green"],.lights.compact .light[data-state="absent"]{align-content:start}
+.lights.compact .light[data-state="absent"] .word{grid-column:2;justify-self:start}
+.lights.compact .light[data-state="absent"] .reason,.lights.compact .light[data-state="absent"] .checked{display:none}
 .lights.wide{grid-template-columns:1fr}
 .lights.wide .light{padding:12px 14px}
 /* /setup: a first-start step keeps its place in the list, done or not */
