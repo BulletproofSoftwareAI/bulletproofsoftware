@@ -7,6 +7,47 @@ This page takes you from nothing to the setup page of a release (plan Task 10.1)
 
 Release one installs as a Docker Compose stack, not one container (design Revision 2, [design.md](design.md)). The plan's single `docker run` line was written for one container that also held codehardener's scanner. The scanner is not in release one (Milestone 7 is release two). So there is no `docker run` line, and nothing for you to set: `docker compose` creates the named volumes, publishes the one port, `127.0.0.1:8080`, and applies the process limits that `compose.yaml` sets. `workspace`, where the agent runs, can have at most 2048 tasks (processes and their threads together), and `claude-install` at most 512 (`pids_limit`). The other services have none.
 
+## Pick your tools
+
+The release also carries `bulletproof-install.sh` and `catalog.json` (reset plan section 3). With them you install any one Bulletproof tool, any few of them, or all of them; the dashboard stack on the rest of this page is one of the tools. Download both into the same folder as `compose.yaml` and `images.lock`, check them as in step 1 (`grep -E '  (bulletproof-install\.sh|catalog\.json)$' SHA256SUMS | shasum -a 256 -c` prints `bulletproof-install.sh: OK` and `catalog.json: OK`), then:
+
+```sh
+sh bulletproof-install.sh
+```
+
+You see a numbered checklist, one line per tool, with the recommended set ticked: Conductor (kernel and dev), Governance, Validation gate, Context guard, Memory, Dashboard, Code Hardener and Compliance. Type numbers to tick or untick, then press Enter. Tools marked `coming soon` cannot be installed yet. Compliance is one of them, and it is ticked anyway, because it belongs in the default set. While it is ticked, Enter does not install anything; it tells you why and asks you to untick it. Without a terminal (a script, CI), name the tools instead:
+
+```sh
+sh bulletproof-install.sh --tools memory,governance --yes
+sh bulletproof-install.sh --profile all --yes
+sh bulletproof-install.sh --list
+```
+
+`--profile recommended` stops with a message naming Compliance until Compliance can be installed, and prints the `--tools` command that installs the rest of the set. With no options and no terminal, it stops at once and tells you to use `--tools` or `--profile` with `--yes`. `--dry-run` prints every command it would run and changes nothing.
+
+How each tool installs:
+
+- **Plugins** (Conductor, Governance, Validation gate, Context guard, Orchestrator) are installed with `claude plugin install <plugin>@bulletproof`, from the Bulletproof marketplace (`claude plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace`, unless it is already configured). Picking conductor-dev also installs conductor-kernel, which it needs.
+- **Services** are cloned from their own repository at the release the catalog names. The script then checks that the clone is the commit the catalog names, and runs the service's own install command or `docker compose` in `~/.bulletproof/tools/bp-<tool>` (`BP_HOME` moves `~/.bulletproof`). Any secret a service needs is written as a random value into that folder's `.env`, mode 0600. It is never printed.
+- **The dashboard** is this stack, started with the two commands of step 2. While it is installed, it already runs memory, event-router, metrics-engine, a2a-gateway, runtime-security and docs-portal, so those are not installed a second time. **Code Hardener** installs with `codehardener-setup.sh` (step 4). That script needs the stack, so picking Code Hardener also picks the dashboard.
+
+Tools that work together are wired only when both are installed. For example, metrics-engine, AgentDR, a2a-gateway and agent-economics get event-router's address and token in their own `.env`, inside a block the script owns. If one of the two is missing, a feature is turned off and the install still succeeds. The script prints each missing link, for example `metrics-engine without event-router: metrics-engine takes pushed events only (pull ingest off)`. On Linux, a tool reaches the other through `host.docker.internal` only if that tool's compose file maps that name.
+
+Add or remove a tool later:
+
+```sh
+sh bulletproof-install.sh --add agentdr
+sh bulletproof-install.sh --remove agentdr
+```
+
+`--add` installs the tool, re-wires its links, and restarts any neighbour whose links changed. `--remove` takes a backup first, and a failed backup removes nothing. The backup depends on the kind of tool:
+
+- for the dashboard, the stack's own `--profile tools run --rm backup` (below);
+- for a service, a copy of each of its own volumes into `~/.bulletproof/backups/<tool>-<time>/`;
+- for a plugin, its data folder.
+
+It then removes the tool and keeps its data and its `.env` (add `--purge` to delete them after the backup), then un-wires its neighbours. It refuses to remove a tool that another installed tool needs.
+
 ## What you need
 
 - **A 64-bit machine**, linux/amd64 or linux/arm64 (an Apple Silicon Mac runs the arm64 images). The images exist for those two platforms only.

@@ -1040,6 +1040,12 @@ step_manifest() {
         git show "$commit:codehardener/$_ch" >"$_out/$_ch" ||
             die "codehardener/$_ch could not be read from commit $commit."
     done
+    # The picker (reset plan section 3): one command for any one tool, any few, or all of them,
+    # and the catalog it reads, from the same commit.
+    for _pk in bulletproof-install.sh catalog.json; do
+        git show "$commit:$_pk" >"$_out/$_pk" ||
+            die "$_pk could not be read from commit $commit."
+    done
     cp "$work/sbom"/sbom-*.spdx.json "$_out/"
     cp "$work/licences/licences.md" "$_out/licences.md"
     {
@@ -1057,6 +1063,7 @@ step_manifest() {
             "- compose.yaml and compose.yaml.sha256: the stack and its checksum." \
             "- images.lock: the images above, as the env file compose reads." \
             "- codehardener-setup.sh and codehardener.bps.yaml: Code Hardener beside the stack (optional; docs/install.md, step 4)." \
+            "- bulletproof-install.sh and catalog.json: the picker, to install any one tool, any few or all of them (docs/install.md, \"Pick your tools\")." \
             "- sbom-<role>-<platform>.spdx.json: one SBOM per image and platform." \
             "- licences.md: the licence inventory made from the SBOMs." \
             "- SHA256SUMS: the checksum of every file above."
