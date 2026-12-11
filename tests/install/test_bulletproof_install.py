@@ -10,7 +10,10 @@ Covered: every tool alone; a pair with a soft link and the same tool without its
 conductor-dev -> conductor-kernel pull-in; all; the recommended set (which holds a tool that
 cannot install yet); --add and --remove (with and without --purge, a plugin, the dashboard, and
 a refusal); an unknown tool; no terminal and no flags; the checklist on a real pseudo-terminal;
---dry-run; a commit that does not match the catalog; a broken catalog.
+--dry-run; a commit that does not match the catalog; a broken catalog. And the dashboard's own
+"add it with" line (lights.add_command) for every tool with a light, in every state that shows
+it, does something: --add of a tool already installed sets it up again, and a stack started by
+hand is counted as installed instead of set up a second time.
 """
 
 from __future__ import annotations
@@ -26,9 +29,14 @@ import subprocess
 import time
 from pathlib import Path
 
+import sys
+
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "home"))
+
+from bphome.lights import LIGHTS, add_command  # noqa: E402
 SCRIPT = ROOT / "bulletproof-install.sh"
 CATALOG = json.loads((ROOT / "catalog.json").read_text())
 TOOLS = {t["name"]: t for t in CATALOG["tools"]}
@@ -103,6 +111,7 @@ printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
+    "ps -q --filter label=com.docker.compose.project=$STUB_RUNNING") echo c0 ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
     "volume ls -q --filter label=com.docker.compose.project=proj")
@@ -171,6 +180,7 @@ class World:
             "STUB_LOG": str(self.log),
             "STUB_DIR": str(self.stub),
             "STUB_FAIL": "none",
+            "STUB_RUNNING": "none-running",
             "BP_CATALOG": str(self.catalog),
             "LC_ALL": "C",
         }
@@ -182,9 +192,15 @@ class World:
                               stdin=stdin, env=self.env(**extra), timeout=60)
 
     def calls(self) -> list[str]:
-        # "docker compose version" is the preflight's probe, not a change.
+        # "docker compose version" is the preflight's probe and "docker ps" asks whether a
+        # stack started by hand runs (adopt_stack): neither changes anything.
         return [ln for ln in self.log.read_text().splitlines()
-                if ln and not ln.endswith("| compose version")]
+                if ln and not ln.endswith("| compose version")
+                and "| ps -q --filter label=com.docker.compose.project=" not in ln]
+
+    def probes(self) -> list[str]:
+        return [ln for ln in self.log.read_text().splitlines()
+                if "| ps -q --filter label=com.docker.compose.project=" in ln]
 
     def installed(self) -> list[str]:
         f = self.bp / "installed"
@@ -401,7 +417,10 @@ def test_add_installs_the_partner_and_rewires_and_restarts_the_tool_already_ther
     assert f"EVENT_ROUTER_TOKEN={token}" in links_block(world.env_file("metrics-engine"))
     assert world.calls()[-1] == f"docker | {world.tool_dir('metrics-engine')} | compose up -d"
     assert "links in" in proc.stdout and token not in proc.stdout + proc.stderr
+    # No dashboard, so no light to put right: --add of a tool already installed changes nothing.
+    world.log.write_text("")
     assert "already installed; nothing to add" in ok(world.run("--add", "event-router", "--yes")).stdout
+    assert world.calls() == []
 
 
 def test_remove_backs_up_first_keeps_data_and_unwires_the_neighbour(world):
@@ -891,3 +910,187 @@ def test_the_checklist_toggles_with_dependencies_and_q_changes_nothing(world):
     tty.send("q")
     assert tty.finish() == 0
     assert world.calls() == [] and world.installed() == []
+
+
+# --- the dashboard's add line, in every state that shows it -------------------------------------
+
+# The line the dashboard shows for a tool it does not see, from the app's own constants: one per
+# tool with a light (lights.LightSpec.tool; the framed pages and panels use the same tools).
+HINTS = {spec.tool: add_command(spec.tool) for spec in LIGHTS if spec.tool}
+# A stack started by hand (docs/install.md, step 2), as compose names it: compose.yaml's name.
+PROJECT = "bulletproofsoftware"
+PROBE = "| ps -q --filter label=com.docker.compose.project="
+
+
+def hint_args(tool: str) -> list[str]:
+    script, *args = HINTS[tool].split()
+    assert script == SCRIPT.name and args == ["--add", tool]
+    return args
+
+
+def started_by_hand(world) -> dict:
+    """A stack started with step 2's own commands: no BP_HOME, no tools.env, and its compose
+    project running."""
+    (world.stack / "compose.yaml").write_text(f"name: {PROJECT}\nservices: {{}}\n")
+    return {"STUB_RUNNING": PROJECT}
+
+
+def shown(world, tool: str, state: str) -> bool:
+    """Whether the dashboard shows the add line for ``tool`` in ``state``. Code Hardener's light
+    reads its pairing key, which is not there in any state here (never set up, gone with a
+    down -v). Every other light reads BP_TOOLS_NOT_INSTALLED from tools.env, which a stack
+    started by hand does not have; once a tool is installed, a home app started before tools.env
+    last changed can still name it."""
+    if TOOLS[tool].get("self_detected") or state == "installed":
+        return True
+    env = world.stack / "tools.env"
+    return state != "by-hand" and env.exists() and tool in not_installed(world)
+
+
+def does_something(proc: subprocess.CompletedProcess) -> None:
+    ok(proc)
+    assert "nothing to add" not in proc.stdout and "Nothing to install" not in proc.stdout
+    assert "would run (in " in proc.stdout or "would write " in proc.stdout, proc.stdout
+
+
+def test_every_tool_with_a_light_is_in_the_catalog():
+    assert set(HINTS) <= set(TOOLS)
+    assert {"memory", "docs-portal", "compliance", "codehardener"} <= set(HINTS)
+
+
+# Each state the dashboard can be in, set up with the installer's own commands (or none):
+#   left-out:   installed with the dashboard alone, so every tool the stack runs is left out;
+#   installed:  the tool installed too, and the dashboard does not see it (a down -v took Code
+#               Hardener's key; a home app started before tools.env last changed);
+#   by-hand:    a stack started by hand, which the installer has no record of.
+STATES = ("left-out", "installed", "by-hand")
+
+
+@pytest.mark.parametrize("state", STATES)
+@pytest.mark.parametrize("tool", sorted(HINTS))
+def test_the_dashboards_add_line_does_something_in_every_state_that_shows_it(world, tool, state):
+    running: dict = {}
+    available = TOOLS[tool]["status"] == "available"
+    if state == "by-hand":
+        running = started_by_hand(world)
+    else:
+        ok(world.run("--tools", "dashboard", "--yes"))
+        if state == "installed":
+            if not available:
+                pytest.skip(f"{tool} cannot be installed yet")
+            ok(world.run("--add", tool, "--yes"))
+    if not available:
+        # A tool that cannot be installed yet is never named, so its light never asks for it.
+        assert not shown(world, tool, state)
+        return
+    if not shown(world, tool, state):
+        return
+    world.log.write_text("")
+    does_something(world.run(*hint_args(tool), "--dry-run", **running))
+    assert world.calls() == []
+    # For real, it leaves the tool counted as installed and the dashboard reading that, without
+    # pulling or starting the stack a second way.
+    proc = ok(world.run(*hint_args(tool), "--yes", **running))
+    assert "nothing to add" not in proc.stdout
+    assert tool not in not_installed(world)
+    assert not any(c.endswith(" pull") for c in world.calls())
+
+
+def test_add_codehardener_after_a_down_v_runs_its_setup_again(world):
+    ok(world.run("--tools", "dashboard,codehardener", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run(*hint_args("codehardener"), "--yes"))
+    assert "nothing to add" not in proc.stdout
+    # The stack first, which the setup needs, then the setup, which keeps what works.
+    assert world.calls() == [stack_up(world), f"codehardener-setup ran in {world.stack}"]
+    assert world.installed() == ["dashboard", "codehardener"]
+    assert "Set up again: codehardener" in proc.stdout
+    # Without a terminal and --yes it asks first, as any change does.
+    world.log.write_text("")
+    proc = world.run(*hint_args("codehardener"))
+    assert proc.returncode == 2 and "add --yes to go ahead" in proc.stderr and world.calls() == []
+
+
+def test_add_codehardener_without_its_release_files_changes_nothing(world):
+    ok(world.run("--tools", "dashboard,codehardener", "--yes"))
+    (world.stack / "codehardener.bps.yaml").unlink()
+    world.log.write_text("")
+    proc = world.run(*hint_args("codehardener"), "--yes")
+    assert proc.returncode == 1 and "codehardener needs codehardener.bps.yaml" in proc.stderr
+    assert world.calls() == []
+
+
+def test_add_of_a_tool_the_stack_runs_restarts_the_dashboard_with_the_current_tools_env(world):
+    ok(world.run("--tools", "dashboard,memory", "--yes"))
+    before = (world.stack / "tools.env").read_text()
+    world.log.write_text("")
+    ok(world.run(*hint_args("memory"), "--yes"))
+    assert world.calls() == [stack_up(world)]
+    assert (world.stack / "tools.env").read_text() == before
+    assert world.installed() == ["dashboard"]
+
+
+def test_a_failed_restart_while_setting_up_again_says_so(world):
+    ok(world.run("--tools", "dashboard,codehardener", "--yes"))
+    world.log.write_text("")
+    proc = world.run(*hint_args("codehardener"), "--yes",
+                     STUB_FAIL="compose --env-file images.lock --env-file tools.env up -d")
+    assert proc.returncode == 1 and "starting the stack failed" in proc.stderr
+    assert f"codehardener-setup ran in {world.stack}" not in world.calls()
+
+
+def test_add_codehardener_on_a_stack_started_by_hand_counts_the_stack_in(world):
+    running = started_by_hand(world)
+    proc = ok(world.run(*hint_args("codehardener"), "--yes", **running))
+    calls = world.calls()
+    assert f"The dashboard stack ({PROJECT}) is already running" in proc.stdout
+    # Not pulled or started a second way: the setup runs, then the stack reads tools.env.
+    assert calls == [f"codehardener-setup ran in {world.stack}", stack_up(world)]
+    assert world.installed() == ["dashboard", "codehardener"]
+    assert sorted((world.bp / "picked-in-dashboard").read_text().split()) == sorted(BUNDLED)
+    # Nothing the stack runs turns grey: tools.env names only tools outside it.
+    assert set(not_installed(world)) == {t for t in NAMEABLE if t not in BUNDLED}
+
+
+def test_a_stack_started_by_hand_is_counted_in_only_after_a_yes(world):
+    running = started_by_hand(world)
+    proc = world.run(*hint_args("codehardener"), **running)
+    assert proc.returncode == 2 and "add --yes to go ahead" in proc.stderr
+    assert world.calls() == [] and not world.bp.exists() and not (world.stack / "tools.env").exists()
+    proc = ok(world.run(*hint_args("codehardener"), "--dry-run", **running))
+    assert " pull" not in proc.stdout and "codehardener-setup.sh" in proc.stdout
+    assert world.calls() == [] and not world.bp.exists()
+
+
+def test_the_dashboard_on_a_stack_started_by_hand_is_counted_in_not_set_up_again(world):
+    running = started_by_hand(world)
+    proc = ok(world.run("--tools", "dashboard", "--yes", **running))
+    assert "Now counted as installed" in proc.stdout
+    assert world.calls() == [stack_up(world)]
+    assert world.installed() == ["dashboard"]
+    assert not BUNDLED & set(not_installed(world))
+
+
+def test_a_stack_that_is_not_running_is_set_up_as_before(world):
+    (world.stack / "compose.yaml").write_text(f"name: {PROJECT}\nservices: {{}}\n")
+    ok(world.run(*hint_args("codehardener"), "--yes"))
+    assert [p.split("| ", 2)[2] for p in world.probes()] == [
+        f"ps -q --filter label=com.docker.compose.project={PROJECT}"]
+    assert f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env pull" in world.calls()
+    assert BUNDLED <= set(not_installed(world))
+
+
+def test_the_stacks_project_is_compose_project_name_then_compose_yamls_name_then_the_folder(world):
+    ok(world.run("--tools", "dashboard", "--dry-run", COMPOSE_PROJECT_NAME="mine"))
+    assert world.probes()[-1].endswith(PROBE + "mine")
+    (world.stack / "compose.yaml").write_text("name: 'Quoted_Name'\nservices: {}\n")
+    ok(world.run("--tools", "dashboard", "--dry-run"))
+    assert world.probes()[-1].endswith(PROBE + "quoted_name")
+    (world.stack / "compose.yaml").write_text("services: {}\n")
+    ok(world.run("--tools", "dashboard", "--dry-run"))
+    assert world.probes()[-1].endswith(PROBE + "stack")
+
+
+def test_tools_away_from_the_stack_never_look_for_it(world):
+    ok(world.run("--tools", "governance,agentdr", "--yes"))
+    assert world.probes() == []
