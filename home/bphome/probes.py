@@ -31,6 +31,18 @@ view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.p
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
+
+A tool's service container (a light with a ``tool``, lights.py) may not be installed: each
+tool installs on its own. The install says which are not, never a list kept here: the tool
+ids in BP_TOOLS_NOT_INSTALLED (not_installed), which compose.yaml passes to the home app from
+the env file or the shell that runs it, empty unless set. Each light of a tool named there
+reads "Not installed" (grey) without asking anything, and a panel that reads one of its
+containers (the Memory panel, the task-outcomes panel) is not asked either. An id that is no
+service light's tool (a tool the dashboard shows no light for, a typo, or codehardener, whose
+light its pairing key decides: codehardener.py) changes nothing, so the
+setting can only ever make a tool grey that the install says is absent: a container that is
+installed and does not answer stays red. The setting chooses nothing else: every address and
+every credential's destination stays a constant.
 """
 
 from __future__ import annotations
@@ -38,18 +50,20 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import stat
+from typing import Mapping
 
 import pg8000.exceptions
 import pg8000.native
 
 from .collector import ProbeError, Result, Source
-from .lights import LIGHTS
+from .lights import ABSENT, LIGHTS
 
-__all__ = ["FRONT_HEALTH", "ProbeError", "SELF", "default_sources", "firststart_source",
-           "front_source",
-           "gateway_source", "gateway_target", "postgres_source", "qdrant_source",
-           "valkey_source"]
+__all__ = ["FRONT_HEALTH", "ProbeError", "SELF", "absent_source", "default_sources",
+           "firststart_source", "front_source",
+           "gateway_source", "gateway_target", "postgres_source",
+           "not_installed", "qdrant_source", "valkey_source"]
 
 TIMEOUT_S = 3.5
 MAX_RESPONSE = 65536
@@ -242,6 +256,32 @@ def gateway_target(service: str) -> tuple[str, int]:
     return service, GATEWAY_HEALTH_PORT
 
 
+# --- whether a tool is installed --------------------------------------------------------
+
+NOT_INSTALLED_VARIABLE = "BP_TOOLS_NOT_INSTALLED"
+TOOL_ID = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+
+
+def not_installed(environ: Mapping[str, str]) -> frozenset[str]:
+    """The tool ids BP_TOOLS_NOT_INSTALLED names: separated by commas or spaces, in any case;
+    an entry that is not a tool id (catalog ids: letters, digits and hyphens) is left out."""
+    entries = (environ.get(NOT_INSTALLED_VARIABLE) or "").replace(",", " ").lower().split()
+    return frozenset(entry for entry in entries if TOOL_ID.fullmatch(entry))
+
+
+def not_installed_reason(light: str, tool: str) -> str:
+    return f"{light}: not installed: {NOT_INSTALLED_VARIABLE} names {tool}"
+
+
+def absent_source(light: str, reason: str) -> Source:
+    """The light of a tool that is not installed: "Not installed" every round, nothing asked."""
+
+    async def probe() -> dict[str, Result]:
+        return {light: Result(ABSENT, reason)}
+
+    return Source(light, (light,), probe, decides_presence=True)
+
+
 def gateway_source(store, service: str, host: str | None = None,
                    port: int = GATEWAY_HEALTH_PORT) -> Source:
     """The light of one service container: its gateway's GET /healthz/services, whose one
@@ -366,18 +406,24 @@ def front_source(store, host: str = FRONT_HEALTH[0], port: int = FRONT_HEALTH[1]
 
 
 def default_sources(store, project, outcomes=None, memory=None,
-                    codehardener=None) -> list[Source]:
+                    codehardener=None, environ: Mapping[str, str] | None = None) -> list[Source]:
     """One source per light: the stores' and the front door's own probes, the Ollama check
     on the stored address (health.py), Code Hardener's own API (codehardener.py, which fills
     ``codehardener``, a CodeHardenerCache), and a gateway source for every other light, each
-    service container by its compose name (the app's own on loopback). Then the sources that
-    are no light's: the band's summary request to the exporter (project.py), the System
-    view's task-outcomes panel (outcomes.py) and, with ``memory`` (a MemoryCache), the Memory
-    panel's source (Task 2.2, M11)."""
+    service container by its compose name (the app's own on loopback); a light whose tool
+    BP_TOOLS_NOT_INSTALLED names is "Not installed" (not_installed). Then the
+    sources that are no light's: the band's summary request to the exporter (project.py), the
+    System view's task-outcomes panel (outcomes.py) and, with ``memory`` (a MemoryCache), the
+    Memory panel's source (Task 2.2, M11); the last two only while the tool of the container
+    they read (metrics-engine, memory-dashboard) is installed. ``environ`` is the home app's
+    environment unless one is given."""
     from . import health
     from .codehardener import CodeHardenerCache, codehardener_source
+    from .memory import HOST as MEMORY_LIGHT
+    from .outcomes import HOST as OUTCOMES_LIGHT
     from .outcomes import OutcomesCache, outcomes_source
     from .project import band_source
+    env = os.environ if environ is None else environ
     outcomes = outcomes if outcomes is not None else OutcomesCache()
     codehardener = codehardener if codehardener is not None else CodeHardenerCache()
     own = {"first-start": firststart_source(),
@@ -386,16 +432,23 @@ def default_sources(store, project, outcomes=None, memory=None,
            "front": front_source(store), "ollama": health.ollama_source(),
            "codehardener": codehardener_source(store, codehardener)}
     assert set(own) == set(OWN_PROBES)
+    tools_absent = not_installed(env)
+    absent: set[str] = set()
     sources = []
     for spec in LIGHTS:
         if spec.name in own:
             sources.append(own[spec.name])
-        else:
-            host, port = gateway_target(spec.name)
-            sources.append(gateway_source(store, spec.name, host, port))
+            continue
+        if spec.tool is not None and spec.tool in tools_absent:
+            absent.add(spec.name)
+            sources.append(absent_source(spec.name, not_installed_reason(spec.name, spec.tool)))
+            continue
+        host, port = gateway_target(spec.name)
+        sources.append(gateway_source(store, spec.name, host, port))
     sources.append(band_source(store, project))
-    sources.append(outcomes_source(store, outcomes))
-    if memory is not None:
+    if OUTCOMES_LIGHT not in absent:
+        sources.append(outcomes_source(store, outcomes))
+    if memory is not None and MEMORY_LIGHT not in absent:
         from .memory import memory_source
         sources.append(memory_source(store, memory))
     return sources

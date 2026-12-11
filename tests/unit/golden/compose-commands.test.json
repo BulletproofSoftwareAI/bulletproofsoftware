@@ -1195,7 +1195,8 @@
       "environment": {
         "BP_GATEWAY_ALLOW": "front",
         "BP_GATEWAY_FORWARD": "8180:8001",
-        "BP_SERVICE": "bphome"
+        "BP_SERVICE": "bphome",
+        "BP_TOOLS_NOT_INSTALLED": ""
       },
       "extra_hosts": [
         "host.docker.internal=host-gateway"

@@ -17,8 +17,18 @@ and is left out of /healthz, the stack's own answer, because an Ollama that is d
 the stack and does not take it down. That light is green or amber, never red, and its
 source always sends its own fix line. codehardener (the owner's ruling, 2026-11-30) is outside
 the stack too: Code Hardener is its own compose project, so /healthz does not count its light,
-which is amber while it is not installed and red when it is and does not answer
-(codehardener.py).
+which is red when it is installed and does not answer (codehardener.py).
+
+``tool`` names the Bulletproof tool a light belongs to, as the installer's ``--add`` takes it
+(each tool installs on its own, and the user picks which tools to install). A light with a
+tool may read "Not installed" (ABSENT, grey): its source found that tool not there, from what
+the install set up (BP_TOOLS_NOT_INSTALLED, which compose passes to the home app,
+probes.not_installed, or the key Code Hardener's pairing writes, codehardener.py), never
+from a list kept here. A light that is not installed is never red or amber, /healthz does
+not count it, ``bp status`` does not fail on it, and NEEDS does not follow it; it shows the
+one line that adds the tool (add_line). A light with no tool is the dashboard's own (its
+stores, its front door, its terminal) and is always there: a source that says one of those
+is not installed is turned red (app.view).
 
 ``NEEDS`` says which lights need which: while a needed light is amber, a light that is
 green on its own check reads amber too, with the needed light's fix line (health.py).
@@ -36,6 +46,7 @@ class LightSpec:
     source: str
     fix: str
     stack: bool = True
+    tool: str | None = None
 
 
 LIGHTS: tuple[LightSpec, ...] = (
@@ -50,16 +61,16 @@ LIGHTS: tuple[LightSpec, ...] = (
               "Run docker compose logs valkey to see why, then docker compose up -d valkey"),
     LightSpec("event-router", "Event router", "event-router",
               "Run docker compose logs event-router to see why, then docker compose up -d "
-              "event-router"),
+              "event-router", tool="event-router"),
     LightSpec("a2a-gateway", "Agent gateway", "a2a-gateway",
               "Run docker compose logs a2a-gateway to see why, then docker compose up -d "
-              "a2a-gateway"),
+              "a2a-gateway", tool="a2a-gateway"),
     # The AAB release (2026-12-09): the gateway's policy decision point. Its line is its own
     # authenticated check: the published node id is the one it signs with, the token gate
     # and the pep token's role hold, and the decision ledger verifies.
     LightSpec("authz-broker", "Agent authorization", "authz-broker",
               "Run docker compose logs authz-broker to see why, then docker compose up -d "
-              "authz-broker"),
+              "authz-broker", tool="authz-broker"),
     # egress: the workspace's one way out (Task 4.10), its own container's gateway.
     LightSpec("egress", "Outbound proxy", "egress",
               "Run docker compose logs egress to see why, then docker compose up -d egress"),
@@ -72,33 +83,33 @@ LIGHTS: tuple[LightSpec, ...] = (
     # quarantined writes), read by its own authenticated check in its container.
     LightSpec("runtime-security", "Runtime security", "runtime-security",
               "Run docker compose logs runtime-security to see why, then docker compose up -d "
-              "runtime-security"),
+              "runtime-security", tool="runtime-security"),
     LightSpec("metrics-engine", "Metrics engine", "metrics-engine",
               "Run docker compose logs metrics-engine to see why, then docker compose up -d "
-              "metrics-engine"),
+              "metrics-engine", tool="metrics-engine"),
     # Task 2.3: bpcd's own check (the ledger readable, the summary gate on, timestamping off)
     # through compliance's own container's gateway.
     LightSpec("compliance", "Compliance", "compliance",
               "Run docker compose logs compliance to see why, then docker compose up -d "
-              "compliance"),
+              "compliance", tool="compliance"),
     LightSpec("docs-portal", "Documentation portal", "docs-portal",
               "Run docker compose logs docs-portal to see why, then docker compose up -d "
-              "docs-portal"),
+              "docs-portal", tool="docs-portal"),
     LightSpec("memory", "Memory", "memory",
               "Run docker compose logs memory-setup and docker compose logs memory to see why, "
-              "then docker compose up -d memory"),
+              "then docker compose up -d memory", tool="memory"),
     # memory's MCP server for the terminal's Claude Code (F3), its own container's gateway.
     LightSpec("memory-mcp", "Memory for Claude Code", "memory-mcp",
               "Run docker compose logs memory-mcp to see why, then docker compose up -d "
-              "memory-mcp"),
+              "memory-mcp", tool="memory"),
     LightSpec("memory-dashboard", "Memory dashboard", "memory-dashboard",
               "Run docker compose logs memory-dashboard to see why, then docker compose up -d "
-              "memory-dashboard"),
+              "memory-dashboard", tool="memory"),
     # memory's relay to the user's Ollama (Task 2.2, M10), in its own container since the
     # merge of Milestone 3: green on or off (off is the default, no BP_OLLAMA_URL).
     LightSpec("ollama-relay", "Ollama relay", "ollama-relay",
               "Run docker compose logs ollama-relay to see why, then docker compose up -d "
-              "ollama-relay"),
+              "ollama-relay", tool="memory"),
     # The home app's own container (Milestone 3, slice S1), from its own gateway's verdict.
     LightSpec("bphome", "Dashboard", "bphome",
               "Run docker compose logs bphome to see why, then docker compose up -d bphome"),
@@ -121,7 +132,7 @@ LIGHTS: tuple[LightSpec, ...] = (
     # sends the fix line of each state; this one stands for a result gone stale or missing.
     LightSpec("codehardener", "Code hardener", "codehardener",
               "Run docker compose logs bphome to see why the check of Code hardener did not "
-              "run", stack=False),
+              "run", stack=False, tool="codehardener"),
 )
 
 BY_NAME = {spec.name: spec for spec in LIGHTS}
@@ -136,6 +147,36 @@ NEEDS: dict[str, tuple[str, ...]] = {
     "memory": ("ollama",),
 }
 
+# A tool's light when its source found the tool not there: grey.
+ABSENT = "absent"
+# The installer's command that adds one tool to an install.
+INSTALLER = "bulletproof-install.sh"
+
 # Every state has its word: colour is never the only signal (plan Revision 6, call 22).
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
-         "stale": "Stale"}
+         "stale": "Stale", ABSENT: "Not installed"}
+
+
+# The line's words before the command, which the pages set as code.
+ADD_LEAD = f"{WORDS[ABSENT]} \u2014 add it with"
+
+
+def add_command(tool: str) -> str:
+    """The one command that adds ``tool``."""
+    return f"{INSTALLER} --add {tool}"
+
+
+def add_line(tool: str) -> str:
+    """The line a light or a panel shows for a tool that is not installed."""
+    return f"{ADD_LEAD} {add_command(tool)}"
+
+
+def add_view(tool: str) -> dict:
+    """The add line as the templates set it: the lead, then the command as code."""
+    return {"lead": ADD_LEAD, "command": add_command(tool), "line": add_line(tool)}
+
+
+def absent_view(tool: str) -> dict:
+    """What a panel shows for a tool that is not installed: the word, the grey dot and the
+    add line (add_view)."""
+    return {"state": ABSENT, "word": WORDS[ABSENT], "dot": ABSENT, "add": add_view(tool)}

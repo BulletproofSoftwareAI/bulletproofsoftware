@@ -16,7 +16,12 @@
 {% set light = lights|selectattr("name", "equalto", live[key])|first %}
 <section class="panel {{ span }}" data-panel="{{ key }}">
 <header><span class="dot" data-state="{{ light.state }}" aria-hidden="true"></span><h2>{{ heading }}</h2>{% if key in opens %}<a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a>{% endif %}</header>
+{% if light.add %}
+{# Its tool is not installed: the word and the one line that adds it, nothing to fix. #}
+<div class="live" data-state="{{ light.state }}"><p><span class="word" data-state="{{ light.state }}">{{ light.word }}</span></p><p><span class="add">{{ light.add.lead }} <code>{{ light.add.command }}</code></span></p></div>
+{% else %}
 <div class="live" data-state="{{ light.state }}"><p><span class="word" data-state="{{ light.state }}">{{ light.word }}</span> <span class="reason">{{ light.reason }}</span></p>{% if light.checked %}<p class="checked">Checked: {{ light.checked }}</p>{% endif %}{% if light.last_good %}<p class="last-good">Last good: {{ light.last_good }}</p>{% endif %}{% if light.fix %}<p class="fix">Fix: {{ light.fix }}</p>{% endif %}<p class="gap">{{ line }}</p></div>
+{% endif %}
 </section>
 {% else %}
 <section class="panel {{ span }}" data-panel="{{ key }}">

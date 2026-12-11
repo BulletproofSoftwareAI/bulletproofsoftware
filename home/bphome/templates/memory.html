@@ -32,6 +32,8 @@
 {% else %}
 <p>No decision recorded yet.</p>
 {% endif %}
+{% elif mem.state == "absent" %}
+<p><span class="add">{{ mem.add.lead }} <code>{{ mem.add.command }}</code></span></p>
 {% elif mem.state in ("down", "stale") %}
 <p>{{ mem.line }}</p>
 <p class="cap">Last good answer: {{ mem.last_good }}</p>
@@ -39,9 +41,11 @@
 {% else %}
 <p>Asking the memory dashboard for its totals.</p>
 {% endif %}
+{% if mem.notes %}
 <ul class="notes">
 {% for note in mem.notes %}
 <li class="note" data-state="{{ note.state }}">{{ note.text }}</li>
 {% endfor %}
 </ul>
+{% endif %}
 </section>

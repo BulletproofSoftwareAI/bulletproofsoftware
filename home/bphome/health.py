@@ -31,8 +31,10 @@ amber too, so the collector never has a reason to turn this light red.
 lights /healthz counts and whether each is healthy by its own check, and then turns a
 light amber, with the needed light's fix line, when its own check is green and a light it
 needs (lights.NEEDS) is amber. A light that is down stays red with its own reason.
-/healthz is the stack's own answer: it does not count a light outside the stack, and it
-counts a light that is amber only for what it needs as healthy.
+/healthz is the stack's own answer: it does not count a light outside the stack, nor a
+tool's light that is not installed (lights.ABSENT), and it counts a light that is amber
+only for what it needs as healthy. A needed light that is not installed turns nothing
+amber, and a light that is not installed is never turned amber.
 
 ``collect`` is the plan's ``bphome.health.collect() -> list[Light]``: the lights as the
 page shows them, from the same view, without running a check.
@@ -187,15 +189,16 @@ def ollama_source(store: Store | None = None,
 
 def finish(view: list[dict], needs: dict[str, tuple[str, ...]] | None = None) -> list[dict]:
     """The last step of app.view, in place. Each light gets ``counted`` (it is one of the
-    stack's own, so /healthz counts it) and ``healthy`` (green by its own check). Then a
-    light that is green and needs a light that is amber becomes amber: its reason says
-    which light it needs, and its fix line is that light's. Only amber is followed: a
-    needed light that is still "checking", or stale, says nothing about what it checks."""
+    stack's own and its tool is installed, so /healthz counts it) and ``healthy`` (green by
+    its own check). Then a light that is green and needs a light that is amber becomes
+    amber: its reason says which light it needs, and its fix line is that light's. Only
+    amber is followed: a needed light that is still "checking", or stale, says nothing
+    about what it checks, and one that is not installed (lights.ABSENT) is no fault."""
     needs = lights.NEEDS if needs is None else needs
     own = {light["name"]: dict(light) for light in view}
     for light in view:
         spec = lights.BY_NAME.get(light["name"])
-        light["counted"] = spec is None or spec.stack
+        light["counted"] = (spec is None or spec.stack) and light["state"] != lights.ABSENT
         light["healthy"] = light["state"] == "green"
         if not light["healthy"]:
             continue
@@ -212,9 +215,9 @@ def finish(view: list[dict], needs: dict[str, tuple[str, ...]] | None = None) ->
 
 @dataclass(frozen=True)
 class Light:
-    """One light as the page shows it: ``state`` is green, amber or red, or, for a light
-    with no fresh result, checking or stale. ``fix`` is the one line to act on, when there
-    is one."""
+    """One light as the page shows it: ``state`` is green, amber or red, absent for a
+    tool that is not installed, or, for a light with no fresh result, checking or stale.
+    ``fix`` is the one line to act on, when there is one."""
     name: str
     state: str
     reason: str

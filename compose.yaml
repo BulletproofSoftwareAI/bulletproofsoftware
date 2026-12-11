@@ -801,7 +801,16 @@ services:
     # 7018 and 7019 (W12c and W12, 2026-11-23): the groups of the step-up and settings
     # volumes, so the files the home app writes there carry them (shares.py).
     group_add: ["7005", "7400", "7018", "7019"]
-    environment: {BP_SERVICE: bphome, BP_GATEWAY_FORWARD: "8180:8001", BP_GATEWAY_ALLOW: "front"}
+    # BP_TOOLS_NOT_INSTALLED: the ids of the tools the install left out, from the env file or
+    # the shell that runs compose (empty unless set). A light whose tool it names is grey, "Not
+    # installed", and neither it nor its panels are asked (home/bphome/probes.py,
+    # not_installed). It chooses no address and no credential's destination: those stay
+    # constants in the home app.
+    environment:
+      BP_SERVICE: bphome
+      BP_GATEWAY_FORWARD: "8180:8001"
+      BP_GATEWAY_ALLOW: "front"
+      BP_TOOLS_NOT_INSTALLED: "${BP_TOOLS_NOT_INSTALLED:-}"
     # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read
     # the store steps' markers that firststart writes: the second mount is that one
     # directory of the state volume, read-only (the root, 0700, stays out of reach; the
