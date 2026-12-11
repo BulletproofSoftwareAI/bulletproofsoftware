@@ -408,6 +408,11 @@ preflight() {
             service) pf_docker=1 ;;
             stack) pf_docker=1 pf_stack=1 ;;
         esac
+        pf_cwd=$(expand "$(tf "$pf_id" install.cwd)" "$pf_id")
+        for pf_f in $(tf_list "$pf_id" install.files); do
+            [ -f "$pf_cwd/$pf_f" ] ||
+                die "$pf_id needs $pf_f in $pf_cwd: download it from the same release as this script (docs/install.md); nothing was changed"
+        done
         if [ -n "$(tf "$pf_id" install.script)" ]; then
             pf_curl=1
         elif [ -n "$(tf "$pf_id" repo)" ]; then
@@ -890,7 +895,7 @@ backup_volumes() {
         while read -r bv_v bv_dest; do
             [ -n "$bv_v" ] || continue
             [ -e "$2/$bv_v.tar" ] && continue
-            grep -qx "$bv_v" "$TMP/volumes" || continue
+            grep -qxF "$bv_v" "$TMP/volumes" || continue
             (umask 077 && docker cp "$bv_c:$bv_dest" - >"$2/$bv_v.tar") || bv_fail "$1" "copying volume $bv_v failed"
             say "  backed up volume $bv_v ($bv_dest) to $2/$bv_v.tar"
             bv_n=$((bv_n + 1))
@@ -912,19 +917,26 @@ make_backup_dir() {
     chmod 700 "$BP_HOME" "$BP_HOME/backups" "$1"
 }
 
-# backup_settings ID DIR: copy every .env in the tool's folder (the secrets its kept or backed
-# up data needs: a restored database opens only with its own password) into DIR/settings/.
+# backup_settings ID DIR: copy every .env in the tool's folder, and the .env of its compose
+# folder when that lies elsewhere (the secrets its kept or backed up data needs: a restored
+# database opens only with its own password), into DIR/settings/.
 backup_settings() {
     bs_dir=$(tool_dir "$1")
+    bs_cdir=$(expand "$(tf "$1" compose.dir)" "$1")
+    case $bs_cdir in "$bs_dir" | "$bs_dir"/*) bs_cdir= ;; esac
     if [ "$DRY" = 1 ]; then
-        printf '  would copy each .env in %s into %s/settings\n' "$bs_dir" "$2"
+        printf '  would copy each .env in %s%s into %s/settings\n' "$bs_dir" "${bs_cdir:+ and $bs_cdir/.env}" "$2"
         return 0
     fi
-    [ -d "$bs_dir" ] || return 0
     bs_n=0
-    find "$bs_dir" -name .git -prune -o -type f -name .env -print >"$TMP/envs"
+    : >"$TMP/envs"
+    [ ! -d "$bs_dir" ] || find "$bs_dir" -name .git -prune -o -type f -name .env -print >"$TMP/envs"
+    [ -z "$bs_cdir" ] || [ ! -f "$bs_cdir/.env" ] || printf '%s\n' "$bs_cdir/.env" >>"$TMP/envs"
     while IFS= read -r bs_f; do
-        bs_rel=${bs_f#"$bs_dir"/}
+        case $bs_f in
+            "$bs_dir"/*) bs_rel=${bs_f#"$bs_dir"/} ;;
+            *) bs_rel=compose/.env ;;
+        esac
         (umask 077 && mkdir -p "$2/settings/$(dirname "$bs_rel")" && cp "$bs_f" "$2/settings/$bs_rel") ||
             bv_fail "$1" "copying $bs_f failed"
         bs_n=$((bs_n + 1))

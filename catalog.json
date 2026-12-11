@@ -503,6 +503,10 @@
       "install": {
         "command": "sh codehardener-setup.sh",
         "cwd": "{stack}",
+        "files": [
+          "codehardener-setup.sh",
+          "codehardener.bps.yaml"
+        ],
         "steps": [
           [
             "sh",

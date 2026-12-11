@@ -157,6 +157,7 @@ class World:
         (self.stack / "images.lock").write_text("BP_INIT_IMAGE=stub\n")
         (self.stack / "codehardener-setup.sh").write_text(
             'echo "codehardener-setup ran in $(pwd)" >>"$STUB_LOG"\n')
+        (self.stack / "codehardener.bps.yaml").write_text("services: {}\n")
         self.log.write_text("")
 
     def env(self, **extra) -> dict:
@@ -467,6 +468,30 @@ def test_a_leftover_folder_that_is_not_a_checkout_is_refused(world):
     proc = world.run("--tools", "event-router", "--yes")
     assert proc.returncode == 1 and "exists but is not a checkout" in proc.stderr
     assert world.calls() == []
+
+
+def test_purging_codehardener_keeps_the_env_of_its_compose_folder_in_the_backup(world):
+    # Code Hardener's .env lives in its compose folder beside the stack, not in a tool folder.
+    ok(world.run("--tools", "codehardener", "--yes"))
+    ch = world.stack / "codehardener-0.2.2"
+    ch.mkdir()
+    (ch / ".env").write_text("CH_DB_PASSWORD=kept-for-the-restore\n")
+    world.log.write_text("")
+    ok(world.run("--remove", "codehardener", "--purge", "--yes"))
+    saved = list((world.bp / "backups").glob("codehardener-*/settings/compose/.env"))
+    assert len(saved) == 1 and saved[0].read_text() == "CH_DB_PASSWORD=kept-for-the-restore\n"
+    assert stat.S_IMODE(saved[0].stat().st_mode) == 0o600
+    calls = world.calls()
+    assert calls[-1] == f"docker | {ch} | compose -p bulletproofsoftware-codehardener down -v"
+    assert world.installed() == ["dashboard"]
+
+
+def test_a_release_file_codehardener_needs_is_checked_before_any_change(world):
+    (world.stack / "codehardener.bps.yaml").unlink()
+    proc = world.run("--tools", "codehardener", "--yes")
+    assert proc.returncode == 1
+    assert f"codehardener needs codehardener.bps.yaml in {world.stack}" in proc.stderr
+    assert world.calls() == [] and world.installed() == []
 
 
 def test_remove_with_purge_deletes_the_volumes_after_the_backup(world):
