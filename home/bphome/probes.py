@@ -38,7 +38,8 @@ ids in BP_TOOLS_NOT_INSTALLED (not_installed), which compose.yaml passes to the 
 the env file or the shell that runs it, empty unless set. Each light of a tool named there
 reads "Not installed" (grey) without asking anything, and a panel that reads one of its
 containers (the Memory panel, the task-outcomes panel) is not asked either. An id that is no
-light's tool (a tool the dashboard shows no light for, or a typo) changes nothing, so the
+service light's tool (a tool the dashboard shows no light for, a typo, or codehardener, whose
+light its pairing key decides: codehardener.py) changes nothing, so the
 setting can only ever make a tool grey that the install says is absent: a container that is
 installed and does not answer stays red. The setting chooses nothing else: every address and
 every credential's destination stays a constant.
