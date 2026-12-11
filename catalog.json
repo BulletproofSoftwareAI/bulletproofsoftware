@@ -460,7 +460,7 @@
         "docs-portal"
       ],
       "install": {
-        "command": "docker compose --env-file {stack_env} pull && docker compose --env-file {stack_env} up -d",
+        "command": "docker compose --env-file {stack_env} --env-file tools.env pull && docker compose --env-file {stack_env} --env-file tools.env up -d",
         "cwd": "{stack}",
         "steps": [
           [
@@ -468,6 +468,8 @@
             "compose",
             "--env-file",
             "{stack_env}",
+            "--env-file",
+            "tools.env",
             "pull"
           ],
           [
@@ -475,6 +477,8 @@
             "compose",
             "--env-file",
             "{stack_env}",
+            "--env-file",
+            "tools.env",
             "up",
             "-d"
           ]
@@ -484,7 +488,9 @@
         "dir": "{stack}",
         "args": [
           "--env-file",
-          "{stack_env}"
+          "{stack_env}",
+          "--env-file",
+          "tools.env"
         ]
       },
       "backup": "tools-profile",
@@ -500,6 +506,7 @@
         "dashboard"
       ],
       "requires_why": "its one-command install, codehardener-setup.sh, runs beside the dashboard stack and refuses to run without it",
+      "self_detected": "the dashboard sees it by the read key its pairing writes, so tools.env never names it",
       "install": {
         "command": "sh codehardener-setup.sh",
         "cwd": "{stack}",

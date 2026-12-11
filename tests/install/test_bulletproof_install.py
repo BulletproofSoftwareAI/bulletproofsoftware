@@ -285,10 +285,10 @@ def test_every_tool_installs_alone(world, tool):
         assert "claude | " + str(ROOT) + " | plugin marketplace add BulletproofSoftwareAI/bulletproof-marketplace" in calls
         assert calls[-1].endswith(f"plugin install {t['plugin']}@bulletproof")
     elif t["kind"] == "stack":
-        assert calls[-2:] == [f"docker | {world.stack} | compose --env-file images.lock pull",
-                              f"docker | {world.stack} | compose --env-file images.lock up -d"]
+        assert calls[-2:] == [f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env pull",
+                              f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env up -d"]
     elif tool == "codehardener":
-        assert any("compose --env-file images.lock up -d" in c for c in calls)
+        assert any("compose --env-file images.lock --env-file tools.env up -d" in c for c in calls)
         assert calls[-1] == f"codehardener-setup ran in {world.stack}"
     else:
         d = world.tool_dir(tool)
@@ -492,6 +492,109 @@ def test_a_release_file_codehardener_needs_is_checked_before_any_change(world):
     assert proc.returncode == 1
     assert f"codehardener needs codehardener.bps.yaml in {world.stack}" in proc.stderr
     assert world.calls() == [] and world.installed() == []
+    # A removal runs none of them, so it does not need them.
+    (world.stack / "codehardener.bps.yaml").write_text("services: {}\n")
+    ok(world.run("--tools", "codehardener", "--yes"))
+    (world.stack / "codehardener.bps.yaml").unlink()
+    (world.stack / "codehardener-setup.sh").unlink()
+    (world.stack / "codehardener-0.2.2").mkdir()
+    ok(world.run("--remove", "codehardener", "--yes"))
+    assert world.installed() == ["dashboard"]
+
+
+# --- the dashboard's "Not installed" lights: tools.env ----------------------------------------
+
+# Every tool the dashboard could be told about: the stack itself and Code Hardener (whose light
+# reads its pairing key) are never named.
+NAMEABLE = [t["name"] for t in CATALOG["tools"]
+            if t["kind"] != "stack" and not t.get("self_detected")]
+
+
+def not_installed(world) -> list[str]:
+    lines = [ln for ln in (world.stack / "tools.env").read_text().splitlines()
+             if ln.startswith("BP_TOOLS_NOT_INSTALLED=")]
+    assert len(lines) == 1
+    value = lines[0].split("=", 1)[1]
+    return value.split(",") if value else []
+
+
+def stack_up(world) -> str:
+    return f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env up -d"
+
+
+def test_tools_env_names_every_tool_left_out_before_the_dashboard_starts(world):
+    assert "codehardener" not in NAMEABLE and "dashboard" not in NAMEABLE
+    ok(world.run("--tools", "dashboard,memory,governance", "--yes"))
+    left_out = [t for t in NAMEABLE if t not in ("memory", "governance")]
+    assert not_installed(world) == left_out
+    # The bundled tools the user did not pick are named even though the stack runs them.
+    assert {"event-router", "metrics-engine", "docs-portal"} <= set(left_out)
+    # Written once, before the stack started: no second start for it.
+    assert world.calls().count(stack_up(world)) == 1
+    assert "Code Hardener" not in (world.stack / "tools.env").read_text()
+
+
+def test_tools_env_is_written_only_with_the_dashboard(world):
+    ok(world.run("--tools", "governance", "--yes"))
+    assert not (world.stack / "tools.env").exists()
+
+
+def test_add_and_remove_keep_tools_env_current(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    assert "event-router" in not_installed(world) and "agentdr" in not_installed(world)
+
+    # A tool the stack runs: --add only counts it in, and the dashboard restarts to read that.
+    world.log.write_text("")
+    proc = ok(world.run("--add", "event-router", "--yes"))
+    assert "event-router" not in not_installed(world)
+    assert world.calls() == [stack_up(world)]
+    assert world.installed() == ["dashboard"]
+    assert "Now counted as installed" in proc.stdout
+    listed = [ln for ln in ok(world.run("--list")).stdout.splitlines() if " event-router " in ln]
+    assert listed and "in dashboard" in listed[0]
+    ok(world.run("--add", "event-router", "--yes"))
+    assert "event-router" not in not_installed(world)
+
+    # Removing it counts it out again; nothing is stopped or deleted.
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "event-router", "--yes"))
+    assert "event-router" in not_installed(world)
+    assert world.calls() == [stack_up(world)]
+    assert "keeps running inside the dashboard stack" in proc.stdout
+    listed = [ln for ln in ok(world.run("--list")).stdout.splitlines() if " event-router " in ln]
+    assert "left out" in listed[0]
+
+    # --purge would delete the stack's data, so it is refused for a tool the stack runs.
+    ok(world.run("--add", "event-router", "--yes"))
+    proc = world.run("--remove", "event-router", "--purge", "--yes")
+    assert proc.returncode == 1 and "--remove dashboard --purge" in proc.stderr
+    assert "event-router" not in not_installed(world)
+
+    # A tool installed on its own: the same list follows --add and --remove.
+    ok(world.run("--add", "agentdr", "--yes"))
+    assert "agentdr" not in not_installed(world)
+    ok(world.run("--remove", "agentdr", "--yes"))
+    assert "agentdr" in not_installed(world)
+    assert stack_up(world) in world.calls()
+
+
+def test_a_dry_run_says_what_tools_env_would_say_and_writes_nothing(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    before = (world.stack / "tools.env").read_text()
+    world.log.write_text("")
+    proc = ok(world.run("--add", "memory", "--yes", "--dry-run"))
+    assert "would write" in proc.stdout and "tools.env" in proc.stdout
+    assert (world.stack / "tools.env").read_text() == before and world.calls() == []
+
+
+def test_removing_the_dashboard_drops_the_picks_among_what_it_ran(world):
+    ok(world.run("--tools", "dashboard,memory", "--yes"))
+    assert "memory" not in not_installed(world)
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert world.installed() == []
+    assert (world.bp / "picked-in-dashboard").read_text().split() == []
+    ok(world.run("--tools", "dashboard", "--yes"))
+    assert "memory" in not_installed(world)
 
 
 def test_remove_with_purge_deletes_the_volumes_after_the_backup(world):
@@ -523,8 +626,8 @@ def test_remove_the_dashboard_uses_the_stacks_own_tools_profile_backup(world):
     world.log.write_text("")
     proc = ok(world.run("--remove", "dashboard", "--yes"))
     assert world.calls() == [
-        f"docker | {world.stack} | compose --env-file images.lock --profile tools run --rm backup",
-        f"docker | {world.stack} | compose --env-file images.lock down"]
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env --profile tools run --rm backup",
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env down"]
     assert "Backup: the stack's backups volume" in proc.stdout
     assert not (world.bp / "backups").exists()
 
@@ -535,9 +638,9 @@ def test_purging_the_dashboard_copies_its_archive_out_before_the_volume_goes(wor
     ok(world.run("--remove", "dashboard", "--purge", "--yes"))
     name = "bp-1.4.0-20261118T110640Z.tar.zst"
     assert world.calls() == [
-        f"docker | {world.stack} | compose --env-file images.lock --profile tools run --rm backup",
-        f"docker | {world.stack} | compose --env-file images.lock --profile tools run --rm -T archive get {name}",
-        f"docker | {world.stack} | compose --env-file images.lock down -v"]
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env --profile tools run --rm backup",
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env --profile tools run --rm -T archive get {name}",
+        f"docker | {world.stack} | compose --env-file images.lock --env-file tools.env down -v"]
     kept = list((world.bp / "backups").glob(f"dashboard-*/{name}"))
     assert len(kept) == 1 and kept[0].read_text() == "the archive\n"
     assert stat.S_IMODE(kept[0].stat().st_mode) == 0o600
@@ -545,7 +648,7 @@ def test_purging_the_dashboard_copies_its_archive_out_before_the_volume_goes(wor
     ok(world.run("--tools", "dashboard", "--yes"))
     world.log.write_text("")
     proc = world.run("--remove", "dashboard", "--purge", "--yes",
-                     STUB_FAIL="compose --env-file images.lock --profile tools run --rm backup")
+                     STUB_FAIL="compose --env-file images.lock --env-file tools.env --profile tools run --rm backup")
     assert proc.returncode == 1 and "the stack's backup failed; nothing was removed" in proc.stderr
     assert not any(c.endswith("down -v") for c in world.calls()) and "dashboard" in world.installed()
 

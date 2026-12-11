@@ -40,6 +40,8 @@ STACK_DIR=${BP_STACK_DIR:-$HERE}
 STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 STATE=$BP_HOME/installed
+PICKS=$BP_HOME/picked-in-dashboard
+TOOLS_ENV=$STACK_DIR/tools.env
 LINK_BEGIN='# >>> bulletproof-install links: written by bulletproof-install.sh, which replaces this block'
 LINK_END='# <<< bulletproof-install links'
 
@@ -250,6 +252,12 @@ check_catalog() {
         for c_b in $(tf_list "$c_id" bundles); do
             tool_idx "$c_b" >/dev/null || die "catalog: $c_id bundles $c_b, which is not in the catalog"
         done
+        tf_list "$c_id" install.files >"$TMP/files"
+        while IFS= read -r c_f; do
+            case $c_f in
+                '' | .* | *[!A-Za-z0-9._-]*) die "catalog: $c_id's install.files names '$c_f', which is not a plain file name" ;;
+            esac
+        done <"$TMP/files"
         [ "$c_status" = available ] || continue
         case $c_kind in
             plugin) [ -n "$(tf "$c_id" plugin)" ] || die "catalog: the plugin $c_id names no plugin" ;;
@@ -292,14 +300,36 @@ all_links() {
 
 # ---------------------------------------------------------------------------------------------
 # What is installed. $BP_HOME/installed holds one tool id per line: the tools this script
-# installed on their own. A tool the dashboard stack runs is "in dashboard", derived, never
-# stored. A dry run works on a copy and never writes the file.
+# installed on their own. A tool the dashboard stack runs is "in dashboard", derived from the
+# dashboard's own entry. $BP_HOME/picked-in-dashboard holds the ones of those the user picked:
+# the others were left out, and the dashboard shows them as "Not installed" (tools.env). A dry
+# run works on copies and never writes either file.
 
 load_state() {
-    WSTATE=$TMP/state
+    WSTATE=$TMP/state WPICKS=$TMP/picks
     if [ -f "$STATE" ]; then cp "$STATE" "$WSTATE"; else : >"$WSTATE"; fi
+    if [ -f "$PICKS" ]; then cp "$PICKS" "$WPICKS"; else : >"$WPICKS"; fi
 }
 is_installed() { grep -qx "$1" "$WSTATE"; }
+is_picked() { grep -qx "$1" "$WPICKS"; }
+# is_present ID: installed on its own, or picked while the dashboard stack runs it.
+is_present() { is_installed "$1" || { in_dashboard "$1" && is_picked "$1"; }; }
+pick_add() {
+    is_picked "$1" || printf '%s\n' "$1" >>"$WPICKS"
+    save_picks
+}
+pick_del() {
+    grep -vx "$1" "$WPICKS" >"$WPICKS.new" || true
+    mv "$WPICKS.new" "$WPICKS"
+    save_picks
+}
+save_picks() {
+    [ "$DRY" = 1 ] && return 0
+    mkdir -p "$BP_HOME"
+    chmod 700 "$BP_HOME"
+    cp "$WPICKS" "$PICKS.new"
+    mv "$PICKS.new" "$PICKS"
+}
 state_add() {
     is_installed "$1" || printf '%s\n' "$1" >>"$WSTATE"
     save_state
@@ -335,8 +365,10 @@ in_dashboard() {
 status_of() {
     if is_installed "$1"; then
         echo installed
-    elif in_dashboard "$1"; then
+    elif is_present "$1"; then
         echo "in dashboard"
+    elif in_dashboard "$1"; then
+        echo "left out"
     elif [ "$(tf "$1" status)" = coming-soon ]; then
         echo "coming soon"
     else
@@ -399,6 +431,18 @@ check_command() {
     die "$1 is not on PATH: $2"
 }
 
+# release_files IDS: the release files each tool's install runs (catalog install.files) are in
+# its install folder, checked before any change. An install needs them; a removal does not.
+release_files() {
+    for rf_id in $1; do
+        rf_cwd=$(expand "$(tf "$rf_id" install.cwd)" "$rf_id")
+        for rf_f in $(tf_list "$rf_id" install.files); do
+            [ -f "$rf_cwd/$rf_f" ] ||
+                die "$rf_id needs $rf_f in $rf_cwd: download it from the same release as this script (docs/install.md); nothing was changed"
+        done
+    done
+}
+
 # preflight IDS: everything the tools about to be installed need, checked before any change.
 preflight() {
     pf_plugin=0 pf_docker=0 pf_git=0 pf_stack=0 pf_curl=0
@@ -408,11 +452,6 @@ preflight() {
             service) pf_docker=1 ;;
             stack) pf_docker=1 pf_stack=1 ;;
         esac
-        pf_cwd=$(expand "$(tf "$pf_id" install.cwd)" "$pf_id")
-        for pf_f in $(tf_list "$pf_id" install.files); do
-            [ -f "$pf_cwd/$pf_f" ] ||
-                die "$pf_id needs $pf_f in $pf_cwd: download it from the same release as this script (docs/install.md); nothing was changed"
-        done
         if [ -n "$(tf "$pf_id" install.script)" ]; then
             pf_curl=1
         elif [ -n "$(tf "$pf_id" repo)" ]; then
@@ -801,7 +840,7 @@ install_tools() {
     it_want=$(with_deps "$1")
     it_new='' it_have='' it_bundled='' it_own=''
     for it_id in $it_want; do
-        if is_installed "$it_id"; then
+        if is_present "$it_id"; then
             it_have="$it_have $it_id"
         else
             it_new="$it_new $it_id"
@@ -820,7 +859,15 @@ install_tools() {
     [ -z "$it_have" ] || say "Already installed:$it_have"
     [ -z "$it_bundled" ] || say "Provided by the dashboard stack:$it_bundled"
     if [ -z "$it_own" ]; then
-        say "Nothing to install."
+        if [ -z "$it_bundled" ]; then
+            say "Nothing to install."
+            return 0
+        fi
+        for it_id in $it_bundled; do
+            pick_add "$it_id"
+        done
+        sync_tools_env
+        say "Now counted as installed (the dashboard no longer shows them as Not installed):$it_bundled"
         return 0
     fi
     say "To install: $it_own"
@@ -830,9 +877,18 @@ install_tools() {
         say "$it_deg"
     fi
     preflight "$it_own"
+    release_files "$it_own"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
 
     FRESH=$it_own
+    for it_id in $it_bundled; do
+        pick_add "$it_id"
+    done
+    # The dashboard reads tools.env when it starts, so it is written first, with the tools about
+    # to be installed counted in (run_steps: every compose command of the stack names it).
+    if in_list dashboard "$it_own"; then
+        write_tools_env "$it_own" || :
+    fi
     # Fetch every source and write every .env first, so a link can copy a partner's token
     # before either tool starts.
     for it_id in $it_own; do
@@ -860,11 +916,59 @@ install_tools() {
         [ -z "$it_note" ] || say "  $it_id: $(expand "$it_note" "$it_id")"
     done
     rewire_installed
+    sync_tools_env
     if [ "$DRY" = 1 ]; then
         say "Dry run: nothing was changed."
     else
         say "Installed: $it_own"
     fi
+}
+
+# not_installed_ids [ASSUMED]: the tools the dashboard shows as "Not installed", comma-separated:
+# every tool in the catalog that is not present (nor in ASSUMED, the ones about to be installed),
+# except a stack and a tool the dashboard detects on its own (catalog "self_detected").
+not_installed_ids() {
+    ni_out=
+    for ni_id in $ALL_IDS; do
+        [ "$(tf "$ni_id" kind)" != stack ] || continue
+        [ -z "$(tf "$ni_id" self_detected)" ] || continue
+        is_present "$ni_id" && continue
+        in_list "$ni_id" "${1-}" && continue
+        { is_picked "$ni_id" && in_dashboard "$ni_id" "${1-}"; } && continue
+        ni_out="$ni_out,$ni_id"
+    done
+    printf '%s' "${ni_out#,}"
+}
+
+# write_tools_env [ASSUMED]: write tools.env beside the stack's files, which every compose
+# command of the dashboard names: BP_TOOLS_NOT_INSTALLED, the tools left out. Returns 1 when the
+# file already said that.
+write_tools_env() {
+    we_ids=$(not_installed_ids "${1-}")
+    we_line="BP_TOOLS_NOT_INSTALLED=$we_ids"
+    if [ -f "$TOOLS_ENV" ] && grep -qxF "$we_line" "$TOOLS_ENV"; then
+        return 1
+    fi
+    if [ "$DRY" = 1 ]; then
+        printf '  would write %s: %s\n' "$TOOLS_ENV" "$we_line"
+        return 0
+    fi
+    {
+        printf '# Written by bulletproof-install.sh, which rewrites it: the tools this install left out,\n'
+        printf '# shown as "Not installed" on the dashboard. Every compose command of the stack names it:\n'
+        printf '# docker compose --env-file %s --env-file tools.env ...\n' "$STACK_ENV"
+        printf '%s\n' "$we_line"
+    } >"$TOOLS_ENV.new"
+    mv "$TOOLS_ENV.new" "$TOOLS_ENV"
+    say "  wrote $TOOLS_ENV: ${we_ids:-no tool is left out}"
+}
+
+# sync_tools_env: while the dashboard is installed, bring tools.env up to date and, when it
+# changed, start the stack again so the dashboard reads it (compose recreates the home app only).
+sync_tools_env() {
+    is_installed dashboard || return 0
+    write_tools_env || return 0
+    compose_in dashboard up -d || die "dashboard: 'docker compose up -d' failed after tools.env changed"
 }
 
 # backup_volumes ID DIR: stop the tool, then copy every volume of its compose project into
@@ -982,7 +1086,16 @@ remove_tool() {
     rm_id=$1
     check_known "$rm_id"
     if in_dashboard "$rm_id" && ! is_installed "$rm_id"; then
-        die "$rm_id runs inside the dashboard stack; --remove dashboard removes it with the stack"
+        [ "$PURGE" = 0 ] ||
+            die "$rm_id runs inside the dashboard stack and its data is the stack's: --remove dashboard --purge deletes it with the stack; nothing was changed"
+        if ! is_picked "$rm_id"; then
+            say "$rm_id is not installed (the dashboard already shows it as Not installed); nothing to remove."
+            return 0
+        fi
+        pick_del "$rm_id"
+        sync_tools_env
+        say "$rm_id now counts as not installed. Its container keeps running inside the dashboard stack, with its data; --remove dashboard removes the stack."
+        return 0
     fi
     if ! is_installed "$rm_id"; then
         say "$rm_id is not installed; nothing to remove."
@@ -1023,6 +1136,8 @@ remove_tool() {
             ;;
         *)
             if [ "$(tf "$rm_id" backup)" = tools-profile ]; then
+                # Its compose commands name tools.env, so it has to be there.
+                write_tools_env || :
                 backup_stack "$rm_id" "$rm_bdir"
             else
                 make_backup_dir "$rm_bdir"
@@ -1037,6 +1152,14 @@ remove_tool() {
             ;;
     esac
     state_del "$rm_id"
+    if [ "$rm_kind" = stack ]; then
+        # What the stack ran goes with it, and so do the picks among it.
+        for rm_b in $(tf_list "$rm_id" bundles); do
+            pick_del "$rm_b"
+        done
+    else
+        sync_tools_env
+    fi
     if [ -n "$(tf "$rm_id" repo)$(tf "$rm_id" install.script)" ]; then
         rm_dir=$(tool_dir "$rm_id")
         if [ "$PURGE" = 0 ]; then
@@ -1085,7 +1208,7 @@ list_tools() {
 
 recommended_sel() {
     for rs_id in $(cat_list profiles.recommended); do
-        is_installed "$rs_id" || in_dashboard "$rs_id" || printf ' %s' "$rs_id"
+        is_present "$rs_id" || printf ' %s' "$rs_id"
     done
 }
 
@@ -1101,7 +1224,7 @@ picker() {
             pk_line=$(tf "$pk_id" description)
             if is_installed "$pk_id"; then
                 pk_box='[=]' pk_line="installed: $pk_line"
-            elif in_dashboard "$pk_id"; then
+            elif is_present "$pk_id"; then
                 pk_box='[=]' pk_line="in the dashboard: $pk_line"
             elif in_list "$pk_id" "$pk_sel"; then
                 pk_box='[x]'
@@ -1111,6 +1234,9 @@ picker() {
                 pk_box='[ ]'
             fi
             [ "$(tf "$pk_id" status)" = available ] || pk_line="coming soon: $pk_line"
+            if in_dashboard "$pk_id" && ! is_present "$pk_id"; then
+                pk_line="runs in the dashboard, left out: $pk_line"
+            fi
             pk_req=$(tf_list "$pk_id" requires | tr '\n' ' ')
             [ -z "$pk_req" ] || pk_line="$pk_line (needs ${pk_req% })"
             printf '  %s %2d  %-20s %s\n' "$pk_box" "$pk_n" "$(tf "$pk_id" title)" "$pk_line"
@@ -1142,7 +1268,7 @@ picker() {
             a | A)
                 pk_sel=
                 for pk_id in $ALL_IDS; do
-                    [ "$(tf "$pk_id" status)" = available ] && ! is_installed "$pk_id" && ! in_dashboard "$pk_id" && pk_sel="$pk_sel $pk_id"
+                    [ "$(tf "$pk_id" status)" = available ] && ! is_present "$pk_id" && pk_sel="$pk_sel $pk_id"
                 done
                 ;;
             n | N) pk_sel= ;;
@@ -1159,7 +1285,7 @@ picker() {
                     [ "$pk_tok" -lt 1 ] || pk_id=$(printf '%s\n' "$ALL_IDS" | sed -n "${pk_tok}p")
                     if [ -z "$pk_id" ]; then
                         pk_msg="$pk_tok is not a number in the list."
-                    elif is_installed "$pk_id" || in_dashboard "$pk_id"; then
+                    elif is_present "$pk_id"; then
                         pk_msg="$(tf "$pk_id" title) is already installed (--remove $pk_id removes it)."
                     elif in_list "$pk_id" "$pk_sel"; then
                         # Untick it and everything ticked that needs it.
@@ -1174,7 +1300,7 @@ picker() {
                         pk_msg="$(tf "$pk_id" title) is coming soon: $(tf "$pk_id" reason)."
                     else
                         for pk_o in $(with_deps "$pk_id"); do
-                            in_list "$pk_o" "$pk_sel" || is_installed "$pk_o" || in_dashboard "$pk_o" || pk_sel="$pk_sel $pk_o"
+                            in_list "$pk_o" "$pk_sel" || is_present "$pk_o" || pk_sel="$pk_sel $pk_o"
                         done
                     fi
                 done
@@ -1266,12 +1392,8 @@ case $ACTION in
         ;;
     add)
         check_ids "$TARGET"
-        if is_installed "$TARGET"; then
+        if is_present "$TARGET"; then
             say "$TARGET is already installed; nothing to add."
-            exit 0
-        fi
-        if in_dashboard "$TARGET"; then
-            say "$TARGET already runs inside the dashboard stack; nothing to add."
             exit 0
         fi
         install_tools "$TARGET"
