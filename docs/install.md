@@ -138,7 +138,7 @@ You see `codehardener-setup.sh: OK` and `codehardener.bps.yaml: OK`. Then, with 
 sh codehardener-setup.sh
 ```
 
-`sh bulletproof-install.sh --add codehardener`, the line the Code Hardener page shows, does the same. It asks before it changes anything (`--yes` answers for you, and is needed without a terminal), checks that both files are in the folder, then runs `codehardener-setup.sh`. On a stack you started by hand as in step 2, it first counts that stack as installed, with every tool it runs, and does not pull or start it again.
+`sh bulletproof-install.sh --add codehardener`, the line the Code Hardener page shows, does the same. It asks before it changes anything (`--yes` answers for you, and is needed without a terminal), checks that both files are in the folder, then runs `codehardener-setup.sh`. On a stack you started by hand as in step 2, it first counts that stack as installed, with every tool it runs, and does not pull its images again. Its last step, `docker compose --env-file images.lock --env-file tools.env up -d`, recreates only the dashboard's home app, so that it reads the new `tools.env`.
 
 Either way, the setup downloads Code Hardener 0.2.2's source release from GitHub and checks it against the digest written in the script. It writes Code Hardener's own settings file, `codehardener-0.2.2/.env`, with random passwords (mode 0600, never printed). It starts Code Hardener, applies its database migrations, and connects it to the stack. The first run pulls Code Hardener's scanner image, about 12 GB. Each step prints one `codehardener-setup:` line, and the last ones read:
 
