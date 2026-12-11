@@ -558,7 +558,8 @@ def test_status_matches_home_lights(stack):
     with the page's state and the page's reason (its "N s ago" ages aside, AGO), read when
     the page reads the same before and after. It follows the page through a change: a store
     that is stopped turns its light red on the page and in bp status alike, with the same
-    reason (ages aside), and the exit code says whether every light is green."""
+    reason (ages aside), and the exit code says whether every light is green or not
+    installed."""
     stack.wait_healthy()
     wait_all_healthy(stack)
 
@@ -566,7 +567,7 @@ def test_status_matches_home_lights(stack):
         code, lines, page = status_and_page(stack)
         # The page's lights are the table's, in the table's order.
         assert [name for name, _s, _r in page] == [spec.name for spec in home_lights.LIGHTS]
-        # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, amber "not installed".
+        # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, grey "Not installed".
         assert sorted(name for name, _s, _r in page) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT,
                                                                 CODEHARDENER_LIGHT])
         assert [name for name, _s, _r in lines] == [name for name, _s, _r in page]
@@ -576,7 +577,8 @@ def test_status_matches_home_lights(stack):
             # name once, before the colour. A relative time is bounded, not paired (AGO).
             assert ago_matches(f"{name}: {reason}", page_reason), (name, reason, page_reason)
         assert {name for name, state, _r in lines if state == "red"} == expect_red, lines
-        assert code == (0 if all(state == "green" for _n, state, _r in lines) else 1)
+        # A tool that is not installed (grey) does not fail bp status (bphome status.py).
+        assert code == (0 if all(state in ("green", "absent") for _n, state, _r in lines) else 1)
 
     check(set())
     # These stacks have no stored Ollama address: that light is amber, so the exit code is 1.

@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_AMBER,
+from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_ABSENT,
                              REPO_ROOT, HarnessError, Stack, healthz_answer, signal_service,
                              up_args)
 
@@ -455,7 +455,7 @@ def test_event_router_runs_without_the_economics_bridge(stack):
     assert status == 200, status
     lights = dict(ANY_LIGHT.findall(html))
     # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, outside the stack too,
-    # is amber "not installed" in a stack without it (EXPECTED_OUTSIDE_AMBER).
+    # is grey "Not installed" in a stack without it (EXPECTED_OUTSIDE_ABSENT).
     assert set(lights) == SHIPPED_LIGHTS | {"ollama", CODEHARDENER_LIGHT} \
         and len(lights) == LIGHTS + 2, sorted(lights)
     # Since the merge of Milestone 3 the page also shows the user's Ollama (Task 3.5): this
@@ -465,7 +465,7 @@ def test_event_router_runs_without_the_economics_bridge(stack):
     # light is green.
     assert {name: state for name, state in lights.items() if state != "green"} == {
         "ollama": "amber", "memory": "amber", **{n: "amber" for n in EXPECTED_AMBER},
-        **{n: "amber" for n in EXPECTED_OUTSIDE_AMBER}}, lights
+        **{n: "absent" for n in EXPECTED_OUTSIDE_ABSENT}}, lights
     status, html = stack.http("/economics")
     assert status == 200, status
     # Economics is mocked up (the owner's ruling W24): its view shows sample data, labelled.

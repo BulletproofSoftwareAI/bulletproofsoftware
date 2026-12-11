@@ -124,7 +124,7 @@ Only this computer can open it: the stack publishes its one port on `127.0.0.1` 
 
 ## 4. Code Hardener (optional)
 
-Code Hardener scans code for security and quality problems. It runs beside the stack, as its own Docker Compose project. The conductor's hardening step and the dashboard's Code Hardener page use it once it is connected. Without it, the conductor's hardening step stops with a message that Code Hardener is not reachable, and the Code Hardener page says it is not connected.
+Code Hardener scans code for security and quality problems. It runs beside the stack, as its own Docker Compose project. The conductor's hardening step and the dashboard's Code Hardener page use it once it is connected. Without it, the conductor's hardening step stops with a message that Code Hardener is not reachable, and the Code Hardener page says "Not installed", with the command that adds it.
 
 From the same release, download two more files into the install folder: `codehardener-setup.sh` and `codehardener.bps.yaml`. Check them as in step 1:
 
@@ -138,7 +138,9 @@ You see `codehardener-setup.sh: OK` and `codehardener.bps.yaml: OK`. Then, with 
 sh codehardener-setup.sh
 ```
 
-It downloads Code Hardener 0.2.2's source release from GitHub and checks it against the digest written in the script. It writes Code Hardener's own settings file, `codehardener-0.2.2/.env`, with random passwords (mode 0600, never printed). It starts Code Hardener, applies its database migrations, and connects it to the stack. The first run pulls Code Hardener's scanner image, about 12 GB. Each step prints one `codehardener-setup:` line, and the last ones read:
+If `bulletproof-install.sh` installed your stack, `sh bulletproof-install.sh --add codehardener` does the same. It asks before it changes anything (`--yes` answers for you, and is needed without a terminal), checks that both files are in the folder, then runs `codehardener-setup.sh`. Do not use it on a stack you started by hand as in step 2. The installer has no record of that stack, so it would set the stack up again in its own way, and the dashboard would then show the tools it did not install as "Not installed".
+
+Either way, the setup downloads Code Hardener 0.2.2's source release from GitHub and checks it against the digest written in the script. It writes Code Hardener's own settings file, `codehardener-0.2.2/.env`, with random passwords (mode 0600, never printed). It starts Code Hardener, applies its database migrations, and connects it to the stack. The first run pulls Code Hardener's scanner image, about 12 GB. Each step prints one `codehardener-setup:` line, and the last ones read:
 
 ```
 codehardener-pair: made workspace/codehardener-api-key (projects:read, projects:write, scans:read, scans:write, findings:read, reports:read, reports:write)
@@ -163,7 +165,7 @@ A `down` of the stack without `-v` (a restart, an upgrade) needs nothing: Code H
 (cd codehardener-0.2.2 && docker compose -p bulletproofsoftware-codehardener down)
 ```
 
-Otherwise Docker keeps the stack's `work` volume, which Code Hardener still uses, and the `down -v` leaves your projects behind. Once the stack is back up, run `sh codehardener-setup.sh` again: it starts Code Hardener and gives the new stack its keys.
+Otherwise Docker keeps the stack's `work` volume, which Code Hardener still uses, and the `down -v` leaves your projects behind. Once the stack is back up, run `sh codehardener-setup.sh` again: it starts Code Hardener and gives the new stack its keys. Until then the Code Hardener page says "Not installed", because the stack's keys went with its volumes. Run the script itself here, not `bulletproof-install.sh --add codehardener`: once the installer has installed Code Hardener, `--add` changes nothing.
 
 ## In the Terminal
 

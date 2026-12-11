@@ -27,7 +27,7 @@ import urllib.parse
 
 import pytest
 
-from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_AMBER,
+from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_ABSENT,
                              REPO_ROOT, SESSION_COOKIE, HarnessError, healthz_answer,
                              signal_service, stopped_reason_ok)
 
@@ -133,30 +133,35 @@ def wait_light(stack, name: str, word: str, timeout_s: float = 60) -> dict[str, 
 
 
 def light_as_expected(name: str, light: dict[str, str], ollama: str,
-                      outside: dict[str, tuple[str, str]] = EXPECTED_OUTSIDE_AMBER) -> bool:
+                      outside: dict[str, tuple[str, str]] = EXPECTED_OUTSIDE_ABSENT) -> bool:
     """The word a whole test stack shows for NAME: ``ollama`` for the Ollama light, Degraded
     with the expected reason for a light amber by design (the terminal without Claude Code,
-    M4 slice S9; F2: Code hardener not installed, with its fix line, OUTSIDE), Healthy for
-    every other. The lights that need the Ollama (NEEDS_OLLAMA) read what it reads."""
+    M4 slice S9), Not installed (grey) with its reason and add line and no fix line for a tool
+    the stack runs without (F2: Code hardener, OUTSIDE), Healthy for every other. The lights
+    that need the Ollama (NEEDS_OLLAMA) read what it reads."""
     if name in (OLLAMA_LIGHT, *NEEDS_OLLAMA):
         return light["word"] == ollama
     if name in EXPECTED_AMBER:
         return (light["word"] == "Degraded"
                 and html.unescape(light["reason"]).startswith(EXPECTED_AMBER[name]))
     if name in outside:
-        reason, fix = outside[name]
-        return (light["word"] == "Degraded" and html.unescape(light["reason"]) == reason
-                and f'<span class="fix">Fix: {fix}</span>' in html.unescape(light["body"]))
+        reason, add = outside[name]
+        lead, command = add.split(" with ", 1)
+        body = html.unescape(light["body"])
+        return (light["state"] == "absent" and light["word"] == "Not installed"
+                and html.unescape(light["reason"]) == reason
+                and f'<span class="add">{lead} with <code>{command}</code></span>' in body
+                and '<span class="fix">' not in body)
     return light["word"] == "Healthy"
 
 
 def wait_all_healthy(stack, timeout_s: float = 90, ollama: str = "Degraded",
-                     outside: dict[str, tuple[str, str]] = EXPECTED_OUTSIDE_AMBER) -> None:
+                     outside: dict[str, tuple[str, str]] = EXPECTED_OUTSIDE_ABSENT) -> None:
     """Every light of the stack reads Healthy, but the terminal's, amber by design in a test
     stack (EXPECTED_AMBER), and the Ollama light reads ``ollama``: "Degraded" in a stack with
     no stored address, "Healthy" after setup against the stub. The lights that need the
-    Ollama (NEEDS_OLLAMA) read what it reads. F2: Code hardener's light is amber "not
-    installed" (OUTSIDE, EXPECTED_OUTSIDE_AMBER); a stack paired with it passes {}."""
+    Ollama (NEEDS_OLLAMA) read what it reads. F2: Code hardener's light is grey "Not
+    installed" (OUTSIDE, EXPECTED_OUTSIDE_ABSENT); a stack paired with it passes {}."""
     deadline = time.monotonic() + timeout_s
     while True:
         _, lights = page_lights(stack)
