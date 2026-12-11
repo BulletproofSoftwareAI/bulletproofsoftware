@@ -146,15 +146,18 @@ SERVICE_COMMANDS: dict[str, str] = {
 # "healthz: N-1 of N services healthy; not healthy: workspace".
 EXPECTED_AMBER: dict[str, str] = {"workspace": "workspace: Claude Code is not installed ("}
 # F2 (the owner's ruling, 2026-11-30: "Own stack, auto-joined"): Code Hardener is its own stack
-# beside this one, so a stack without it (every test stack) shows its light amber "not
-# installed", with exactly this reason and fix line (home/bphome/codehardener.py). The light is
-# outside the stack (stack=False, as the Ollama's): no gateway, no Docker health, and /healthz
-# does not count it, so it is not in EXPECTED_AMBER. A paired stack passes its own (an empty
-# dict: green) to test_home.wait_all_healthy and light_as_expected.
+# beside this one, so a stack without it (every test stack) shows its light grey "Not
+# installed" (lights.ABSENT), with exactly this reason and add line, and no fix line
+# (home/bphome/codehardener.py; tests/unit/test_bphome_not_installed.py pins both to the
+# app's own). The light is outside the stack (stack=False, as the Ollama's): no gateway, no
+# Docker health, and /healthz does not count it, so it is not in EXPECTED_AMBER. A paired
+# stack passes its own (an empty dict: green) to test_home.wait_all_healthy and
+# light_as_expected.
 CODEHARDENER_LIGHT = "codehardener"
-EXPECTED_OUTSIDE_AMBER: dict[str, tuple[str, str]] = {
-    CODEHARDENER_LIGHT: ("codehardener: not installed: Code hardener is not connected",
-                         "To install Code hardener, run sh codehardener-setup.sh from the release")}
+EXPECTED_OUTSIDE_ABSENT: dict[str, tuple[str, str]] = {
+    CODEHARDENER_LIGHT: ("codehardener: not installed: there is no read key from Code "
+                         "hardener's pairing (codehardener-read-key)",
+                         "Not installed — add it with bulletproof-install.sh --add codehardener")}
 HEALTHZ_TERMINAL_AMBER = re.compile(
     r"^healthz: ([0-9]+) of ([0-9]+) services healthy; not healthy: workspace\n$")
 # Run in bphome's container (on agent with workspace): the terminal's gateway verdict, JSON.

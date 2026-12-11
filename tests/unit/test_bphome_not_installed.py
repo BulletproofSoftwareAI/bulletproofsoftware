@@ -430,3 +430,100 @@ def test_the_grey_light_is_styled_in_both_themes_and_never_as_a_fault():
         assert used <= set(tokens), theme
     # A light that is not installed is not lifted to the top as a fault.
     assert re.search(r'\.light\[data-state="absent"\]\{[^}]*order:1', CSS)
+
+
+# --- the framed views --------------------------------------------------------------------
+
+# Each framed view and the tool it frames, pinned here so a frame that moves is visible.
+FRAME_TOOLS = {"/memory": "memory", "/compliance": "compliance", "/docs": "docs-portal"}
+
+
+def main_section(page: str) -> str:
+    m = re.search(r'<section class="panel view[^"]*" data-view=.*?</section>', page, re.S)
+    assert m
+    return m.group(0)
+
+
+def test_every_framed_view_has_the_light_that_says_whether_it_is_installed():
+    assert set(home_app.FRAME_LIGHTS) == set(home_app.FRAMES)
+    assert {path: lights_module.BY_NAME[light].tool
+            for path, light in home_app.FRAME_LIGHTS.items()} == FRAME_TOOLS
+
+
+@pytest.mark.parametrize("path", sorted(FRAME_TOOLS))
+def test_a_framed_view_of_a_tool_not_installed_frames_nothing_and_shows_how_to_add_it(
+        app_home, path):
+    client, collector, clock, fakes = app_home
+    tool = FRAME_TOOLS[path]
+    set_absent(fakes, TOOLS[tool])
+    run_round(collector)
+    r = client.get(path)
+    assert r.status_code == 200
+    view = main_section(r.text)
+    # No frame of a route with nothing behind it, and no link to one.
+    assert "<iframe" not in r.text and "Open in its own tab" not in r.text
+    assert f'href="{home_app.FRAMES[path]}"' not in r.text
+    assert 'data-state="absent"' in view and ">Not installed<" in view
+    assert f"<code>bulletproof-install.sh --add {tool}</code>" in view
+    assert add_line(tool) in htmllib.unescape(re.sub(r"<[^>]+>", "", view))
+    assert faults(view) == [] and "Fix:" not in view
+    # The other framed views still frame their components.
+    for other in FRAME_TOOLS:
+        if other != path:
+            assert (f'<iframe class="component" src="{home_app.FRAMES[other]}"'
+                    in client.get(other).text), other
+
+
+@pytest.mark.parametrize("path", sorted(FRAME_TOOLS))
+def test_a_framed_view_of_a_tool_installed_and_down_still_frames_it(app_home, path):
+    """Down is not "not installed": the view frames the component, whose own page says
+    what is wrong, and the light is red."""
+    client, collector, clock, fakes = app_home
+    for name in TOOLS[FRAME_TOOLS[path]]:
+        fakes[name].answer = {name: Result("red", f"{name}: down: no answer")}
+    run_round(collector)
+    page = client.get(path).text
+    assert f'<iframe class="component" src="{home_app.FRAMES[path]}"' in page
+    assert "Not installed" not in main_section(page)
+
+
+def test_a_framed_view_frames_its_component_while_presence_is_unknown(app_home):
+    """Before the first round (no result), the view frames the component as it always has:
+    only a fresh "not installed" from a source that decides presence takes the frame away."""
+    client, collector, clock, fakes = app_home
+    for path in FRAME_TOOLS:
+        assert f'<iframe class="component" src="{home_app.FRAMES[path]}"' in client.get(path).text
+
+
+# --- the container suite expects what the app shows ---------------------------------------
+
+
+def _assigned(path: Path, name: str):
+    """The literal value assigned to NAME at the top of PATH, read without importing it (the
+    container harness starts Docker stacks; its constants are all this needs)."""
+    import ast
+    tree = ast.parse(path.read_text())
+    for node in tree.body:
+        target = (node.target if isinstance(node, ast.AnnAssign)
+                  else node.targets[0] if isinstance(node, ast.Assign) else None)
+        if isinstance(target, ast.Name) and target.id == name:
+            return node.value
+    raise AssertionError(f"{name} is not assigned in {path}")
+
+
+def test_the_container_suite_expects_code_hardener_s_own_not_installed_light():
+    import ast
+    harness = REPO_ROOT / "tests" / "container" / "compose_harness.py"
+    expected = _assigned(harness, "EXPECTED_OUTSIDE_ABSENT")
+    assert isinstance(expected, ast.Dict) and len(expected.values) == 1
+    assert ast.literal_eval(_assigned(harness, "CODEHARDENER_LIGHT")) == codehardener.LIGHT
+    reason, add = ast.literal_eval(expected.values[0])
+    assert reason == codehardener.NOT_INSTALLED
+    assert add == lights_module.add_line(lights_module.BY_NAME[codehardener.LIGHT].tool)
+
+
+def test_the_browser_suite_knows_every_word_a_light_can_show():
+    import ast
+    words = ast.literal_eval(_assigned(REPO_ROOT / "tests" / "container" / "test_browser.py",
+                                       "WORDS"))
+    assert words == lights_module.WORDS

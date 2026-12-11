@@ -51,7 +51,7 @@ CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 
 TERMINAL_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; "
                 "base-uri 'none'; form-action 'self'")
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
-         "stale": "Stale"}
+         "stale": "Stale", "absent": "Not installed"}
 LIGHT_PAPER = "rgb(248, 250, 252)"
 DARK_PAPER = "rgb(10, 18, 32)"
 PROBE = Path(__file__).with_name("browser_probe.py")

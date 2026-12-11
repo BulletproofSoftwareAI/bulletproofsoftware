@@ -5,11 +5,20 @@
    this origin (the dashboard's fetches, bpcd's forms and session), and a same-origin page
    with both can lift any sandbox (the HTML standard says so; Chrome warns that such a frame
    "can escape its sandboxing", tests/container/test_browser.py). Each component runs with
-   this app's authority and is trusted as this app is (docs/trust.md, "W12: one origin"). #}
+   this app's authority and is trusted as this app is (docs/trust.md, "W12: one origin").
+   A component whose tool is not installed (app.FRAME_LIGHTS, lights.ABSENT) is not framed:
+   the view says so, with the one command that adds it. #}
 {% extends "base.html" %}
 {% block main %}
+{% if absent %}
+<section class="panel view" data-view="{{ current }}">
+<header><span class="dot" data-state="{{ absent.dot }}" aria-hidden="true"></span><h2>{{ title }}</h2></header>
+<div class="live" data-state="{{ absent.dot }}"><p><span class="word" data-state="{{ absent.dot }}">{{ absent.word }}</span></p><p><span class="add">{{ absent.add.lead }} <code>{{ absent.add.command }}</code></span></p></div>
+</section>
+{% else %}
 <section class="panel view framed" data-view="{{ current }}">
 <header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ title }}</h2><a class="open" href="{{ src }}" target="_blank" rel="noopener">Open in its own tab</a></header>
 <iframe class="component" src="{{ src }}" title="{{ title }}" referrerpolicy="same-origin"></iframe>
 </section>
+{% endif %}
 {% endblock %}

@@ -11,9 +11,11 @@ renders the project-state exporter's summary from the same cache, under the same
 30 s rule (project.py), and so does the System view's task-outcomes panel from
 metrics-engine (outcomes.py, Task 2.5). The Documentation panel (Task 2.10) shows
 docs-portal's light from the same cache. The Code hardener view and panel show Code
-Hardener's own summary, or that it is not connected or not reachable, from the same cache
+Hardener's own summary, or that it is not installed or not reachable, from the same cache
 (codehardener.py; the owner's ruling, 2026-11-30). The /memory, /compliance and /docs views frame
-each component's own pages (W12, FRAMES and templates/frame.html). Every other panel and navigation view says truthfully that
+each component's own pages (W12, FRAMES and templates/frame.html), or, when the component's
+tool is not installed (FRAME_LIGHTS), say so with the one command that adds it and frame
+nothing. Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly /setup, /login and
 /logout also take a form post. Pages carry no script and no style of their own, the only
@@ -176,6 +178,10 @@ NAV: tuple[tuple[str, str], ...] = (
 # paths stay this app's; the frame loads the prefix with its trailing slash (memory's
 # dashboard answers 404 without it).
 FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/"}
+# The light that says whether each framed component is installed: a tool that is not
+# installed (lights.ABSENT) gets its add line in place of the frame, never a frame of a
+# route with nothing behind it.
+FRAME_LIGHTS = {"/memory": MEMORY_LIGHT, "/compliance": "compliance", "/docs": "docs-portal"}
 # The tools still to come, mocked up (the owner's ruling W24: "Future developed tools should
 # also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
 # data and the PREVIEW label; static, it reads from no service and acts on nothing.
@@ -807,7 +813,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     def frame_view(path: str, label: str):
         async def framed(request: Request) -> HTMLResponse:
-            return page("frame.html", path, label, request=request, src=FRAMES[path])
+            absent = absent_panel(collector, FRAME_LIGHTS[path], clock())
+            return page("frame.html", path, label, request=request, src=FRAMES[path],
+                        absent=absent)
         framed.__name__ = f"frame_{label.lower().replace(' ', '_')}"
         return framed
 
