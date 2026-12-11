@@ -863,6 +863,7 @@ install_tools() {
             say "Nothing to install."
             return 0
         fi
+        confirm "Count$it_bundled as installed (the dashboard restarts to show it)?"
         for it_id in $it_bundled; do
             pick_add "$it_id"
         done
@@ -881,13 +882,10 @@ install_tools() {
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
 
     FRESH=$it_own
-    for it_id in $it_bundled; do
-        pick_add "$it_id"
-    done
     # The dashboard reads tools.env when it starts, so it is written first, with the tools about
     # to be installed counted in (run_steps: every compose command of the stack names it).
     if in_list dashboard "$it_own"; then
-        write_tools_env "$it_own" || :
+        write_tools_env "$it_own $it_bundled" || :
     fi
     # Fetch every source and write every .env first, so a link can copy a partner's token
     # before either tool starts.
@@ -916,6 +914,9 @@ install_tools() {
         [ -z "$it_note" ] || say "  $it_id: $(expand "$it_note" "$it_id")"
     done
     rewire_installed
+    for it_id in $it_bundled; do
+        pick_add "$it_id"
+    done
     sync_tools_env
     if [ "$DRY" = 1 ]; then
         say "Dry run: nothing was changed."
@@ -925,11 +926,14 @@ install_tools() {
 }
 
 # not_installed_ids [ASSUMED]: the tools the dashboard shows as "Not installed", comma-separated:
-# every tool in the catalog that is not present (nor in ASSUMED, the ones about to be installed),
-# except a stack and a tool the dashboard detects on its own (catalog "self_detected").
+# every tool the user could have picked (status available) that is not present (nor in ASSUMED,
+# the ones about to be installed), except a stack and a tool the dashboard detects on its own
+# (catalog "self_detected"). A coming-soon tool was never left out: nobody could pick it, and
+# the stack may run it anyway, so naming it would grey a container that runs.
 not_installed_ids() {
     ni_out=
     for ni_id in $ALL_IDS; do
+        [ "$(tf "$ni_id" status)" = available ] || continue
         [ "$(tf "$ni_id" kind)" != stack ] || continue
         [ -z "$(tf "$ni_id" self_detected)" ] || continue
         is_present "$ni_id" && continue
@@ -968,7 +972,9 @@ write_tools_env() {
 sync_tools_env() {
     is_installed dashboard || return 0
     write_tools_env || return 0
-    compose_in dashboard up -d || die "dashboard: 'docker compose up -d' failed after tools.env changed"
+    compose_in dashboard up -d && return 0
+    warn "dashboard: tools.env is up to date, but starting the stack again failed, so its lights still show the old list: run 'docker compose --env-file $STACK_ENV --env-file tools.env up -d' in $STACK_DIR"
+    EXIT_CODE=1
 }
 
 # backup_volumes ID DIR: stop the tool, then copy every volume of its compose project into
@@ -1092,6 +1098,7 @@ remove_tool() {
             say "$rm_id is not installed (the dashboard already shows it as Not installed); nothing to remove."
             return 0
         fi
+        confirm "Count $rm_id as not installed (its container keeps running; the dashboard restarts to show it)?"
         pick_del "$rm_id"
         sync_tools_env
         say "$rm_id now counts as not installed. Its container keeps running inside the dashboard stack, with its data; --remove dashboard removes the stack."
@@ -1157,8 +1164,6 @@ remove_tool() {
         for rm_b in $(tf_list "$rm_id" bundles); do
             pick_del "$rm_b"
         done
-    else
-        sync_tools_env
     fi
     if [ -n "$(tf "$rm_id" repo)$(tf "$rm_id" install.script)" ]; then
         rm_dir=$(tool_dir "$rm_id")
@@ -1173,6 +1178,7 @@ remove_tool() {
     fi
     FRESH=
     rewire_installed
+    sync_tools_env
     rm_deg=$(degraded "$(tr '\n' ' ' <"$WSTATE")")
     if [ -n "$rm_deg" ]; then
         say "Soft links whose partner is not installed:"
@@ -1317,6 +1323,7 @@ picker() {
 # ---------------------------------------------------------------------------------------------
 # The command line.
 
+EXIT_CODE=0
 ACTION='' ACTION_FLAG='' TOOLS_ARG='' PROFILE='' TARGET='' YES=0 PURGE=0 DRY=0
 set_action() {
     if [ -n "$ACTION" ] && [ "$ACTION_FLAG" != "$2" ]; then
@@ -1405,3 +1412,4 @@ case $ACTION in
         install_tools "$PICKED"
         ;;
 esac
+exit "$EXIT_CODE"

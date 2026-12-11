@@ -504,10 +504,11 @@ def test_a_release_file_codehardener_needs_is_checked_before_any_change(world):
 
 # --- the dashboard's "Not installed" lights: tools.env ----------------------------------------
 
-# Every tool the dashboard could be told about: the stack itself and Code Hardener (whose light
-# reads its pairing key) are never named.
+# Every tool the dashboard could be told about: one the user could have picked. The stack itself,
+# Code Hardener (whose light reads its pairing key) and a coming-soon tool (nobody could pick it,
+# and the stack may run it) are never named.
 NAMEABLE = [t["name"] for t in CATALOG["tools"]
-            if t["kind"] != "stack" and not t.get("self_detected")]
+            if t["status"] == "available" and t["kind"] != "stack" and not t.get("self_detected")]
 
 
 def not_installed(world) -> list[str]:
@@ -524,6 +525,9 @@ def stack_up(world) -> str:
 
 def test_tools_env_names_every_tool_left_out_before_the_dashboard_starts(world):
     assert "codehardener" not in NAMEABLE and "dashboard" not in NAMEABLE
+    # The stack runs authz-broker and compliance; neither can be picked yet, so neither is named
+    # (a down broker must stay red, not turn grey).
+    assert "authz-broker" not in NAMEABLE and "compliance" not in NAMEABLE
     ok(world.run("--tools", "dashboard,memory,governance", "--yes"))
     left_out = [t for t in NAMEABLE if t not in ("memory", "governance")]
     assert not_installed(world) == left_out
@@ -576,6 +580,32 @@ def test_add_and_remove_keep_tools_env_current(world):
     ok(world.run("--remove", "agentdr", "--yes"))
     assert "agentdr" in not_installed(world)
     assert stack_up(world) in world.calls()
+
+
+def test_counting_a_stack_tool_in_asks_first(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--add", "event-router")
+    assert proc.returncode == 2 and "add --yes to go ahead" in proc.stderr
+    assert "event-router" in not_installed(world) and world.calls() == []
+
+
+def test_a_failed_install_records_no_pick(world):
+    proc = world.run("--tools", "dashboard,memory", "--yes",
+                     STUB_FAIL="compose --env-file images.lock --env-file tools.env up -d")
+    assert proc.returncode == 1
+    picks = world.bp / "picked-in-dashboard"
+    assert not picks.exists() or "memory" not in picks.read_text().split()
+
+
+def test_a_failed_dashboard_restart_does_not_stop_a_removal_halfway(world):
+    ok(world.run("--tools", "dashboard,agentdr", "--yes"))
+    proc = world.run("--remove", "agentdr", "--purge", "--yes",
+                     STUB_FAIL="compose --env-file images.lock --env-file tools.env up -d")
+    assert proc.returncode == 1
+    assert "starting the stack again failed" in proc.stderr
+    assert world.installed() == ["dashboard"] and not world.tool_dir("agentdr").exists()
+    assert "agentdr" in not_installed(world)
 
 
 def test_a_dry_run_says_what_tools_env_would_say_and_writes_nothing(world):
