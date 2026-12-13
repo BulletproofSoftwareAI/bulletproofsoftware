@@ -534,9 +534,8 @@
       "kind": "plugin",
       "title": "Compliance",
       "description": "Control-mapped compliance evidence for every build",
-      "status": "coming-soon",
-      "plugin": "bulletproof-compliance",
-      "reason": "the plugin the marketplace pins (0.1.0.dev15) needs the bpc client installed by hand; the release that bundles bpc is in progress"
+      "status": "available",
+      "plugin": "bulletproof-compliance"
     },
     {
       "name": "authz-broker",

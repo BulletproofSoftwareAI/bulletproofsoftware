@@ -7,8 +7,8 @@ stack folder and Claude config folder. The script runs under /bin/dash when ther
 CI runner's /bin/sh), so it is checked as POSIX sh, not as bash.
 
 Covered: every tool alone; a pair with a soft link and the same tool without its partner; the
-conductor-dev -> conductor-kernel pull-in; all; the recommended set (which holds a tool that
-cannot install yet); --add and --remove (with and without --purge, a plugin, the dashboard, and
+conductor-dev -> conductor-kernel pull-in; all; the recommended set (and, in a catalog whose
+recommended set holds a tool that cannot install yet, the clear refusal); --add and --remove (with and without --purge, a plugin, the dashboard, and
 a refusal); an unknown tool; no terminal and no flags; the checklist on a real pseudo-terminal;
 --dry-run; a commit that does not match the catalog; a broken catalog. And the dashboard's own
 "add it with" line (lights.add_command) for every tool with a light, in every state that shows
@@ -262,7 +262,7 @@ def test_the_catalog_holds_marcs_recommended_set_and_the_one_plugin_dependency()
         "memory", "dashboard", "codehardener", "compliance"]
     plugin_deps = {t["name"]: t.get("requires", []) for t in CATALOG["tools"] if t["kind"] == "plugin"}
     assert {k: v for k, v in plugin_deps.items() if v} == {"conductor-dev": ["conductor-kernel"]}
-    assert "authz-broker" in COMING_SOON and "compliance" in COMING_SOON
+    assert "authz-broker" in COMING_SOON and "compliance" in AVAILABLE
     assert CATALOG["contract"] == "catalog/v1-draft"
     for t in CATALOG["tools"]:
         assert t["description"] and len(t["description"]) <= 60, t["name"]
@@ -395,15 +395,36 @@ def test_all_installs_every_available_tool(world):
     assert world.calls() == []
 
 
-def test_the_recommended_set_fails_clearly_while_compliance_cannot_install(world):
-    proc = world.run("--profile", "recommended", "--yes")
+def test_the_recommended_set_installs_every_tool_in_it_compliance_included(world):
+    # Compliance can install since the marketplace pins bulletproof-compliance v0.1.0, whose
+    # plugin installs bpc on first use.
+    proc = ok(world.run("--profile", "recommended", "--yes"))
+    assert "cannot be installed yet" not in proc.stderr
+    recommended = CATALOG["profiles"]["recommended"]
+    assert world.installed() == [t for t in recommended if t not in BUNDLED]
+    installs = [c.rsplit(" ", 1)[-1] for c in world.calls() if "plugin install" in c]
+    assert "bulletproof-compliance@bulletproof" in installs
+
+
+def with_a_blocked_recommended_tool(world, tmp_path) -> Path:
+    """The world's catalog with authz-broker (coming soon) added to the recommended set."""
+    cat = json.loads(world.catalog.read_text())
+    cat["profiles"]["recommended"] = cat["profiles"]["recommended"] + ["authz-broker"]
+    path = tmp_path / "blocked-catalog.json"
+    path.write_text(json.dumps(cat))
+    return path
+
+
+def test_the_recommended_set_fails_clearly_while_one_of_its_tools_cannot_install(world, tmp_path):
+    blocked = str(with_a_blocked_recommended_tool(world, tmp_path))
+    proc = world.run("--profile", "recommended", "--yes", BP_CATALOG=blocked)
     assert proc.returncode == 1
-    assert "the recommended set includes compliance (Compliance), which cannot be installed yet" in proc.stderr
-    rest = [t for t in CATALOG["profiles"]["recommended"] if t != "compliance"]
+    assert "the recommended set includes authz-broker (Authz broker), which cannot be installed yet" in proc.stderr
+    rest = CATALOG["profiles"]["recommended"]
     hint = f"sh bulletproof-install.sh --tools {','.join(rest)} --yes"
     assert hint in proc.stderr
     assert world.calls() == [] and world.installed() == []
-    ok(world.run("--tools", ",".join(rest), "--yes"))
+    ok(world.run("--tools", ",".join(rest), "--yes", BP_CATALOG=blocked))
     assert world.installed() == [t for t in rest if t not in BUNDLED]
 
 
@@ -544,9 +565,9 @@ def stack_up(world) -> str:
 
 def test_tools_env_names_every_tool_left_out_before_the_dashboard_starts(world):
     assert "codehardener" not in NAMEABLE and "dashboard" not in NAMEABLE
-    # The stack runs authz-broker and compliance; neither can be picked yet, so neither is named
-    # (a down broker must stay red, not turn grey).
-    assert "authz-broker" not in NAMEABLE and "compliance" not in NAMEABLE
+    # The stack runs authz-broker, which cannot be picked yet, so it is not named (a down broker
+    # must stay red, not turn grey). Compliance can be picked, so it is named when left out.
+    assert "authz-broker" not in NAMEABLE and "compliance" in NAMEABLE
     ok(world.run("--tools", "dashboard,memory,governance", "--yes"))
     left_out = [t for t in NAMEABLE if t not in ("memory", "governance")]
     assert not_installed(world) == left_out
@@ -823,11 +844,11 @@ def test_the_json_reader_takes_the_escapes_a_cli_may_print(world):
 # --- the checklist, on a real pseudo-terminal -----------------------------------------------
 
 class Tty:
-    def __init__(self, world: World):
+    def __init__(self, world: World, **extra):
         master, slave = pty.openpty()
         self.master = master
         self.proc = subprocess.Popen([SHELL, str(SCRIPT)], stdin=slave, stdout=slave, stderr=slave,
-                                     env=world.env(TERM="dumb"), close_fds=True)
+                                     env=world.env(TERM="dumb", **extra), close_fds=True)
         os.close(slave)
         self.out = ""
 
@@ -873,24 +894,34 @@ def number_of(tool: str) -> int:
     return list(TOOLS).index(tool) + 1
 
 
-def test_the_checklist_ticks_the_recommended_set_and_will_not_drop_compliance_silently(world):
+def test_the_checklist_ticks_the_recommended_set_and_installs_it(world):
     tty = Tty(world)
     screen = tty.until("> ")
     for tid, t in TOOLS.items():
         box = "[x]" if tid in CATALOG["profiles"]["recommended"] else (" - " if t["status"] == "coming-soon" else "[ ]")
         assert f"  {box} {number_of(tid):2d}  {t['title']}" in screen, tid
     tty.send("")
+    tty.until("[Y/n] ")
+    tty.send("y")
+    assert tty.finish() == 0, tty.out
+    assert world.installed() == [t for t in CATALOG["profiles"]["recommended"] if t not in BUNDLED]
+
+
+def test_the_checklist_will_not_drop_a_ticked_tool_that_cannot_install_silently(world, tmp_path):
+    tty = Tty(world, BP_CATALOG=str(with_a_blocked_recommended_tool(world, tmp_path)))
     screen = tty.until("> ")
-    assert "Compliance is ticked but cannot be installed yet" in screen
-    tty.send(str(number_of("compliance")))
+    assert f"  [x] {number_of('authz-broker'):2d}  Authz broker" in screen
+    tty.send("")
     screen = tty.until("> ")
-    assert f"   -  {number_of('compliance'):2d}  Compliance" in screen
+    assert "Authz broker is ticked but cannot be installed yet" in screen
+    tty.send(str(number_of("authz-broker")))
+    screen = tty.until("> ")
+    assert f"   -  {number_of('authz-broker'):2d}  Authz broker" in screen
     tty.send("")
     tty.until("[Y/n] ")
     tty.send("y")
     assert tty.finish() == 0, tty.out
-    rest = [t for t in CATALOG["profiles"]["recommended"] if t not in BUNDLED and t != "compliance"]
-    assert world.installed() == rest
+    assert world.installed() == [t for t in CATALOG["profiles"]["recommended"] if t not in BUNDLED]
 
 
 def test_the_checklist_toggles_with_dependencies_and_q_changes_nothing(world):
