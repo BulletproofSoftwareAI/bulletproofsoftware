@@ -1,0 +1,538 @@
+{
+  "contract": "catalog/v1",
+  "services": [
+    {
+      "name": "agentxdr",
+      "kind": "service",
+      "title": "AgentXDR",
+      "description": "Detection and response for agents: signed telemetry, tiered detection (rules, session, local LLM judge), alerts.",
+      "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
+      "ref": "v0.4.3",
+      "commit": "81319c052990a30693766bf982445147957aa4e8",
+      "version": "0.4.3",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agentxdr:0.4.3",
+          "digest": "sha256:7a7817d6659061da7cdf74258ea0a45c174782518aa448fba7dfc1be4468dc25"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/\\.github/workflows/release\\.yml@refs/tags/v",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-agentxdr"
+      },
+      "install": {
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.3/install.sh",
+        "sha256": "624d46fc4b159c761015749614ca8d52d1e1b52193520b6058d28537a4620bc5",
+        "command": "sh install.sh"
+      },
+      "ports": [
+        {
+          "default": 8701,
+          "env": "AGENTXDR_PORT",
+          "what": "AgentXDR API and analyst console"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8701,
+        "contract": "health/v1"
+      },
+      "contracts": {
+        "provides": [
+          "health/v1"
+        ],
+        "consumes": [
+          "aab-principal/v1"
+        ]
+      },
+      "optional_links": [
+        {
+          "tool": "authz-broker",
+          "env": [
+            "AGENTXDR_BROKER_URL",
+            "AGENTXDR_BROKER_TOKEN"
+          ],
+          "role": "auditor"
+        },
+        {
+          "tool": "event-router",
+          "env": [
+            "AGENTXDR_ROUTER_URL",
+            "AGENTXDR_ROUTER_TOKEN"
+          ]
+        }
+      ],
+      "off_switch": "docker compose -f ~/agentxdr/compose.yaml down"
+    },
+    {
+      "name": "authz-broker",
+      "kind": "service",
+      "title": "Authz broker",
+      "description": "Agent Authorization Broker: one policy decision point for agent actions, with a signed decision ledger.",
+      "repo": "BulletproofSoftwareAI/bulletproof-authz-broker",
+      "ref": "v0.3.0",
+      "commit": "829d4573debea2fda55d4474f495fbbb06724772",
+      "version": "0.3.0",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.3.0",
+          "digest": "sha256:5a7df6a358721c4c9148c5bab73479b3559ea41c32f0f6ec2a3cd5770a72ff1b"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-authz-broker"
+      },
+      "install": {
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.3.0/install.sh",
+        "sha256": "05bb3c0874d05e1fd0529cf1987e07e9afddb2022920473ac00dfa3d93fde521",
+        "command": "sh install.sh"
+      },
+      "ports": [
+        {
+          "default": 8440,
+          "env": "AAB_PORT",
+          "what": "broker API (decide, feed, ledger)"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8440
+      },
+      "contracts": {
+        "provides": [
+          "aab-principal/v1"
+        ],
+        "consumes": []
+      },
+      "off_switch": "docker compose -f ~/authz-broker/compose.yaml down"
+    },
+    {
+      "name": "memory",
+      "kind": "service",
+      "title": "Memory",
+      "description": "Tiered agent memory over MCP, with its own dashboard.",
+      "repo": "BulletproofSoftwareAI/bulletproof-memory",
+      "ref": "v3.0.0",
+      "commit": "db109e70dcbd0abece1f56cab98a64eaa726eee9",
+      "version": "3.0.0",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.0.0",
+          "digest": "sha256:ab774e98ee9b2c26a2410e465d9a6af52d872e7d0db8400d163b2f55cb79abab"
+        },
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.0.0",
+          "digest": "sha256:d79b5f45024471d14bcb4ef6c62886df89c0d58b5c381f90cefad9440c16745e"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-memory"
+      },
+      "ports": [
+        {
+          "default": 5681,
+          "env": "GOVERNANCE_HTTP_PORT",
+          "what": "governance HTTP port of the MCP server"
+        },
+        {
+          "default": 8092,
+          "env": "DASHBOARD_PORT",
+          "what": "memory dashboard"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8092
+      },
+      "contracts": {
+        "provides": [
+          "memory-mcp/v1"
+        ],
+        "consumes": [
+          "aab-principal/v1"
+        ]
+      },
+      "optional_links": [
+        {
+          "tool": "a2a-gateway",
+          "env": [
+            "A2A_GATEWAY_URL"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "event-router",
+      "kind": "service",
+      "title": "Event router",
+      "description": "Event bus with a dead-letter queue.",
+      "repo": "BulletproofSoftwareAI/bulletproof-event-router",
+      "ref": "v1.2.0",
+      "commit": "bdfd38c5feae1db6348ac68097c0b0f35089261a",
+      "version": "1.2.0",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-event-router:1.2.0",
+          "digest": "sha256:654a5668db7e6cee99f1306d45cb5862c289c734f94f58917140df8d31152ee2"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-event-router"
+      },
+      "ports": [
+        {
+          "default": 8085,
+          "env": "EVENT_ROUTER_PORT",
+          "what": "event API"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8085
+      },
+      "contracts": {
+        "provides": [
+          "events/v1"
+        ],
+        "consumes": []
+      }
+    },
+    {
+      "name": "metrics-engine",
+      "kind": "service",
+      "title": "Metrics engine",
+      "description": "Outcome metrics and predictive scaling from events.",
+      "repo": "BulletproofSoftwareAI/bulletproof-metrics-engine",
+      "ref": "v1.3.2",
+      "commit": "ed56fe7aa8c8b106872405c8255ac0ac14a97952",
+      "version": "1.3.2",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-metrics-engine:1.3.2",
+          "digest": "sha256:9af63c6c140aac556ef2c68b51cf4f4ec7a5c77342dbb33c89fe06c3b3c5f8e9"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-metrics-engine"
+      },
+      "ports": [
+        {
+          "default": 8086,
+          "env": "METRICS_PORT",
+          "what": "metrics API and dashboard"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8086
+      },
+      "contracts": {
+        "provides": [],
+        "consumes": [
+          "events/v1"
+        ]
+      },
+      "optional_links": [
+        {
+          "tool": "event-router",
+          "env": [
+            "EVENT_ROUTER_URL",
+            "EVENT_ROUTER_TOKEN"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "a2a-gateway",
+      "kind": "service",
+      "title": "A2A gateway",
+      "description": "Authenticated, audited agent-to-agent calls.",
+      "repo": "BulletproofSoftwareAI/bulletproof-a2a-gateway",
+      "ref": "v1.2.18",
+      "commit": "ff3ae2ef3cd49b9db6e79542af20bb279cc9197d",
+      "version": "1.2.18",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-a2a-gateway:1.2.18",
+          "digest": "sha256:ce80d5801e8992588c28efcbc41de056eb33830ff228b7122da82b607b0a9717"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-a2a-gateway"
+      },
+      "ports": [
+        {
+          "default": 8100,
+          "env": "A2A_GATEWAY_PORT",
+          "what": "A2A gateway API"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8100
+      },
+      "contracts": {
+        "provides": [],
+        "consumes": [
+          "aab-principal/v1"
+        ]
+      },
+      "optional_links": [
+        {
+          "tool": "event-router",
+          "env": [
+            "A2A_AUDIT_EVENT_ROUTER_URL",
+            "A2A_AUDIT_EVENT_ROUTER_TOKEN"
+          ]
+        },
+        {
+          "tool": "authz-broker",
+          "env": [
+            "AAB_URL",
+            "AAB_PEP_TOKEN"
+          ],
+          "role": "pep"
+        }
+      ]
+    },
+    {
+      "name": "markdown-for-agents",
+      "kind": "service",
+      "title": "Markdown for agents",
+      "description": "Turns web pages and documents into clean Markdown.",
+      "repo": "BulletproofSoftwareAI/bulletproof-markdown-for-agents",
+      "ref": "v1.1.7",
+      "commit": "d600ab641cb58415192bcfa8c8acf9ec2886280e",
+      "version": "1.1.7",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.1.7",
+          "digest": "sha256:05f1219a47345c2558d435337b7d0e2ed1cc00ba5b65a983c30afb05528a93b8"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-markdown-for-agents"
+      },
+      "ports": [
+        {
+          "default": 8090,
+          "env": "MFA_PORT",
+          "what": "HTML-to-Markdown proxy"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8090
+      },
+      "contracts": {
+        "provides": [],
+        "consumes": []
+      }
+    },
+    {
+      "name": "runtime-security",
+      "kind": "service",
+      "title": "Runtime security",
+      "description": "Agent identity, behaviour monitoring, SOC 2 evidence.",
+      "repo": "BulletproofSoftwareAI/bulletproof-runtime-security",
+      "ref": "v2.0.11",
+      "commit": "4d240e6f54b407deea84f7f05fc8a29867f19388",
+      "version": "2.0.11",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-runtime-security:2.0.11",
+          "digest": "sha256:da1060c6ee8aeed25201faf08fdd04bf837f697524f8f376b0f6ffc92c5f98ce"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-runtime-security"
+      },
+      "ports": [
+        {
+          "default": 8093,
+          "env": "RUNTIME_SECURITY_PORT",
+          "what": "runtime-security API and dashboard"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8093
+      },
+      "contracts": {
+        "provides": [],
+        "consumes": []
+      }
+    },
+    {
+      "name": "agent-economics",
+      "kind": "service",
+      "title": "Agent economics",
+      "description": "Cost metering, budgets and model routing.",
+      "repo": "BulletproofSoftwareAI/bulletproof-agent-economics",
+      "ref": "v1.1.8",
+      "commit": "2d5baff0e1653c5e3cef4c899932ba9a529b05ea",
+      "version": "1.1.8",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-api:1.1.8",
+          "digest": "sha256:fb365d6d7d81b785033902979330ad8aaf6dcd1446de0806abbc4304cc55b6b0"
+        },
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-dashboard:1.1.8",
+          "digest": "sha256:b3bb43cd32dfa7e43298a092fe5fefe992a3e113fefe0ddfa4df76b50fc1466f"
+        },
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-migrations:1.1.8",
+          "digest": "sha256:ebc3f2af6a2fe589802698bedd1abdb248bb70534d88f536f5c86e8c99b3dca4"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-agent-economics"
+      },
+      "ports": [
+        {
+          "default": 8097,
+          "env": "ECONOMICS_PORT",
+          "what": "economics API"
+        },
+        {
+          "default": 8098,
+          "env": "DASHBOARD_PORT",
+          "what": "economics dashboard"
+        }
+      ],
+      "health": {
+        "path": "/health",
+        "port": 8097
+      },
+      "contracts": {
+        "provides": [],
+        "consumes": []
+      },
+      "optional_links": [
+        {
+          "tool": "event-router",
+          "env": [
+            "EVENT_ROUTER_URL",
+            "EVENT_ROUTER_TOKEN"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "docs-portal",
+      "kind": "service",
+      "title": "Docs portal",
+      "description": "Browse and PDF-export project documentation.",
+      "repo": "BulletproofSoftwareAI/bulletproof-docs-portal",
+      "ref": "v0.2.11",
+      "commit": "58ccd7d3ba7e5280c092990eafa452ab15b07a5a",
+      "version": "0.2.11",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-docs-portal:0.2.11",
+          "digest": "sha256:8a58cb06b06e225cef15a530b0cc783426a465ebfa844d62b4a3009d79e9f445"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-docs-portal"
+      },
+      "ports": [
+        {
+          "default": 8094,
+          "env": "DOCS_PORTAL_PORT",
+          "what": "docs portal"
+        }
+      ],
+      "health": {
+        "path": "/healthz",
+        "port": 8094
+      },
+      "contracts": {
+        "provides": [],
+        "consumes": []
+      }
+    },
+    {
+      "name": "compliance-server",
+      "kind": "service",
+      "title": "Compliance server",
+      "description": "bpcd, the compliance evidence server that the bulletproof-compliance plugin records to.",
+      "repo": "BulletproofSoftwareAI/bulletproof-compliance",
+      "ref": "v0.1.1",
+      "commit": "5a8ab81550613a08962f08471810becdb8b97a7c",
+      "version": "0.1.1",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-compliance:0.1.1",
+          "digest": "sha256:c0983ba8e1d2ba809eb8e030cadc5c252c1ae3ebf4a87f05ab1afe278fc9ffab"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-compliance"
+      },
+      "ports": [
+        {
+          "default": 8740,
+          "env": "BPCD_PORT",
+          "what": "bpcd compliance server"
+        }
+      ],
+      "health": {
+        "path": "/healthz",
+        "port": 8740
+      },
+      "contracts": {
+        "provides": [],
+        "consumes": []
+      }
+    },
+    {
+      "name": "process-knowledge-mcp",
+      "kind": "service",
+      "title": "Process knowledge",
+      "description": "MCP server over a process-knowledge collection (stdio; no port).",
+      "repo": "BulletproofSoftwareAI/bulletproof-process-knowledge-mcp",
+      "ref": "v1.0.8",
+      "commit": "6412086e1845925a0396b3983d64108073ed830d",
+      "version": "1.0.8",
+      "images": [
+        {
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-process-knowledge-mcp:1.0.8",
+          "digest": "sha256:4f6bd3a4ef152f51f8ba6765df5391bd369dc754b0cf13188560e756a6af26fd"
+        }
+      ],
+      "signer": {
+        "certificate_identity_regexp": "^https://github\\.com/BulletproofSoftwareAI/\\.github/\\.github/workflows/tool-release\\.yml@",
+        "certificate_oidc_issuer": "https://token.actions.githubusercontent.com",
+        "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-process-knowledge-mcp"
+      },
+      "ports": [],
+      "contracts": {
+        "provides": [],
+        "consumes": []
+      }
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "repo": "BulletproofSoftwareAI/bulletproof-marketplace",
+  "path": "catalog/services.json",
+  "commit": "7b6d6812cf673b991d7981045c9bf06fe4ea3c83",
+  "sha256": "b4c22b273ed134560ad0b0916d69734169bb97d8fba895b6764a14143649a7e2",
+  "note": "Pinned to bulletproof-marketplace PR 26's head until it merges; re-pin to the merge commit on main before this lands."
+}

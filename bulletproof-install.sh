@@ -4,9 +4,9 @@
 #   sh bulletproof-install.sh                          a checklist; the recommended set is ticked
 #   sh bulletproof-install.sh --tools memory,governance --yes
 #   sh bulletproof-install.sh --profile recommended --yes      (or --profile all)
-#   sh bulletproof-install.sh --add agentdr            install one more tool and wire it in
+#   sh bulletproof-install.sh --add agentxdr           install one more tool and wire it in
 #                                                      (one already installed: set it up again)
-#   sh bulletproof-install.sh --remove agentdr         back it up, then remove it (data kept)
+#   sh bulletproof-install.sh --remove agentxdr        back it up, then remove it (data kept)
 #   sh bulletproof-install.sh --list                   every tool, one line each
 #
 # It only orchestrates: each tool still installs on its own, and this script runs that tool's
@@ -25,7 +25,7 @@
 # .env (mode 0600) and never printed.
 #
 # Needs: a POSIX shell, awk, sed, od, tar; claude for plugins; git and docker (with compose) for
-# services; curl for a tool installed by its release's own script (AgentDR). Nothing else.
+# services; curl for a tool installed by its release's own script (AgentXDR). Nothing else.
 #
 # Exit codes: 0 done (or nothing to do); 1 a step failed, or --profile recommended holds a tool
 # that cannot be installed yet (its message says which); 2 the command line is wrong (unknown

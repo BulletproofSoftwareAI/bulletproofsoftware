@@ -1,6 +1,6 @@
 {
   "contract": "catalog/v1-draft",
-  "about": "The tools bulletproof-install.sh offers. A local draft kept beside the script, in the field names of the catalog/v1 draft (bulletproof-marketplace PR #24), until catalog/v1 is published there. Plugins install from the marketplace below, at the release it pins. Services install from their own repository at the commit named here, by their own install command or compose file.",
+  "about": "The tools bulletproof-install.sh offers. Service versions (ref, commit, version and, for a tool installed by its release's own script, install.script and install.sha256) are derived from bulletproof-marketplace's catalog/services.json, the single source of truth (catalog/v1), by build/sync_catalog.py from the pinned copy in catalog/. Plugins install from the marketplace below, at the release it pins. Services install from their own repository at the commit named here, by their own install command or compose file.",
   "marketplace": {
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
@@ -83,9 +83,9 @@
       "description": "Tiered agent memory over MCP, with its own dashboard",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-memory",
-      "ref": "v1.1.29",
-      "commit": "5e26dd26f6c03e5f11f943cc11a067cfc0625255",
-      "version": "1.1.29",
+      "ref": "v3.0.0",
+      "commit": "db109e70dcbd0abece1f56cab98a64eaa726eee9",
+      "version": "3.0.0",
       "install": {
         "command": "bash install.sh",
         "cwd": "{dir}",
@@ -108,9 +108,9 @@
       "description": "Event bus with a dead-letter queue",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-event-router",
-      "ref": "v1.1.4",
-      "commit": "c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d",
-      "version": "1.1.4",
+      "ref": "v1.2.0",
+      "commit": "bdfd38c5feae1db6348ac68097c0b0f35089261a",
+      "version": "1.2.0",
       "env_file": "{dir}/.env",
       "env_example": "{dir}/.env.example",
       "secrets": [
@@ -141,9 +141,9 @@
       "description": "Outcome metrics and predictive scaling from events",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-metrics-engine",
-      "ref": "v1.3.1",
-      "commit": "a91adeda3a105ee33f15d68281a3727917f777f2",
-      "version": "1.3.1",
+      "ref": "v1.3.2",
+      "commit": "ed56fe7aa8c8b106872405c8255ac0ac14a97952",
+      "version": "1.3.2",
       "env_file": "{dir}/.env",
       "secrets": [
         "METRICS_API_TOKEN"
@@ -192,9 +192,9 @@
       "description": "Authenticated, audited agent-to-agent calls",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-a2a-gateway",
-      "ref": "v1.2.17",
-      "commit": "9b04cf85fbce094a44594ffd84b5ddd48671bdb0",
-      "version": "1.2.17",
+      "ref": "v1.2.18",
+      "commit": "ff3ae2ef3cd49b9db6e79542af20bb279cc9197d",
+      "version": "1.2.18",
       "env_file": "{dir}/.env",
       "env_example": "{dir}/.env.example",
       "secrets": [
@@ -242,23 +242,23 @@
       ]
     },
     {
-      "name": "agentdr",
+      "name": "agentxdr",
       "kind": "service",
-      "title": "AgentDR",
+      "title": "AgentXDR",
       "description": "Detection and response for AI agents",
       "status": "available",
-      "repo": "BulletproofSoftwareAI/bulletproof-agentdr",
-      "ref": "v0.3.0",
-      "commit": "a11c999f0126f7df7387f078d279570ff74cea42",
-      "version": "0.3.0",
+      "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
+      "ref": "v0.4.3",
+      "commit": "81319c052990a30693766bf982445147957aa4e8",
+      "version": "0.4.3",
       "env_file": "{dir}/run/.env",
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentdr/releases/download/v0.3.0/install.sh",
-        "sha256": "b39053b89da1d478a2ea34ebf62bbf4b955a0204224eb54952d681d53ec334f1",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.3/install.sh",
+        "sha256": "624d46fc4b159c761015749614ca8d52d1e1b52193520b6058d28537a4620bc5",
         "command": "sh install.sh",
         "cwd": "{dir}",
         "env": {
-          "AGENTDR_HOME": "{dir}/run"
+          "AGENTXDR_HOME": "{dir}/run"
         },
         "steps": [
           [
@@ -275,23 +275,23 @@
         {
           "tool": "event-router",
           "env": [
-            "AGENTDR_ROUTER_URL",
-            "AGENTDR_ROUTER_TOKEN"
+            "AGENTXDR_ROUTER_URL",
+            "AGENTXDR_ROUTER_TOKEN"
           ],
           "set": {
-            "AGENTDR_ROUTER_URL": "http://host.docker.internal:8085"
+            "AGENTXDR_ROUTER_URL": "http://host.docker.internal:8085"
           },
           "copy": [
             [
-              "AGENTDR_ROUTER_TOKEN",
+              "AGENTXDR_ROUTER_TOKEN",
               "EVENT_ROUTER_TOKEN"
             ]
           ],
-          "without": "AgentDR ingests over its own API only"
+          "without": "AgentXDR ingests over its own API only"
         },
         {
           "tool": "authz-broker",
-          "without": "AgentDR alerts only: it pulls no broker decisions"
+          "without": "AgentXDR alerts only: it pulls no broker decisions"
         }
       ]
     },
@@ -302,9 +302,9 @@
       "description": "Agent identity, behaviour monitoring, SOC 2 evidence",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-runtime-security",
-      "ref": "v2.0.10",
-      "commit": "d8cd7af6611e3898905f890f9e9f0bcaa826d150",
-      "version": "2.0.10",
+      "ref": "v2.0.11",
+      "commit": "4d240e6f54b407deea84f7f05fc8a29867f19388",
+      "version": "2.0.11",
       "env_file": "{dir}/.env",
       "env_example": "{dir}/.env.example",
       "secrets": [
@@ -337,9 +337,9 @@
       "description": "Cost metering, budgets and model routing",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-agent-economics",
-      "ref": "v1.1.7",
-      "commit": "d9a2ecdfe95d6ea2968c27bb81fdbe8952b80ca7",
-      "version": "1.1.7",
+      "ref": "v1.1.8",
+      "commit": "2d5baff0e1653c5e3cef4c899932ba9a529b05ea",
+      "version": "1.1.8",
       "env_file": "{dir}/.env",
       "env_example": "{dir}/.env.example",
       "secrets": [
@@ -391,9 +391,9 @@
       "description": "Turns web pages and documents into clean Markdown",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-markdown-for-agents",
-      "ref": "v1.1.6",
-      "commit": "9781142159095a960563aaae0429ecb613a5e316",
-      "version": "1.1.6",
+      "ref": "v1.1.7",
+      "commit": "d600ab641cb58415192bcfa8c8acf9ec2886280e",
+      "version": "1.1.7",
       "install": {
         "command": "docker compose up -d --build",
         "cwd": "{dir}",
@@ -419,9 +419,9 @@
       "description": "Browse and PDF-export project documentation",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-docs-portal",
-      "ref": "v0.2.10",
-      "commit": "93858ba5c27344b68b823e56e65a3549fbdcc0f2",
-      "version": "0.2.10",
+      "ref": "v0.2.11",
+      "commit": "58ccd7d3ba7e5280c092990eafa452ab15b07a5a",
+      "version": "0.2.11",
       "env_file": "{dir}/.env",
       "secrets": [
         "DOCS_PORTAL_TOKEN"
@@ -543,7 +543,7 @@
       "title": "Authz broker",
       "description": "Agent authorization and a signed decision ledger",
       "status": "coming-soon",
-      "reason": "its one-command install is being added"
+      "reason": "v0.3.0 has its own install.sh, but the picker does not run it yet (its first run prints the broker's tokens)"
     },
     {
       "name": "process-knowledge-mcp",

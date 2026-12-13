@@ -44,7 +44,7 @@ AVAILABLE = [t["name"] for t in CATALOG["tools"] if t["status"] == "available"]
 COMING_SOON = [t["name"] for t in CATALOG["tools"] if t["status"] == "coming-soon"]
 LINKS = [(t["name"], link) for t in CATALOG["tools"] for link in t.get("optional_links", [])]
 # What the curl stub serves as a tool's release install script.
-DOWNLOAD = 'echo "install.sh ran in $(pwd) AGENTDR_HOME=${AGENTDR_HOME-}" >>"$STUB_LOG"\n'
+DOWNLOAD = 'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n'
 BUNDLED = set(TOOLS["dashboard"]["bundles"])
 SHELL = "/bin/dash" if Path("/bin/dash").is_file() else "/bin/sh"
 
@@ -86,7 +86,7 @@ case $1 in
         mkdir -p "$dest/.git"
         sha=$(awk -v k="$url $ref" '$1 " " $2 == k { print $3 }' "$STUB_DIR/shas")
         printf '%s\n' "${sha:-0000000000000000000000000000000000000000}" >"$dest/.git/stub-sha"
-        printf 'echo "install.sh ran in $(pwd) AGENTDR_HOME=${AGENTDR_HOME-}" >>"$STUB_LOG"\n' >"$dest/install.sh"
+        printf 'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n' >"$dest/install.sh"
         printf '# example\nEXAMPLE_SETTING=1\nA2A_AUDIT_EVENT_ROUTER_URL=http://localhost:8085/events\n' >"$dest/.env.example"
         ;;
     rev-parse) cat "$dir/.git/stub-sha" ;;
@@ -270,7 +270,7 @@ def test_the_catalog_holds_marcs_recommended_set_and_the_one_plugin_dependency()
             assert len(t["commit"]) == 40 and t["ref"] == "v" + t["version"], t["name"]
         if t["status"] == "available" and t["kind"] != "plugin":
             assert t["install"]["command"], t["name"]
-    assert len(TOOLS["agentdr"]["install"]["sha256"]) == 64
+    assert len(TOOLS["agentxdr"]["install"]["sha256"]) == 64
     for tool, link in LINKS:
         assert link["tool"] in TOOLS and link["without"], tool
         assert set(link.get("env", [])) == set(link.get("set", {})) | {c[0] for c in link.get("copy", [])}
@@ -320,8 +320,8 @@ def test_every_tool_installs_alone(world, tool):
             assert calls[-1] == f"docker | {d} | {' '.join(step[1:])}"
         else:
             assert calls[-1].startswith(f"install.sh ran in {d}")
-        if tool == "agentdr":
-            assert calls[-1].endswith(f"AGENTDR_HOME={d}/run")
+        if tool == "agentxdr":
+            assert calls[-1].endswith(f"AGENTXDR_HOME={d}/run")
         for key in t.get("secrets", []):
             f = world.env_file(tool)
             assert stat.S_IMODE(f.stat().st_mode) == 0o600
@@ -364,11 +364,11 @@ def test_a_pair_is_wired_together_and_the_token_is_never_printed(world):
 
 
 def test_a_link_into_the_dashboard_stack_is_reported_not_wired(world):
-    proc = ok(world.run("--tools", "agentdr,dashboard,event-router", "--yes"))
+    proc = ok(world.run("--tools", "agentxdr,dashboard,event-router", "--yes"))
     assert "event-router" not in world.installed()
     assert "Provided by the dashboard stack: event-router" in proc.stdout
-    assert "agentdr is not wired to event-router, which runs inside the dashboard stack" in proc.stdout
-    assert links_block(world.env_file("agentdr")) == []
+    assert "agentxdr is not wired to event-router, which runs inside the dashboard stack" in proc.stdout
+    assert links_block(world.env_file("agentxdr")) == []
 
 
 # --- hard dependency ------------------------------------------------------------------------
@@ -585,7 +585,7 @@ def test_tools_env_is_written_only_with_the_dashboard(world):
 
 def test_add_and_remove_keep_tools_env_current(world):
     ok(world.run("--tools", "dashboard", "--yes"))
-    assert "event-router" in not_installed(world) and "agentdr" in not_installed(world)
+    assert "event-router" in not_installed(world) and "agentxdr" in not_installed(world)
 
     # A tool the stack runs: --add only counts it in, and the dashboard restarts to read that.
     world.log.write_text("")
@@ -615,10 +615,10 @@ def test_add_and_remove_keep_tools_env_current(world):
     assert "event-router" not in not_installed(world)
 
     # A tool installed on its own: the same list follows --add and --remove.
-    ok(world.run("--add", "agentdr", "--yes"))
-    assert "agentdr" not in not_installed(world)
-    ok(world.run("--remove", "agentdr", "--yes"))
-    assert "agentdr" in not_installed(world)
+    ok(world.run("--add", "agentxdr", "--yes"))
+    assert "agentxdr" not in not_installed(world)
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    assert "agentxdr" in not_installed(world)
     assert stack_up(world) in world.calls()
 
 
@@ -639,13 +639,13 @@ def test_a_failed_install_records_no_pick(world):
 
 
 def test_a_failed_dashboard_restart_does_not_stop_a_removal_halfway(world):
-    ok(world.run("--tools", "dashboard,agentdr", "--yes"))
-    proc = world.run("--remove", "agentdr", "--purge", "--yes",
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    proc = world.run("--remove", "agentxdr", "--purge", "--yes",
                      STUB_FAIL="compose --env-file images.lock --env-file tools.env up -d")
     assert proc.returncode == 1
     assert "starting the stack again failed" in proc.stderr
-    assert world.installed() == ["dashboard"] and not world.tool_dir("agentdr").exists()
-    assert "agentdr" in not_installed(world)
+    assert world.installed() == ["dashboard"] and not world.tool_dir("agentxdr").exists()
+    assert "agentxdr" in not_installed(world)
 
 
 def test_a_dry_run_says_what_tools_env_would_say_and_writes_nothing(world):
@@ -737,7 +737,7 @@ def test_remove_refuses_a_tool_another_needs_and_a_failed_backup_removes_nothing
 
 
 def test_remove_of_something_not_installed_is_a_no_op(world):
-    assert "not installed; nothing to remove" in ok(world.run("--remove", "agentdr", "--yes")).stdout
+    assert "not installed; nothing to remove" in ok(world.run("--remove", "agentxdr", "--yes")).stdout
 
 
 # --- errors ---------------------------------------------------------------------------------
@@ -796,10 +796,10 @@ def test_a_commit_that_is_not_the_catalogs_is_refused(world):
 
 
 def test_a_download_that_is_not_the_catalogs_is_refused(world):
-    proc = world.run("--tools", "agentdr", "--yes", BP_CATALOG=str(ROOT / "catalog.json"))
+    proc = world.run("--tools", "agentxdr", "--yes", BP_CATALOG=str(ROOT / "catalog.json"))
     assert proc.returncode == 1
-    assert f"not the catalog's {TOOLS['agentdr']['install']['sha256']}: not used" in proc.stderr
-    assert not (world.tool_dir("agentdr") / "install.sh").exists() and world.installed() == []
+    assert f"not the catalog's {TOOLS['agentxdr']['install']['sha256']}: not used" in proc.stderr
+    assert not (world.tool_dir("agentxdr") / "install.sh").exists() and world.installed() == []
 
 
 def test_a_failed_install_keeps_what_came_before(world):
@@ -1123,5 +1123,5 @@ def test_the_stacks_project_is_compose_project_name_then_compose_yamls_name_then
 
 
 def test_tools_away_from_the_stack_never_look_for_it(world):
-    ok(world.run("--tools", "governance,agentdr", "--yes"))
+    ok(world.run("--tools", "governance,agentxdr", "--yes"))
     assert world.probes() == []

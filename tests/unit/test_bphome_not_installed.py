@@ -370,7 +370,7 @@ def test_an_id_that_is_no_light_s_tool_changes_nothing(secrets_dir):
     Code Hardener (whose light reads its pairing key, not this setting) leave every source
     as it is installed."""
     installed = sources_for(secrets_dir, {}, memory=MemoryCache())
-    named = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED": "agentdr,memroy,codehardener"},
+    named = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED": "agentxdr,memroy,codehardener"},
                         memory=MemoryCache())
     assert set(named) == set(installed)
     for key in named:
