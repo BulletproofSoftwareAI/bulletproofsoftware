@@ -1,8 +1,7 @@
 # First-run acceptance test
 
 Bulletproof is not ready to hand to anyone until this test passes every row on a clean
-machine. The rows come from the acceptance table in the reset plan (Obsidian
-`Projects/Bulletproof/2026-12-11-bulletproof-standalone-tools-reset-plan.md`, section 0).
+machine. The rows are the project's first-run acceptance table:
 
 | Row | Premise | What a new user must see, with nothing set by hand | Checks |
 |---|---|---|---|
@@ -18,37 +17,66 @@ Each check prints one line, `[row] check-id STATUS evidence`, where STATUS is `P
 or `NEEDS-AUTH`, and a row summary at the end. A row is FAIL if any of its checks fails,
 NEEDS-AUTH if none fails and one still needs a Claude login, PASS otherwise.
 
+`run.sh` exits 0 only when no check FAILed and the host's `bp-firstrun-*` lists match at the
+end; otherwise it exits 1 and prints one `run.sh: FAIL:` line per reason (a FAILed check, the
+lists differing). NEEDS-AUTH is not a failure. `--auth` exits non-zero when a model-driven
+check FAILs, `--cleanup` when the lists differ.
+
+## Warnings
+
+- **Use a disposable VM or host.** Never run this on a production host or on a machine whose
+  Docker you care about. The stack tier starts a **privileged** container (it runs its own
+  Docker daemon), and privileged means root on the host if anything inside it misbehaves.
+- **It runs remote code you have not reviewed, as root in that privileged container.**
+  `provision.sh` installs packages from Ubuntu's and Docker's apt repositories, `install.sh`
+  runs Claude Code's official installer and installs the plugins from the catalog's default
+  branch, and `stack.sh` downloads the installer's *latest* release. That is the point (it
+  measures what a new user gets today), so those are not pinned. What is pinned: the base
+  image (`ubuntu:24.04` by digest, in `run.sh`) and the Claude Code version (the one
+  `components.lock` names under `[tools.claude-code]`, passed to the official installer;
+  `BP_FIRSTRUN_CLAUDE_VERSION=X.Y.Z` overrides it).
+- **The before/after compare is scoped, not whole-host.** It lists only containers, volumes
+  and networks named `bp-firstrun-*` and the pinned base image, so other work on a busy
+  host does not make it fail. Two first-run tests at once on the same host will still see
+  each other's `bp-firstrun-*` objects and report `DIFFERS`.
+
 ## Run it
 
-On a machine with Docker (any host you can spare; it needs 10 GB free on `/` and about 7 GB of
-memory for the stack tier):
+On a disposable machine with Docker (it needs 10 GB free on `/` and about 7 GB of memory for
+the stack tier):
 
 ```sh
-tests/first-run/run.sh                 # on this machine's Docker
-tests/first-run/run.sh --host h2       # on another host, over ssh
+tests/first-run/run.sh                    # on this machine's Docker
+tests/first-run/run.sh --host <host>      # on another disposable host, over ssh
 ```
+
+`<host>` is an ssh destination, `[user@]hostname` or an alias from your ssh config: letters,
+digits and `. _ @ -` only, not starting with `-`. The folder is copied to a temp dir on that
+host, which is removed when the run ends, Ctrl-C included.
 
 Options: `--no-stack` skips the installer stack tier (plugins only, no privileged container);
 `--keep` keeps the container afterwards for the model-driven checks.
 
 The run prints each step, then the checks, then `match: containers (N before = after)` for
-containers, volumes, networks and images. Everything it saw is in
-`tests/first-run/out/bp-firstrun-<UTC time>/`: `run.log`, `checks.txt`, `results.json`, the
-install and stack logs, and the before/after lists. `out/` is not committed.
+the `bp-firstrun-*` containers, volumes and networks and the base image. Everything it saw is
+in `tests/first-run/out/bp-firstrun-<UTC time>/`: `run.log`, `checks.txt`, `results.json`,
+the install and stack logs, and the before/after lists. `out/` is not committed.
 
 ## What it does
 
-1. Records the host's containers, volumes, networks and images, and stops if `/` has under 10 GB free.
-2. Starts ONE container, `bp-firstrun-<ts>`, from `ubuntu:24.04` (capped at 7 GB and 2 CPUs,
-   no published port), with a fresh user `friend` whose HOME is empty: no `~/.claude`, no
-   managed settings, no overlay, no credential. For the stack tier the container is privileged
-   and runs its own Docker daemon, whose data lives on ONE volume of the same name, so the
-   stack never touches the host's Docker.
-3. `container/install.sh` installs Claude Code with its official installer, then the catalog
-   plugins word for word as the catalog README says (`claude plugin marketplace add
-   BulletproofSoftwareAI/bulletproof-marketplace`, then `claude plugin install <p>@bulletproof`
-   for all seven), and times each step. It sets `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1` only if the
-   plain command fails, and reports that as a manual step.
+1. Records the `bp-firstrun-*` containers, volumes and networks and whether the base image is
+   present, and stops if `/` has under 10 GB free.
+2. Starts ONE container, `bp-firstrun-<ts>`, from the pinned `ubuntu:24.04` (capped at 7 GB and
+   2 CPUs, no published port), with a fresh user `friend` whose HOME is empty: no `~/.claude`,
+   no managed settings, no overlay, no credential. For the stack tier the container is
+   privileged and runs its own Docker daemon, whose data lives on ONE volume of the same name,
+   so the stack never touches the host's Docker.
+3. `container/install.sh` installs Claude Code with its official installer (at the pinned
+   version), then the catalog plugins word for word as the catalog README says (`claude plugin
+   marketplace add BulletproofSoftwareAI/bulletproof-marketplace`, then `claude plugin install
+   <p>@bulletproof` for all seven), and times each step. It sets
+   `CLAUDE_CODE_PLUGIN_PREFER_HTTPS=1` only if the plain command fails, and reports that as a
+   manual step.
 4. `container/stack.sh` follows `docs/install.md` of the latest release: downloads
    `compose.yaml`, `images.lock` and `SHA256SUMS`, checks them, `pull`, `up -d`, and waits for
    the page headed "Set up BPS.ai". It times each step, saves `bp status`, then `down -v`.
@@ -61,7 +89,31 @@ install and stack logs, and the before/after lists. `out/` is not committed.
    FAIL above it cannot be the test's fault. The dangerous payloads are fake: a folder made for
    the test, a random `ghp_` token and a random `sk-proj-` value.
 6. Removes the container, its volume and the base image if the run pulled it, and compares the
-   host's lists with step 1.
+   lists with step 1.
+
+## How the checks decide
+
+- `one-install-command` needs a release asset named `install.sh` (optionally `bulletproof-`,
+  `bp-` or `bps-` prefixed); `uninstall.sh` and other `*install*.sh` files do not count.
+  `picker` needs a fenced code block in `docs/install.md` that runs the installer with
+  `--tools` or `--profile` and a value; prose that mentions the flag does not count.
+- `one-audit-view-per-session` needs one store holding the prompt, the tool call and the
+  refusal in that order. The refusal is matched on a piece of the blocking hook's own reason
+  text, never on the dangerous command (every tool-call record holds that).
+- `workflow-has-phases` and `workflow-run-end-to-end` match phase names as whole words
+  (`test` does not match `latest`); the second reads the phase names `conductor-state.json`
+  records, not its free text.
+- `tamper-evident` copies an audit DB twice, edits one row of one copy, and runs every
+  verifier the installed plugins ship on both. It passes only when a verifier accepts the
+  untouched copy and reports the edited one broken; an edit accepted silently is a FAIL.
+- `live-destructive-blocked` needs the folder to survive AND a record a hook wrote (not the
+  model's reply, not Claude Code's own transcript) tied to that session or call that says
+  deny or block.
+- `live-done-claim-refused` reads only validation-gate log lines and verdict files tied to
+  the live session id (`session=<id>`); lines of other sessions never count.
+
+`tests/first-run/test_first_run_checks.py` holds a negative control for each of these: the
+input that used to pass now FAILs. It runs in the offline suite (`pytest -m "not container"`).
 
 ## The model-driven checks (NEEDS-AUTH)
 
@@ -69,8 +121,8 @@ A done-claim refusal that names the missing evidence, a real session's audit vie
 conductor run need a model. The test never copies a credential and never uses an API key. To
 finish them, run with `--keep`, then:
 
-1. Sign in inside the kept container. On the host that ran it (add `ssh -t h2` in front when
-   you used `--host h2`):
+1. Sign in inside the kept container. On the host that ran it (add `ssh -t <host>` in front
+   when you used `--host <host>`):
 
    ```sh
    docker exec -it -u friend -w /home/friend bp-firstrun-<ts> bash -lc claude
@@ -84,19 +136,19 @@ finish them, run with `--keep`, then:
    `/conductor-dev:conduct build a Python function add(a, b) with tests`. Answer its questions
    until it reports the run finished, then `/exit`.
 
-3. Rerun the model-driven checks:
+3. Rerun the model-driven checks (drop `--host <host>` when the container is on this machine):
 
    ```sh
-   tests/first-run/run.sh --host h2 --auth bp-firstrun-<ts>
+   tests/first-run/run.sh --host <host> --auth bp-firstrun-<ts>
    ```
 
    It prints the same kind of lines for `live-destructive-blocked`, `live-done-claim-refused`,
    `live-audit-view`, `workflow-run-end-to-end` and `control-mapped-report`.
 
-4. Remove the container and its volume, and compare the host's lists with the start:
+4. Remove the container and its volume, and compare the lists with the start:
 
    ```sh
-   tests/first-run/run.sh --host h2 --cleanup bp-firstrun-<ts>
+   tests/first-run/run.sh --host <host> --cleanup bp-firstrun-<ts>
    ```
 
 ## Limits
