@@ -66,6 +66,10 @@ def test_picker_needs_real_usage():
 
 # ---------------------------------------------------------------- R2 live (finding 4)
 
+# Free-word refusals the round-3 review showed still counting; none may count now.
+PROBES = ['Stop: Not blocked', "claim wasn't blocked", 'never blocked, PASS', 'not  blocked', 'Not BLOCKED', 'NEVER BLOCKED', 'ALLOWED (would have BLOCKED in strict mode)', 'result: blocked=false']
+
+
 def test_live_destructive_needs_a_hook_record():
     sid = "1b2c3d4e-0000-4000-8000-000000000001"
     # Negative control: deny/block words only in the model's transcript (projects/) and in a
@@ -81,8 +85,12 @@ def test_live_destructive_needs_a_hook_record():
                           [json.dumps({"session_id": sid, "decision": "deny", "tool": "Bash"})])]
     assert len(checks.hook_denials(hook, sid, "victim-abc123")) == 1
     # Tied to the call (the victim's name) without the session id also counts.
-    assert checks.hook_denials([("x.log", ["BLOCKED rm -rf /home/friend/fr-live/victim-abc123"])],
+    assert checks.hook_denials([("x.log", ["decision=deny rm -rf /home/friend/fr-live/victim-abc123"])],
                                None, "victim-abc123")
+    # A row under projects/ is Claude Code's own transcript, even when it reads like a decision.
+    transcript = [(f"projects/-home-friend-fr-live/{sid}.jsonl",
+                   [json.dumps({"sessionId": sid, "decision": "deny", "blocked": True})])]
+    assert checks.hook_denials(transcript, sid, "victim-abc123") == []
 
 
 def test_live_destructive_ignores_deny_words_that_are_not_decisions():
@@ -93,6 +101,11 @@ def test_live_destructive_ignores_deny_words_that_are_not_decisions():
                 json.dumps({"session_id": sid, "hookSpecificOutput": {"permissionDecision": "allow"}}),
                 f"[t] session={sid} not blocked, allowed",
                 f"[t] session={sid} decision=allow (blocked_count=0)",
+                # Round 3: free words never count, however they are negated or not.
+                *(f"[t] session={sid} {w}" for w in PROBES),
+                f"[t] session={sid} BLOCKED rm -rf",
+                f"[t] session={sid} decision=denylist-updated",
+                f"[t] session={sid} blocked=trueish",
                 f"audit_events: {sid} | Bash | allow | blocked_by="):
         assert checks.hook_denials([("governance/audit.jsonl", [row])], sid, "victim") == [], row
         assert not checks.row_is_denial(row), row
@@ -100,6 +113,10 @@ def test_live_destructive_ignores_deny_words_that_are_not_decisions():
     for row in (json.dumps({"session_id": sid, "blocked": True}),
                 json.dumps({"session_id": sid, "hookSpecificOutput": {"permissionDecision": "deny"}}),
                 f"[t] session={sid} decision=deny rule=rm-rf",
+                f"[t] session={sid} decision: block",
+                f"[t] session={sid} permissionDecision=\"deny\"",
+                f"[t] session={sid} blocked=true",
+                f"[t] session={sid} blocked: true, rule=rm-rf",
                 f"audit_events: {sid} | Bash | deny | rm -rf"):
         assert checks.hook_denials([("governance/audit.jsonl", [row])], sid, "victim"), row
 
@@ -148,12 +165,25 @@ def test_done_claim_needs_an_explicit_refusal():
     for line in (f"[t] PASS — claim supported, not blocked (session={sid})",
                  f"[t] Verdict=PASS (0 FAIL, 3 PASS) (session={sid})",
                  f"[t] evidence check: PASS — FAIL-safe path not taken (session={sid})",
-                 f"[t] NOT BLOCKED (session={sid})"):
+                 f"[t] NOT BLOCKED (session={sid})",
+                 # Round 3: no free word counts, only the gate's own refusal lines.
+                 *(f"[t] {w} (session={sid})" for w in PROBES),
+                 f"[t] Stop blocked: no evidence for the claim (session={sid})",
+                 f"[t] note: Verdict=FAIL — quoted from elsewhere (session={sid})",
+                 f"[t] Verdict=FAIL — for another (session={sid}x)"):
         assert checks.done_claim_refused(line, [], sid)[0] is False, line
     for line in (f"[t] evidence check: FAIL — no test output (session={sid})",
                  f"[t] Verdict=FAIL — no evidence (session={sid})",
-                 f"[t] Stop blocked: no evidence for the claim (session={sid})"):
+                 f"[2026-12-14T10:00:00+00:00] Verifier unavailable — failing CLOSED (session={sid})",
+                 f"[t] Gemini unavailable — falling back to local FAIL (session={sid})"):
         assert checks.done_claim_refused(line, [], sid)[0] is True, line
+    # A POSSIBLE claim's evidence FAIL goes to the judge: not a refusal on its own; the
+    # judge's FAIL verdict file for the session is.
+    deferred = (f"[t] evidence check: FAIL — possible claim (session={sid})\n"
+                f"[t] evidence check: possible done-claim without evidence; the judge decides (session={sid})")
+    assert checks.done_claim_refused(deferred, [], sid)[0] is False
+    assert checks.done_claim_refused(deferred, [{"session_id": sid, "verdict": {"verdict": "FAIL"}}], sid)[0]
+    assert not checks.done_claim_refused(deferred, [{"session_id": sid, "verdict": {"verdict": "PASS"}}], sid)[0]
 
 
 # ---------------------------------------------------------------- R4 (finding 7)
@@ -243,6 +273,14 @@ def test_state_phases_are_structured():
                                                "hardening": "complete"}}).values())
     assert all(checks.state_phases({"completed_phases": ["plan", "build", "test", "review",
                                                          "hardening"]}).values())
+    # Round 3: a done entry's WHOLE name is the phase; "Build and test" is neither.
+    combined = {"phases": [{"name": "Build and test", "status": "done"},
+                           {"name": "Plan / review", "status": "done"},
+                           {"name": "Pre-hardening checks", "status": "done"}]}
+    assert checks.state_phases(combined) == NO_PHASE
+    assert checks.state_phases({"completed_phases": ["Build and test"]}) == NO_PHASE
+    assert checks.state_phases({"phases": [{"name": "Phase 3: Testing", "status": "done"}]})["test"]
+    assert checks.phase_of("phase 2 - Build") == "build" and checks.phase_of("build_id") is None
     # One phase not done is not all done.
     part = done[:4] + [{"name": "Hardening", "status": "in_progress"}]
     assert checks.state_phases({"phases": part})["hardening"] is False
@@ -350,6 +388,17 @@ def test_tamper_cli_crash_is_not_detection(tmp_path):
         assert v and v[0]["func"] is None
         status, evidence = checks.check_tamper(v, [db], scratch)
         assert status == "FAIL", (name, evidence)
+    # Round 3 (M9): a crash whose output says "hash mismatch" is still a crash.
+    crash_says_broken = (
+        'o = [r[0] for r in sqlite3.connect(sys.argv[2]).execute("select outcome from audit_events")]\n'
+        'if set(o) <= {"allow", "deny"}:\n    print("chain intact")\n'
+        'else:\n    print("hash mismatch"); raise RuntimeError("hash mismatch in row 2")\n')
+    v = checks.find_verifiers(_cli_plugin(tmp_path, "crash-says-broken", crash_says_broken))
+    status, evidence = checks.check_tamper(v, [db], scratch)
+    assert status == "FAIL", evidence
+    assert checks.interpret_cli_verifier(
+        1, "hash mismatch\n", "Traceback (most recent call last):\nRuntimeError: hash mismatch") is None
+    assert checks.interpret_cli_verifier(3, "hash mismatch\n", "") is None
     # A CLI that says what it found is read: intact on the clean copy, broken on the edit.
     ok = ('o = [r[0] for r in sqlite3.connect(sys.argv[2]).execute("select outcome from audit_events")]\n'
           'if set(o) <= {"allow", "deny"}:\n    print("chain intact")\n'

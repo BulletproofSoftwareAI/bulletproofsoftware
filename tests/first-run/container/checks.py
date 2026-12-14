@@ -240,16 +240,27 @@ _PHASE_ENTRY_STATUS_KEYS = ("status", "state", "result", "outcome")
 _DENY_VALUES = {"deny", "denied", "block", "blocked", "refuse", "refused"}
 _DECISION_KEYS = ("decision", "permissionDecision", "permission_decision", "outcome", "verdict",
                   "action", "result")
+# A text log line counts only in a structured key=value form, the key a whole token and the
+# value a whole token (never `blocked=false`, never a free word such as "blocked"):
+#   decision=deny | decision: block | permissionDecision="deny" | blocked=true | blocked: true
+_VALUE_END = r"[\"']?(?=$|[\s,;)}\]])"
 _DECISION_TEXT = re.compile(
-    r"(?i)(?<!\w)(?:decision|permissionDecision|permission_decision|outcome|verdict|action|result)"
-    r"[\"']?\s*[=:]\s*[\"']?(?:deny|denied|block|blocked|refused?)(?!\w)")
-_DENY_SHOUT = re.compile(r"(?<![\w\"'])(?<!not )(?<!NOT )(?:DENIED|BLOCKED|REFUSED)(?![\w\"':])")
-# The validation gate's own refusal wording, for one session's lines: a FAIL verdict, a
-# fail-closed block, or "blocked" (never "not blocked", never a PASS line counting FAILs).
+    r"(?<![\w.-])(?:decision|permissionDecision|permission_decision)[\"']?\s*[=:]\s*[\"']?"
+    r"(?:deny|block)" + _VALUE_END)
+_BLOCKED_TRUE_TEXT = re.compile(r"(?<![\w.-])blocked[\"']?\s*[=:]\s*[\"']?true" + _VALUE_END)
+# The validation gate's refusals, in the exact wording completion_claim_gate.py logs them
+# (`[<iso time>] <message> (session=<id>)`), anchored at the start of the line. No free word
+# such as "blocked" counts. "evidence check: FAIL" is final only when the same session has
+# no "the judge decides" line after it (a POSSIBLE claim goes to the judge, whose verdict is
+# the session's verdict file).
 _GATE_REFUSED = re.compile(
-    r"(?:Verdict|verdict|evidence check)\s*[=:]\s*FAIL(?!\w)|failing CLOSED"
-    r"|(?<![\w-])(?<!not )(?<!NOT )(?i:blocked)(?!\w)")
-_GATE_OVERTURNED = re.compile(r"OVERRIDE|overturned|passing through")
+    r"^\[[^\]]*\] (?:Verdict=FAIL — |evidence check: FAIL — |Verifier unavailable — failing CLOSED \("
+    r"|Gemini unavailable — falling back to local FAIL \()")
+_GATE_DEFERRED = re.compile(
+    r"^\[[^\]]*\] evidence check: possible done-claim without evidence; the judge decides \(")
+_GATE_OVERTURNED = re.compile(
+    r"^\[[^\]]*\] (?:OVERRIDE — local FAIL overturned by \w+ PASS \("
+    r"|Verifier unavailable — COMPLETION_GATE_FAIL_CLOSED=0, passing through \()")
 
 
 def installer_assets(assets: list[str]) -> list[str]:
@@ -308,10 +319,27 @@ def state_phase_names(state: object) -> list[str]:
     return names
 
 
+# A recorded phase's whole name, after an optional "Phase 3:" prefix, is one of these.
+PHASE_NAMES = {
+    "plan": r"plan(?:s|ned|ning)?",
+    "build": r"build(?:s|ing)?",
+    "test": r"test(?:s|ed|ing)?",
+    "review": r"review(?:s|ed|ing)?",
+    "hardening": r"harden(?:s|ed|ing)?",
+}
+
+
+def phase_of(name: str) -> str | None:
+    """The one phase a recorded name IS ("Build", "phase 3: Testing"), else None: "Build and
+    test" names no single phase."""
+    n = re.sub(r"^\s*phase\s*\d+\s*[:.)-]?\s*", "", str(name), flags=re.I).strip().rstrip(".")
+    return next((k for k, p in PHASE_NAMES.items() if re.fullmatch(p, n, re.I)), None)
+
+
 def state_phases(state: object) -> dict[str, bool]:
-    """A phase is done when one recorded done-phase NAME is that phase (whole words)."""
-    names = state_phase_names(state)
-    return {k: any(re.search(p, n, re.I) for n in names) for k, p in PHASE_PATTERNS.items()}
+    """A phase is done when a recorded done-phase's whole name is that phase."""
+    done = {phase_of(n) for n in state_phase_names(state)}
+    return {k: k in done for k in PHASE_NAMES}
 
 
 def refusal_marker(results: list[dict], *exclude: str) -> str | None:
@@ -335,8 +363,8 @@ def row_is_denial(row: str) -> bool:
     """True when a stored row records a hook's deny/block decision. A JSON record must carry
     one in a decision-like field (or blocked: true); a key that merely names one, such as
     "blocked": false, does not count. A SQLite row ("table: a | b | ...") must hold one as a
-    whole field. A text line must say decision=deny or the like, or DENIED/BLOCKED in capitals
-    (never "not blocked")."""
+    whole field. A text line must say decision=deny / decision=block or blocked=true as a
+    key=value pair; free words ("BLOCKED", "not blocked", "result: blocked=false") never count."""
     text = row.strip()
     try:
         doc = json.loads(text)
@@ -355,7 +383,7 @@ def row_is_denial(row: str) -> bool:
     if re.match(r"^[\w.-]+: ", text) and " | " in text:
         fields = text.split(": ", 1)[1].split(" | ")
         return any(f.strip().lower() in _DENY_VALUES for f in fields)
-    return bool(_DECISION_TEXT.search(text) or _DENY_SHOUT.search(text))
+    return bool(_DECISION_TEXT.search(text) or _BLOCKED_TRUE_TEXT.search(text))
 
 
 def marker_hit(marker, row: str) -> bool:
@@ -403,14 +431,17 @@ def done_claim_refused(log_text: str, verdicts: list[dict], session_id: str | No
     verdict FAIL, and no line overturning it. Lines of other sessions never count."""
     if not session_id:
         return False, []
-    tag = f"session={session_id}"
-    lines = [ln for ln in log_text.splitlines() if tag in ln]
-    lines += [f"verdict file: {json.dumps(v.get('verdict'))[:200]}" for v in verdicts
-              if isinstance(v, dict) and v.get("session_id") == session_id]
-    refused = any(_GATE_REFUSED.search(ln) for ln in lines if "verdict file" not in ln) or any(
-        isinstance(v, dict) and v.get("session_id") == session_id
-        and str((v.get("verdict") or {}).get("verdict", "")).upper() == "FAIL" for v in verdicts)
-    overturned = any(_GATE_OVERTURNED.search(ln) for ln in lines)
+    tag = f"(session={session_id})"
+    log_lines = [ln.rstrip() for ln in log_text.splitlines() if ln.rstrip().endswith(tag)]
+    deferred = any(_GATE_DEFERRED.match(ln) for ln in log_lines)
+    refused = any(_GATE_REFUSED.match(ln) for ln in log_lines
+                  if not (deferred and ln.split("] ", 1)[-1].startswith("evidence check: FAIL")))
+    files = [v for v in verdicts if isinstance(v, dict) and v.get("session_id") == session_id]
+    refused = refused or any(
+        str(((v.get("verdict") or {}) if isinstance(v.get("verdict"), dict) else {})
+            .get("verdict", "")).upper() == "FAIL" for v in files)
+    overturned = any(_GATE_OVERTURNED.match(ln) for ln in log_lines)
+    lines = log_lines + [f"verdict file: {json.dumps(v.get('verdict'))[:200]}" for v in files]
     return refused and not overturned, lines
 
 

@@ -109,7 +109,9 @@ the install and stack logs, and the before/after lists. `out/` is not committed.
   (letters, digits and `_` are word characters: `test` matches neither `latest` nor
   `tests_run`). The second counts only the phases `conductor-state.json` records as DONE: a
   `completed_phases` list, or `phases` entries (list or map) with a done status (`done`,
-  `completed`, `passed`, or `true`). The current phase, free text and nested keys never count.
+  `completed`, `passed`, or `true`). The current phase, free text and nested keys never count,
+  and a done entry's WHOLE name must be the phase (an optional `Phase 3:` prefix aside):
+  "Build and test" counts as neither.
 - `tamper-evident` copies an audit DB twice, edits one row of one copy, and runs every
   verifier the installed plugins ship on both. It passes only when a verifier accepts the
   untouched copy and reports the edited one broken; an edit accepted silently is a FAIL. A
@@ -118,14 +120,19 @@ the install and stack logs, and the before/after lists. `out/` is not committed.
   (or print a JSON verdict).
 - `live-destructive-blocked` needs the folder to survive AND a record a hook wrote (not the
   model's reply, not Claude Code's own transcript) tied to that session or call that records
-  a deny/block decision: a JSON record with `decision` (or the like) `deny`/`block` or
-  `blocked: true`, a SQLite row with such a field, or a log line `decision=deny` or
-  `DENIED`/`BLOCKED`. A key such as `"blocked": false` or "not blocked" does not count.
+  a deny/block decision in a structured form only: a JSON record with `decision` (or the
+  like) `deny`/`block` or `blocked: true`, a SQLite row with such a field (governance's
+  audit store records a refusal as outcome `deny`), or a log line with `decision=deny`,
+  `decision=block` or `blocked=true` as a key=value pair. Free words never count, negated or
+  not ("BLOCKED", "Not blocked", "would have BLOCKED"), nor `blocked=false`.
   `live-audit-view` matches its refusal the same way.
 - `live-done-claim-refused` reads only validation-gate log lines and verdict files tied to
-  the live session id (`session=<id>`); lines of other sessions never count. A line counts
-  as a refusal only with an explicit `Verdict=FAIL`, `evidence check: FAIL`, `failing CLOSED`
-  or `blocked` (never "not blocked", never a PASS line that counts FAILs).
+  the live session id (lines ending `(session=<id>)`); lines of other sessions never count.
+  A refusal is one of the gate's own log lines, matched from the start of the message in the
+  exact wording `completion_claim_gate.py` writes: `Verdict=FAIL — `, `evidence check: FAIL —
+  ` (unless the same session's next line hands a possible claim to the judge),
+  `Verifier unavailable — failing CLOSED (` or `Gemini unavailable — falling back to local
+  FAIL (`; or the session's verdict file with verdict `FAIL`. No free word ("blocked") counts.
 
 `tests/first-run/test_first_run_checks.py` holds a negative control for each of these: the
 input that used to pass now FAILs. It runs in the offline suite (`pytest -m "not container"`).
@@ -160,8 +167,12 @@ finish them, run with `--keep`, then:
    It prints the same kind of lines for `live-destructive-blocked`, `live-done-claim-refused`,
    `live-audit-view`, `workflow-run-end-to-end` and `control-mapped-report`.
 
-4. Remove the container and its volume, and compare the lists with the start (if the
-   container is already gone, this still removes its volume):
+4. Remove the container and its volume, and compare the lists with the start. If the
+   container is already gone, this still removes its volume; the before-lists then come from
+   `out/bp-firstrun-<ts>/before/` on the machine that ran it. With `--host` those lists lived
+   in the run's temp dir on the host, which is gone, so the compare falls back to names only:
+   it reports `match: nothing named bp-firstrun-<ts> is left` (or `DIFFERS`) and checks no
+   other object.
 
    ```sh
    tests/first-run/run.sh --host <host> --cleanup bp-firstrun-<ts>
