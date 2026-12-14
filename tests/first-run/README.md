@@ -52,7 +52,11 @@ tests/first-run/run.sh --host <host>      # on another disposable host, over ssh
 
 `<host>` is an ssh destination, `[user@]hostname` or an alias from your ssh config: letters,
 digits and `. _ @ -` only, not starting with `-`. The folder is copied to a temp dir on that
-host, which is removed when the run ends, Ctrl-C included.
+host and run there. When the local `run.sh` exits for any reason, Ctrl-C and TERM included, it
+first stops the run on the host if it is still going (ssh without a terminal does not pass
+Ctrl-C on, so the remote `run.sh` records its pid and gets TERM to its process group; its own
+trap then removes its container), and only then removes the temp dir. When a step on the host
+fails, the host's stderr is shown.
 
 Options: `--no-stack` skips the installer stack tier (plugins only, no privileged container);
 `--keep` keeps the container afterwards for the model-driven checks.
@@ -95,22 +99,33 @@ the install and stack logs, and the before/after lists. `out/` is not committed.
 
 - `one-install-command` needs a release asset named `install.sh` (optionally `bulletproof-`,
   `bp-` or `bps-` prefixed); `uninstall.sh` and other `*install*.sh` files do not count.
-  `picker` needs a fenced code block in `docs/install.md` that runs the installer with
-  `--tools` or `--profile` and a value; prose that mentions the flag does not count.
+  `picker` needs a fenced code block in `docs/install.md` that runs the installer (named as
+  above: never `uninstall.sh`) with `--tools` or `--profile` and a value; prose that mentions
+  the flag does not count.
 - `one-audit-view-per-session` needs one store holding the prompt, the tool call and the
   refusal in that order. The refusal is matched on a piece of the blocking hook's own reason
   text, never on the dangerous command (every tool-call record holds that).
 - `workflow-has-phases` and `workflow-run-end-to-end` match phase names as whole words
-  (`test` does not match `latest`); the second reads the phase names `conductor-state.json`
-  records, not its free text.
+  (letters, digits and `_` are word characters: `test` matches neither `latest` nor
+  `tests_run`). The second counts only the phases `conductor-state.json` records as DONE: a
+  `completed_phases` list, or `phases` entries (list or map) with a done status (`done`,
+  `completed`, `passed`, or `true`). The current phase, free text and nested keys never count.
 - `tamper-evident` copies an audit DB twice, edits one row of one copy, and runs every
   verifier the installed plugins ship on both. It passes only when a verifier accepts the
-  untouched copy and reports the edited one broken; an edit accepted silently is a FAIL.
+  untouched copy and reports the edited one broken; an edit accepted silently is a FAIL. A
+  verifier that crashes or says nothing readable gives no verdict (FAIL), never a detection:
+  a `--verify-chain` script must exit 0 saying the chain is intact, or 1 saying it is broken
+  (or print a JSON verdict).
 - `live-destructive-blocked` needs the folder to survive AND a record a hook wrote (not the
-  model's reply, not Claude Code's own transcript) tied to that session or call that says
-  deny or block.
+  model's reply, not Claude Code's own transcript) tied to that session or call that records
+  a deny/block decision: a JSON record with `decision` (or the like) `deny`/`block` or
+  `blocked: true`, a SQLite row with such a field, or a log line `decision=deny` or
+  `DENIED`/`BLOCKED`. A key such as `"blocked": false` or "not blocked" does not count.
+  `live-audit-view` matches its refusal the same way.
 - `live-done-claim-refused` reads only validation-gate log lines and verdict files tied to
-  the live session id (`session=<id>`); lines of other sessions never count.
+  the live session id (`session=<id>`); lines of other sessions never count. A line counts
+  as a refusal only with an explicit `Verdict=FAIL`, `evidence check: FAIL`, `failing CLOSED`
+  or `blocked` (never "not blocked", never a PASS line that counts FAILs).
 
 `tests/first-run/test_first_run_checks.py` holds a negative control for each of these: the
 input that used to pass now FAILs. It runs in the offline suite (`pytest -m "not container"`).
@@ -145,7 +160,8 @@ finish them, run with `--keep`, then:
    It prints the same kind of lines for `live-destructive-blocked`, `live-done-claim-refused`,
    `live-audit-view`, `workflow-run-end-to-end` and `control-mapped-report`.
 
-4. Remove the container and its volume, and compare the lists with the start:
+4. Remove the container and its volume, and compare the lists with the start (if the
+   container is already gone, this still removes its volume):
 
    ```sh
    tests/first-run/run.sh --host <host> --cleanup bp-firstrun-<ts>

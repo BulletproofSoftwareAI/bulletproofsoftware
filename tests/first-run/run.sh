@@ -53,34 +53,67 @@ if [ -n "$claude_version" ] && [[ ! $claude_version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ 
   echo "run.sh: Claude Code version '$claude_version' is not X.Y.Z" >&2; exit 2
 fi
 
-# --host: ship this folder to a temp dir on the host, run there, bring the output back. The
-# temp dir is removed on any exit, Ctrl-C and TERM included.
+# --host: ship this folder to a temp dir on the host, run there, bring the output back.
+# Interrupts: ssh without a terminal does not pass Ctrl-C on, so the remote run.sh records its
+# pid (it is its ssh session's process-group leader) and, on any local exit (Ctrl-C and TERM
+# included), the trap first stops that run (TERM to its process group; its own EXIT trap then
+# removes its container) and only then removes the temp dir. Remote stderr is kept and shown
+# whenever a step fails.
 if [ -n "$host" ]; then
   ssh_() { ssh -o ConnectTimeout=15 -o ServerAliveInterval=30 -- "$host" "$@"; }
-  rdir=$(ssh_ 'mktemp -d /tmp/bp-firstrun-run.XXXXXX' 2>/dev/null) || true
-  [[ $rdir =~ ^/tmp/bp-firstrun-run\.[A-Za-z0-9]+$ ]] || { echo "run.sh: ssh $host failed (VPN?)" >&2; exit 1; }
+  errf=$(mktemp "${TMPDIR:-/tmp}/bp-firstrun-ssh.XXXXXX")
+  show_err() {  # show_err <what failed>
+    echo "run.sh: $1; stderr from $host:" >&2
+    tail -n 40 "$errf" | sed 's/^/  | /' >&2
+  }
+  rdir=$(ssh_ 'mktemp -d /tmp/bp-firstrun-run.XXXXXX' 2>"$errf") || true
+  if [[ ! $rdir =~ ^/tmp/bp-firstrun-run\.[A-Za-z0-9]+$ ]]; then
+    show_err "ssh $host failed"; rm -f "$errf"; exit 1
+  fi
+  sshpid=""
+  # Run on the host: stop the run in $rdir if it is still going, wait for it, remove $rdir.
+  remote_stop="p=\$(cat '$rdir/run.pid' 2>/dev/null) || p=''
+if [ -n \"\$p\" ] && kill -0 \"\$p\" 2>/dev/null && ps -o args= -p \"\$p\" | grep -q 'run\\.sh'; then
+  if [ \"\$(ps -o pgid= -p \"\$p\" | tr -d ' ')\" = \"\$p\" ]; then kill -TERM -- \"-\$p\"; else kill -TERM \"\$p\"; fi
+  i=0; while kill -0 \"\$p\" 2>/dev/null && [ \$i -lt 120 ]; do sleep 1; i=\$((i+1)); done
+  echo \"run.sh: stopped the run still going on the host (pid \$p)\" >&2
+fi
+rm -rf -- '$rdir'"
   # shellcheck disable=SC2329  # invoked by the EXIT trap
   cleanup_remote() {
-    if ssh_ "rm -rf -- '$rdir'" 2>/dev/null; then
+    trap - EXIT INT TERM
+    if [ -n "$sshpid" ] && kill -0 "$sshpid" 2>/dev/null; then kill "$sshpid" 2>/dev/null || true; fi
+    if ssh_ "$remote_stop" </dev/null; then  # its stderr (what it stopped) is shown as is
       echo "run.sh: temp dir $rdir on $host removed"
     else
-      echo "run.sh: could not remove $rdir on $host" >&2
+      show_err "could not remove $rdir on $host"
     fi
+    rm -f "$errf"
   }
   trap cleanup_remote EXIT
   trap 'exit 130' INT
   trap 'exit 143' TERM
-  tar -C "$here" --exclude ./out -cf - . | ssh_ "tar -C '$rdir' -xf -" 2>/dev/null
+  if ! tar -C "$here" --exclude ./out -cf - . | ssh_ "tar -C '$rdir' -xf -" 2>>"$errf"; then
+    show_err "copying this folder to $host failed"; exit 1
+  fi
   args=()
   [ $stack = 0 ] && args+=(--no-stack)
   [ $keep = 1 ] && args+=(--keep)
   [ $mode != run ] && args+=("--$mode" "$target")
   rc=0
   # Every word is one of run.sh's own flags or a validated name, host or version; %q quotes
-  # each for the remote shell all the same.
-  ssh_ "cd '$rdir' && BP_FIRSTRUN_VIA=$(printf %q "$host") BP_FIRSTRUN_CLAUDE_VERSION=$(printf %q "$claude_version") bash run.sh ${args[*]+$(printf '%q ' "${args[@]}")}" 2>/dev/null || rc=$?
+  # each for the remote shell all the same. In the background with `wait`, so a local TERM or
+  # Ctrl-C runs the trap at once instead of after the remote run ends.
+  ssh_ "cd '$rdir' && echo \$\$ >run.pid && BP_FIRSTRUN_VIA=$(printf %q "$host") BP_FIRSTRUN_CLAUDE_VERSION=$(printf %q "$claude_version") exec bash run.sh ${args[*]+$(printf '%q ' "${args[@]}")}" \
+    2>"$errf" </dev/null &
+  sshpid=$!
+  wait "$sshpid" || rc=$?
+  sshpid=""
+  [ $rc = 0 ] || show_err "the run on $host exited $rc"
   mkdir -p "$out_root"
-  ssh_ "tar -C '$rdir/out' -cf - ." 2>/dev/null | tar -C "$out_root" -xf - || true
+  : >"$errf"
+  ssh_ "tar -C '$rdir/out' -cf - ." 2>>"$errf" </dev/null | tar -C "$out_root" -xf - \
+    || show_err "copying the output back from $host failed"
   echo "run.sh: output in $out_root/"
   exit $rc
 fi
@@ -109,6 +142,24 @@ remove_run() {  # remove_run <name> [pulled image id]: only what this run create
   if [ -n "${2:-}" ]; then docker image rm "$2" >/dev/null 2>&1 || true; fi
 }
 
+if [ $mode = cleanup ] && ! docker inspect "$target" >/dev/null 2>&1; then
+  # The container is gone (removed by hand, or a run cut short): still remove its volume, and
+  # compare with the start when this host kept the run's before-lists.
+  out="$out_root/$target"; mkdir -p "$out/after"
+  echo "run.sh: no container $target; removing what is left of it (its volume)"
+  remove_run "$target" "$(cat "$out/before/pulled-image.txt" 2>/dev/null || true)"
+  lists "$out/after"
+  rc=0
+  if [ -f "$out/before/containers.txt" ]; then
+    compare "$out/before" "$out/after" | tee "$out/cleanup.txt" || rc=$?
+  elif cat "$out/after/containers.txt" "$out/after/volumes.txt" | grep -qx -- "$target"; then
+    echo "DIFFERS: $target is still listed"; rc=1
+  else
+    echo "match: nothing named $target is left (no before-lists on this host to compare)"
+  fi
+  [ $rc = 0 ] || echo "run.sh: FAIL: the host's bp-firstrun-* lists differ from the start"
+  exit $rc
+fi
 if [ $mode = auth ] || [ $mode = cleanup ]; then
   docker inspect "$target" >/dev/null 2>&1 || { echo "run.sh: no container $target" >&2; exit 1; }
   out="$out_root/$target"; mkdir -p "$out/before" "$out/after"
@@ -145,6 +196,8 @@ if ! docker image inspect "$base" >/dev/null 2>&1; then
 fi
 echo "$pulled" >"$out/before/pulled-image.txt"
 trap 'if [ $keep = 0 ]; then remove_run "$name" "$pulled"; fi' EXIT
+trap 'exit 130' INT   # so a stopped run (Ctrl-C here, or --host's trap) still removes its container
+trap 'exit 143' TERM
 
 runargs=(--name "$name" --hostname "$name" --memory 7g --cpus 2 --pids-limit 4096
          -e "BP_FIRSTRUN_STACK=$stack" -e "BP_FIRSTRUN_CLAUDE_VERSION=$claude_version")

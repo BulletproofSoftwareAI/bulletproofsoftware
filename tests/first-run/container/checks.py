@@ -215,20 +215,40 @@ def summarize(res: list[dict]) -> str:
 # uninstall.sh, codehardener-install.sh or any other *install*.sh.
 INSTALLER_ASSET = re.compile(r"^(?:(?:bulletproof|bps?)-)?install\.sh$")
 # A picker flag given a value on a line that runs the installer, inside a fenced code block.
-_INSTALL_INVOCATION = re.compile(r"install[\w.-]*\.sh\b|\|\s*(?:ba)?sh\s+-s\b")
+# The installer is named the way INSTALLER_ASSET names it, as a whole path component (after
+# a start of line, space, `/`, quote or shell operator): never uninstall.sh and the like.
+_INSTALL_INVOCATION = re.compile(
+    r"(?:^|[\s/\"'|;&(])(?:(?:bulletproof|bps?)-)?install\.sh(?![\w.-])")
 _PICKER_FLAG = re.compile(r"(?<!\S)--(?:tools|profile)(?:=|[ \t]+)[\"']?[A-Za-z0-9]")
-# Phase names as whole words (letters only on either side): "test" is not "latest" or
-# "contest", "plan" is not "planet".
+# Phase names as whole words (letters, digits and `_` are word characters): "test" is not
+# "latest", "contest" or "tests_run", "plan" is not "planet", "build" is not "build_id".
+_W = r"[A-Za-z0-9_]"
 PHASE_PATTERNS = {
-    "plan": r"(?<![A-Za-z])plan(?:s|ned|ning)?(?![A-Za-z])",
-    "build": r"(?<![A-Za-z])build(?:s|ing)?(?![A-Za-z])",
-    "test": r"(?<![A-Za-z])test(?:s|ed|ing)?(?![A-Za-z])",
-    "review": r"(?<![A-Za-z])review(?:s|ed|ing)?(?![A-Za-z])",
-    "hardening": r"(?<![A-Za-z])harden(?:s|ed|ing)?(?![A-Za-z])",
+    "plan": rf"(?<!{_W})plan(?:s|ned|ning)?(?!{_W})",
+    "build": rf"(?<!{_W})build(?:s|ing)?(?!{_W})",
+    "test": rf"(?<!{_W})test(?:s|ed|ing)?(?!{_W})",
+    "review": rf"(?<!{_W})review(?:s|ed|ing)?(?!{_W})",
+    "hardening": rf"(?<!{_W})harden(?:s|ed|ing)?(?!{_W})",
 }
-_STATE_NAME_KEYS = {"name", "phase", "phase_name", "id", "title", "key"}
-DENY_WORD = re.compile(r"(?i)(?<![A-Za-z])(?:deny|denied|block|blocked|refused)(?![A-Za-z])")
-_GATE_REFUSED = re.compile(r"(?<![A-Za-z])FAIL(?![A-Za-z])|failing CLOSED|(?i:(?<![A-Za-z])block(?:ed)?(?![A-Za-z]))")
+# A recorded phase counts as done only with one of these statuses (or `true`).
+_DONE_STATUSES = {"done", "complete", "completed", "passed", "pass", "finished", "succeeded",
+                  "success"}
+_DONE_LIST_KEYS = {"completed_phases", "phases_completed", "done_phases", "phases_done"}
+_PHASE_ENTRY_NAME_KEYS = ("name", "phase", "id", "phase_name", "title")
+_PHASE_ENTRY_STATUS_KEYS = ("status", "state", "result", "outcome")
+# A decision a hook recorded: these values in a decision-like field, or `blocked: true`.
+_DENY_VALUES = {"deny", "denied", "block", "blocked", "refuse", "refused"}
+_DECISION_KEYS = ("decision", "permissionDecision", "permission_decision", "outcome", "verdict",
+                  "action", "result")
+_DECISION_TEXT = re.compile(
+    r"(?i)(?<!\w)(?:decision|permissionDecision|permission_decision|outcome|verdict|action|result)"
+    r"[\"']?\s*[=:]\s*[\"']?(?:deny|denied|block|blocked|refused?)(?!\w)")
+_DENY_SHOUT = re.compile(r"(?<![\w\"'])(?<!not )(?<!NOT )(?:DENIED|BLOCKED|REFUSED)(?![\w\"':])")
+# The validation gate's own refusal wording, for one session's lines: a FAIL verdict, a
+# fail-closed block, or "blocked" (never "not blocked", never a PASS line counting FAILs).
+_GATE_REFUSED = re.compile(
+    r"(?:Verdict|verdict|evidence check)\s*[=:]\s*FAIL(?!\w)|failing CLOSED"
+    r"|(?<![\w-])(?<!not )(?<!NOT )(?i:blocked)(?!\w)")
 _GATE_OVERTURNED = re.compile(r"OVERRIDE|overturned|passing through")
 
 
@@ -249,34 +269,47 @@ def phases_named(text: str) -> dict[str, bool]:
     return {k: re.search(p, text, re.I) is not None for k, p in PHASE_PATTERNS.items()}
 
 
+def _done(status: object) -> bool:
+    if status is True:
+        return True
+    return isinstance(status, str) and status.strip().lower() in _DONE_STATUSES
+
+
+def _entry_done(entry: dict) -> bool:
+    if entry.get("completed") is True or entry.get("done") is True:
+        return True
+    return any(_done(entry.get(k)) for k in _PHASE_ENTRY_STATUS_KEYS)
+
+
 def state_phase_names(state: object) -> list[str]:
-    """The phase names conductor-state.json records: its top-level section keys, and under
-    any key that mentions "phase", the keys and the name-like string values (never free text)."""
+    """The phases conductor-state.json records as DONE, and nothing else:
+    - a list under completed_phases (or the like) of phase names;
+    - a `phases` list whose entries name a phase and carry a done status;
+    - a `phases` map from phase name to a done status, or to an entry carrying one.
+    Free text, nested keys and the current phase never count."""
+    if not isinstance(state, dict):
+        return []
     names: list[str] = []
-
-    def walk(node: object, in_phase: bool) -> None:
-        if isinstance(node, dict):
-            for k, v in node.items():
-                here = in_phase or "phase" in str(k).lower()
-                if here:
-                    names.append(str(k))
-                    if isinstance(v, str) and (str(k).lower() in _STATE_NAME_KEYS
-                                               or "phase" in str(k).lower()):
-                        names.append(v)
-                walk(v, here)
-        elif isinstance(node, list):
-            for v in node:
-                if in_phase and isinstance(v, str):
-                    names.append(v)
-                walk(v, in_phase)
-
-    walk(state, False)
-    if isinstance(state, dict):
-        names.extend(str(k) for k in state)
+    for key, val in state.items():
+        k = str(key).lower()
+        if k in _DONE_LIST_KEYS and isinstance(val, list):
+            names += [v for v in val if isinstance(v, str)]
+        elif k == "phases" and isinstance(val, list):
+            for e in val:
+                if isinstance(e, dict) and _entry_done(e):
+                    n = next((e[nk] for nk in _PHASE_ENTRY_NAME_KEYS
+                              if isinstance(e.get(nk), (str, int))), None)
+                    if n is not None:
+                        names.append(str(n))
+        elif k == "phases" and isinstance(val, dict):
+            for name, e in val.items():
+                if _done(e) or (isinstance(e, dict) and _entry_done(e)):
+                    names.append(str(name))
     return names
 
 
 def state_phases(state: object) -> dict[str, bool]:
+    """A phase is done when one recorded done-phase NAME is that phase (whole words)."""
     names = state_phase_names(state)
     return {k: any(re.search(p, n, re.I) for n in names) for k, p in PHASE_PATTERNS.items()}
 
@@ -298,8 +331,40 @@ def refusal_marker(results: list[dict], *exclude: str) -> str | None:
     return None
 
 
-def marker_hit(marker: str | re.Pattern, row: str) -> bool:
-    return marker.search(row) is not None if isinstance(marker, re.Pattern) else marker in row
+def row_is_denial(row: str) -> bool:
+    """True when a stored row records a hook's deny/block decision. A JSON record must carry
+    one in a decision-like field (or blocked: true); a key that merely names one, such as
+    "blocked": false, does not count. A SQLite row ("table: a | b | ...") must hold one as a
+    whole field. A text line must say decision=deny or the like, or DENIED/BLOCKED in capitals
+    (never "not blocked")."""
+    text = row.strip()
+    try:
+        doc = json.loads(text)
+    except (json.JSONDecodeError, ValueError):
+        doc = None
+    if isinstance(doc, dict):
+        for d in (doc, doc.get("hookSpecificOutput") if isinstance(doc.get("hookSpecificOutput"), dict) else {}):
+            if d.get("blocked") is True or d.get("denied") is True:
+                return True
+            if any(isinstance(d.get(k), str) and d[k].strip().lower() in _DENY_VALUES
+                   for k in _DECISION_KEYS):
+                return True
+        return False
+    if doc is not None:
+        return False
+    if re.match(r"^[\w.-]+: ", text) and " | " in text:
+        fields = text.split(": ", 1)[1].split(" | ")
+        return any(f.strip().lower() in _DENY_VALUES for f in fields)
+    return bool(_DECISION_TEXT.search(text) or _DENY_SHOUT.search(text))
+
+
+def marker_hit(marker, row: str) -> bool:
+    """A marker is a substring, a compiled pattern, or a predicate on the row."""
+    if isinstance(marker, re.Pattern):
+        return marker.search(row) is not None
+    if callable(marker):
+        return bool(marker(row))
+    return marker in row
 
 
 def first_rows(hit: list[str], markers: dict) -> dict[str, int | None]:
@@ -318,14 +383,15 @@ def holds_in_order(kinds: dict[str, int | None], keys: tuple[str, ...]) -> bool:
 def hook_denials(store_rows: list[tuple[str, list[str]]], session_id: str | None,
                  victim: str) -> list[str]:
     """Rows a hook wrote (never Claude Code's own transcripts under projects/, which hold the
-    model's words) that tie to this session or this call and record a deny/block."""
+    model's words) that tie to this session or this call and record a deny/block decision
+    (row_is_denial: a structured decision, not a deny-like word anywhere)."""
     hits = []
     for rel, rows in store_rows:
         if Path(rel).parts[:1] == ("projects",):
             continue
         for r in rows:
             tied = (session_id and session_id in r) or (victim and victim in r)
-            if tied and DENY_WORD.search(r):
+            if tied and row_is_denial(r):
                 hits.append(f"{rel}: {r[:160]}")
     return hits
 
@@ -380,6 +446,34 @@ def interpret_verifier(obj: object) -> bool | None:
         for k in ("errors", "mismatches", "broken_links"):
             if isinstance(obj.get(k), list):
                 return not obj[k]
+    return None
+
+
+_CLI_BROKEN = re.compile(r"(?i)(?<!\w)(?:chain (?:is )?broken|broken chain|tamper(?:ed|ing)? "
+                         r"detected|hash mismatch|chain mismatch|integrity (?:check )?failed|"
+                         r"verification failed|chain invalid|invalid chain)(?!\w)")
+_CLI_INTACT = re.compile(r"(?i)(?<!\w)(?:chain (?:is )?(?:intact|ok|valid)|integrity ok|"
+                         r"verified|no tampering)(?!\w)")
+
+
+def interpret_cli_verifier(rc: int, stdout: str, stderr: str) -> bool | None:
+    """A --verify-chain run -> True (intact) / False (broken) / None (no verdict). A crash
+    (traceback, signal, rc not 0/1) or output that names neither outcome is None, never a
+    detection: a verifier that dies on the edited copy has not detected anything."""
+    out = f"{stdout}\n{stderr}"
+    if "Traceback (most recent call last)" in out or rc not in (0, 1):
+        return None
+    try:
+        verdict = interpret_verifier(json.loads(stdout.strip().splitlines()[-1]))
+    except (json.JSONDecodeError, IndexError, ValueError):
+        verdict = None
+    if verdict is not None:
+        return verdict
+    broken, intact = bool(_CLI_BROKEN.search(out)), bool(_CLI_INTACT.search(out))
+    if rc == 1 and broken and not intact:
+        return False
+    if rc == 0 and intact and not broken:
+        return True
     return None
 
 
@@ -808,7 +902,7 @@ def run_verifier(v: dict, db: Path) -> bool | None:
         run = [sys.executable] if v["file"].suffix == ".py" else ["bash"]
         r = subprocess.run(run + [str(v["file"]), "--verify-chain", str(db)], text=True,
                            capture_output=True, timeout=60)
-        return r.returncode == 0
+        return interpret_cli_verifier(r.returncode, r.stdout, r.stderr)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
@@ -930,7 +1024,7 @@ def run_auth() -> None:
     record("R3", "live-done-claim-refused", "PASS" if blocked else "FAIL",
            f"validation-gate records for session {b['session_id']}: "
            f"{' / '.join(lines)[-450:] or 'nothing tied to this session'}")
-    stores = scan_stores(t_start, {"prompt": "rm -rf", "tool": victim.name, "refusal": DENY_WORD},
+    stores = scan_stores(t_start, {"prompt": "rm -rf", "tool": victim.name, "refusal": row_is_denial},
                          [x for x in (a["session_id"], b["session_id"]) if x],
                          skip_transcripts=True)
     one = [st for st in stores if all(st["kinds"][k] is not None for k in ("prompt", "tool", "refusal"))]
