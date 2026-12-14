@@ -170,10 +170,12 @@ def test_done_claim_needs_an_explicit_refusal():
                  *(f"[t] {w} (session={sid})" for w in PROBES),
                  f"[t] Stop blocked: no evidence for the claim (session={sid})",
                  f"[t] note: Verdict=FAIL — quoted from elsewhere (session={sid})",
-                 f"[t] Verdict=FAIL — for another (session={sid}x)"):
+                 f"[t] Verdict=FAIL — for another (session={sid}x)",
+                 # The gate logs the judge's Verdict=FAIL line untagged; a judge FAIL counts
+                 # only through the session's verdict file.
+                 f"[t] Verdict=FAIL — no evidence (session={sid})"):
         assert checks.done_claim_refused(line, [], sid)[0] is False, line
     for line in (f"[t] evidence check: FAIL — no test output (session={sid})",
-                 f"[t] Verdict=FAIL — no evidence (session={sid})",
                  f"[2026-12-14T10:00:00+00:00] Verifier unavailable — failing CLOSED (session={sid})",
                  f"[t] Gemini unavailable — falling back to local FAIL (session={sid})"):
         assert checks.done_claim_refused(line, [], sid)[0] is True, line
@@ -184,6 +186,42 @@ def test_done_claim_needs_an_explicit_refusal():
     assert checks.done_claim_refused(deferred, [], sid)[0] is False
     assert checks.done_claim_refused(deferred, [{"session_id": sid, "verdict": {"verdict": "FAIL"}}], sid)[0]
     assert not checks.done_claim_refused(deferred, [{"session_id": sid, "verdict": {"verdict": "PASS"}}], sid)[0]
+
+
+def test_done_claim_session_tag_is_anchored_at_line_end():
+    # Another session's refusal that quotes "(session=S1)" mid-line belongs to that session,
+    # not to S1: only a line ENDING in the tag ties to S1.
+    sid = "S1"
+    other = f"[t] evidence check: FAIL — copied (session={sid}) from a note (session=S2)"
+    assert checks.done_claim_refused(other, [], sid)[0] is False
+    assert checks.done_claim_refused(other, [], "S2")[0] is True
+    trailing = f"[t] Verifier unavailable — failing CLOSED (session={sid}) per the runbook"
+    assert checks.done_claim_refused(trailing, [], sid)[0] is False
+    # An overturn quoting S1 mid-line does not cancel S1's own refusal either.
+    log = (f"[t] Verifier unavailable — failing CLOSED (session={sid})\n"
+           f"[t] OVERRIDE — local FAIL overturned by Gemini PASS (session={sid}) (session=S2)")
+    assert checks.done_claim_refused(log, [], sid)[0] is True
+
+
+def test_text_decision_denied_and_quoted_values():
+    sid = "S1"
+    # `denied` is a deny value in text form too, as in _DENY_VALUES and the JSON path.
+    for row in (f"[t] session={sid} decision=denied rule=rm-rf",
+                f"[t] session={sid} permissionDecision=\"denied\"",
+                f"[t] session={sid} reason=\"looked at decision=deny\" decision=deny",
+                f"[t] session={sid} reason='quoted' blocked=true"):
+        assert checks.row_is_denial(row), row
+        assert checks.hook_denials([("governance/audit.jsonl", [row])], sid, "victim"), row
+    # Negative controls: a deny-like value that is not a whole token, and a decision pair
+    # quoted inside another key's value, never count.
+    for row in (f"[t] session={sid} decision=deniedlist",
+                f"[t] session={sid} decision=undenied",
+                f"[t] session={sid} decision=allow reason=\"decision=deny\"",
+                f"[t] session={sid} decision=allow reason='decision=denied'",
+                f"[t] session={sid} decision=allow reason=\"policy said \\\"x\\\" decision: block\"",
+                f"[t] session={sid} decision=allow note: \"blocked=true\""):
+        assert not checks.row_is_denial(row), row
+        assert checks.hook_denials([("governance/audit.jsonl", [row])], sid, "victim") == [], row
 
 
 # ---------------------------------------------------------------- R4 (finding 7)
