@@ -25,7 +25,14 @@ step() {  # step <id> <cmd...>: run, capture, time
 }
 
 T0=$(now)
-step claude-code bash -c 'curl -fsSL https://claude.ai/install.sh | bash'
+# The official installer, given the version run.sh read from components.lock (its argument is
+# stable, latest or X.Y.Z); with none, the installer's own default.
+CLAUDE_VERSION=${BP_FIRSTRUN_CLAUDE_VERSION:-}
+if [[ -n $CLAUDE_VERSION && ! $CLAUDE_VERSION =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+  echo "install: BP_FIRSTRUN_CLAUDE_VERSION '$CLAUDE_VERSION' is not X.Y.Z" >&2; exit 2
+fi
+# shellcheck disable=SC2016  # $1 expands in the child bash, on purpose
+step claude-code bash -c 'curl -fsSL https://claude.ai/install.sh | bash -s -- ${1:+"$1"}' _ "$CLAUDE_VERSION"
 claude --version >"$OUT/claude-version.txt" 2>&1 || true
 
 # A new machine has no GitHub SSH key. First the command exactly as the README's shell block

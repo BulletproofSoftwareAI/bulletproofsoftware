@@ -18,6 +18,7 @@ if [ "${BP_FIRSTRUN_STACK:-1}" = 1 ]; then
   log "docker engine + compose plugin (Docker's apt repository)"
   install -m 0755 -d /etc/apt/keyrings
   curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+  # shellcheck source=/dev/null
   . /etc/os-release
   echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu ${VERSION_CODENAME} stable" \
     > /etc/apt/sources.list.d/docker.list
@@ -30,4 +31,4 @@ fi
 
 id friend >/dev/null 2>&1 || useradd -m -s /bin/bash friend
 if getent group docker >/dev/null; then usermod -aG docker friend; fi
-log "user friend: HOME=/home/friend, $(ls -A /home/friend | wc -l) entries, no ~/.claude: $([ -e /home/friend/.claude ] && echo NO || echo yes)"
+log "user friend: HOME=/home/friend, $(find /home/friend -mindepth 1 -maxdepth 1 | wc -l) entries, no ~/.claude: $([ -e /home/friend/.claude ] && echo NO || echo yes)"
