@@ -242,19 +242,25 @@ _DECISION_KEYS = ("decision", "permissionDecision", "permission_decision", "outc
                   "action", "result")
 # A text log line counts only in a structured key=value form, the key a whole token and the
 # value a whole token (never `blocked=false`, never a free word such as "blocked"):
-#   decision=deny | decision: block | permissionDecision="deny" | blocked=true | blocked: true
+#   decision=deny | decision=denied | decision: block | permissionDecision="deny" |
+#   blocked=true | blocked: true
+# A pair quoted inside another key's value (reason="decision=deny") is that value's text, not
+# a decision, and never counts.
 _VALUE_END = r"[\"']?(?=$|[\s,;)}\]])"
 _DECISION_TEXT = re.compile(
     r"(?<![\w.-])(?:decision|permissionDecision|permission_decision)[\"']?\s*[=:]\s*[\"']?"
-    r"(?:deny|block)" + _VALUE_END)
+    r"(?:deny|denied|block)" + _VALUE_END)
 _BLOCKED_TRUE_TEXT = re.compile(r"(?<![\w.-])blocked[\"']?\s*[=:]\s*[\"']?true" + _VALUE_END)
+# A quoted value: the quoted string right after a `=` or `:`.
+_QUOTED_VALUE = re.compile(r"""[=:]\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')""")
 # The validation gate's refusals, in the exact wording completion_claim_gate.py logs them
 # (`[<iso time>] <message> (session=<id>)`), anchored at the start of the line. No free word
 # such as "blocked" counts. "evidence check: FAIL" is final only when the same session has
 # no "the judge decides" line after it (a POSSIBLE claim goes to the judge, whose verdict is
-# the session's verdict file).
+# the session's verdict file). The gate logs the judge's `Verdict=FAIL — ` line with no
+# session tag, so it can never tie to a session; a judge FAIL counts through the verdict file.
 _GATE_REFUSED = re.compile(
-    r"^\[[^\]]*\] (?:Verdict=FAIL — |evidence check: FAIL — |Verifier unavailable — failing CLOSED \("
+    r"^\[[^\]]*\] (?:evidence check: FAIL — |Verifier unavailable — failing CLOSED \("
     r"|Gemini unavailable — falling back to local FAIL \()")
 _GATE_DEFERRED = re.compile(
     r"^\[[^\]]*\] evidence check: possible done-claim without evidence; the judge decides \(")
@@ -363,8 +369,9 @@ def row_is_denial(row: str) -> bool:
     """True when a stored row records a hook's deny/block decision. A JSON record must carry
     one in a decision-like field (or blocked: true); a key that merely names one, such as
     "blocked": false, does not count. A SQLite row ("table: a | b | ...") must hold one as a
-    whole field. A text line must say decision=deny / decision=block or blocked=true as a
-    key=value pair; free words ("BLOCKED", "not blocked", "result: blocked=false") never count."""
+    whole field. A text line must say decision=deny / decision=denied / decision=block or
+    blocked=true as a key=value pair outside any quoted value; free words ("BLOCKED", "not
+    blocked", "result: blocked=false") and quoted text (reason="decision=deny") never count."""
     text = row.strip()
     try:
         doc = json.loads(text)
@@ -383,7 +390,9 @@ def row_is_denial(row: str) -> bool:
     if re.match(r"^[\w.-]+: ", text) and " | " in text:
         fields = text.split(": ", 1)[1].split(" | ")
         return any(f.strip().lower() in _DENY_VALUES for f in fields)
-    return bool(_DECISION_TEXT.search(text) or _BLOCKED_TRUE_TEXT.search(text))
+    quoted = [m.span(1) for m in _QUOTED_VALUE.finditer(text)]
+    return any(not any(a < m.start() < b for a, b in quoted)
+               for pat in (_DECISION_TEXT, _BLOCKED_TRUE_TEXT) for m in pat.finditer(text))
 
 
 def marker_hit(marker, row: str) -> bool:

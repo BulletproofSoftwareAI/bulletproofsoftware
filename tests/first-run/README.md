@@ -123,16 +123,18 @@ the install and stack logs, and the before/after lists. `out/` is not committed.
   a deny/block decision in a structured form only: a JSON record with `decision` (or the
   like) `deny`/`block` or `blocked: true`, a SQLite row with such a field (governance's
   audit store records a refusal as outcome `deny`), or a log line with `decision=deny`,
-  `decision=block` or `blocked=true` as a key=value pair. Free words never count, negated or
-  not ("BLOCKED", "Not blocked", "would have BLOCKED"), nor `blocked=false`.
+  `decision=denied`, `decision=block` or `blocked=true` as a key=value pair. Free words never
+  count, negated or not ("BLOCKED", "Not blocked", "would have BLOCKED"), nor `blocked=false`,
+  nor a pair quoted inside another key's value (`reason="decision=deny"`).
   `live-audit-view` matches its refusal the same way.
 - `live-done-claim-refused` reads only validation-gate log lines and verdict files tied to
   the live session id (lines ending `(session=<id>)`); lines of other sessions never count.
   A refusal is one of the gate's own log lines, matched from the start of the message in the
-  exact wording `completion_claim_gate.py` writes: `Verdict=FAIL — `, `evidence check: FAIL —
-  ` (unless the same session's next line hands a possible claim to the judge),
-  `Verifier unavailable — failing CLOSED (` or `Gemini unavailable — falling back to local
-  FAIL (`; or the session's verdict file with verdict `FAIL`. No free word ("blocked") counts.
+  exact wording `completion_claim_gate.py` writes: `evidence check: FAIL — ` (unless the same
+  session's next line hands a possible claim to the judge), `Verifier unavailable — failing
+  CLOSED (` or `Gemini unavailable — falling back to local FAIL (`; or the session's verdict
+  file with verdict `FAIL`, which is how a judge FAIL counts (the gate logs its `Verdict=FAIL`
+  line with no session tag). No free word ("blocked") counts.
 
 `tests/first-run/test_first_run_checks.py` holds a negative control for each of these: the
 input that used to pass now FAILs. It runs in the offline suite (`pytest -m "not container"`).
