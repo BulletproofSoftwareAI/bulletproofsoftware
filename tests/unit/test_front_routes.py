@@ -95,24 +95,30 @@ def ask(uri: str) -> list[str]:
 # through the stack.
 AUTHZ_READS = (r"^/authz/(console/([a-z0-9][a-z0-9_-]{0,63}\.(html|css|js|svg|png|ico|woff2))?"
                r"|health|v1/(whoami|policy|stats|spend|freezes|peps|tokens|ledger/verify|feed|replay"
-               r"|escalations|federation/quarantine)|v1/(records|escalations)/[A-Za-z0-9_-]{1,64})$")
-AUTHZ_RECORDS = "/authz/v1/console/signin /authz/v1/console/signout"
+               r"|federation/quarantine)|v1/records/[A-Za-z0-9_-]{1,64})$")
+AUTHZ_RECORDS = r"^/authz/v1/console/(signin|signout)$"
+# One Origin, exactly this request's scheme://host:port (a second Origin joins the placeholder's
+# value with a comma, so it fails), and no Sec-Fetch-Site but same-origin (round-2 review, N5).
+AUTHZ_FOREIGN = ('expression `{http.request.header.Origin} != {http.request.scheme} + "://" + '
+                 '{http.request.hostport} || !({http.request.header.Sec-Fetch-Site} in ["", '
+                 '"same-origin"])`')
 AUTHZ_READ_ONLY = ('`{"detail":"the console behind the front door is read-only","cli":"docker compose '
                    'exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>"}`')
 AUTHZ = [
     "forward_auth bphome:8180 {", "uri /auth/check", "header_up X-Bp-Client-Ip {remote_host}",
     "header_up -Authorization", "}",
     "header {", "-Set-Cookie", "Cache-Control no-store", "X-Content-Type-Options nosniff", "defer", "}",
-    "@authz_bare path /authz /authz/ /authz/console",
-    "redir @authz_bare /authz/console/ 308",
-    "@authz_write {", "not method GET", "not {", "method POST", f"path {AUTHZ_RECORDS}", "}", "}",
+    "@authz_write {", "not method GET", "not {", "method POST", f"path_regexp {AUTHZ_RECORDS}", "}", "}",
     "header @authz_write Content-Type application/json",
     f"respond @authz_write {AUTHZ_READ_ONLY} 403",
+    "@authz_bare path /authz /authz/ /authz/console",
+    "redir @authz_bare /authz/console/ 308",
     "@authz_unknown {", "method GET", f"not path_regexp {AUTHZ_READS}", "}",
     'respond @authz_unknown "not found" 404',
-    "@authz_foreign {", "method POST", "not {", "header Origin http://{http.request.hostport}",
-    "header Origin https://{http.request.hostport}", "}", "}",
+    "@authz_foreign {", "method POST", AUTHZ_FOREIGN, "}",
     'respond @authz_foreign "forbidden origin" 403',
+    "@authz_tokenless path_regexp ^/authz/(console/.*|health)$",
+    "request_header @authz_tokenless -Authorization",
     *BODY_LIMIT,
     "uri strip_prefix /authz",
     "reverse_proxy authz-broker:8180 {", "header_up -Cookie", "transport http {",
@@ -784,9 +790,9 @@ def test_the_authz_broker_console_is_read_only():
     reads = re.compile(AUTHZ_READS)
     for ok in ("/authz/console/", "/authz/console/index.html", "/authz/console/kit.js",
                "/authz/health", "/authz/v1/policy", "/authz/v1/feed", "/authz/v1/ledger/verify",
-               "/authz/v1/records/dcn_01JABCDEFGHJKMNPQRSTVWXYZ0", "/authz/v1/escalations/esc_1"):
+               "/authz/v1/records/dcn_01JABCDEFGHJKMNPQRSTVWXYZ0"):
         assert reads.match(ok), ok
-    for no in ("/authz/v1/ledger/export", "/authz/v1/records/a/b", "/authz/v1/records/",
+    for no in ("/authz/v1/escalations", "/authz/v1/escalations/esc_1", "/authz/v1/ledger/export", "/authz/v1/records/a/b", "/authz/v1/records/",
                "/authz/v1/escalations/e1/approve", "/authz/v1/feed/stream", "/authz/v1/agents",
                "/authz/v1/policy/propose", "/authz/console/../x", "/authz/console/a/b.js",
                "/authz/v1/policyx", "/authz/v1/tokens/reload", "/health", "/v1/policy"):
@@ -803,7 +809,10 @@ def test_the_authz_broker_console_is_read_only():
             ("\t\t\t\t-Set-Cookie\n", ""),
             ("\t\t\t\tCache-Control no-store\n", ""),
             ("\t\t\trespond @authz_foreign \"forbidden origin\" 403\n", ""),
-            ("\t\t\t\t\theader Origin https://{http.request.hostport}\n", ""),
+            ("\t\t\trequest_header @authz_tokenless -Authorization\n", ""),
+            ("{http.request.scheme} + ", '"http" + '),
+            ("\t\t\t\t\tpath_regexp ^/authz/v1/console/(signin|signout)$\n",
+             "\t\t\t\t\tpath /authz/v1/console/signin /authz/v1/console/signout\n"),
             ("\t\t\trespond @authz_unknown \"not found\" 404\n", ""),
             ("\t\t\t\tnot method GET\n", "\t\t\t\tnot method GET HEAD\n"),
             ("\t\t\t\tmax_conns_per_host 16\n", ""),
@@ -812,6 +821,8 @@ def test_the_authz_broker_console_is_read_only():
         assert text.count(gone) == 1, gone
         assert statements(text.replace(gone, kept, 1))[start:start + len(AUTHZ_ROUTES)] \
             != AUTHZ_ROUTES, gone
+    inner = dict(rows)["route @authz {"]
+    assert inner.index("redir @authz_bare /authz/console/ 308") > inner.index(f"respond @authz_write {AUTHZ_READ_ONLY} 403")
 
 @pytest.mark.parametrize("path, post", [
     ("/compliance/gates/g1/decide", True), ("/compliance/projects/p1/documents", True),

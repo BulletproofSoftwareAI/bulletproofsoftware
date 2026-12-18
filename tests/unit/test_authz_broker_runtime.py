@@ -375,6 +375,9 @@ def test_launcher_builds_the_broker_from_init_s_secrets(fake_root, secret_helper
         # behind the front door: cleared, or replaced by the launcher's own.
         "AAB_CONSOLE_DIR": "/tmp/evil", "AAB_CONSOLE_ORIGINS": "https://evil.example",
         "AAB_CONSOLE_BASE_PATH": "/elsewhere", "AAB_CONSOLE_CREDENTIALS": "omit",
+        # broker 0.4's outbound hold check and idle sign-out off: cleared (round-2 review, N2).
+        "AAB_AGENTXDR_URL": "http://agentxdr.invalid", "AAB_AGENTXDR_TOKEN": FROM_ENV,
+        "AAB_AGENTXDR_TIMEOUT_S": "9", "AAB_CONSOLE_IDLE_MINUTES": "0",
         # compose's pin (DEC-17, option (a)): it reaches the broker as it is.
         "AAB_ADMIN_WRITES": "0"})
     assert proc.returncode == 0, proc.stderr
@@ -398,7 +401,7 @@ def test_launcher_builds_the_broker_from_init_s_secrets(fake_root, secret_helper
     assert (got["files_left"], got["env_now"]) == ([], [])
     assert got["kwargs"] == {"host": "127.0.0.1", "port": 8440, "workers": 1,
                              "proxy_headers": False, "server_header": False,
-                             "log_level": "info"}
+                             "log_level": "info", "access_log": False}
     for value in (SEED, PEP, OPERATOR, CONSOLE, FROM_ENV):
         assert value not in proc.stdout + proc.stderr
 

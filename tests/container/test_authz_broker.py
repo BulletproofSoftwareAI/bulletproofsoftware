@@ -476,21 +476,24 @@ def test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_t
         assert status == 200, (path, status, body[:200])
         assert (got["cache-control"], got["x-content-type-options"]) == ("no-store", "nosniff"), path
         assert "set-cookie" not in got, path
-    # The auditor role reads no escalations: the broker's own 403.
-    assert stack.request("GET", "/authz/v1/escalations", bearer(token))[0] == 403
-    for path in ("/authz/v1/ledger/export", "/authz/v1/feed/stream", "/authz/v1/records/a/b",
+    # Escalations are not offered (the console token's role cannot read them anyway).
+    for path in ("/authz/v1/escalations", "/authz/v1/escalations/esc_1", "/authz/v1/ledger/export", "/authz/v1/feed/stream", "/authz/v1/records/a/b",
                  "/authz/v1/escalations/", "/authz/v1/agents", "/authz/v1/nothing"):
         status, body = stack.request("GET", path, bearer(token))
         assert (status, body) == (404, "not found"), (path, status, body[:200])
     assert stack.request("GET", "/authz/v1/whoami", {})[0] == 401
     assert stack.request("GET", "/authz/v1/whoami", bearer("x" * 43))[0] == 401
-    # A sign-in record: Origin of this host over http, or over https (behind a TLS proxy).
-    for origin in (stack.origin(), stack.origin().replace("http://", "https://", 1)):
+    # A sign-in record: Origin exactly this request's scheme (http here), host and port, and no
+    # Sec-Fetch-Site but same-origin (round-2 review, N5).
+    for extra in ({}, {"Sec-Fetch-Site": "same-origin"}):
         status, body = stack.request("POST", "/authz/v1/console/signin",
-                                     bearer(token, Origin=origin, **{"Content-Type": "application/json"}),
-                                     b"{}")
-        assert status == 200 and json.loads(body)["roles"] == ["auditor"], (origin, status, body[:200])
-    for origin in ({"Origin": "http://evil.invalid"}, {"Origin": "null"}, {}):
+                                     bearer(token, Origin=stack.origin(), **extra,
+                                            **{"Content-Type": "application/json"}), b"{}")
+        assert status == 200 and json.loads(body)["roles"] == ["auditor"], (extra, status, body[:200])
+    https = stack.origin().replace("http://", "https://", 1)
+    for origin in ({"Origin": "http://evil.invalid"}, {"Origin": "null"}, {}, {"Origin": https},
+                   {"Origin": stack.origin(), "Sec-Fetch-Site": "cross-site"},
+                   {"Origin": stack.origin(), "Sec-Fetch-Site": "same-site"}):
         status, body = stack.request("POST", "/authz/v1/console/signin",
                                      {**bearer(token), "Content-Type": "application/json", **origin}, b"{}")
         assert (status, body) == (403, "forbidden origin"), (origin, status, body[:200])
@@ -526,6 +529,20 @@ def test_console_writes_through_the_front_door_answer_403_with_the_cli(stack):
         assert json.loads(got) == {"detail": READ_ONLY, "cli": READ_ONLY_CLI}, got
     for method in ("PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
         assert stack.request(method, "/authz/v1/policy", same, b"{}")[0] == 403, method
+    # The write refusal comes before the bare-path redirect, and the two record paths match
+    # exactly (round-2 review, N4).
+    for method, path in (("POST", "/authz"), ("POST", "/authz/console"), ("HEAD", "/authz/"),
+                         ("POST", "/AUTHZ/v1/console/signin")):
+        assert stack.request(method, path, same, b"{}")[0] in (403, 404), (method, path)
+    # Caddy cleans a doubled slash and a dot segment before matching: these spellings are the
+    # sign-in record itself, the one write allowed, never another.
+    for path in ("/authz//v1/console/signin", "/authz/v1/freeze/../console/signin"):
+        status, body = stack.request("POST", path, same, b"{}")
+        assert status == 200 and "roles" in json.loads(body), (path, status, body[:200])
+    # Sign-out checks the token before it reads the body: 401, never the body's 422.
+    status, _ = stack.request("POST", "/authz/v1/console/signout",
+                              {"Origin": stack.origin(), "Content-Type": "application/json"}, b"{x")
+    assert status == 401, status
     # The old root routes are gone: a write there is the home app's, never the broker's.
     for path in ("/v1/agents", "/v1/policy/propose/apply", "/v1/freeze"):
         status, got = stack.request("POST", path, same, enroll)

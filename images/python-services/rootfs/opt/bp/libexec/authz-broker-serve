@@ -90,9 +90,12 @@ TOKENS = (("pep-token", "a2a-gateway", ("pep",)),
           ("console-token", "console", ("auditor",)))
 # Broker variables the stack never sets: a credential backend, dev credentials, the SIEM
 # forwarder, and the three file paths this launcher sets itself.
-CLEARED_PREFIXES = ("VAULT_", "AAB_VAULT_", "AAB_SIEM_")
+# AAB_AGENTXDR_* (bulletproof-authz-broker 0.4): no hold check calls out of this stack.
+CLEARED_PREFIXES = ("VAULT_", "AAB_VAULT_", "AAB_SIEM_", "AAB_AGENTXDR_")
 CLEARED = ("AAB_ALLOW_DEV_CREDENTIALS", "AAB_SIGNING_KEY", "AAB_TOKENS_FILE", "AAB_TOKEN",
-           "AAB_URL", "AAB_CONSOLE_DIR", "AAB_CONSOLE_ORIGINS")
+           "AAB_URL", "AAB_CONSOLE_DIR", "AAB_CONSOLE_ORIGINS", "AAB_CONSOLE_IDLE_MINUTES")
+# AAB_CONSOLE_IDLE_MINUTES cleared: the console signs out after the broker's default 15 idle
+# minutes, never "0" (off).
 # The console behind the front door (Caddyfile route @authz): set here, whatever came in.
 CONSOLE_ENV = {"AAB_CONSOLE_BASE_PATH": "/authz", "AAB_CONSOLE_CREDENTIALS": "same-origin"}
 RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
@@ -239,7 +242,7 @@ def main() -> int:
             os.environ.pop(name, None)
         shutil.rmtree(workdir, ignore_errors=True)
     uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1], workers=1, proxy_headers=False,
-                server_header=False, log_level="info")
+                server_header=False, log_level="info", access_log=False)
     return 0
 
 

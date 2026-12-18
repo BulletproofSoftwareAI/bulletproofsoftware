@@ -128,13 +128,15 @@
 #                         AAB_CONSOLE_CREDENTIALS=same-origin) and its own bearer
 #                         token, the read-only console token (auditor). GET only,
 #                         on exactly the console's files and the read paths it
-#                         calls (one segment for a record or escalation id; any
-#                         other GET 404, the ledger export included); POST only
-#                         to /authz/v1/console/signin and signout, with Origin
-#                         exactly http:// or https:// and this request's host
-#                         and port (403) and at most 8 KB (413); every other
+#                         calls (one segment for a record id; any other GET 404,
+#                         the ledger export and escalations included); POST only
+#                         to exactly /authz/v1/console/signin and signout, with
+#                         one Origin, exactly this request's scheme, host and
+#                         port, and no Sec-Fetch-Site but same-origin (403),
+#                         and at most 8 KB (413); every other
 #                         method or write is answered here, 403 with the command
-#                         line to use, and never reaches the broker. The bare
+#                         line to use, and never reaches the broker. The page,
+#                         its files and /authz/health get no Authorization. The bare
 #                         /authz, /authz/ and /authz/console are 308
 #                         /authz/console/. The prefix stripped; no Cookie goes
 #                         up, Set-Cookie is dropped, every answer is no-store
@@ -368,30 +370,29 @@
 				X-Content-Type-Options nosniff
 				defer
 			}
-			@authz_bare path /authz /authz/ /authz/console
-			redir @authz_bare /authz/console/ 308
 			@authz_write {
 				not method GET
 				not {
 					method POST
-					path /authz/v1/console/signin /authz/v1/console/signout
+					path_regexp ^/authz/v1/console/(signin|signout)$
 				}
 			}
 			header @authz_write Content-Type application/json
 			respond @authz_write `{"detail":"the console behind the front door is read-only","cli":"docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>"}` 403
+			@authz_bare path /authz /authz/ /authz/console
+			redir @authz_bare /authz/console/ 308
 			@authz_unknown {
 				method GET
-				not path_regexp ^/authz/(console/([a-z0-9][a-z0-9_-]{0,63}\.(html|css|js|svg|png|ico|woff2))?|health|v1/(whoami|policy|stats|spend|freezes|peps|tokens|ledger/verify|feed|replay|escalations|federation/quarantine)|v1/(records|escalations)/[A-Za-z0-9_-]{1,64})$
+				not path_regexp ^/authz/(console/([a-z0-9][a-z0-9_-]{0,63}\.(html|css|js|svg|png|ico|woff2))?|health|v1/(whoami|policy|stats|spend|freezes|peps|tokens|ledger/verify|feed|replay|federation/quarantine)|v1/records/[A-Za-z0-9_-]{1,64})$
 			}
 			respond @authz_unknown "not found" 404
 			@authz_foreign {
 				method POST
-				not {
-					header Origin http://{http.request.hostport}
-					header Origin https://{http.request.hostport}
-				}
+				expression `{http.request.header.Origin} != {http.request.scheme} + "://" + {http.request.hostport} || !({http.request.header.Sec-Fetch-Site} in ["", "same-origin"])`
 			}
 			respond @authz_foreign "forbidden origin" 403
+			@authz_tokenless path_regexp ^/authz/(console/.*|health)$
+			request_header @authz_tokenless -Authorization
 			request_body {
 				max_size 8KB
 			}
