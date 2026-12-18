@@ -212,8 +212,8 @@ MEMORY_UNREAD = "Not read by this page"
 # into with the broker's own token, so this app holds no broker token and reads no feed.
 LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance", "authz": "authz-broker"}
 AUTHZ_GAP = ("Open shows the broker's console, read-only: sign in there with the broker's "
-             "operator token. Enrolling an agent and applying a grant stay on "
-             "authz-broker-admin in the broker's container.")
+             "read-only console token (auditor). Every change stays on authz-broker-admin in "
+             "the broker's container.")
 DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
             "portal can hand them to this page.")
 COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "

@@ -14,7 +14,10 @@ directory bulletproofsoftware-init wrote under /secrets/authz-broker, each read 
     "authz-broker pep-token a2a-gateway").
   - authz-broker operator-token: the owner's token, roles operator, approver and auditor
     (one owner per stack). Only this container holds it: authz-broker-admin and the
-    service's data/check send it to 127.0.0.1:8440.
+    service's data/check send it to 127.0.0.1:8440. It is never typed into a browser.
+  - authz-broker console-token: role auditor only, the read-only token the owner types
+    into the console behind the front door (docs/trust.md). The broker refuses it on every
+    write (bulletproof-authz-broker tests/test_console_front_door.py).
 The broker reads its key and its token list from files (AAB_SIGNING_KEY, AAB_TOKENS_FILE,
 aab/server.py app_from_env), once, when the app is built. So the launcher writes the
 key's PEM (mode 0600) and the token list (each token's SHA-256 only, never a token) to a
@@ -34,6 +37,14 @@ authz-broker-admin in this container. compose pins AAB_ADMIN_WRITES to "0"; any 
 in the start environment stops the launcher with a reason instead of building an app whose
 enroll and apply-grant endpoints write the policy (aab/server.py turns them on only for
 "1"). With it off they answer 403 with the CLI command to run instead.
+
+The console is served behind the front door under /authz, which Caddy strips: the launcher
+sets AAB_CONSOLE_BASE_PATH=/authz, so the page sends its API calls under it, and
+AAB_CONSOLE_CREDENTIALS=same-origin, so they carry the suite's sign-in cookie, which Caddy
+asks bphome about on every /authz path and removes before it relays to the broker (the
+broker never reads a cookie and still needs the bearer token). Whatever the start
+environment holds for those two and for AAB_CONSOLE_DIR and AAB_CONSOLE_ORIGINS is
+replaced or cleared, so the page served is the package's own.
 
 The policy (AAB_POLICY, /data/authz-broker/policy.yaml) is the owner's: on the first start
 of an empty volume the launcher copies the image's starter policy there (no agent enrolled,
@@ -73,14 +84,17 @@ PUBLIC_DIR = f"{DATA}/public"
 NODE_ID_FILE = f"{PUBLIC_DIR}/node-id"
 ENDPOINT = ("127.0.0.1", 8440)
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
-# (secret name, token name in the broker's list, roles) for the two bearer tokens.
+# (secret name, token name in the broker's list, roles) for the three bearer tokens.
 TOKENS = (("pep-token", "a2a-gateway", ("pep",)),
-          ("operator-token", "owner", ("operator", "approver", "auditor")))
+          ("operator-token", "owner", ("operator", "approver", "auditor")),
+          ("console-token", "console", ("auditor",)))
 # Broker variables the stack never sets: a credential backend, dev credentials, the SIEM
 # forwarder, and the three file paths this launcher sets itself.
 CLEARED_PREFIXES = ("VAULT_", "AAB_VAULT_", "AAB_SIEM_")
 CLEARED = ("AAB_ALLOW_DEV_CREDENTIALS", "AAB_SIGNING_KEY", "AAB_TOKENS_FILE", "AAB_TOKEN",
-           "AAB_URL")
+           "AAB_URL", "AAB_CONSOLE_DIR", "AAB_CONSOLE_ORIGINS")
+# The console behind the front door (Caddyfile route @authz): set here, whatever came in.
+CONSOLE_ENV = {"AAB_CONSOLE_BASE_PATH": "/authz", "AAB_CONSOLE_CREDENTIALS": "same-origin"}
 RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
 
 
@@ -163,6 +177,7 @@ def main() -> int:
                  if n.startswith(CLEARED_PREFIXES) or n in CLEARED or n in RESOLVER
                  or n.lower().endswith("_proxy")]:
         os.environ.pop(name)
+    os.environ.update(CONSOLE_ENV)
     if os.environ.get("AAB_ADMIN_WRITES", "0") != "0":
         return fail("AAB_ADMIN_WRITES must be 0 or unset in this stack: the console behind the "
                     "front door is read-only, and the policy is changed with authz-broker-admin "
@@ -179,7 +194,7 @@ def main() -> int:
         values[name] = value
     if len(set(values.values())) != len(values):
         values.clear()
-        return fail(f"{SERVICE}/node-seed, pep-token and operator-token are not all different; "
+        return fail(f"{SERVICE}/node-seed, pep-token, operator-token and console-token are not all different; "
                     f"each must be its own secret")
     seed = seed_bytes(values.pop("node-seed"))
     if seed is None:

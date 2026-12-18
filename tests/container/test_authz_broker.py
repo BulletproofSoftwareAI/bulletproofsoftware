@@ -158,7 +158,8 @@ def test_broker_sees_only_its_own_secrets_and_the_gateway_only_its_copy(stack):
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["authz-broker"]), proc
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/authz-broker"])
-    assert proc.stdout.split() == ["node-seed", "operator-token", "pep-token"], proc.stdout
+    assert proc.stdout.split() == ["console-token", "node-seed", "operator-token", "pep-token"], \
+        proc.stdout
     gw = stack.exec("a2a-gateway", ["ls", "-A", "/secrets/a2a-gateway"])
     assert gw.stdout.split() == ["api-key", "authz-broker-pep-token", "event-router-token"], \
         gw.stdout
@@ -168,8 +169,8 @@ def test_broker_sees_only_its_own_secrets_and_the_gateway_only_its_copy(stack):
 
 def test_broker_secrets_stay_out_of_view(stack):
     stack.wait_healthy()
-    values = [secret(stack, n) for n in ("node-seed", "pep-token", "operator-token")]
-    assert len(set(values)) == 3
+    values = [secret(stack, n) for n in ("node-seed", "pep-token", "operator-token", "console-token")]
+    assert len(set(values)) == 4
     for container in (SERVICE, "a2a-gateway"):
         proc = stack.exec(container, ["sh", "-c",
                                       "for p in /proc/[0-9]*; do cat $p/cmdline $p/environ "
@@ -365,9 +366,28 @@ def test_console_is_served_inside_and_admin_writes_are_off(stack):
 # --- the console through the front door (the owner's decision DEC-17, option (a)) -----------
 
 CONSOLE_TITLE = "<title>Authz Broker Console</title>"
-ENROLL_CLI = "aab enroll <agent-class> --identity <binding>"
-APPLY_CLI = "aab propose <agent-class> --apply"
 WRITES_OFF = "admin writes are disabled on this node"
+# Caddy's own answer to a write through the front door (Caddyfile route @authz).
+READ_ONLY = "the console behind the front door is read-only"
+READ_ONLY_CLI = "docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>"
+# Inside the broker's container: the console token (auditor only) on the writes that
+# AAB_ADMIN_WRITES=0 leaves role-gated, and on one it covers. Each is the broker's 403.
+CONSOLE_WRITE_PROBE = r"""
+import http.client, json, subprocess
+token = subprocess.run(["/opt/bp/lib/secret", "authz-broker", "console-token"],
+                       capture_output=True, text=True, check=True).stdout.strip()
+out = {}
+for path in ("/v1/freeze", "/v1/policy/reload", "/v1/agents", "/v1/tokens/owner/revoke",
+             "/v1/federation/discover"):
+    c = http.client.HTTPConnection("127.0.0.1", 8440, timeout=10)
+    c.request("POST", path, body="{}", headers={"Authorization": "Bearer " + token,
+                                                "Content-Type": "application/json"})
+    r = c.getresponse()
+    body = json.loads(r.read() or b"{}")
+    out[path] = r.status if body.get("detail") == "token lacks the required role" else -r.status
+token = ""
+print(json.dumps(out))
+"""
 TEST_DID = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
 
 
@@ -376,110 +396,148 @@ def bearer(token: str, **more: str) -> dict[str, str]:
 
 
 def test_console_through_the_front_door_needs_the_sign_in(stack):
-    """/authz/console/ is asked /auth/check, the question every signed-in page is asked:
-    signed out, the page, its files and the bare path are all the gate's 302 /login, and
-    nothing of the console comes back. Signed in, the bare path is 308 to the trailing slash
-    (the page's asset URLs are relative), the page is the broker's console with its own
-    strict CSP, its script and stylesheet load from under the prefix, and a write to the
-    page's route is 405."""
+    """Every /authz path, page and API alike, is asked /auth/check, the question every
+    signed-in page is asked (security review G4, finding 1): signed out, the page, its files,
+    the bare path and the API, with or without a valid broker token, are all the gate's 302
+    /login, and nothing of the broker comes back. The site's root no longer reaches the broker:
+    /health and /v1/* are the gate's, then the home app's 404. Signed in, the bare path is 308
+    to the trailing slash, the page is the broker's console with its own strict CSP and this
+    deployment's base path and credentials mode, its files load from under the prefix, and
+    every answer is no-store and nosniff with no Set-Cookie."""
     stack.wait_healthy()
-    for path in ("/authz/console", "/authz/console/", "/authz/console/console.js",
-                 "/authz/console/console.css"):
-        status, headers, body = stack.fetch("GET", path, session=False)
-        assert (status, dict(headers).get("Location")) == (302, "/login"), (path, status)
-        assert CONSOLE_TITLE not in body and "Authz Broker" not in body, path
+    token = secret(stack, "console-token")
+    for path in ("/authz", "/authz/console", "/authz/console/", "/authz/console/console.js",
+                 "/authz/console/kit.js", "/authz/health", "/authz/v1/whoami", "/authz/v1/policy"):
+        for headers in ({}, bearer(token)):
+            status, got, body = stack.fetch("GET", path, headers, session=False)
+            assert (status, dict(got).get("Location")) == (302, "/login"), (path, status)
+            assert CONSOLE_TITLE not in body and "node_id" not in body, path
+    status, got, _ = stack.fetch("POST", "/authz/v1/console/signin",
+                                 bearer(token, Origin=stack.origin()), b"{}", session=False)
+    assert (status, dict(got).get("Location")) == (302, "/login"), status
+    for path in ("/health", "/v1/whoami", "/v1/policy", "/v1/ledger/export"):
+        status, got, body = stack.fetch("GET", path, bearer(token), session=False)
+        assert (status, dict(got).get("Location")) == (302, "/login"), (path, status)
+        status, body = stack.request("GET", path, bearer(token))
+        assert status == 404 and "node_id" not in body and "policy_version" not in body, (path, status)
 
-    status, headers, _ = stack.fetch("GET", "/authz/console")
-    assert (status, dict(headers).get("Location")) == (308, "/authz/console/"), status
+    for path in ("/authz", "/authz/", "/authz/console"):
+        status, got, _ = stack.fetch("GET", path)
+        assert (status, dict(got).get("Location")) == (308, "/authz/console/"), (path, status)
     status, headers, page = stack.fetch("GET", "/authz/console/")
     got = {k.lower(): v for k, v in headers}
     assert status == 200 and CONSOLE_TITLE in page, (status, page[:300])
     assert got["content-type"].startswith("text/html"), got
     assert "default-src 'self'" in got["content-security-policy"], got
     assert "frame-ancestors 'none'" in got["content-security-policy"], got
-    assert 'src="console.js"' in page and 'href="console.css"' in page
-    for name, kind in (("console.js", "text/javascript"), ("console.css", "text/css")):
+    assert (got["cache-control"], got["x-content-type-options"]) == ("no-store", "nosniff"), got
+    assert "set-cookie" not in got, got
+    assert '<meta name="bp-console-base" content="/authz">' in page, page[:600]
+    assert '<meta name="bp-console-credentials" content="same-origin">' in page, page[:600]
+    assert 'src="kit.js"' in page and 'src="console.js"' in page and 'href="console.css"' in page
+    for name, kind in (("console.js", "text/javascript"), ("kit.js", "text/javascript"),
+                       ("console.css", "text/css")):
         status, headers, body = stack.fetch("GET", "/authz/console/" + name)
         ctype = dict((k.lower(), v) for k, v in headers).get("content-type", "")
         assert status == 200 and ctype.startswith(kind) and len(body) > 1000, (name, status)
-    # The page's route is read-only, and it never passes the broker's API on.
-    status, headers, _ = stack.fetch("POST", "/authz/console/", {"Origin": stack.origin()}, b"{}")
-    assert (status, dict(headers).get("Allow")) == (405, "GET, HEAD"), status
-    assert stack.http("/authz/console/../v1/whoami")[0] in (302, 404)
-    assert stack.http("/authz/v1/whoami")[0] == 404
-    # The overview's Agent authorization panel: the broker's light, green, and Open is this
-    # route.
+    # A dot segment is resolved before routing: this is /authz/v1/whoami, the broker's own 401
+    # without a token, never the console's directory.
+    assert stack.http("/authz/console/../v1/whoami")[0] == 401
+    assert stack.http("/authz/console/a/b.js")[0] == 404
+    # The overview's Agent authorization panel: the broker's light, green, Open is this route,
+    # and it names the read-only console token, never the operator's.
     status, home = stack.http("/")
     m = re.search(r'<section class="panel [a-z0-9 -]+" data-panel="authz"[^>]*>(.*?)</section>',
                   home, re.S)
     assert status == 200 and m, status
     assert '<a class="open" href="/authz/console/"' in m.group(1), m.group(1)[:500]
     assert '<span class="dot" data-state="green"' in m.group(1), m.group(1)[:500]
+    assert "console token" in m.group(1) and "operator token" not in m.group(1), m.group(1)[:500]
 
 
-def test_console_reads_through_the_front_door_need_the_broker_s_token(stack):
-    """The console calls the broker's API by absolute path with its own bearer token and no
-    cookie, so its reads are a token-only route: with the operator token they answer, as
-    the console needs them; without a Bearer header they are not the broker's at all (the
-    site's last question, then 404); with a wrong token the broker refuses (401). The token
-    is not passed to the home app's question."""
+def test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_token(stack):
+    """Signed in, the console's reads answer with the broker's read-only console token
+    (auditor only, minted by init and never copied out of the broker's container but by the
+    owner): who it is, and the views the console shows. Without a Bearer header, or with one
+    the broker does not know, the broker itself refuses (401). Only the console's own read
+    paths are relayed, matched exactly: the ledger export, the feed stream, a record id of two
+    segments and an unknown path are Caddy's 404. Neither token is in bphome's or front's log."""
     stack.wait_healthy()
-    token = secret(stack, "operator-token")
-    status, body = stack.request("GET", "/v1/whoami", bearer(token), session=False)
+    token = secret(stack, "console-token")
+    status, body = stack.request("GET", "/authz/v1/whoami", bearer(token))
     assert status == 200, (status, body[:300])
     me = json.loads(body)
-    assert me["admin_writes"] is False and "operator" in me["roles"], me
-    for path in ("/health", "/v1/policy", "/v1/stats", "/v1/feed", "/v1/escalations",
-                 "/v1/ledger/verify", "/v1/peps"):
-        status, body = stack.request("GET", path, bearer(token), session=False)
+    assert (me["roles"], me["admin_writes"], me["name"]) == (["auditor"], False, "console"), me
+    for path in ("/authz/health", "/authz/v1/policy", "/authz/v1/stats", "/authz/v1/spend",
+                 "/authz/v1/freezes", "/authz/v1/peps", "/authz/v1/tokens", "/authz/v1/feed",
+                 "/authz/v1/ledger/verify", "/authz/v1/federation/quarantine"):
+        status, headers, body = stack.fetch("GET", path, bearer(token))
+        got = {k.lower(): v for k, v in headers}
         assert status == 200, (path, status, body[:200])
-    # Without a Bearer header the path is not routed to the broker.
-    assert stack.fetch("GET", "/v1/whoami", session=False)[0] == 302
-    assert stack.http("/v1/whoami")[0] == 404
-    assert stack.http("/health")[0] == 404
-    # A token the broker does not know: its own 401.
-    status, _ = stack.request("GET", "/v1/whoami", bearer("x" * 43), session=False)
-    assert status == 401, status
-    assert token not in stack.logs("bphome") and token not in stack.logs("front")
+        assert (got["cache-control"], got["x-content-type-options"]) == ("no-store", "nosniff"), path
+        assert "set-cookie" not in got, path
+    # The auditor role reads no escalations: the broker's own 403.
+    assert stack.request("GET", "/authz/v1/escalations", bearer(token))[0] == 403
+    for path in ("/authz/v1/ledger/export", "/authz/v1/feed/stream", "/authz/v1/records/a/b",
+                 "/authz/v1/escalations/", "/authz/v1/agents", "/authz/v1/nothing"):
+        status, body = stack.request("GET", path, bearer(token))
+        assert (status, body) == (404, "not found"), (path, status, body[:200])
+    assert stack.request("GET", "/authz/v1/whoami", {})[0] == 401
+    assert stack.request("GET", "/authz/v1/whoami", bearer("x" * 43))[0] == 401
+    # A sign-in record: Origin of this host over http, or over https (behind a TLS proxy).
+    for origin in (stack.origin(), stack.origin().replace("http://", "https://", 1)):
+        status, body = stack.request("POST", "/authz/v1/console/signin",
+                                     bearer(token, Origin=origin, **{"Content-Type": "application/json"}),
+                                     b"{}")
+        assert status == 200 and json.loads(body)["roles"] == ["auditor"], (origin, status, body[:200])
+    for origin in ({"Origin": "http://evil.invalid"}, {"Origin": "null"}, {}):
+        status, body = stack.request("POST", "/authz/v1/console/signin",
+                                     {**bearer(token), "Content-Type": "application/json", **origin}, b"{}")
+        assert (status, body) == (403, "forbidden origin"), (origin, status, body[:200])
+    operator = secret(stack, "operator-token")
+    for value in (token, operator):
+        assert value not in stack.logs("bphome") and value not in stack.logs("front")
 
 
 def test_console_writes_through_the_front_door_answer_403_with_the_cli(stack):
-    """AAB_ADMIN_WRITES is pinned off, so the two admin writes the route passes (enroll and
-    apply-grant) reach the broker and it answers 403 with the CLI command to run, even to the
-    operator token; the policy is unchanged. Every other write the console offers is Caddy's
-    405, and a write from another origin is Caddy's 403."""
+    """Read-only at the door, whatever the token (security review G4, finding 3): every
+    method but GET, and every POST but the console's two sign-in records, is Caddy's own 403
+    with the command line to use instead, so not even the owner's operator token changes
+    anything through the front door; the policy, the freezes and the token list are unchanged.
+    Inside the container the broker also refuses the console token every write (its role is
+    auditor alone)."""
     stack.wait_healthy()
-    token = secret(stack, "operator-token")
-    same = bearer(token, Origin=stack.origin(), **{"Content-Type": "application/json"})
-    before = json.loads(stack.request("GET", "/v1/policy", bearer(token), session=False)[1])
-
+    operator = secret(stack, "operator-token")
+    same = bearer(operator, Origin=stack.origin(), **{"Content-Type": "application/json"})
+    reads = ("/authz/v1/policy", "/authz/v1/freezes", "/authz/v1/tokens")
+    before = [json.loads(stack.request("GET", p, bearer(operator))[1]) for p in reads]
     enroll = json.dumps({"agent_class": "bp-test-console", "identity": TEST_DID}).encode()
-    status, body = stack.request("POST", "/v1/agents", same, enroll, session=False)
-    assert status == 403, (status, body[:300])
-    assert json.loads(body) == {"detail": WRITES_OFF, "cli": ENROLL_CLI}, body
-
-    apply = json.dumps({"agent_class": "bp-test-console",
-                        "proposal_digest": "sha256:" + "0" * 64}).encode()
-    status, body = stack.request("POST", "/v1/policy/propose/apply", same, apply, session=False)
-    assert status == 403, (status, body[:300])
-    assert json.loads(body) == {"detail": WRITES_OFF, "cli": APPLY_CLI}, body
-
-    # The operator's and approver's other writes never reach the broker: on a path of the
-    # route, Caddy's 405; on a path the route does not have, the site's own gate (302 /login
-    # without a session).
-    for path in ("/v1/escalations/e1/approve", "/v1/escalations/e1/reject"):
-        status, headers, _ = stack.fetch("POST", path, same, b"{}", session=False)
-        assert (status, dict(headers).get("Allow")) == (405, "GET, HEAD, POST"), (path, status)
-    for path in ("/v1/freeze", "/v1/unfreeze", "/v1/policy/reload", "/v1/decisions/verify"):
-        status, headers, _ = stack.fetch("POST", path, same, b"{}", session=False)
-        assert (status, dict(headers).get("Location")) == (302, "/login"), (path, status)
-    for method in ("PUT", "DELETE", "PATCH"):
-        assert stack.request(method, "/v1/agents", same, enroll, session=False)[0] == 405
-    # A write from another origin, or with none, is refused before the broker.
-    for origin in ({"Origin": "http://evil.invalid"}, {}):
-        headers = {**bearer(token), "Content-Type": "application/json", **origin}
-        status, body = stack.request("POST", "/v1/agents", headers, enroll, session=False)
-        assert (status, body) == (403, "forbidden origin"), (origin, status, body[:200])
-
-    after = json.loads(stack.request("GET", "/v1/policy", bearer(token), session=False)[1])
-    assert after == before, "a write through the front door changed the policy"
+    freeze = json.dumps({"agent_class": "bp-test-console", "reason": "front door test"}).encode()
+    for path, body in (("/authz/v1/agents", enroll), ("/authz/v1/policy/propose/apply", b"{}"),
+                       ("/authz/v1/freeze", freeze), ("/authz/v1/unfreeze", freeze),
+                       ("/authz/v1/policy/reload", b"{}"), ("/authz/v1/tokens/reload", b"{}"),
+                       ("/authz/v1/tokens/owner/revoke", b"{}"), ("/authz/v1/instances/release", b"{}"),
+                       ("/authz/v1/escalations/e1/approve", b"{}"), ("/authz/v1/escalations/e1/reject", b"{}"),
+                       ("/authz/v1/federation/discover", b"{}"), ("/authz/v1/decisions/verify", b"{}"),
+                       ("/authz/v1/decide", b"{}")):
+        status, headers, got = stack.fetch("POST", path, same, body)
+        assert status == 403, (path, status, got[:200])
+        assert dict((k.lower(), v) for k, v in headers)["content-type"] == "application/json", path
+        assert json.loads(got) == {"detail": READ_ONLY, "cli": READ_ONLY_CLI}, got
+    for method in ("PUT", "DELETE", "PATCH", "HEAD", "OPTIONS"):
+        assert stack.request(method, "/authz/v1/policy", same, b"{}")[0] == 403, method
+    # The old root routes are gone: a write there is the home app's, never the broker's.
+    for path in ("/v1/agents", "/v1/policy/propose/apply", "/v1/freeze"):
+        status, got = stack.request("POST", path, same, enroll)
+        assert status in (404, 405) and WRITES_OFF not in got, (path, status, got[:200])
+    after = [json.loads(stack.request("GET", p, bearer(operator))[1]) for p in reads]
+    for path, old, new in zip(reads, before, after):
+        if path.endswith("/tokens"):  # last use moves; who is listed, their roles and revocations do not
+            old = [(t["name"], t["roles"], t.get("revoked")) for t in old["tokens"]]
+            new = [(t["name"], t["roles"], t.get("revoked")) for t in new["tokens"]]
+        assert old == new, f"a write through the front door changed {path}"
+    proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", CONSOLE_WRITE_PROBE])
+    assert proc.returncode == 0, proc.stderr[-2000:]
+    assert json.loads(proc.stdout.strip().splitlines()[-1]) == {
+        "/v1/freeze": 403, "/v1/policy/reload": 403, "/v1/agents": 403,
+        "/v1/tokens/owner/revoke": 403, "/v1/federation/discover": 403}
