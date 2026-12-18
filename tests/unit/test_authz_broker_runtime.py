@@ -57,6 +57,7 @@ SEED_BYTES = bytes(range(32))
 SEED = base64.urlsafe_b64encode(SEED_BYTES).decode().rstrip("=")
 PEP = "P" * 36 + "EXAMPLE"
 OPERATOR = "O" * 36 + "EXAMPLE"
+CONSOLE = "C" * 36 + "EXAMPLE"
 FROM_ENV = "EXAMPLE-value-in-the-start-environment"
 B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
 
@@ -75,15 +76,15 @@ def sha(token: str) -> str:
 
 @pytest.fixture
 def secret_helper(tmp_path):
-    """A stand-in for /opt/bp/lib/secret: the values for authz-broker's three names."""
-    def make(seed: str = SEED, pep: str = PEP, operator: str = OPERATOR, rc: int = 0,
+    """A stand-in for /opt/bp/lib/secret: the values for authz-broker's four names."""
+    def make(seed: str = SEED, pep: str = PEP, operator: str = OPERATOR, console: str = CONSOLE, rc: int = 0,
              stderr: str = "", record: Path | None = None) -> Path:
         p = tmp_path / f"secret-{len(list(tmp_path.iterdir()))}"
         log = f"env >> '{record}'; echo --- >> '{record}'\n" if record else ""
         p.write_text("#!/bin/sh\n" + log +
                      "[ \"$1\" = authz-broker ] || exit 9\n"
                      f"case $2 in node-seed) v='{seed}' ;; pep-token) v='{pep}' ;; "
-                     f"operator-token) v='{operator}' ;; *) exit 9 ;; esac\n"
+                     f"operator-token) v='{operator}' ;; console-token) v='{console}' ;; *) exit 9 ;; esac\n"
                      f"[ {rc} -eq 0 ] || {{ printf '%s\\n' '{stderr}' >&2; exit {rc}; }}\n"
                      "printf '%s\\n' \"$v\"\n")
         p.chmod(0o755)
@@ -242,8 +243,10 @@ def test_check_launcher_and_admin_have_one_fixed_endpoint():
     assert check.count(SHIPPED_ENDPOINT) == 1 and serve.count(SHIPPED_ENDPOINT) == 1
     assert admin.count(SHIPPED_URL) == 1
     assert env_reads(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_reads(check)
-    # The launcher reads the two paths the run script sets, and refuses them outside DATA.
-    assert env_reads(serve) == ["AAB_LEDGER_PATH", "AAB_POLICY", "BP_SECRET"], env_reads(serve)
+    # The launcher reads the two paths the run script sets, and refuses them outside DATA,
+    # and compose's AAB_ADMIN_WRITES pin, refusing any value but "0" (DEC-17, option (a)).
+    assert env_reads(serve) == ["AAB_ADMIN_WRITES", "AAB_LEDGER_PATH", "AAB_POLICY",
+                                "BP_SECRET"], env_reads(serve)
     assert env_reads(admin) == ["BP_SECRET"], env_reads(admin)
     assert "uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1]," in serve
     for text in (check, serve, admin):
@@ -307,6 +310,8 @@ def app_from_env():
         "tokens_mode": oct(stat.S_IMODE(os.stat(tokens).st_mode)),
         "paths": [key, tokens],
         "policy": os.environ["AAB_POLICY"], "ledger": os.environ["AAB_LEDGER_PATH"],
+        "admin_writes": os.environ.get("AAB_ADMIN_WRITES"),
+        "console": {k: os.environ.get(k) for k in ("AAB_CONSOLE_BASE_PATH", "AAB_CONSOLE_CREDENTIALS")},
         "env": sorted(k for k in os.environ if k.startswith(("AAB_", "VAULT_"))
                       or k.lower().endswith("_proxy")),
     }
@@ -365,7 +370,16 @@ def test_launcher_builds_the_broker_from_init_s_secrets(fake_root, secret_helper
         "VAULT_ADDR": "http://vault.invalid", "AAB_VAULT_TOKEN": FROM_ENV,
         "AAB_SIEM_URL": "http://siem.invalid", "AAB_SIEM_TOKEN": FROM_ENV,
         "AAB_ALLOW_DEV_CREDENTIALS": "1", "AAB_SIGNING_KEY": "/tmp/other.pem",
-        "AAB_TOKEN": FROM_ENV, "HTTPS_PROXY": "http://127.0.0.1:1", "all_proxy": "x"})
+        "AAB_TOKEN": FROM_ENV, "HTTPS_PROXY": "http://127.0.0.1:1", "all_proxy": "x",
+        # A console directory, extra origins or another base path would change the page served
+        # behind the front door: cleared, or replaced by the launcher's own.
+        "AAB_CONSOLE_DIR": "/tmp/evil", "AAB_CONSOLE_ORIGINS": "https://evil.example",
+        "AAB_CONSOLE_BASE_PATH": "/elsewhere", "AAB_CONSOLE_CREDENTIALS": "omit",
+        # broker 0.4's outbound hold check and idle sign-out off: cleared (round-2 review, N2).
+        "AAB_AGENTXDR_URL": "http://agentxdr.invalid", "AAB_AGENTXDR_TOKEN": FROM_ENV,
+        "AAB_AGENTXDR_TIMEOUT_S": "9", "AAB_CONSOLE_IDLE_MINUTES": "0",
+        # compose's pin (DEC-17, option (a)): it reaches the broker as it is.
+        "AAB_ADMIN_WRITES": "0"})
     assert proc.returncode == 0, proc.stderr
     got = fake_run(proc)
     # The key is the seed's, handed over as a 0600 file in a private directory.
@@ -374,15 +388,21 @@ def test_launcher_builds_the_broker_from_init_s_secrets(fake_root, secret_helper
     # The token list holds hashes and roles only: never a token.
     assert got["tokens"] == {"tokens": [
         {"name": "a2a-gateway", "sha256": sha(PEP), "roles": ["pep"]},
-        {"name": "owner", "sha256": sha(OPERATOR), "roles": ["operator", "approver", "auditor"]}]}
-    # The broker saw only its own settings: no backend, no forwarder, no proxy.
-    assert got["env"] == ["AAB_LEDGER_PATH", "AAB_POLICY", "AAB_SIGNING_KEY", "AAB_TOKENS_FILE"]
+        {"name": "owner", "sha256": sha(OPERATOR), "roles": ["operator", "approver", "auditor"]},
+        # The read-only console token (DEC-17): auditor alone, never operator or approver.
+        {"name": "console", "sha256": sha(CONSOLE), "roles": ["auditor"]}]}
+    # The broker saw only its own settings: no backend, no forwarder, no proxy, no console
+    # directory or extra origins; the console's base path and credentials are the launcher's.
+    assert got["env"] == ["AAB_ADMIN_WRITES", "AAB_CONSOLE_BASE_PATH", "AAB_CONSOLE_CREDENTIALS",
+                          "AAB_LEDGER_PATH", "AAB_POLICY", "AAB_SIGNING_KEY", "AAB_TOKENS_FILE"]
+    assert got["console"] == {"AAB_CONSOLE_BASE_PATH": "/authz", "AAB_CONSOLE_CREDENTIALS": "same-origin"}
+    assert got["admin_writes"] == "0"
     # Both files and both variables are gone before it serves.
     assert (got["files_left"], got["env_now"]) == ([], [])
     assert got["kwargs"] == {"host": "127.0.0.1", "port": 8440, "workers": 1,
                              "proxy_headers": False, "server_header": False,
-                             "log_level": "info"}
-    for value in (SEED, PEP, OPERATOR, FROM_ENV):
+                             "log_level": "info", "access_log": False}
+    for value in (SEED, PEP, OPERATOR, CONSOLE, FROM_ENV):
         assert value not in proc.stdout + proc.stderr
 
 
@@ -411,20 +431,28 @@ def test_launcher_gives_its_helper_none_of_the_start_environments_credentials(fa
         "AAB_VAULT_TOKEN": FROM_ENV, "AAB_TOKEN": FROM_ENV, "BP_ANYTHING": "kept"})
     assert proc.returncode == 0, proc.stderr
     seen = record.read_text()
-    assert seen.count("---") == 3
-    assert FROM_ENV not in seen and PEP not in seen and SEED not in seen
+    assert seen.count("---") == 4
+    assert FROM_ENV not in seen and PEP not in seen and SEED not in seen and CONSOLE not in seen
     assert "BP_ANYTHING=kept" in seen
 
 
 @pytest.mark.parametrize("helper_args, extra, needle", [
     ({"rc": 3, "stderr": "secret: secret authz-broker/node-seed is absent"}, {},
      "authz-broker/node-seed is not usable: secret: secret authz-broker/node-seed is absent"),
-    ({"pep": OPERATOR}, {}, "authz-broker/node-seed, pep-token and operator-token are not all "
-                            "different; each must be its own secret"),
+    ({"pep": OPERATOR}, {}, "authz-broker/node-seed, pep-token, operator-token and console-token are "
+                            "not all different; each must be its own secret"),
+    ({"console": OPERATOR}, {}, "authz-broker/node-seed, pep-token, operator-token and console-token "
+                                "are not all different; each must be its own secret"),
+    ({"console": "two words"}, {}, "authz-broker/console-token is not one base64url value"),
     ({"seed": "A" * 44}, {}, "authz-broker/node-seed does not encode 32 bytes"),
     ({"operator": "two words"}, {}, "authz-broker/operator-token is not one base64url value"),
     ({}, {"AAB_POLICY": "/etc/policy.yaml"},
      "AAB_POLICY and AAB_LEDGER_PATH must be under"),
+    # DEC-17, option (a): the console behind the front door is read-only, so a start
+    # environment that would turn the broker's policy writes on is refused, whatever value.
+    ({}, {"AAB_ADMIN_WRITES": "1"}, "AAB_ADMIN_WRITES must be 0 or unset in this stack"),
+    ({}, {"AAB_ADMIN_WRITES": "yes"}, "AAB_ADMIN_WRITES must be 0 or unset in this stack"),
+    ({}, {"AAB_ADMIN_WRITES": ""}, "AAB_ADMIN_WRITES must be 0 or unset in this stack"),
     ({}, {"FAKE_BROKER_FAILS": "1"},
      "the broker did not start: LedgerError: ledger at x was signed by key a; the configured "
      "key is b"),
@@ -434,7 +462,7 @@ def test_launcher_stops_with_a_reason(fake_root, secret_helper, helper_args, ext
     assert proc.returncode == 1, proc.stdout
     last = proc.stderr.strip().splitlines()[-1]
     assert last.startswith("authz-broker-serve: ") and needle in last, last
-    for value in (SEED, PEP, OPERATOR):
+    for value in (SEED, PEP, OPERATOR, CONSOLE):
         assert value not in proc.stdout + proc.stderr
     # Nothing of the key or the token list is left on /tmp.
     assert "FAKE-UVICORN" not in proc.stdout

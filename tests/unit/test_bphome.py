@@ -742,7 +742,23 @@ def test_every_other_panel_tells_the_truth(home):
     panels = dict(re.findall(r'<section class="panel(?: [a-z0-9 -]+)?" data-panel="([a-z-]+)"'
                              r'[^>]*>(.*?)</section>', page, re.S))
     assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
-                           "compliance", "docs", "economics", "system"}
+                           "compliance", "docs", "authz", "economics", "system"}
+    # DEC-17, option (a): Agent authorization is live, the broker's own light in full (like
+    # Documentation and Compliance), and Open is the broker's read-only console through the
+    # front door, the one Open link that is not this app's page.
+    assert home_app.LIVE_PANELS["authz"] == "authz-broker"
+    assert [p for p in home_app.PANELS if p[0] == "authz"] == [
+        ("authz", "Agent authorization", None, home_app.AUTHZ_GAP, "c4")]
+    assert '<a class="open" href="/authz/console/" aria-label="Open Agent authorization">' \
+        in panels["authz"]
+    assert home_app.AUTHZ_GAP in htmllib.unescape(panels["authz"])
+    assert "authz-broker-admin" in home_app.AUTHZ_GAP
+    # The security review (G4): the browser gets the auditor-only console token, never the
+    # owner's operator token.
+    assert "console token" in home_app.AUTHZ_GAP and "operator" not in home_app.AUTHZ_GAP
+    assert re.search(r'<span class="dot" data-state="[a-z]+" aria-hidden="true"></span>'
+                     r'<h2>Agent authorization</h2>', panels["authz"])
+    assert home_app.PREVIEW not in panels["authz"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,

@@ -62,7 +62,7 @@ CORE_STACK = [spec.name for spec in LIGHTS if spec.stack and spec.tool is None]
 # The panels that read a tool's container: the overview's (by data-panel) and the System
 # view's task outcomes.
 OVERVIEW_PANELS = {"memory": "memory", "docs": "docs-portal", "compliance": "compliance",
-                   "codehardener": "codehardener"}
+                   "codehardener": "codehardener", "authz": "authz-broker"}
 
 
 def add_line(tool: str) -> str:

@@ -1460,10 +1460,11 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # so since the merge of Milestone 3 front is not on the list (docs/m4-test-rules.md).
 # authz-broker (the AAB release): a2a-gateway, its one policy enforcement point, which asks
 # it for a decision before every invoke, and bphome, which reads its health for the light.
-# front is not on the list: Caddy routes none of its paths; the operator uses
-# authz-broker-admin inside the container (docs/trust.md).
+# Since the owner's decision DEC-17, option (a) (2026-12-17), front too: Caddy's read-only
+# console route (/authz/console/ and the console's own reads); the operator still changes the
+# policy with authz-broker-admin inside the container (docs/trust.md).
 REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
-         "authz-broker": ["a2a-gateway", "bphome"],
+         "authz-broker": ["front", "bphome", "a2a-gateway"],
          "a2a-gateway": ["front", "bphome"], "runtime-security": ["front", "bphome"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
@@ -1628,6 +1629,21 @@ def test_reachability_matches_the_design():
     gateway = (PY_ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway").read_text()
     assert 'env.get("BP_GATEWAY_HEALTH", "8099")' in gateway
     assert 'env.get("BP_GATEWAY_LISTEN", "0.0.0.0")' in gateway
+
+
+def test_authz_broker_admin_writes_are_pinned_off():
+    """The owner's decision DEC-17, option (a) (2026-12-17): the broker's console is reachable
+    through the front door read-only, and its writes stay on the CLI. compose pins
+    AAB_ADMIN_WRITES to "0" on the broker (its launcher refuses any other value,
+    test_authz_broker_runtime.py), so enroll and apply-grant answer 403 with the command to
+    run; no other service sets it."""
+    for cfg in (base(), merged()):
+        for name, spec in services(cfg).items():
+            env = spec.get("environment") or {}
+            if name == "authz-broker":
+                assert env.get("AAB_ADMIN_WRITES") == "0", env
+            else:
+                assert "AAB_ADMIN_WRITES" not in env, name
 
 
 def test_qdrant_writable_tmpfs_carry_its_user():
