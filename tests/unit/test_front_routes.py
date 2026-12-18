@@ -80,6 +80,52 @@ def ask(uri: str) -> list[str]:
             "}"]
 
 
+# The owner's decision DEC-17, option (a) (2026-12-17): authz-broker's operator console,
+# read-only, after the service APIs. The console (bulletproof-authz-broker v0.2.2, console.js)
+# calls the broker's API by absolute path with credentials "omit" and its own bearer token, so
+# its reads are a token-only route that matches only a request with a Bearer header (any other
+# goes on to the site's last question, as before), asks /auth/ready without passing the token
+# to the home app, takes a POST on the two admin writes alone (the stack pins
+# AAB_ADMIN_WRITES=0, so the broker answers 403 with the CLI command) with Origin exactly
+# http://<Host> and at most 8 KB, and drops the Cookie. Its page and files are under
+# /authz/console/, behind /auth/check like every page, GET and HEAD only, with neither Cookie
+# nor Authorization relayed. tests/container/test_authz_broker.py checks it through the stack.
+AUTHZ_API_PATHS = ("/health /v1/whoami /v1/policy /v1/policy/propose /v1/policy/propose/apply "
+                   "/v1/stats /v1/spend /v1/freezes /v1/peps /v1/tokens /v1/ledger/export "
+                   "/v1/ledger/verify /v1/feed /v1/replay /v1/records/* /v1/escalations "
+                   "/v1/escalations/* /v1/federation/quarantine /v1/agents")
+AUTHZ_WRITES = "/v1/agents /v1/policy/propose/apply"
+AUTHZ_ASK = ["forward_auth bphome:8180 {", "uri /auth/ready",
+             "header_up X-Bp-Client-Ip {remote_host}", "header_up -Authorization", "}"]
+AUTHZ_API = [*AUTHZ_ASK,
+             "@authz_write {", "not method GET HEAD", "not {", "method POST",
+             f"path {AUTHZ_WRITES}", "}", "}",
+             'header @authz_write Allow "GET, HEAD, POST"',
+             'respond @authz_write "method not allowed" 405',
+             "@authz_foreign {", "method POST", "not header Origin http://{http.request.hostport}",
+             "}",
+             'respond @authz_foreign "forbidden origin" 403',
+             "request_body {", "max_size 8KB", "}",
+             *to_service("authz-broker:8180")]
+AUTHZ_CONSOLE = [*ask("/auth/check"),
+                 "@authz_console_write not method GET HEAD",
+                 'header @authz_console_write Allow "GET, HEAD"',
+                 'respond @authz_console_write "method not allowed" 405',
+                 "@authz_console_bare path /authz/console",
+                 "redir @authz_console_bare /authz/console/ 308",
+                 "uri strip_prefix /authz",
+                 "reverse_proxy authz-broker:8180 {", "header_up -Cookie",
+                 "header_up -Authorization", "}"]
+AUTHZ_ROUTES = [
+    ("@authz_api {", [f"path {AUTHZ_API_PATHS}", 'header Authorization "Bearer *"']),
+    ("route @authz_api {", AUTHZ_API),
+    ("@authz_console path /authz/console /authz/console/*", []),
+    ("route @authz_console {", AUTHZ_CONSOLE),
+]
+AUTHZ_RELAYS = [("route @authz_api {", "authz-broker:8180"),
+                ("route @authz_console {", "authz-broker:8180")]
+
+
 # Task 3.4 (docs/trust.md, option 1 through the front door): the docs-portal route removes
 # the client's Authorization and X-Docs-Token first, then asks the home app's own question
 # for it, /auth/docs-portal, whose 204 carries the portal's token; copy_headers puts that on
@@ -263,6 +309,7 @@ def test_every_request_goes_through_the_gate_in_order():
                                 "uri strip_prefix /api/a2a-gateway",
                                 *to_service("a2a-gateway:8180")]),
         *MILESTONE_2_ROUTES,
+        *AUTHZ_ROUTES,
         *FRAME_ROUTES,
         ("@terminal_ws path /terminal/ws", []),
         ("route @terminal_ws {", TERMINAL),
@@ -295,7 +342,9 @@ def test_the_open_paths_are_the_gate_s_own():
     # and HEAD.
     assert rows["handle @forms {"][:3] == FORMS
     posts = [first for first, inner in statements() if any("POST" in line for line in inner)]
-    assert posts == ["handle @forms {", "route @memory_frame {", "route @compliance_frame {"]
+    # DEC-17 (a): and the broker's two admin writes, which it refuses (AUTHZ_API).
+    assert posts == ["handle @forms {", "route @authz_api {", "route @memory_frame {",
+                     "route @compliance_frame {"]
     home = next(first for first in rows if first.startswith("@home path ")).split()[2:]
     assert set(home) == set(home_app.FRONT_ROUTES) - {"/healthz"}
     assert not set(home) & set(opened)
@@ -313,28 +362,33 @@ def test_the_body_limit_covers_the_form_paths_only():
     rows = statements()
     limited = [first for first, inner in rows
                if first.startswith("request_body") or "request_body {" in inner]
-    # W12: and memory's search, at most 64 KB, inside its own frame route.
-    assert limited == ["handle @forms {", "route @memory_frame {"], limited
+    # W12: and memory's search, at most 64 KB, inside its own frame route; DEC-17 (a): and the
+    # broker's two admin writes, at most 8 KB, inside its API route (the broker reads a body
+    # before it checks the token, and it refuses both writes).
+    assert limited == ["handle @forms {", "route @authz_api {", "route @memory_frame {"], limited
     forms = dict(rows)["handle @forms {"]
     assert forms == [*FORMS, *BODY_LIMIT, *TO_HOME]
     assert forms.index("request_body {") < forms.index("reverse_proxy bphome:8180 {")
     code = code_of(CADDYFILE.read_text())
-    assert code.count("request_body") == 2 and code.count("max_size") == 2, code
+    assert code.count("request_body") == 3 and code.count("max_size") == 3, code
     # Every statement that relays to a service's own gateway is free of the limit, but
-    # memory's frame route.
+    # memory's frame route and the broker's API route.
     api = [(first, inner) for first, inner in rows
            if any(line.startswith("reverse_proxy ") and "bphome" not in line for line in inner)]
     assert [first for first, _ in api] == [*(first for first, _ in SERVICE_ROUTES),
+                                           *(first for first, _ in AUTHZ_RELAYS),
                                            *(first for first, _ in FRAME_RELAYS),
                                            "route @terminal_ws {"]
     for first, inner in api:
-        if first == "route @memory_frame {":
+        if first in ("route @memory_frame {", "route @authz_api {"):
             continue
         assert not any("request_body" in line or "max_size" in line for line in inner), first
     # The reader can fail: the limit back at the top of the block is a statement of its own.
+    # (The same three lines are in the broker's API route too; the first is the forms'.)
     text = CADDYFILE.read_text()
     block = "\t\t\trequest_body {\n\t\t\t\tmax_size 8KB\n\t\t\t}\n"
-    assert text.count(block) == 1
+    assert text.count(block) == 2
+    assert text.index(block) < text.index("\t\t@authz_api {\n")
     site_wide = text.replace(block, "", 1).replace(
         "\t\t@front_health path", "\t\trequest_body {\n\t\t\tmax_size 8KB\n\t\t}\n\n"
         "\t\t@front_health path", 1)
@@ -353,13 +407,14 @@ def test_caddy_sends_exactly_the_home_routes_to_bphome():
     assert not re.search(r"reverse_proxy \S+:8099", text), "/healthz still goes to a gateway"
     assert set(re.findall(r"reverse_proxy (\S+)", code)) == {
         "bphome:8180", *(upstream for _, upstream in SERVICE_ROUTES),
+        *(upstream for _, upstream in AUTHZ_RELAYS),
         *(upstream for _, upstream in FRAME_RELAYS), "workspace:8180"}
     assert set(re.findall(r"forward_auth (\S+)", code)) == {"bphome:8180"}
     to_home = re.findall(r"(?:reverse_proxy|forward_auth) bphome:8180 \{\n(.*?)\n\t+\}(?=\n)",
                          code, re.S)
     # Slice S9: one more question to the home app, the terminal route's /auth/check; W12:
-    # one per frame route.
-    n = 3 + len(SERVICE_ROUTES) + len(FRAME_RELAYS) + 1 + 1
+    # one per frame route; DEC-17 (a): one per broker route.
+    n = 3 + len(SERVICE_ROUTES) + len(AUTHZ_RELAYS) + len(FRAME_RELAYS) + 1 + 1
     assert len(to_home) == code.count("bphome:8180") == n, to_home
     for block in to_home:
         assert "header_up X-Bp-Client-Ip {remote_host}" in block, block
@@ -446,11 +501,14 @@ def test_no_service_is_sent_the_browser_s_cookie():
               if line.startswith("reverse_proxy ")]
     assert [(first, block[0].split()[1]) for first, block in relays] == [
         ("handle @open {", "bphome:8180"), ("handle @forms {", "bphome:8180"),
-        *SERVICE_ROUTES, *FRAME_RELAYS, ("route @terminal_ws {", "workspace:8180"),
+        *SERVICE_ROUTES, *AUTHZ_RELAYS, *FRAME_RELAYS, ("route @terminal_ws {", "workspace:8180"),
         ("handle @home {", "bphome:8180")]
     for first, block in relays:
         if "bphome" in block[0]:
             assert block == TO_HOME, first
+        elif first == "route @authz_console {":
+            # DEC-17 (a): the console's page and files need no credential at all.
+            assert block == AUTHZ_CONSOLE[-4:], first
         elif first == "route @memory_frame {":
             assert block == MEMORY_FRAME[-4:], first
         elif first == "route @compliance_frame {":
@@ -467,10 +525,11 @@ def test_no_service_is_sent_the_browser_s_cookie():
     # and nowhere else: not site-wide (request_header), not in a forward_auth question, not in
     # a relay to the home app. The one more line naming the header is the terminal's: its
     # answer's Set-Cookie is dropped.
-    # The service relays, memory's and the docs portal's frame relays and the terminal's;
+    # The service relays, the broker's two (DEC-17 (a)), memory's and the docs portal's frame
+    # relays and the terminal's;
     # the two Set-Cookie drops (the terminal's and memory's) and compliance's four lines that
     # cut its Cookie to bpc_session.
-    n = len(SERVICE_ROUTES) + 2
+    n = len(SERVICE_ROUTES) + len(AUTHZ_RELAYS) + 2
     assert code.count("header_up -Cookie") == n + 1, code
     assert code.count("Cookie") == n + 1 + 2 + 4 and code.count("header -Set-Cookie") == 2, code
 
@@ -625,10 +684,13 @@ def test_four_service_apis_need_the_sign_in():
     ready = [first for first, inner in rows if inner[:4] == ask("/auth/ready")]
     assert ready == list(TOKEN_ONLY_ROUTES), ready
     code = code_of(CADDYFILE.read_text())
-    assert code.count("uri /auth/ready") == 2, "a third route asks only whether setup is done"
-    # The three that ask /auth/check, the site's last question, and the terminal's socket
-    # route (M4 slice S9); each frame route asks its own (W12).
-    assert code.count("uri /auth/check") == len(SIGNED_IN_ROUTES) + 2
+    # And the broker console's reads (DEC-17 (a)): token-only, its question passes no token on
+    # (test_the_authz_broker_console_is_read_only).
+    assert code.count("uri /auth/ready") == 3, "a fourth route asks only whether setup is done"
+    # The three that ask /auth/check, the site's last question, the terminal's socket route
+    # (M4 slice S9) and the broker console's page (DEC-17 (a)); each frame route asks its own
+    # (W12).
+    assert code.count("uri /auth/check") == len(SIGNED_IN_ROUTES) + 3
     assert code.count("uri /auth/docs-portal") == 1
     assert code.count("uri /auth/identity") == 1 and code.count("uri /auth/compliance") == 1
     for name, upstream in SERVICE_ROUTES:
@@ -694,6 +756,46 @@ def test_the_frame_routes_are_exactly_these():
     assert not [p for p in home if p.startswith(("/memory/", "/compliance/", "/docs/"))]
     # /api/docs-portal/* is retired: nothing routes it, so it is the site's last 404.
     assert "/api/docs-portal" not in code_of(CADDYFILE.read_text())
+
+
+def test_the_authz_broker_console_is_read_only():
+    """The owner's decision DEC-17, option (a) (2026-12-17): authz-broker's console behind the
+    front door, read-only (AUTHZ_ROUTES), after the service APIs and before the frame routes.
+    The page asks /auth/check, the question every signed-in page asks; the console's API reads
+    ask /auth/ready (the console sends no cookie) and match only with a Bearer header, whose
+    token goes to the broker and never to the home app. Of the console's writes only the two
+    the stack pins off reach the broker (it answers them 403 with the CLI command); every other
+    write is 405 here."""
+    rows = statements()
+    firsts = [first for first, _ in rows]
+    start = firsts.index("@authz_api {")
+    assert rows[start:start + len(AUTHZ_ROUTES)] == AUTHZ_ROUTES
+    assert firsts[start - 1] == "route @compliance {"
+    assert firsts[start + len(AUTHZ_ROUTES)] == "@memory_frame path /memory/*"
+    # The two writes are paths of the route, and no other operator or approver write is.
+    paths = AUTHZ_API_PATHS.split()
+    assert set(AUTHZ_WRITES.split()) == {"/v1/agents", "/v1/policy/propose/apply"} <= set(paths)
+    for write in ("/v1/freeze", "/v1/unfreeze", "/v1/policy/reload", "/v1/decide",
+                  "/v1/decisions/verify", "/v1/federation/discover", "/v1/observations",
+                  "/v1/outages", "/v1/credentials/redeem"):
+        assert write not in paths, write
+    # The page's route relays nothing but the console's own files: the prefix is the console's.
+    code = code_of(CADDYFILE.read_text())
+    assert code.count("authz-broker:8180") == 2 and code.count("uri strip_prefix /authz") == 1
+    # The reader can fail: each of these is another statement list.
+    text = CADDYFILE.read_text()
+    for gone, kept in (
+            ('\t\t\theader Authorization "Bearer *"\n', ""),
+            ("\t\t\t\theader_up -Authorization\n\t\t\t}\n\t\t\t@authz_write {", "\t\t\t}\n"
+             "\t\t\t@authz_write {"),
+            ("\t\t\trespond @authz_foreign \"forbidden origin\" 403\n", ""),
+            ("\t\troute @authz_console {\n\t\t\tforward_auth bphome:8180 {\n"
+             "\t\t\t\turi /auth/check\n", "\t\troute @authz_console {\n"
+             "\t\t\tforward_auth bphome:8180 {\n\t\t\t\turi /auth/ready\n"),
+            ("\t\t\tredir @authz_console_bare /authz/console/ 308\n", "")):
+        assert text.count(gone) == 1, gone
+        assert statements(text.replace(gone, kept, 1))[start:start + len(AUTHZ_ROUTES)] \
+            != AUTHZ_ROUTES, gone
 
 
 @pytest.mark.parametrize("path, post", [

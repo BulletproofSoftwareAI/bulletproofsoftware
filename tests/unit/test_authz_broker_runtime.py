@@ -242,8 +242,10 @@ def test_check_launcher_and_admin_have_one_fixed_endpoint():
     assert check.count(SHIPPED_ENDPOINT) == 1 and serve.count(SHIPPED_ENDPOINT) == 1
     assert admin.count(SHIPPED_URL) == 1
     assert env_reads(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_reads(check)
-    # The launcher reads the two paths the run script sets, and refuses them outside DATA.
-    assert env_reads(serve) == ["AAB_LEDGER_PATH", "AAB_POLICY", "BP_SECRET"], env_reads(serve)
+    # The launcher reads the two paths the run script sets, and refuses them outside DATA,
+    # and compose's AAB_ADMIN_WRITES pin, refusing any value but "0" (DEC-17, option (a)).
+    assert env_reads(serve) == ["AAB_ADMIN_WRITES", "AAB_LEDGER_PATH", "AAB_POLICY",
+                                "BP_SECRET"], env_reads(serve)
     assert env_reads(admin) == ["BP_SECRET"], env_reads(admin)
     assert "uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1]," in serve
     for text in (check, serve, admin):
@@ -307,6 +309,7 @@ def app_from_env():
         "tokens_mode": oct(stat.S_IMODE(os.stat(tokens).st_mode)),
         "paths": [key, tokens],
         "policy": os.environ["AAB_POLICY"], "ledger": os.environ["AAB_LEDGER_PATH"],
+        "admin_writes": os.environ.get("AAB_ADMIN_WRITES"),
         "env": sorted(k for k in os.environ if k.startswith(("AAB_", "VAULT_"))
                       or k.lower().endswith("_proxy")),
     }
@@ -365,7 +368,9 @@ def test_launcher_builds_the_broker_from_init_s_secrets(fake_root, secret_helper
         "VAULT_ADDR": "http://vault.invalid", "AAB_VAULT_TOKEN": FROM_ENV,
         "AAB_SIEM_URL": "http://siem.invalid", "AAB_SIEM_TOKEN": FROM_ENV,
         "AAB_ALLOW_DEV_CREDENTIALS": "1", "AAB_SIGNING_KEY": "/tmp/other.pem",
-        "AAB_TOKEN": FROM_ENV, "HTTPS_PROXY": "http://127.0.0.1:1", "all_proxy": "x"})
+        "AAB_TOKEN": FROM_ENV, "HTTPS_PROXY": "http://127.0.0.1:1", "all_proxy": "x",
+        # compose's pin (DEC-17, option (a)): it reaches the broker as it is.
+        "AAB_ADMIN_WRITES": "0"})
     assert proc.returncode == 0, proc.stderr
     got = fake_run(proc)
     # The key is the seed's, handed over as a 0600 file in a private directory.
@@ -376,7 +381,9 @@ def test_launcher_builds_the_broker_from_init_s_secrets(fake_root, secret_helper
         {"name": "a2a-gateway", "sha256": sha(PEP), "roles": ["pep"]},
         {"name": "owner", "sha256": sha(OPERATOR), "roles": ["operator", "approver", "auditor"]}]}
     # The broker saw only its own settings: no backend, no forwarder, no proxy.
-    assert got["env"] == ["AAB_LEDGER_PATH", "AAB_POLICY", "AAB_SIGNING_KEY", "AAB_TOKENS_FILE"]
+    assert got["env"] == ["AAB_ADMIN_WRITES", "AAB_LEDGER_PATH", "AAB_POLICY", "AAB_SIGNING_KEY",
+                          "AAB_TOKENS_FILE"]
+    assert got["admin_writes"] == "0"
     # Both files and both variables are gone before it serves.
     assert (got["files_left"], got["env_now"]) == ([], [])
     assert got["kwargs"] == {"host": "127.0.0.1", "port": 8440, "workers": 1,
@@ -425,6 +432,11 @@ def test_launcher_gives_its_helper_none_of_the_start_environments_credentials(fa
     ({"operator": "two words"}, {}, "authz-broker/operator-token is not one base64url value"),
     ({}, {"AAB_POLICY": "/etc/policy.yaml"},
      "AAB_POLICY and AAB_LEDGER_PATH must be under"),
+    # DEC-17, option (a): the console behind the front door is read-only, so a start
+    # environment that would turn the broker's policy writes on is refused, whatever value.
+    ({}, {"AAB_ADMIN_WRITES": "1"}, "AAB_ADMIN_WRITES must be 0 or unset in this stack"),
+    ({}, {"AAB_ADMIN_WRITES": "yes"}, "AAB_ADMIN_WRITES must be 0 or unset in this stack"),
+    ({}, {"AAB_ADMIN_WRITES": ""}, "AAB_ADMIN_WRITES must be 0 or unset in this stack"),
     ({}, {"FAKE_BROKER_FAILS": "1"},
      "the broker did not start: LedgerError: ledger at x was signed by key a; the configured "
      "key is b"),

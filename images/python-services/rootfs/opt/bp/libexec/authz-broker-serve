@@ -28,6 +28,13 @@ attached, so no grant can issue a credential), dev credentials (AAB_ALLOW_DEV_CR
 the SIEM forwarder (AAB_SIEM_*: no outbound traffic but Ollama, owner ruling 2026-11-15),
 every *_proxy variable and the resolver's own.
 
+Admin writes stay off (the owner's decision DEC-17, option (a), 2026-12-17): the broker's
+console is reachable through the front door read-only, and the policy is changed with
+authz-broker-admin in this container. compose pins AAB_ADMIN_WRITES to "0"; any other value
+in the start environment stops the launcher with a reason instead of building an app whose
+enroll and apply-grant endpoints write the policy (aab/server.py turns them on only for
+"1"). With it off they answer 403 with the CLI command to run instead.
+
 The policy (AAB_POLICY, /data/authz-broker/policy.yaml) is the owner's: on the first start
 of an empty volume the launcher copies the image's starter policy there (no agent enrolled,
 so every decision is a deny until the owner enrolls a class), and never overwrites it
@@ -156,6 +163,10 @@ def main() -> int:
                  if n.startswith(CLEARED_PREFIXES) or n in CLEARED or n in RESOLVER
                  or n.lower().endswith("_proxy")]:
         os.environ.pop(name)
+    if os.environ.get("AAB_ADMIN_WRITES", "0") != "0":
+        return fail("AAB_ADMIN_WRITES must be 0 or unset in this stack: the console behind the "
+                    "front door is read-only, and the policy is changed with authz-broker-admin "
+                    "(docs/trust.md)")
     policy_path = os.environ.get("AAB_POLICY", "")
     if not policy_path.startswith(f"{DATA}/") or not os.environ.get("AAB_LEDGER_PATH", "").startswith(f"{DATA}/"):
         return fail(f"AAB_POLICY and AAB_LEDGER_PATH must be under {DATA} (the run script sets both)")
