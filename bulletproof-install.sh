@@ -412,10 +412,11 @@ stack_running() {
     [ -n "$sr_ids" ]
 }
 
-# adopt_stack IDS: when IDS (with what they need) holds the dashboard or a tool it runs, the
-# dashboard is not installed by this script, and its stack is running, count the stack as
-# installed with every tool it runs picked: that is what its lights show with no tools.env.
-# Only the working copies change here; save_adopted writes them once the user has said yes.
+# adopt_stack IDS: when IDS (with what they need) holds the dashboard, a tool it runs, or a tool
+# with a stack overlay (which joins the stack), the dashboard is not installed by this script,
+# and its stack is running, count the stack as installed with every tool it runs picked: that is
+# what its lights show with no tools.env. Only the working copies change here; save_adopted
+# writes them once the user has said yes.
 adopt_stack() {
     ADOPTED=0
     tool_idx dashboard >/dev/null 2>&1 || return 0
@@ -423,7 +424,8 @@ adopt_stack() {
     as_bundles=$(tf_list dashboard bundles | tr '\n' ' ')
     as_hit=0
     for as_id in $(with_deps "$1"); do
-        if [ "$as_id" = dashboard ] || in_list "$as_id" "$as_bundles"; then
+        if [ "$as_id" = dashboard ] || in_list "$as_id" "$as_bundles" ||
+            [ -n "$(tf "$as_id" stack_overlay.file)" ]; then
             as_hit=1
         fi
     done
@@ -1055,7 +1057,14 @@ install_tools() {
     fi
     preflight "$it_own"
     release_files "$it_own"
-    overlay_files "$it_after" "$it_after"
+    # An overlay's release file is needed only where this run makes the overlay: for the tools
+    # about to be installed, and for every tool when the dashboard comes in this run (installed
+    # or counted in). A tool already joined keeps the file it has.
+    it_ovl=$it_own
+    if in_list dashboard "$it_own" || [ "${ADOPTED:-0}" = 1 ]; then
+        it_ovl=$it_after
+    fi
+    overlay_files "$it_ovl" "$it_after"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     save_adopted
 
@@ -1128,15 +1137,26 @@ repair_tool() {
         say "$rp_id is already installed; nothing to add."
         return 0
     fi
+    # A tool with a stack overlay is started again in its own folder, joined to the stack: its
+    # overlay may be in place while the tool is stopped, or after a start that failed.
+    rp_ov=
+    [ "$rp_dash" = 0 ] || [ -z "$(tf "$rp_id" stack_overlay.file)" ] || rp_ov=$rp_id
     say "$rp_id is already installed; setting it up again, so the dashboard sees it:"
     [ "$rp_dash" = 0 ] || say "  dashboard: bring $TOOLS_ENV up to date and start the stack with it"
     [ -z "$rp_self" ] || say "  $rp_id: run its own install again ($(tf "$rp_id" install.command)), which keeps what works"
+    [ -z "$rp_ov" ] || say "  $rp_id: start it with its compose.override.yaml (docker compose up -d in its folder)"
     rp_need=
     [ "$rp_dash" = 0 ] || rp_need=dashboard
     [ -z "$rp_self" ] || rp_need="$rp_need $rp_id"
     preflight "$rp_need"
     [ -z "$rp_self" ] || release_files "$rp_id"
-    overlay_files "$(tr '\n' ' ' <"$WSTATE")" ""
+    # As in install_tools: an overlay's release file is needed only where this run makes the
+    # overlay, the tool set up again, or every tool when the dashboard is counted in now.
+    if [ "${ADOPTED:-0}" = 1 ]; then
+        overlay_files "$(tr '\n' ' ' <"$WSTATE")" ""
+    else
+        overlay_files "$rp_id" ""
+    fi
     confirm "Set $rp_id up again?"
     save_adopted
     if [ "$rp_dash" = 1 ]; then
@@ -1148,7 +1168,14 @@ repair_tool() {
         run_steps "$rp_id" ||
             die "$rp_id: its install failed; run the same command again to go on"
     fi
+    # sync_overlays starts a tool only when its file changed, so it leaves this one aside.
+    FRESH=$rp_ov
     sync_overlays "$(dash_on)"
+    if [ -n "$rp_ov" ]; then
+        sync_overlay "$rp_id" 1
+        compose_in "$rp_id" up -d ||
+            die "$rp_id: starting it failed; run 'docker compose up -d' in $(expand "$(tf "$rp_id" compose.dir)" "$rp_id") to see why"
+    fi
     if [ "$DRY" = 1 ]; then
         say "Dry run: nothing was changed."
     else
@@ -1389,6 +1416,20 @@ remove_tool() {
                 compose_in "$rm_id" down -v || die "$rm_id: 'docker compose down -v' failed"
             else
                 compose_in "$rm_id" down || die "$rm_id: 'docker compose down' failed"
+            fi
+            # Its own compose.override.yaml (the one this script wrote; never the user's) goes
+            # with it: kept, a later `docker compose up -d` in that folder would look for the
+            # stack's network after the dashboard has gone.
+            if [ "$rm_kind" != stack ] && [ -n "$(tf "$rm_id" stack_overlay.file)" ]; then
+                rm_ov=$(overlay_target "$rm_id")
+                if [ -f "$rm_ov" ] && [ "$(head -n 1 "$rm_ov")" = "$OVERLAY_MARK" ]; then
+                    if [ "$DRY" = 1 ]; then
+                        printf '  would remove %s (%s is removed)\n' "$rm_ov" "$rm_id"
+                    else
+                        rm -f "$rm_ov"
+                        say "  $rm_id: removed $rm_ov"
+                    fi
+                fi
             fi
             ;;
     esac

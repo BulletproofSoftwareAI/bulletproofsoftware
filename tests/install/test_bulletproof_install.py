@@ -1129,7 +1129,8 @@ def test_the_stacks_project_is_compose_project_name_then_compose_yamls_name_then
 
 
 def test_tools_away_from_the_stack_never_look_for_it(world):
-    ok(world.run("--tools", "governance,agentxdr", "--yes"))
+    # (AgentXDR joins the stack with its overlay, so it looks: see the C5.3 tests below.)
+    ok(world.run("--tools", "governance,markdown-for-agents", "--yes"))
     assert world.probes() == []
 
 
@@ -1265,3 +1266,72 @@ def test_an_override_the_installer_did_not_write_is_left_alone(world):
     assert "was not written by bulletproof-install.sh; it is left as it is" in proc.stderr
     proc = ok(world.run("--remove", "dashboard", "--yes"))
     assert overlay(world).read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
+
+
+def test_add_agentxdr_on_a_stack_started_by_hand_counts_the_stack_in_and_joins_it(world):
+    running = started_by_hand(world)
+    proc = ok(world.run("--add", "agentxdr", "--yes", **running))
+    assert f"The dashboard stack ({PROJECT}) is already running" in proc.stdout
+    assert world.installed() == ["dashboard", "agentxdr"]
+    # The overlay names the running stack's network, and is there before AgentXDR's install.
+    assert f"name: {PROJECT}_xdr" in overlay(world).read_text()
+    calls = world.calls()
+    assert calls.index("override present") < next(
+        i for i, c in enumerate(calls) if c.startswith("install.sh ran"))
+    # tools.env is brought up to date and the stack reads it, without being pulled again.
+    assert stack_up(world) in calls and not any(c.endswith(" pull") for c in calls)
+    assert "agentxdr" not in not_installed(world) and not BUNDLED & set(not_installed(world))
+
+
+def test_removing_agentxdr_takes_its_overlay_and_keeps_one_the_user_wrote(world, tmp_path):
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    proc = ok(world.run("--remove", "agentxdr", "--dry-run"))
+    assert f"would remove {overlay(world)}" in proc.stdout and overlay(world).is_file()
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "agentxdr", "--yes"))
+    # Gone after its `down`; the folder, with its secrets, is kept.
+    assert not overlay(world).exists() and world.env_file("agentxdr").is_file()
+    assert f"docker | {run_dir(world)} | compose down" in world.calls()
+    assert f"removed {overlay(world)}" in proc.stdout
+    assert world.installed() == ["dashboard"]
+    # One the user wrote stays.
+    mine = World(tmp_path / "mine")
+    ok(mine.run("--tools", "dashboard,agentxdr", "--yes"))
+    overlay(mine).write_text("services: {agentxdr: {mem_limit: 1g}}\n")
+    ok(mine.run("--remove", "agentxdr", "--yes"))
+    assert overlay(mine).read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
+
+
+def test_add_agentxdr_again_starts_it_when_its_overlay_is_already_in_place(world):
+    ok(world.run("--tools", "dashboard,agentxdr,memory", "--yes"))
+    before = overlay(world).read_text()
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    up = f"docker | {run_dir(world)} | compose up -d"
+    calls = world.calls()
+    # Started once, after the stack that makes its network; the file is unchanged.
+    assert calls.count(up) == 1 and calls.index(stack_up(world)) < calls.index(up)
+    assert overlay(world).read_text() == before and "Set up again: agentxdr" in proc.stdout
+    proc = world.run("--add", "agentxdr", "--yes", STUB_FAIL="compose up -d")
+    assert proc.returncode == 1 and "agentxdr: starting it failed" in proc.stderr
+    # Setting another tool up again leaves it alone.
+    world.log.write_text("")
+    ok(world.run("--add", "memory", "--yes"))
+    assert up not in world.calls()
+
+
+def test_installing_another_tool_does_not_need_agentxdr_s_overlay_file(world):
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    before = overlay(world).read_text()
+    (world.stack / "agentxdr.bps.yaml").unlink()
+    ok(world.run("--add", "governance", "--yes"))
+    assert world.installed() == ["dashboard", "agentxdr", "governance"]
+    assert overlay(world).read_text() == before
+    # Nor does setting up again a tool the stack runs (the repair path).
+    ok(world.run("--add", "memory", "--yes"))
+    assert overlay(world).read_text() == before
+    # Setting AgentXDR itself up again still needs it, before any change.
+    world.log.write_text("")
+    proc = world.run("--add", "agentxdr", "--yes")
+    assert proc.returncode == 1 and "agentxdr needs agentxdr.bps.yaml" in proc.stderr
+    assert world.calls() == []
