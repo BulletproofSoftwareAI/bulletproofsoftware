@@ -46,11 +46,11 @@ Until today the design described a home page with one light per service and a li
 | Code hard.|  steps in this milestone ====----      | passed / waiting     |
 | Compliance+------------------------------+-------------------------------+
 | Docs      |  Needs you                   |  Activity (whole suite)       |
-| Economics +---------------+--------------+----------------+--------------+
-| Approvals |  Memory       |  Code hardener               |  Compliance   |
-| Terminal  +---------------+------+-----------------------+--------------+
-| System    |  Documentation       |  Economics                           |
-|           +----------------------+--------------------------------------+
+| Economics +--------------------+---------+-----------+---------------------+
+| Approvals |  Memory            |  Code hardener      |  AgentXDR           |
+| Terminal  +--------------------+---------------------+---------------------+
+| System    |  Compliance        |  Documentation      |  Economics          |
+|           +--------------------+---------------------+---------------------+
 |           |  System: one light per service, one fix line when amber/red  |
 +-----------+--------------------------------------------------------------+
 ```
@@ -66,6 +66,7 @@ Every panel is rendered by the home app from data it fetched server-side. The br
 | Activity | One feed of what every component did | event-router `GET /events` (`app/main.py:937`), token `X-Router-Token` | Confirm which components emit; add emitters where missing. |
 | Memory | Totals, tier split, today's additions, recent decisions, conflicts, search | `GET /api/stats`, `/api/decisions`, `/api/recent`, `POST /api/search` (`packages/dashboard/app/main.py:637,1326,925,965`) | Cookie login only. New: a read token or trusted header (plan Task 3.4). |
 | Code hardener | Quality score and its verdict, projects, scans this month, open findings by severity, the newest scans (project, status, time, open findings) | `GET /health` and `GET /api/v1/dashboard/summary` (`backend/src/routes/dashboard.routes.ts:16`, `getDashboardSummary` in `backend/src/controllers/dashboard.controller.ts`, v0.2.2) at `http://codehardener:4000`, `Authorization: ApiKey` with the read-only key | None: live since the owner's ruling of 2026-11-30 (below). |
+| AgentXDR | Version, overall status, mode, and each check's name, status and detail (no alerts) | `GET /health` (health/v1, `src/agentxdr/server.py`, v0.4.4) at `http://agentxdr:8701`, no credential, on the stack's internal `xdr` network | Alerts need a reader token (C5.3, below). |
 | Compliance | Controls with current evidence, gates, generated documents, evidence-log checkpoint | `GET /v1/projects/{project}/status`, `/controls`, `/v1/checkpoints/latest` (`server/app.py:395,413,362`) | A cross-project summary route. |
 | Documentation | Recently changed documents, counts per project, search | HTML only (`docs-portal/app.py:472-531`), token `X-Docs-Token` | New: a JSON list route and a search route. |
 | Economics | Value this month against the watch line, daily trend, local-model share, anomalies | `GET /live`, `/trends`, `/anomalies` (`agent-economics/src/api/routes/`) | A read token for the home app. |
@@ -82,6 +83,16 @@ Code hardener (the owner's ruling, 2026-11-30: "Own stack, auto-joined") is live
 - **Live**: the quality score out of 1000 with Code Hardener's verdict ("not assessed", never a number, when the verdict is `unknown`), the projects, the scans this month, the open findings (with the informational ones), the open findings by severity (critical, high, medium, low) and, on the view, the five newest scans, each with its project's name, status, time and open findings. Every string from Code Hardener is cleaned, redacted of the home app's credentials, cut to 40 characters and escaped.
 
 As every panel, a summary older than 30 s is never shown as live: the view says "Stale". The System view has a "Code hardener" light from the same check: green when `/health` answers and the key reads the summary, grey "Not installed" while there is no key file, red when the key is there and either call fails. Like the Ollama light it is outside the stack: `/healthz` does not count it, though `bp status` lists it and, as for any light that is not green, exits 1 while it is red (a light that is not installed is no failure: see "A tool that is not installed" in the README).
+
+AgentXDR (C5.3, 2026-12-19) has a light and a small Overview panel beside Code hardener's, and no view of its own. AgentXDR is a standalone tool: the picker installs it as its own compose project (`sh bulletproof-install.sh --add agentxdr`) and, while the dashboard is installed, writes `agentxdr.bps.yaml` beside it as `compose.override.yaml`. That joins AgentXDR to the stack's `xdr` network as `agentxdr`: an internal network (no way out) that holds the home app alone, never the terminal, which is untrusted and on `agent`. The home app asks `GET /health` at `http://agentxdr:8701` (a constant, no setting), with no credential, every 10 s with the other lights, cut off after 3 s. AgentXDR answers its health/v1 document there, open to anyone: its version, an overall status, its mode (shadow or enforce) and one check per part (the ledger, the judge, the two feeds, containment and the alert webhook), each ok, degraded, down or off (not configured); HTTP 200 while ok or degraded, 503 when down. The light and the panel:
+
+- **Not installed** (grey), when `BP_TOOLS_NOT_INSTALLED` names `agentxdr`: the installer writes that into `tools.env` while AgentXDR is not installed, and a stack started without the installer (no `tools.env`) names it by default, because only the installer joins AgentXDR to the stack. The panel shows "Not installed — add it with `bulletproof-install.sh --add agentxdr`". Nothing is asked. It is never amber or red.
+- **Healthy** (green), when the status is ok.
+- **Degraded** (amber), when the status is degraded: the line names the checks that are degraded, and the fix line points at AgentXDR's console and its log.
+- **Down** (red), when the status is down (the line names the checks that are down), and when AgentXDR answers another HTTP status, does not answer within 3 s, cannot be reached, answers something that is not the health/v1 document (another contract is named), or answers with one of the home app's own credentials (the answer is dropped whole). The line gives the request and the status or the kind of error, never a trace or the answer's text, with the time of the last good answer and a fix line.
+- **Live**, on the panel: the version, the overall status, the mode, and one row per check with its name, its status as a dot and a word, and its detail. Only those fields are kept. Every string is cleaned, redacted of the home app's credentials, cut (40 characters for a name, the version and the mode; 160 for a detail; at most 12 checks) and escaped.
+
+As every panel, an answer older than 30 s is never shown as live. AgentXDR's alerts are not shown: `/v1/alerts` needs a reader token, which the home app does not hold. The light is outside the stack, like Code hardener's: `/healthz` does not count it, and `bp status` lists it and exits 1 while it is red.
 
 The agent gateway (a2a-gateway, plan Task 2.7) has no panel: it is the System light "Agent gateway", filled from its own container's gateway (`a2a-gateway:8099`, plan Revision 8) with that gateway's one verdict: the child runs and has settled, its own check passes (health, the API key enforced, discovery and the agent card agreeing), and the relay reaches it (`GET /health` through `:8180` answers 200 holding `agent_count`, its `data/probe`). Gap: it lists no agent in this build. Every agent it can expose runs on an agent runtime, Claude Code, which lives in `-workspace` from Milestone 4 and is not reachable from the service containers; how the gateway reaches it is a Milestone 4 design call. Its audit events (`external.agent_invoked`, `agent_completed`, `agent_failed`) go to event-router's own container (`http://event-router:8180/events`, whose gateway allows a2a-gateway) with init's copy of event-router's token, so the Activity panel will show them once it reads event-router.
 
