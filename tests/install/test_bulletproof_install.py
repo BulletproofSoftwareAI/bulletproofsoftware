@@ -44,7 +44,10 @@ AVAILABLE = [t["name"] for t in CATALOG["tools"] if t["status"] == "available"]
 COMING_SOON = [t["name"] for t in CATALOG["tools"] if t["status"] == "coming-soon"]
 LINKS = [(t["name"], link) for t in CATALOG["tools"] for link in t.get("optional_links", [])]
 # What the curl stub serves as a tool's release install script.
-DOWNLOAD = 'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n'
+# Like the broker's release script, it records the compose project it was given (AAB_PROJECT).
+DOWNLOAD = ('echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n'
+            '[ -z "${AAB_PROJECT-}" ] || { mkdir -p "$AAB_HOME"; '
+            'echo "COMPOSE_PROJECT_NAME=$AAB_PROJECT" >>"$AAB_HOME/.env"; }\n')
 BUNDLED = set(TOOLS["dashboard"]["bundles"])
 SHELL = "/bin/dash" if Path("/bin/dash").is_file() else "/bin/sh"
 
@@ -187,9 +190,9 @@ class World:
         env.update(extra)
         return env
 
-    def run(self, *args: str, stdin=subprocess.DEVNULL, **extra) -> subprocess.CompletedProcess:
+    def run(self, *args: str, stdin=subprocess.DEVNULL, cwd=None, **extra) -> subprocess.CompletedProcess:
         return subprocess.run([SHELL, str(SCRIPT), *args], capture_output=True, text=True,
-                              stdin=stdin, env=self.env(**extra), timeout=60)
+                              stdin=stdin, env=self.env(**extra), timeout=60, cwd=cwd)
 
     def calls(self) -> list[str]:
         # "docker compose version" is the preflight's probe and "docker ps" asks whether a
@@ -832,6 +835,26 @@ def test_removing_the_broker_refuses_a_project_its_env_does_not_record(world):
     assert proc.returncode == 1, proc.stdout
     assert "records the compose project bp-authz-broker-4242" in proc.stderr
     assert world.calls() == [] and d.is_dir() and world.installed() == ["authz-broker"]
+
+
+def test_removing_the_broker_refuses_when_its_env_records_no_project(world):
+    # Without the record a stale home-id could name another install's project, or an empty one.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    d = world.tool_dir("authz-broker")
+    (d / "run" / ".env").write_text("EXAMPLE_SETTING=1\n")
+    world.log.write_text("")
+    proc = world.run("--remove", "authz-broker", "--purge", "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert "does not record its compose project" in proc.stderr
+    assert world.calls() == [] and d.is_dir() and world.installed() == ["authz-broker"]
+
+
+def test_a_relative_install_home_is_made_absolute(world, tmp_path):
+    # The broker's install.sh runs in its own folder: a relative AAB_HOME would nest a second home.
+    proc = ok(world.run("--tools", "authz-broker", "--yes", cwd=tmp_path, BP_HOME="rel-home"))
+    home = tmp_path / "rel-home"
+    assert f"AAB_HOME={home}/tools/bp-authz-broker/run " in proc.stdout
+    assert (home / "installed").read_text().split() == ["authz-broker"]
 
 
 def test_purging_the_broker_backs_up_first_run_tokens_not_yet_collected(world):

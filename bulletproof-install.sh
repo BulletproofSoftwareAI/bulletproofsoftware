@@ -37,6 +37,8 @@ TAB=$(printf '\t')
 HERE=$(cd "$(dirname "$0")" && pwd)
 CATALOG=${BP_CATALOG:-$HERE/catalog.json}
 BP_HOME=${BP_HOME:-${HOME:?HOME is not set}/.bulletproof}
+# Absolute, so a path handed to a release script that runs in its own folder still names this home.
+case $BP_HOME in /*) ;; *) BP_HOME=$(pwd)/$BP_HOME ;; esac
 STACK_DIR=${BP_STACK_DIR:-$HERE}
 STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -271,7 +273,10 @@ check_project() {
     fi
     cp_want=$(expand "$cp_raw" "$1")
     cp_have=$(env_value "$cp_dir/.env" COMPOSE_PROJECT_NAME)
-    if [ -n "$cp_have" ] && [ "$cp_have" != "$cp_want" ]; then
+    if [ -z "$cp_have" ]; then
+        die "$1: $cp_dir/.env does not record its compose project (COMPOSE_PROJECT_NAME), so the project it runs in is unknown; nothing was changed. Add COMPOSE_PROJECT_NAME=$cp_want there if that is its project, and run this again"
+    fi
+    if [ "$cp_have" != "$cp_want" ]; then
         die "$1: $cp_dir/.env records the compose project $cp_have, but $BP_HOME/home-id names $cp_want; nothing was changed. Put back the home-id that names $cp_have and run this again"
     fi
 }

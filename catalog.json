@@ -585,7 +585,7 @@
       "optional_links": [
         {
           "tool": "agentxdr",
-          "without": "the broker sends AgentXDR no decision events",
+          "without": "the broker neither asks AgentXDR to check a call before it answers (so AgentXDR cannot hold a call policy allows) nor sends it decision events",
           "manual": "set AAB_AGENTXDR_URL and AAB_AGENTXDR_TOKEN in the broker's run/.env (its docs/OPERATIONS.md)"
         }
       ]
