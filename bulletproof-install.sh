@@ -37,6 +37,9 @@ TAB=$(printf '\t')
 HERE=$(cd "$(dirname "$0")" && pwd)
 CATALOG=${BP_CATALOG:-$HERE/catalog.json}
 BP_HOME=${BP_HOME:-${HOME:?HOME is not set}/.bulletproof}
+# HOME_ID: a stable short id of this install home, for names that must not collide with another
+# home's on the same Docker daemon (catalog "{home_id}": the broker's compose project).
+HOME_ID=$(printf '%s' "$BP_HOME" | cksum | cut -d ' ' -f 1)
 STACK_DIR=${BP_STACK_DIR:-$HERE}
 STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -204,9 +207,10 @@ tool_dir() { printf '%s/tools/bp-%s' "$BP_HOME" "$1"; }
 
 # expand TEXT ID: TEXT with {dir}, {stack} and {stack_env} filled in for tool ID.
 expand() {
-    X_TEXT=$1 X_DIR=$(tool_dir "$2") X_STACK=$STACK_DIR X_ENV=$STACK_ENV awk 'BEGIN {
+    X_TEXT=$1 X_DIR=$(tool_dir "$2") X_STACK=$STACK_DIR X_ENV=$STACK_ENV X_HOME_ID=$HOME_ID awk 'BEGIN {
         t = ENVIRON["X_TEXT"]
         t = rep(t, "{dir}", ENVIRON["X_DIR"]); t = rep(t, "{stack_env}", ENVIRON["X_ENV"])
+        t = rep(t, "{home_id}", ENVIRON["X_HOME_ID"])
         t = rep(t, "{stack}", ENVIRON["X_STACK"]); print t }
         function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }'
 }
@@ -517,14 +521,6 @@ preflight() {
             pf_git=1
         fi
     done
-    # A tool's own commands (catalog install.needs: the broker's install.sh needs cosign), read
-    # from a file so a missing one stops the whole run, not a subshell.
-    for pf_id in $1; do
-        cat_map "tools.$(tool_idx "$pf_id").install.needs" >"$TMP/needs"
-        while IFS="$TAB" read -r pf_c pf_why; do
-            [ -z "$pf_c" ] || check_command "$pf_c" "$pf_id: $pf_why"
-        done <"$TMP/needs"
-    done
     [ "$pf_curl" = 0 ] || check_command curl "a tool's own install script is downloaded from its release with curl"
     [ "$pf_plugin" = 0 ] || check_command claude "plugins install with Claude Code's own 'claude plugin install'; install Claude Code first"
     [ "$pf_git" = 0 ] || check_command git "services are fetched from their own repositories with git"
@@ -772,11 +768,16 @@ link_block() {
     done <"$TMP/links.lb"
 }
 
-# link_wires AT: the link at catalog path AT writes something (a set key or a copy pair).
-link_wires() {
-    awk -F "$TAB" -v at="$1" '
-        index($1, at ".set.") == 1 || $1 == at ".copy.#" { f = 1 }
-        END { exit f ? 0 : 1 }' "$FLAT"
+# install_needs IDS: each tool's own install-time commands (catalog install.needs: the broker's
+# install.sh needs cosign), checked before any change on the install path only, never on
+# removal. Read from a file so a missing one stops the whole run, not a subshell.
+install_needs() {
+    for in_id in $1; do
+        cat_map "tools.$(tool_idx "$in_id").install.needs" >"$TMP/needs"
+        while IFS="$TAB" read -r in_c in_why; do
+            [ -z "$in_c" ] || check_command "$in_c" "$in_id: $in_why"
+        done <"$TMP/needs"
+    done
 }
 
 # has_env_links ID: some link writes into this tool's .env.
@@ -848,10 +849,10 @@ degraded() {
                 printf '  %s without %s: %s\n' "$dg_t" "$dg_p" "$dg_w"
             elif in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" && has_env_links "$dg_t"; then
                 printf '  %s is not wired to %s, which runs inside the dashboard stack: %s\n' "$dg_t" "$dg_p" "$dg_w"
-            elif ! in_dashboard "$dg_p" "$1" && ! link_wires "$dg_at"; then
-                # Both installed is not both connected: this link writes nothing, so it is set up
-                # by hand (the tool's own docs) until a release wires it.
-                printf '  %s is not wired to %s; set it up by hand until then: %s\n' "$dg_t" "$dg_p" "$dg_w"
+            elif ! in_dashboard "$dg_p" "$1" && [ -n "$(cat_get "$dg_at.manual")" ]; then
+                # Both installed is not both connected: a link marked manual is set up by hand
+                # (catalog "manual" says how) until a release wires it.
+                printf '  %s is not wired to %s; set it up by hand: %s\n' "$dg_t" "$dg_p" "$(cat_get "$dg_at.manual")"
             fi
         fi
     done <"$TMP/links.dg"
@@ -958,6 +959,7 @@ install_tools() {
         say "$it_deg"
     fi
     preflight "$it_own"
+    install_needs "$it_own"
     release_files "$it_own"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     save_adopted

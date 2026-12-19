@@ -694,21 +694,46 @@ def test_the_broker_stops_before_any_change_without_cosign(world):
     ok(world.run("--tools", "dashboard", "--yes"))
 
 
-def test_a_link_that_wires_nothing_is_reported_even_with_both_installed(world):
-    # Both installed is not both connected: the gateway's broker link sets nothing yet.
+def test_removing_the_broker_does_not_need_cosign(world):
+    # cosign checks an image before it runs; a backup and a compose down pull none.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    (world.bin / "cosign").unlink()
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    assert world.installed() == []
+
+
+def test_a_manual_link_is_reported_even_with_both_installed(world):
+    # Both installed is not both connected: the gateway's broker link is set up by hand.
     proc = ok(world.run("--tools", "a2a-gateway,authz-broker", "--yes"))
-    assert "a2a-gateway is not wired to authz-broker; set it up by hand until then:" in proc.stdout
+    assert "a2a-gateway is not wired to authz-broker; set it up by hand: point the gateway" in proc.stdout
+    assert "authz-broker is not wired to" not in proc.stdout  # its AgentXDR partner is not installed
 
 
-def test_the_broker_runs_in_a_compose_project_of_its_own(world):
-    # Never the default "authz-broker" project a direct install of the release uses.
+def test_a_link_a_setup_script_pairs_is_not_called_manual(world):
+    # conductor-dev's link to Code Hardener writes nothing: codehardener-setup.sh pairs them.
+    proc = ok(world.run("--profile", "recommended", "--yes"))
+    assert "is not wired to codehardener" not in proc.stdout
+
+
+def home_project(bp_home: Path) -> str:
+    out = subprocess.run(["cksum"], input=str(bp_home).encode(), capture_output=True, check=True)
+    return "bp-authz-broker-" + out.stdout.split()[0].decode()
+
+
+def test_the_broker_runs_in_a_compose_project_of_its_own(world, tmp_path):
+    # Never the default "authz-broker" project a direct install of the release uses, nor
+    # another install home's on the same Docker daemon.
+    project = home_project(world.bp)
+    assert project != home_project(tmp_path / "another-home")
     proc = ok(world.run("--tools", "authz-broker", "--yes"))
-    assert "AAB_PROJECT=bp-authz-broker sh install.sh" in proc.stdout
+    assert f"AAB_PROJECT={project} " in proc.stdout
+    # An image or skip-verify setting left in the environment cannot bypass the cosign check.
+    assert " AAB_IMAGE= " in proc.stdout and " AAB_SKIP_VERIFY= " in proc.stdout
     d = world.tool_dir("authz-broker")
     world.log.write_text("")
     ok(world.run("--remove", "authz-broker", "--yes"))
     downs = [c for c in world.calls() if c.endswith(" down")]
-    assert downs == [f"docker | {d}/run | compose -p bp-authz-broker down"]
+    assert downs == [f"docker | {d}/run | compose -p {project} down"]
 
 
 def test_purging_the_broker_backs_up_first_run_tokens_not_yet_collected(world):

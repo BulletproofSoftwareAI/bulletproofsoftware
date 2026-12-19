@@ -237,7 +237,8 @@
         },
         {
           "tool": "authz-broker",
-          "without": "the gateway asks no broker for a decision before an invocation"
+          "without": "the gateway asks no broker for a decision before an invocation",
+          "manual": "point the gateway at the broker with a pep token (the broker's docs/OPERATIONS.md)"
         }
       ]
     },
@@ -291,7 +292,8 @@
         },
         {
           "tool": "authz-broker",
-          "without": "AgentXDR alerts only: it pulls no broker decisions"
+          "without": "AgentXDR alerts only: it pulls no broker decisions",
+          "manual": "set AGENTXDR_BROKER_URL and AGENTXDR_BROKER_TOKEN (an auditor token) in AgentXDR's run/.env"
         }
       ]
     },
@@ -556,7 +558,9 @@
         "cwd": "{dir}",
         "env": {
           "AAB_HOME": "{dir}/run",
-          "AAB_PROJECT": "bp-authz-broker"
+          "AAB_PROJECT": "bp-authz-broker-{home_id}",
+          "AAB_IMAGE": "",
+          "AAB_SKIP_VERIFY": ""
         },
         "steps": [
           [
@@ -574,11 +578,17 @@
         "dir": "{dir}/run",
         "args": [
           "-p",
-          "bp-authz-broker"
+          "bp-authz-broker-{home_id}"
         ]
       },
       "note": "The broker's first-run tokens (pep, operator, approver) are written to {dir}/run/first-run-tokens (mode 0600), never printed: store them in your vault, then delete the file.",
-      "optional_links": []
+      "optional_links": [
+        {
+          "tool": "agentxdr",
+          "without": "the broker sends AgentXDR no decision events",
+          "manual": "set AAB_AGENTXDR_URL and AAB_AGENTXDR_TOKEN in the broker's run/.env (its docs/OPERATIONS.md)"
+        }
+      ]
     },
     {
       "name": "process-knowledge-mcp",
