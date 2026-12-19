@@ -735,7 +735,9 @@ def test_the_broker_runs_in_a_compose_project_of_its_own(world):
     # another install's on the same Docker daemon, even one with the same BP_HOME path.
     proc = ok(world.run("--tools", "authz-broker", "--yes"))
     project = home_project(world.bp)
-    assert project.rsplit("-", 1)[1].isdigit()
+    # 128 random bits, in hex.
+    tail = project.rsplit("-", 1)[1]
+    assert len(tail) == 32 and set(tail) <= set("0123456789abcdef")
     assert f"AAB_PROJECT={project} " in proc.stdout
     # An image or skip-verify setting left in the environment cannot bypass the cosign check.
     assert " AAB_IMAGE= " in proc.stdout and " AAB_SKIP_VERIFY= " in proc.stdout
@@ -746,7 +748,9 @@ def test_the_broker_runs_in_a_compose_project_of_its_own(world):
     world.log.write_text("")
     ok(world.run("--remove", "authz-broker", "--yes"))
     downs = [c for c in world.calls() if c.endswith(" down")]
-    assert downs == [f"docker | {d}/run | compose -p {project} down"]
+    # The broker's own compose file, as its install.sh uses: an exported COMPOSE_FILE never
+    # points the removal at other services.
+    assert downs == [f"docker | {d}/run | compose -f {d}/run/compose.yaml -p {project} down"]
 
 
 def test_the_broker_keeps_its_project_when_the_home_is_spelled_another_way(world):
@@ -756,7 +760,22 @@ def test_the_broker_keeps_its_project_when_the_home_is_spelled_another_way(world
     world.log.write_text("")
     ok(world.run("--remove", "authz-broker", "--yes", BP_HOME=f"{world.bp}/"))
     downs = [c for c in world.calls() if c.endswith(" down")]
-    assert len(downs) == 1 and downs[0].endswith(f"compose -p {project} down")
+    assert len(downs) == 1 and downs[0].endswith(f"-p {project} down")
+
+
+def test_a_lost_home_id_beside_a_kept_broker_stops_the_reinstall(world):
+    # Removed without --purge, the broker's run/.env still names its project. A new id would
+    # name an empty project beside the kept node, so the reinstall stops and writes no id.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    project = home_project(world.bp)
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    proc = world.run("--tools", "authz-broker", "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert f"still records the compose project {project}" in proc.stderr
+    assert not (world.bp / "home-id").exists()
+    assert not any("install.sh ran" in c for c in world.calls())
 
 
 def test_the_home_id_is_made_before_the_install_or_the_install_stops(world):

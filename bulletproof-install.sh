@@ -241,7 +241,17 @@ ensure_home_id() {
             printf '  would make %s, a random id of this install home (mode 0600)\n' "$eh_file"
             return 0
         fi
-        eh_new=$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')
+        # A kept tool folder may still record the project of an id this home lost: a new id
+        # would name an empty project beside it. Stop with the way back instead.
+        for eh_t in $1; do
+            uses_home_id "$eh_t" || continue
+            eh_dir=$(expand "$(cat_get "tools.$(tool_idx "$eh_t").compose.dir")" "$eh_t")
+            eh_old=$(env_value "$eh_dir/.env" COMPOSE_PROJECT_NAME)
+            [ -z "$eh_old" ] ||
+                die "$eh_t: $eh_dir/.env still records the compose project $eh_old, but $eh_file is gone; nothing was changed. Write that project's id (the part after its last '-') to $eh_file and run this again"
+        done
+        # 128 random bits: homes on one Docker daemon never meet by chance.
+        eh_new=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
         [ -n "$eh_new" ] || die "could not make a random id for $eh_file; nothing was changed"
         eh_tmp=$BP_HOME/home-id.new.$$
         if ! { mkdir -p "$BP_HOME" && chmod 700 "$BP_HOME" &&

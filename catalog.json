@@ -577,6 +577,8 @@
       "compose": {
         "dir": "{dir}/run",
         "args": [
+          "-f",
+          "{dir}/run/compose.yaml",
           "-p",
           "bp-authz-broker-{home_id}"
         ]
@@ -585,7 +587,7 @@
       "optional_links": [
         {
           "tool": "agentxdr",
-          "without": "the broker neither asks AgentXDR to check a call before it answers (so AgentXDR cannot hold a call policy allows) nor sends it decision events",
+          "without": "the broker neither asks AgentXDR to check a call before it answers (so AgentXDR cannot hold a call policy allows) nor sends it decision events; if AAB_AGENTXDR_URL is still set in its run/.env from a manual setup, it keeps checking and holds riskier calls while AgentXDR is unreachable: unset AAB_AGENTXDR_URL and AAB_AGENTXDR_TOKEN there and recreate the broker container",
           "manual": "set AAB_AGENTXDR_URL and AAB_AGENTXDR_TOKEN in the broker's run/.env (its docs/OPERATIONS.md)"
         }
       ]
