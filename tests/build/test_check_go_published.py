@@ -197,3 +197,126 @@ def test_main_uses_the_current_utc_date_by_default(tmp_path, days_ago, rc):
     record.write_text(record_text)
     buildinfo.write_text("\tdep\tgolang.org/x/net\tv0.60.0\th1:c=\n")
     assert cgp.main([str(record), str(buildinfo), str(modcache(tmp_path, record_text))]) == rc
+
+
+# --- the owner's exception of 2026-12-18: golang.org/x/net v0.64.0, and nothing else -----------
+
+EXC_LINE = "exception=golang.org/x/net v0.64.0 ruling=owner-2026-12-18 fixes=CVE-2026-97044,CVE-2026-97047"
+EXC_NOW = dt.datetime(2026, 12, 18, 12, 0, 0, tzinfo=dt.timezone.utc)
+EXC_ROWS = ("github.com/caddyserver/caddy/v2 v2.11.7 2026-10-03T05:06:18Z\n"
+            "golang.org/x/crypto v0.60.0 2026-12-04T22:11:39Z\n"
+            "golang.org/x/net v0.64.0 2026-12-08T21:49:24Z\n")
+EXC_RECORD = "cutoff=2026-12-04\n" + EXC_LINE + "\n" + EXC_ROWS
+EXC_BUILDINFO = ("/caddy/caddy: go1.26.12\n"
+                 "\tdep\tgithub.com/caddyserver/caddy/v2\tv2.11.7\th1:b=\n"
+                 "\tdep\tgolang.org/x/crypto\tv0.60.0\th1:d=\n"
+                 "\tdep\tgolang.org/x/net\tv0.64.0\th1:c=\n")
+# x/crypto v0.60.0 is cooled under the cutoff but 14 days old only from 2026-12-18T22:11:39Z.
+EXC_LATER = dt.datetime(2026, 12, 18, 22, 11, 39, tzinfo=dt.timezone.utc)
+
+
+def exc_cache(tmp_path: Path, record: str = EXC_RECORD) -> Path:
+    return modcache(tmp_path, "cutoff\n" + "".join(
+        f"{line}\n" for line in record.splitlines()[1:] if not line.startswith("exception=")))
+
+
+def test_the_owners_exception_admits_x_net_v0_64_0(tmp_path):
+    """x/net v0.64.0 is younger than the cutoff and 10 days old at this build; the exception
+    line admits it, and the proxy still dates it as recorded."""
+    assert cgp.EXCEPTIONS == {("golang.org/x/net", "v0.64.0"):
+                              "ruling=owner-2026-12-18 fixes=CVE-2026-97044,CVE-2026-97047"}
+    assert cgp.check(EXC_RECORD, EXC_BUILDINFO, exc_cache(tmp_path), EXC_LATER) == (3, [])
+    # Before x/crypto's own 14 days, only x/crypto is refused, never the excepted x/net.
+    assert cgp.check(EXC_RECORD, EXC_BUILDINFO, exc_cache(tmp_path / "b"), EXC_NOW)[1] == [
+        "golang.org/x/crypto v0.60.0: published 2026-12-04T22:11:39Z, less than 14 days before "
+        "this build"]
+
+
+def test_an_excepted_module_is_still_dated_by_the_proxy(tmp_path):
+    cache = exc_cache(tmp_path)
+    (cache / "golang.org/x/net/@v/v0.64.0.info").write_text(
+        json.dumps({"Version": "v0.64.0", "Time": "2026-12-09T00:00:00Z"}))
+    assert cgp.check(EXC_RECORD, EXC_BUILDINFO, cache, EXC_LATER)[1] == [
+        "golang.org/x/net v0.64.0: the module proxy dates it 2026-12-09T00:00:00Z, "
+        "modules.published says 2026-12-08T21:49:24Z"]
+
+
+YOUNG_NET = ("golang.org/x/net v0.64.0: recorded as published 2026-12-08T21:49:24Z, after the "
+             "cutoff 2026-12-04")
+
+
+@pytest.mark.parametrize("line, problem", [
+    # Without its ruling, without its fixes, or with neither.
+    ("exception=golang.org/x/net v0.64.0 fixes=CVE-2026-97044,CVE-2026-97047",
+     "needs the owner's ruling (ruling=)"),
+    ("exception=golang.org/x/net v0.64.0 ruling=owner-2026-12-18",
+     "needs the CVEs it fixes (fixes=)"),
+    ("exception=golang.org/x/net v0.64.0", "needs the owner's ruling and the fixes"),
+    # Another ruling, other or reordered fixes, the fields swapped.
+    ("exception=golang.org/x/net v0.64.0 ruling=owner-2026-12-17 fixes=CVE-2026-97044,CVE-2026-97047",
+     "is not an exception the owner ruled"),
+    ("exception=golang.org/x/net v0.64.0 ruling=owner-2026-12-18 fixes=CVE-2026-97044",
+     "is not an exception the owner ruled"),
+    ("exception=golang.org/x/net v0.64.0 ruling=owner-2026-12-18 fixes=CVE-2026-97047,CVE-2026-97044",
+     "is not an exception the owner ruled"),
+    ("exception=golang.org/x/net v0.64.0 fixes=CVE-2026-97044,CVE-2026-97047 ruling=owner-2026-12-18",
+     "is not an exception the owner ruled"),
+    # Another version of x/net.
+    ("exception=golang.org/x/net v0.65.0 ruling=owner-2026-12-18 fixes=CVE-2026-97044,CVE-2026-97047",
+     "is not an exception the owner ruled"),
+])
+def test_the_exception_refuses_anything_but_the_ruled_line(tmp_path, line, problem):
+    record = EXC_RECORD.replace(EXC_LINE, line)
+    _, problems = cgp.check(record, EXC_BUILDINFO, exc_cache(tmp_path, record), EXC_LATER)
+    assert any(problem in p for p in problems), problems
+    # And the young module it was meant to admit is refused.
+    assert YOUNG_NET in problems, problems
+
+
+def test_a_young_module_without_an_exception_line_is_refused(tmp_path):
+    record = EXC_RECORD.replace(EXC_LINE + "\n", "")
+    _, problems = cgp.check(record, EXC_BUILDINFO, exc_cache(tmp_path, record), EXC_LATER)
+    assert problems == [YOUNG_NET, "golang.org/x/net v0.64.0: published 2026-12-08T21:49:24Z, less "
+                        "than 14 days before this build"], problems
+    # Under a later cutoff the dates pass, but at build time it is less than 14 days old (cooled only from 2026-12-22T21:49:24Z).
+    record = record.replace("cutoff=2026-12-04", "cutoff=2026-12-08")
+    now = dt.datetime(2026, 12, 22, 12, 0, 0, tzinfo=dt.timezone.utc)
+    _, problems = cgp.check(record, EXC_BUILDINFO, exc_cache(tmp_path / "b", record), now)
+    assert problems == ["golang.org/x/net v0.64.0: published 2026-12-08T21:49:24Z, less than 14 days "
+                        "before this build"], problems
+
+
+def test_another_young_module_does_not_ride_on_the_exception(tmp_path):
+    record = EXC_RECORD.replace("golang.org/x/crypto v0.60.0 2026-12-04T22:11:39Z",
+                                "golang.org/x/crypto v0.60.0 2026-12-05T10:00:00Z")
+    _, problems = cgp.check(record, EXC_BUILDINFO, exc_cache(tmp_path, record), EXC_LATER)
+    assert ("golang.org/x/crypto v0.60.0: recorded as published 2026-12-05T10:00:00Z, after the "
+            "cutoff 2026-12-04") in problems, problems
+
+
+def test_a_stale_or_doubled_exception_is_refused(tmp_path):
+    # x/net v0.64.0 recorded on or before the cutoff: the exception covers nothing.
+    record = EXC_RECORD.replace("cutoff=2026-12-04", "cutoff=2026-12-08")
+    now = dt.datetime(2026, 12, 23, 0, 0, 0, tzinfo=dt.timezone.utc)
+    _, problems = cgp.check(record, EXC_BUILDINFO, exc_cache(tmp_path, record), now)
+    assert problems == ["the record's exception for golang.org/x/net v0.64.0 covers no module it "
+                        "lists as published after the cutoff"], problems
+    record = EXC_RECORD.replace(EXC_LINE, EXC_LINE + "\n" + EXC_LINE)
+    _, problems = cgp.check(record, EXC_BUILDINFO, exc_cache(tmp_path / "b", record), EXC_LATER)
+    assert problems == ["the record names the exception for golang.org/x/net v0.64.0 twice"]
+
+
+def test_an_exception_line_after_the_rows_is_malformed(tmp_path):
+    record = EXC_RECORD.replace(EXC_LINE + "\n", "") + EXC_LINE + "\n"
+    with pytest.raises(ValueError, match="must come right after the cutoff line"):
+        cgp.check(record, EXC_BUILDINFO, exc_cache(tmp_path, record), EXC_LATER)
+
+
+def test_main_names_the_exception_it_admitted(tmp_path, capsys):
+    record, buildinfo = tmp_path / "modules.published", tmp_path / "buildinfo.txt"
+    record.write_text(EXC_RECORD)
+    buildinfo.write_text(EXC_BUILDINFO)
+    assert cgp.main([str(record), str(buildinfo), str(exc_cache(tmp_path))], now=EXC_LATER) == 0
+    assert capsys.readouterr().out.endswith(
+        "at least 14 days before this build; except under the owner's exception: golang.org/x/net "
+        "v0.64.0 ruling=owner-2026-12-18 fixes=CVE-2026-97044,CVE-2026-97047\n")

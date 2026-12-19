@@ -26,9 +26,10 @@ CADDY = BUILD / "caddy"
 DOCKERFILE = REPO_ROOT / "images" / "front" / "Dockerfile"
 sys.path.insert(0, str(BUILD))
 import check_go_cooldown as cgc  # noqa: E402
+import check_go_published as cgp  # noqa: E402
 import fetch_verified as fv  # noqa: E402
 
-CUTOFF = dt.datetime(2026, 10, 31, 23, 59, 59, tzinfo=dt.timezone.utc)
+CUTOFF = dt.datetime(2026, 12, 4, 23, 59, 59, tzinfo=dt.timezone.utc)
 
 
 def semver(v: str) -> tuple[int, ...]:
@@ -40,7 +41,7 @@ def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
     mods = dict(cgc.requires(text))
     assert mods["github.com/caddyserver/caddy/v2"] == "v2.11.7"
     # The fixes trivy names for Caddy 2.11.7's release binary (docs/base-images.md).
-    assert semver(mods["golang.org/x/net"]) >= (0, 62, 0)
+    assert semver(mods["golang.org/x/net"]) >= (0, 64, 0)  # CVE-2026-97044, CVE-2026-97047
     assert semver(mods["github.com/go-jose/go-jose/v4"]) >= (4, 1, 6)
     # The Dependabot alerts fixed on 2026-11-21 (docs/base-images.md, decision D2).
     assert semver(mods["github.com/go-chi/chi/v5"]) >= (5, 4, 0)  # GHSA-j6qf-3m9c-vwj3
@@ -51,7 +52,7 @@ def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
     # The Code Hardener scan of main 158194e, 2026-11-23 (docs/base-images.md).
     assert semver(mods["github.com/klauspost/compress"]) >= (1, 20, 2)  # CVE-2026-116591
     go = re.search(r"^go (\S+)$", text, re.M)[1]
-    assert go == fv.load(BUILD / "third-party.lock")["go"]["version"] == "1.26.10"
+    assert go == fv.load(BUILD / "third-party.lock")["go"]["version"] == "1.26.12"
     assert not re.search(r"^\s*(replace|exclude|toolchain)\b", text, re.M)
 
 
@@ -79,12 +80,23 @@ def test_every_module_is_recorded_and_cooled():
     required = cgc.requires((CADDY / "go.mod").read_text())
     header, *lines = (CADDY / "modules.published").read_text().splitlines()
     assert header == f"cutoff={CUTOFF.date()}", header
-    rows = [line.split() for line in lines]
+    # The owner's one exception (2026-12-18): x/net v0.64.0, exactly as check_go_published.py
+    # rules it, right after the cutoff line.
+    exceptions = [line for line in lines if line.startswith("exception=")]
+    assert exceptions == lines[:1] == [
+        "exception=golang.org/x/net v0.64.0 ruling=owner-2026-12-18 "
+        "fixes=CVE-2026-97044,CVE-2026-97047"]
+    assert cgp.EXCEPTIONS == {("golang.org/x/net", "v0.64.0"):
+                              "ruling=owner-2026-12-18 fixes=CVE-2026-97044,CVE-2026-97047"}
+    rows = [line.split() for line in lines[len(exceptions):]]
     assert [(m, v) for m, v, _ in rows] == required, \
         "modules.published is stale: re-run build/check_go_cooldown.py"
+    young = []
     for mod, ver, when in rows:
         t = dt.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
-        assert t <= CUTOFF, f"{mod} {ver} was published {when}, after the cutoff"
+        if t > CUTOFF:
+            young.append((mod, ver, when))
+    assert young == [("golang.org/x/net", "v0.64.0", "2026-12-08T21:49:24Z")], young
 
 
 @pytest.mark.parametrize("text, want", [

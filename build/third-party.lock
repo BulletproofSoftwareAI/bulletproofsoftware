@@ -37,24 +37,34 @@ sha256 = "b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c"
 # The Go toolchain that builds Caddy from source in the front image's builder stage
 # (Caddy's release binaries carry Go modules with fixable HIGH findings; see
 # docs/base-images.md, "Caddy built from source"). It never reaches the runtime image.
-# published: the toolchain module's time on proxy.golang.org is 2026-10-19T22:20:36Z and
-# dl.google.com's Last-Modified is 2026-10-20; the later date is recorded. The SHA-256
-# values are the ones go.dev/dl publishes (?mode=json), checked against the downloads.
+# published: the later of the toolchain module's time on proxy.golang.org and
+# dl.google.com's Last-Modified. The SHA-256 values are the ones go.dev/dl publishes
+# (?mode=json), checked against the downloads.
+# Re-pinned 2026-12-18 from 1.26.10 (cooled, published 2026-10-20): trivy finds five HIGH in
+# 1.26.10's standard library in the v1.0.4 front image (CVE-2026-97044, -97047, -97048,
+# -97049, -97053), fixed in 1.26.12. Its proxy time is 2026-12-04T21:51:27Z, but
+# dl.google.com's Last-Modified for both archives is 2026-12-08 (16:45:08Z and 16:47:09Z),
+# so it is cooled only from 2026-12-23: pinned under the owner's exception of 2026-12-18
+# ("Fix the problem"), which fetch_verified.py admits for go 1.26.12 with exactly this
+# ruling and these fixes. SHA-256 values from go.dev/dl/?mode=json&include=all, checked
+# against both downloads on 2026-12-18.
 [go]
-version = "1.26.10"
-published = "2026-10-20"
-pinned = "2026-11-08"
-rule = "cooled"
+version = "1.26.12"
+published = "2026-12-08"
+pinned = "2026-12-18"
+rule = "exception"
+ruling = "owner-2026-12-18"
+fixes = ["CVE-2026-97044", "CVE-2026-97047", "CVE-2026-97048", "CVE-2026-97049", "CVE-2026-97053"]
 license = "BSD-3-Clause"
-source = "https://go.dev/dl/#go1.26.10"
+source = "https://go.dev/dl/#go1.26.12"
 
 [go.files.amd64]
-url = "https://dl.google.com/go/go1.26.10.linux-amd64.tar.gz"
-sha256 = "ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5"
+url = "https://dl.google.com/go/go1.26.12.linux-amd64.tar.gz"
+sha256 = "625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f"
 
 [go.files.arm64]
-url = "https://dl.google.com/go/go1.26.10.linux-arm64.tar.gz"
-sha256 = "3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797"
+url = "https://dl.google.com/go/go1.26.12.linux-arm64.tar.gz"
+sha256 = "f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428"
 
 # The home app's fonts (Task 1.7, plan Revision 6, call 14): IBM Plex Sans and IBM Plex Sans
 # Condensed, SIL OFL 1.1, the WOFF2 files used unmodified from the npm registry tarballs.

@@ -684,7 +684,7 @@ def test_caddy_s_resolver_cannot_read_the_variables():
     Caddy is a Go binary built with CGO_ENABLED=0, which the image's build checks in Caddy's
     own build info, so it has Go's resolver only. Go reads LOCALDOMAIN, RES_OPTIONS and
     HOSTALIASES just to prefer the cgo resolver (src/net/conf.go, read in Go 1.27.0; the
-    image pins Go 1.26.10), which this build does not have, and never RESOLV_HOST_CONF
+    image pins Go 1.26.12), which this build does not have, and never RESOLV_HOST_CONF
     (glibc's). So no variable can turn the names Caddy relays credentials to into another
     host; the entrypoint is the binary itself, with no shell between."""
     text = (REPO / "images" / "front" / "Dockerfile").read_text()
