@@ -103,3 +103,29 @@ def test_a_repo_the_marketplace_names_differently_is_refused():
     next(t for t in renamed["tools"] if t["name"] == "agentxdr")["repo"] = "BulletproofSoftwareAI/bulletproof-agentdr"
     _, bad = sc.derived(renamed, SERVICES)
     assert any("names repo BulletproofSoftwareAI/bulletproof-agentdr" in line for line in bad), bad
+
+
+# AgentXDR in the suite (C5.1): the picker installs the release the marketplace pins, by its tag,
+# the tag's peeled commit and its release's install.sh. Each value was read from its source when
+# the copy was re-pinned, not from the copy: git ls-remote refs/tags/v0.4.4 (a lightweight tag,
+# so it is the commit), sha256 of the release asset install.sh, and the image digest from
+# `docker buildx imagetools inspect`. A re-pin that moves AgentXDR updates these with it.
+# This checks the catalog and the marketplace copy, not what runs: the release's install.sh
+# pulls its image by tag, so the digest here is the record of what was verified at re-pin time.
+AGENTXDR_PIN = {
+    "ref": "v0.4.4",
+    "commit": "fc1109cc28c3c4477d6e22255b93794eb4022259",
+    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.4/install.sh",
+    "sha256": "19df0f76f519a74a9124d99ba0d8885acddb545a009bf22a813dec913400f698",
+    "image": "sha256:a7db31428c3f8b14e20887600b9ed41395a20796b3df9775d1f3b57e4cb0d0c6",
+}
+
+
+def test_the_catalog_pins_agentxdr_at_the_release_read_from_its_sources():
+    tool = next(t for t in CATALOG["tools"] if t["name"] == "agentxdr")
+    assert tool["status"] == "available"
+    assert (tool["ref"], tool["commit"], tool["version"]) == (AGENTXDR_PIN["ref"], AGENTXDR_PIN["commit"], "0.4.4")
+    assert (tool["install"]["script"], tool["install"]["sha256"]) == (AGENTXDR_PIN["script"], AGENTXDR_PIN["sha256"])
+    entry = SERVICES["agentxdr"]
+    assert [i["digest"] for i in entry["images"]] == [AGENTXDR_PIN["image"]]
+    assert entry["images"][0]["ref"].endswith(":0.4.4")
