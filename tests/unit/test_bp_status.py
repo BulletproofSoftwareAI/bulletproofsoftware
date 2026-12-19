@@ -158,11 +158,11 @@ def test_the_live_collector_is_the_one_the_app_serves_with(secrets_dir, monkeypa
         [project.BAND_ENTRY, outcomes.KEY])
     source = (REPO_ROOT / "home" / "bphome" / "app.py").read_text()
     # Since pull request 39 the app also hands default_sources its panels' caches (and Code
-    # hardener's view its cache); the lights' sources are the same with or without them
+    # hardener's and, since C5.3, AgentXDR's view their caches); the lights' sources are the same with or without them
     # (probes.default_sources).
     assert ("collector = Collector(default_sources(store, project, outcomes=outcomes, "
             "memory=memory_cache,\n                                          "
-            "codehardener=codehardener),") in source
+            "codehardener=codehardener, agentxdr=agentxdr),") in source
     assert "return Collector(default_sources(store, ProjectCache()), store)" in (
         REPO_ROOT / "home" / "bphome" / "status.py").read_text()
     assert 'SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))' in source

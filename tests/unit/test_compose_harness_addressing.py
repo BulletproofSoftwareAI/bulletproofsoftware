@@ -108,7 +108,8 @@ def test_a_block_holds_every_network_the_test_stacks_declare():
     config = regen.compose_model(("compose.yaml", "compose.test.yaml", FIXTURES.name))
     names = ch.addressable_networks(config)
     # host-stores: the opt-in profile's network (gap 7a), rendered with every profile.
-    assert names == ["agent", "edge", "host-stores", "install", "internal", "work"]
+    # xdr: the bphome-only network over which the dashboard reads AgentXDR (C5.3).
+    assert names == ["agent", "edge", "host-stores", "install", "internal", "work", "xdr"]
     slots = 2 ** (ch.NETWORK_PREFIX - ch.STACK_BLOCK_PREFIX)
     assert len(config["networks"]) <= slots
 
