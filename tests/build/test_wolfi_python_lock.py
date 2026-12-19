@@ -37,14 +37,25 @@ LINE = re.compile(r"^(?P<name>[a-z0-9.+_-]+)=(?P<ver>[A-Za-z0-9._+-]+-r[0-9]+) "
                   r"(?: rebuild_of=(?P<rb_ver>[A-Za-z0-9._+-]+-r[0-9]+)@(?P<rb_built>\d{4}-\d{2}-\d{2}))?"
                   r"(?: ruling=(?P<ruling>\d{4}-\d{2}-\d{2}))?$")
 CUTOFF_LINE = re.compile(r"^cutoff=(\d{4}-\d{2}-\d{2})$")
-# The one cooldown exception, the owner's ruling of 2026-12-07 ("Exception for both, ship
-# now"; docs/base-images.md, "Re-pin of python-3.14 and openssl-4.0 (2026-12-07)"): Wolfi's
-# OpenSSL 4.0.4-r0, a new upstream release, for these packages, this version and these
-# fixes only. install_wolfi_python.sh enforces the same scope.
+# The owner's cooldown exceptions, each a new upstream release, admitted for these packages,
+# this version and these fixes only; install_wolfi_python.sh (check_exception) enforces the
+# same scope.
+# 2026-12-07 ("Exception for both, ship now"; docs/base-images.md, "Re-pin of python-3.14 and
+# openssl-4.0 (2026-12-07)"): Wolfi's OpenSSL 4.0.4-r0.
 EXCEPTION_RULING = "2026-12-07"
 EXCEPTION_PINS = ("openssl-4.0", "openssl-4.0-libcrypto", "openssl-4.0-libssl")
 EXCEPTION_VERSION = "4.0.4-r0"
 EXCEPTION_FIXES = "CVE-2026-107494,CVE-2026-124709"
+# 2026-12-18 ("Exception now, v1.0.5"; docs/base-images.md, "Re-pin of nodejs-26
+# (2026-12-18)"): Wolfi's nodejs-26 26.15.1-r0, for the five HIGH in 26.13.1-r0.
+NODE_EXCEPTION_RULING = "2026-12-18"
+NODE_EXCEPTION_FIXES = ("CVE-2026-143941,CVE-2026-143942,CVE-2026-143943,CVE-2026-143945,"
+                        "CVE-2026-143948")
+# ruling -> (packages, version, fixes)
+EXCEPTIONS = {
+    EXCEPTION_RULING: (EXCEPTION_PINS, EXCEPTION_VERSION, EXCEPTION_FIXES),
+    NODE_EXCEPTION_RULING: (("nodejs-26",), "26.15.1-r0", NODE_EXCEPTION_FIXES),
+}
 
 
 def lock_cutoff(text: str | None = None) -> dt.date:
@@ -88,21 +99,27 @@ def rule_problems(rows: list[re.Match], cutoff: dt.date) -> list[str]:
         if m["ruling"] and m["rule"] != "exception":
             problems.append(f"{m['name']}: only an exception pin names a ruling")
         if m["rule"] == "exception":
-            # The owner's ruling of 2026-12-07, and nothing wider.
+            # One of the owner's rulings, and nothing wider.
             if built <= cutoff:
                 problems.append(f"{m['name']} is cooled; it needs no exception")
-            if m["ruling"] != EXCEPTION_RULING:
-                problems.append(f"{m['name']}: an exception pin must name ruling={EXCEPTION_RULING}")
-            if m["name"] not in EXCEPTION_PINS:
-                problems.append(f"{m['name']}: the {EXCEPTION_RULING} exception does not admit it")
-            if m["ver"] != EXCEPTION_VERSION:
-                problems.append(f"{m['name']}: the {EXCEPTION_RULING} exception admits "
-                                f"{EXCEPTION_VERSION} only, not {m['ver']}")
-            if m["fixes"] != EXCEPTION_FIXES:
-                problems.append(f"{m['name']}: the {EXCEPTION_RULING} exception fixes "
-                                f"{EXCEPTION_FIXES}, not {m['fixes']}")
             if m["rb_ver"]:
                 problems.append(f"{m['name']}: an exception pin names no rebuild_of")
+            if not m["fixes"]:
+                problems.append(f"{m['name']}: an exception pin must name the CVEs it fixes")
+            if m["ruling"] not in EXCEPTIONS:
+                problems.append(f"{m['name']}: an exception pin must name one of the owner's "
+                                f"rulings ({', '.join(f'ruling={r}' for r in EXCEPTIONS)})")
+                continue
+            ruling = m["ruling"]
+            pins, version, fixes = EXCEPTIONS[ruling]
+            if m["name"] not in pins:
+                problems.append(f"{m['name']}: the {ruling} exception does not admit it")
+            if m["ver"] != version:
+                problems.append(f"{m['name']}: the {ruling} exception admits "
+                                f"{version} only, not {m['ver']}")
+            if m["fixes"] and m["fixes"] != fixes:
+                problems.append(f"{m['name']}: the {ruling} exception fixes "
+                                f"{fixes}, not {m['fixes']}")
             continue
         if m["rule"] == "cooled":
             if built > cutoff:
@@ -634,6 +651,9 @@ def test_an_exception_pin_is_dated_by_the_signed_index(fake):
 
 EXC_NOT_ADMITTED = ("the 2026-12-07 exception admits only openssl-4.0, openssl-4.0-libcrypto and "
                     "openssl-4.0-libssl, not ")
+EXC_NO_RULING = ("an exception pin needs the owner's ruling, ruling=2026-12-07 or ruling=2026-12-18, "
+                 "got ")
+EXC_NO_FIXES = "an exception pin needs fixes=<CVE,...> before its ruling, got "
 
 
 @pytest.mark.parametrize("line, needle", [
@@ -652,16 +672,19 @@ EXC_NOT_ADMITTED = ("the 2026-12-07 exception admits only openssl-4.0, openssl-4
      "the 2026-12-07 exception admits openssl-4.0-libssl only at 4.0.4-r0, not 4.0.5-r0"),
     # Without the ruling field, with another ruling, or with a rebuild_of in its place.
     ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709",
-     "an exception pin needs ruling=2026-12-07 (the owner's ruling), got 'nothing'"),
+     EXC_NO_RULING + "'nothing'"),
     ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 "
      "ruling=2026-11-08",
-     "an exception pin needs ruling=2026-12-07 (the owner's ruling), got 'ruling=2026-11-08'"),
+     EXC_NO_RULING + "'ruling=2026-11-08'"),
     ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 "
      "rebuild_of=4.0.3-r8@2026-10-19",
-     "an exception pin needs ruling=2026-12-07 (the owner's ruling), got "
-     "'rebuild_of=4.0.3-r8@2026-10-19'"),
+     EXC_NO_RULING + "'rebuild_of=4.0.3-r8@2026-10-19'"),
     ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 ruling=2026-12-07",
-     "an exception pin needs ruling=2026-12-07 (the owner's ruling), got 'nothing'"),
+     EXC_NO_FIXES + "'ruling=2026-12-07'"),
+    # The other ruling does not cover OpenSSL.
+    ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494,CVE-2026-124709 "
+     "ruling=2026-12-18",
+     "the 2026-12-18 exception admits only nodejs-26, not openssl-4.0-libssl"),
     # Other fixes than the ruling's two.
     ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494 ruling=2026-12-07",
      "the 2026-12-07 exception needs fixes=CVE-2026-107494,CVE-2026-124709, got "
@@ -689,6 +712,10 @@ def test_an_exception_pin_on_or_before_the_cutoff_is_cooled(fake):
     assert not fake.apk_ran_add()
 
 
+RULE_NO_RULING = ("openssl-4.0-libssl: an exception pin must name one of the owner's rulings "
+                  "(ruling=2026-12-07, ruling=2026-12-18)")
+
+
 def test_rule_check_admits_the_exception_and_nothing_wider():
     """The Python rule check (which the lock tests run on every real lock) has the same
     scope as the installer."""
@@ -703,10 +730,10 @@ def test_rule_check_admits_the_exception_and_nothing_wider():
              ["openssl-4.0-libssl: the 2026-12-07 exception admits 4.0.4-r0 only, not 4.0.4-r1"]),
             ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 "
              "fixes=CVE-2026-107494,CVE-2026-124709",
-             ["openssl-4.0-libssl: an exception pin must name ruling=2026-12-07"]),
+             [RULE_NO_RULING]),
             ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 "
              "fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-11-08",
-             ["openssl-4.0-libssl: an exception pin must name ruling=2026-12-07"]),
+             [RULE_NO_RULING]),
             ("openssl-4.0-libssl=4.0.4-r0 exception built=2026-12-01 fixes=CVE-2026-107494 "
              "ruling=2026-12-07",
              ["openssl-4.0-libssl: the 2026-12-07 exception fixes CVE-2026-107494,CVE-2026-124709, "
@@ -883,15 +910,18 @@ def test_a_missing_further_lock_stops_the_build(fake, tmp_path):
 # Python image's own files, owner's answer 3 in plan Revision 8) and Node 26 for the
 # services. The Node lock pins only what Node adds; a package is pinned in one lock only.
 
-# The nodejs-26=26.13.1-r0 closure on the pinned base, minus what wolfi-python.lock
-# already pins (read from `apk add` in a throwaway container on 2026-11-25, the build dates
-# from the signed APKINDEX of apk.cgr.dev/chainguard, the same on aarch64 and x86_64).
+# The nodejs-26=26.15.1-r0 closure on the pinned base, minus what wolfi-python.lock
+# already pins (read from `apk add` in throwaway containers on linux/amd64 and linux/arm64 on
+# 2026-12-18, the build dates from the signed APKINDEX of apk.cgr.dev/chainguard, the same on
+# aarch64 and x86_64). The same six packages as 26.13.1-r0's closure.
 NODE_ADDS = {"c-ares", "icu79-data-full", "libicu79", "libnghttp2-14", "libuv", "nodejs-26"}
 # The real lock's Node, as `node --version` prints it.
-REAL_NODEVER = "v26.13.1"
-# nodejs-26 26.13.1-r0's build time in the signed APKINDEX of apk.cgr.dev/chainguard, the
-# same on aarch64 and x86_64 (fetched 2026-11-25): 2026-11-11T21:46:55Z.
-NODEJS_26_13_1_R0_T = 1794433615
+REAL_NODEVER = "v26.15.1"
+# nodejs-26 26.15.1-r0's build time in the signed APKINDEX of apk.cgr.dev/chainguard, the
+# same on aarch64 and x86_64 (fetched 2026-12-18): 2026-12-17T15:37:20Z.
+NODEJS_26_15_1_R0_T = 1797521840
+NODE_EXC_TAIL = (" exception built=2026-12-17 fixes=" + NODE_EXCEPTION_FIXES
+                 + " ruling=" + NODE_EXCEPTION_RULING)
 
 
 def node_rows() -> list[re.Match]:
@@ -901,14 +931,19 @@ def node_rows() -> list[re.Match]:
 def test_node_lock_rows_follow_the_cooldown_rules():
     text = NODE_LOCK.read_text()
     rows = node_rows()
+    # Re-pinned 2026-12-18: the cutoff is 14 days before that date.
+    assert lock_cutoff(text) == dt.date(2026, 12, 4)
     assert rule_problems(rows, lock_cutoff(text)) == []
-    # No exception is needed: every Node package is cooled.
-    assert [m["name"] for m in rows if m["rule"] != "cooled"] == []
+    # Every Node package is cooled but nodejs-26, under the owner's exception of 2026-12-18.
+    assert [m["name"] for m in rows if m["rule"] != "cooled"] == ["nodejs-26"]
+    node = next(m for m in rows if m["name"] == "nodejs-26")
+    assert (node["ver"], node["rule"], node["built"], node["fixes"], node["ruling"]) == (
+        "26.15.1-r0", "exception", "2026-12-17", NODE_EXCEPTION_FIXES, NODE_EXCEPTION_RULING)
 
 
 def test_node_lock_pins_node_26_on_top_of_the_python_runtime():
     pins = {m["name"]: m["ver"] for m in node_rows()}
-    assert pins["nodejs-26"] == "26.13.1-r0"
+    assert pins["nodejs-26"] == "26.15.1-r0"
     assert set(pins) == NODE_ADDS
     assert not [n for n in pins if n.startswith(("python", "py3"))], "Python belongs to its lock"
     assert not [n for n in pins if n in ("npm", "corepack", "yarn", "pnpm")
@@ -918,46 +953,174 @@ def test_node_lock_pins_node_26_on_top_of_the_python_runtime():
     assert not set(pins) & {m["name"] for m in lock_rows()}
 
 
+def real_node_index(node_t: int | None = None) -> list[tuple[str, str, int]]:
+    rows = lock_rows() + node_rows()
+    index = [(m["name"], m["ver"], node_t if node_t and m["name"] == "nodejs-26"
+              else stamp(m["built"])) for m in rows]
+    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
+    return index
+
+
+def real_node_run(fake, node_text: str, index, now: str) -> subprocess.CompletedProcess:
+    rows = lock_rows() + node_rows()
+    installed = [f"{m['name']}-{m['ver']}" for m in rows]
+    pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
+    return fake.run(LOCK.read_text(), installed, pyver=pyver, index=index, extra=(node_text,),
+                    now=now, nodever=REAL_NODEVER)
+
+
 def test_real_node_lock_passes_the_installer_with_the_runtime_lock(fake):
     """Both real locks against an index that lists their pins at their recorded dates
     (the real signed index is checked by the -node-services build)."""
     rows = lock_rows() + node_rows()
-    index = [(m["name"], m["ver"], stamp(m["built"])) for m in rows]
-    index += [(m["name"], m["rb_ver"], stamp(m["rb_built"])) for m in rows if m["rb_ver"]]
-    installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
-    # The build runs when both locks' cutoffs (the Node lock's 2026-11-11, the nodejs-26
-    # re-pin; the runtime lock's 2026-11-23, the 2026-12-07 re-pin) are 14 days old and their
-    # youngest cooled pins are too.
-    proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(),), now="2026-12-07T00:00:00",
-                    nodever=REAL_NODEVER)
+    # The build runs when both locks' cutoffs (the Node lock's 2026-12-04, the nodejs-26
+    # re-pin; the runtime lock's 2026-11-23, the 2026-12-07 re-pin) are 14 days old.
+    proc = real_node_run(fake, NODE_LOCK.read_text(), real_node_index(), now="2026-12-18T00:00:00")
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(rows) + 2
+    assert "nodejs-26=26.15.1-r0" in fake.add_args()
     assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "
                                 f"locked; {pyver}, node {REAL_NODEVER}\n"), proc.stdout
 
 
-def test_real_node_lock_builds_only_once_nodejs_26_is_14_days_old(fake):
-    """The re-pinned nodejs-26 is the Node lock's youngest cooled pin: a build of it is
-    refused until 2026-11-25T21:46:55Z, 14 days after its build time, although its cutoff
-    (dates only) already passes at 00:00 that day. Since the 2026-12-07 re-pin the real
-    runtime lock's own cutoff (2026-11-23) binds later (test_real_lock_builds_only_from_2026_12_07),
-    so the Node lock is installed here after the fixture runtime lock GOOD."""
-    assert NODEJS_26_13_1_R0_T == stamp("2026-11-11", "21:46:55")
-    rows = node_rows()
-    index = INDEX + [(m["name"], m["ver"], NODEJS_26_13_1_R0_T if m["name"] == "nodejs-26"
-                      else stamp(m["built"])) for m in rows]
-    installed = GOOD_SET + [f"{m['name']}-{m['ver']}" for m in rows]
-    proc = fake.run(GOOD, installed, index=index, extra=(NODE_LOCK.read_text(),),
-                    now="2026-11-25T21:46:54", nodever=REAL_NODEVER)
-    assert proc.returncode == 1, proc.stderr
-    assert ("pin nodejs-26=26.13.1-r0: built 2026-11-11, less than 14 days before this build"
-            in proc.stderr), proc.stderr
+def test_real_node_lock_builds_from_2026_12_18_under_the_exception(fake):
+    """Since the 2026-12-18 re-pin the Node lock's cutoff, 2026-12-04, binds a build: refused
+    until 2026-12-18T00:00:00Z. nodejs-26 26.15.1-r0 is then 8 hours old, and the owner's
+    exception lets it skip the 14-day cooldown; its build date is still checked against the
+    signed index."""
+    assert NODEJS_26_15_1_R0_T == stamp("2026-12-17", "15:37:20")
+    index = real_node_index(NODEJS_26_15_1_R0_T)
+    proc = real_node_run(fake, NODE_LOCK.read_text(), index, now="2026-12-17T23:59:59")
+    assert proc.returncode == 2, proc.stderr
+    assert ("the cutoff 2026-12-04 is less than 14 days before this build: the lock is not "
+            "cooled yet") in proc.stderr, proc.stderr
     assert not fake.apk_ran_add()
-    proc = fake.run(GOOD, installed, index=index, extra=(NODE_LOCK.read_text(),),
-                    now="2026-11-25T21:46:55", nodever=REAL_NODEVER)
+    proc = real_node_run(fake, NODE_LOCK.read_text(), index, now="2026-12-18T00:00:00")
     assert proc.returncode == 0, proc.stderr
+    (fake.state / "add-args").unlink()
+    # A wrong build date for the excepted pin is still refused by the signed index.
+    text = NODE_LOCK.read_text().replace("nodejs-26=26.15.1-r0 exception built=2026-12-17",
+                                         "nodejs-26=26.15.1-r0 exception built=2026-12-16")
+    proc = real_node_run(fake, text, index, now="2026-12-18T00:00:00")
+    assert proc.returncode == 1, proc.stderr
+    assert ("pin nodejs-26=26.15.1-r0: the signed APKINDEX dates it 2026-12-17, the lock says "
+            "2026-12-16") in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add()
+
+
+# --- the owner's exception of 2026-12-18: nodejs-26 26.15.1-r0, and nothing else -------------
+
+NODE_EXC_HEAD = "cutoff=2026-12-04\n"
+NODE_EXC_NOW = "2026-12-18T00:00:00"
+NODE_NO_RULING = ("an exception pin needs the owner's ruling, ruling=2026-12-07 or "
+                  "ruling=2026-12-18, got ")
+NODE_NO_FIXES = "an exception pin needs fixes=<CVE,...> before its ruling, got "
+
+
+def node_exc_run(fake, line: str) -> subprocess.CompletedProcess:
+    return fake.run(GOOD, GOOD_SET + ["nodejs-26-26.15.1-r0"],
+                    index=INDEX + [("nodejs-26", "26.15.1-r0", NODEJS_26_15_1_R0_T),
+                                   ("nodejs-26", "26.15.0-r1", stamp("2026-12-14", "23:08:47")),
+                                   ("libicu79", "79.1-r3", stamp("2026-12-08", "17:57:27"))],
+                    extra=(NODE_EXC_HEAD + line + "\n",), now=NODE_EXC_NOW, nodever=REAL_NODEVER)
+
+
+def test_the_owners_node_exception_admits_nodejs_26_15_1_r0(fake):
+    proc = node_exc_run(fake, "nodejs-26=26.15.1-r0" + NODE_EXC_TAIL)
+    assert proc.returncode == 0, proc.stderr
+    assert fake.add_args()[-1] == "nodejs-26=26.15.1-r0"
+    assert proc.stdout.endswith("4 packages installed as locked; Python 3.14.8, node v26.15.1\n")
+
+
+@pytest.mark.parametrize("line, needle", [
+    # Without its ruling, or without its fixes (both are required).
+    ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=" + NODE_EXCEPTION_FIXES,
+     NODE_NO_RULING + "'nothing'"),
+    ("nodejs-26=26.15.1-r0 exception built=2026-12-17 ruling=2026-12-18",
+     NODE_NO_FIXES + "'ruling=2026-12-18'"),
+    ("nodejs-26=26.15.1-r0 exception built=2026-12-17",
+     NODE_NO_FIXES + "'nothing'"),
+    # Another ruling, or the right date in another spelling.
+    ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=" + NODE_EXCEPTION_FIXES
+     + " ruling=2026-12-17", NODE_NO_RULING + "'ruling=2026-12-17'"),
+    ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=" + NODE_EXCEPTION_FIXES
+     + " ruling=owner-2026-12-18", NODE_NO_RULING + "'ruling=owner-2026-12-18'"),
+    # The OpenSSL ruling does not cover Node.
+    ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=CVE-2026-107494,CVE-2026-124709 "
+     "ruling=2026-12-07", EXC_NOT_ADMITTED + "nodejs-26"),
+    # Other fixes than the ruling's five, in part or in another order.
+    ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=CVE-2026-143945 ruling=2026-12-18",
+     "the 2026-12-18 exception needs fixes=" + NODE_EXCEPTION_FIXES + ", got 'fixes=CVE-2026-143945'"),
+    ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=CVE-2026-143948,CVE-2026-143945,"
+     "CVE-2026-143943,CVE-2026-143942,CVE-2026-143941 ruling=2026-12-18",
+     "the 2026-12-18 exception needs fixes=" + NODE_EXCEPTION_FIXES),
+    # Another Node build: 26.15.0-r1 (no fix for CVE-2026-143945) or a later rebuild.
+    ("nodejs-26=26.15.0-r1 exception built=2026-12-14 fixes=" + NODE_EXCEPTION_FIXES
+     + " ruling=2026-12-18",
+     "the 2026-12-18 exception admits nodejs-26 only at 26.15.1-r0, not 26.15.0-r1"),
+    ("nodejs-26=26.15.1-r1 exception built=2026-12-19 fixes=" + NODE_EXCEPTION_FIXES
+     + " ruling=2026-12-18",
+     "the 2026-12-18 exception admits nodejs-26 only at 26.15.1-r0, not 26.15.1-r1"),
+    # Another package riding on the Node ruling: a young dependency is not admitted.
+    ("libicu79=79.1-r3 exception built=2026-12-08 fixes=" + NODE_EXCEPTION_FIXES
+     + " ruling=2026-12-18", "the 2026-12-18 exception admits only nodejs-26, not libicu79"),
+    # The young pin without an exception: as cooled, or as a security rebuild (it is a new
+    # upstream release).
+    ("nodejs-26=26.15.1-r0 cooled built=2026-12-17",
+     "nodejs-26 26.15.1-r0 is marked cooled but was built 2026-12-17, after the cutoff 2026-12-04"),
+    ("nodejs-26=26.15.1-r0 security built=2026-12-17 fixes=" + NODE_EXCEPTION_FIXES
+     + " rebuild_of=26.13.1-r0@2026-11-11",
+     "nodejs-26 26.15.1-r0 is upstream 26.15.1, but the cooled build it names is upstream "
+     "26.13.1: a new upstream release is not a same-version security rebuild"),
+])
+def test_the_node_exception_refuses_anything_wider(fake, line, needle):
+    proc = node_exc_run(fake, line)
+    assert proc.returncode == 2, proc.stderr
+    assert needle in proc.stderr, proc.stderr
+    assert not fake.apk_ran_add(), "apk ran on a refused lock"
+
+
+def test_a_young_node_pin_without_an_exception_is_refused_at_build_time(fake):
+    """Pinned as cooled under a cutoff that would admit it (2026-12-17), the 26.15.1-r0 build
+    is refused: the cutoff is not 14 days old, and nor is the build."""
+    line = "nodejs-26=26.15.1-r0 cooled built=2026-12-17"
+    proc = fake.run(GOOD, GOOD_SET + ["nodejs-26-26.15.1-r0"],
+                    index=INDEX + [("nodejs-26", "26.15.1-r0", NODEJS_26_15_1_R0_T)],
+                    extra=("cutoff=2026-12-17\n" + line + "\n",), now=NODE_EXC_NOW,
+                    nodever=REAL_NODEVER)
+    assert proc.returncode == 2, proc.stderr
+    assert "the cutoff 2026-12-17 is less than 14 days before this build" in proc.stderr
+    assert not fake.apk_ran_add()
+
+
+def test_rule_check_admits_the_node_exception_and_nothing_wider():
+    cutoff = dt.date(2026, 12, 4)
+    assert rule_problems(lock_rows("nodejs-26=26.15.1-r0" + NODE_EXC_TAIL), cutoff) == []
+    for line, want in (
+            ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=" + NODE_EXCEPTION_FIXES,
+             ["nodejs-26: an exception pin must name one of the owner's rulings "
+              "(ruling=2026-12-07, ruling=2026-12-18)"]),
+            ("nodejs-26=26.15.1-r0 exception built=2026-12-17 ruling=2026-12-18",
+             ["nodejs-26: an exception pin must name the CVEs it fixes"]),
+            ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=CVE-2026-143945 "
+             "ruling=2026-12-18",
+             ["nodejs-26: the 2026-12-18 exception fixes " + NODE_EXCEPTION_FIXES
+              + ", not CVE-2026-143945"]),
+            ("nodejs-26=26.15.0-r1 exception built=2026-12-14 fixes=" + NODE_EXCEPTION_FIXES
+             + " ruling=2026-12-18",
+             ["nodejs-26: the 2026-12-18 exception admits 26.15.1-r0 only, not 26.15.0-r1"]),
+            ("libicu79=79.1-r3 exception built=2026-12-08 fixes=" + NODE_EXCEPTION_FIXES
+             + " ruling=2026-12-18",
+             ["libicu79: the 2026-12-18 exception does not admit it",
+              "libicu79: the 2026-12-18 exception admits 26.15.1-r0 only, not 79.1-r3"]),
+            ("nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=CVE-2026-107494,"
+             "CVE-2026-124709 ruling=2026-12-07",
+             ["nodejs-26: the 2026-12-07 exception does not admit it",
+              "nodejs-26: the 2026-12-07 exception admits 4.0.4-r0 only, not 26.15.1-r0"]),
+            ("nodejs-26=26.15.1-r0 cooled built=2026-12-17",
+             ["nodejs-26 is marked cooled but was built 2026-12-17"])):
+        assert rule_problems(lock_rows(line), cutoff) == want, line
 
 
 NODE = "cutoff=2026-10-25\nnodejs-26=26.12.1-r2 cooled built=2026-10-21\n"
@@ -1029,7 +1192,7 @@ def test_real_npm_lock_passes_the_installer_with_both_runtime_locks(fake):
     installed = [f"{m['name']}-{m['ver']}" for m in rows]
     pyver = "Python " + next(m["ver"] for m in rows if m["name"] == "python-3.14").split("_")[0]
     proc = fake.run(LOCK.read_text(), installed, pyver=pyver, index=index,
-                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()), now="2026-12-07T00:00:00",
+                    extra=(NODE_LOCK.read_text(), NPM_LOCK.read_text()), now="2026-12-18T00:00:00",
                     nodever=REAL_NODEVER)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout.endswith(f"install_wolfi_python: {len(rows)} packages installed as "

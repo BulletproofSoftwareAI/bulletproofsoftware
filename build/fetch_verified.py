@@ -33,7 +33,12 @@ only in tests/build: published and pinned are YYYY-MM-DD, published is not after
 pinned, pinned is not after today (UTC), and a "cooled" entry was published at
 least 14 full days before it was pinned (15 dates, since the lock records dates
 only), so it is at least that old at every build; "security" entries skip the
-cooldown.
+cooldown, and so do "exception" entries: the owner's ruling for one exact entry and
+version (EXCEPTIONS below), which must carry both `ruling` and `fixes`, each equal to
+the ruling's own. Any other exception, or one without its ruling or its fixes, is
+refused. The one today is the owner's ruling of 2026-12-18 ("Fix the problem", v1.0.5):
+the Go toolchain 1.26.12, which fixes CVE-2026-97044, CVE-2026-97047, CVE-2026-97048,
+CVE-2026-97049 and CVE-2026-97053 (HIGH) in the standard library Caddy is built with.
 
 Exit codes: 0 fetched and extracted; 1 download or checksum failure; 2 usage or
 lock error.
@@ -89,6 +94,14 @@ URL = re.compile(r"^(?:https://github\.com/[A-Za-z0-9._-]+/[A-Za-z0-9._-]+/relea
 REQUIRED = ("version", "published", "pinned", "rule", "license", "source", "files")
 
 
+# (entry, version) -> (ruling, fixes): the owner's cooldown exceptions, each one exact
+# version of one entry. The lock's `ruling` and `fixes` must equal these.
+EXCEPTIONS: dict[tuple[str, str], tuple[str, tuple[str, ...]]] = {
+    # The owner, 2026-12-18: Go 1.26.12 (dl.google.com Last-Modified 2026-12-08, cooled only
+    # from 2026-12-23) for the standard-library HIGH trivy finds in the v1.0.4 front image.
+    ("go", "1.26.12"): ("owner-2026-12-18", ("CVE-2026-97044", "CVE-2026-97047", "CVE-2026-97048",
+                                             "CVE-2026-97049", "CVE-2026-97053")),
+}
 COOLDOWN = dt.timedelta(days=14)
 FULL_COOLDOWN_DATES = COOLDOWN + dt.timedelta(days=1)
 # A pre-release or build tag right after a version (-rc1, .rc.1, _alpha, .beta2,
@@ -143,6 +156,26 @@ def check_dates(name: str, entry: dict, today: dt.date) -> None:
         raise LockError(f"{name}: a cooled pin must be published at least 14 full days before it "
                         f"is pinned (15 dates, as the lock records dates only): published "
                         f"{published}, pinned {pinned}")
+
+
+def check_exception(name: str, entry: dict) -> None:
+    """An exception pin: the owner's ruling and its fixes both present, and exactly an entry
+    of EXCEPTIONS."""
+    if not entry.get("ruling"):
+        raise LockError(f"{name}: an exception pin needs the owner's ruling (ruling)")
+    if not entry.get("fixes"):
+        raise LockError(f"{name}: an exception pin must list fixes")
+    ruled = EXCEPTIONS.get((name, str(entry["version"])))
+    if ruled is None:
+        raise LockError(f"{name} {entry['version']}: not an exception the owner ruled")
+    if entry["ruling"] != ruled[0]:
+        raise LockError(f"{name} {entry['version']}: the exception's ruling is {ruled[0]}, "
+                        f"not {entry['ruling']}")
+    if not isinstance(entry["fixes"], list) or tuple(entry["fixes"]) != ruled[1]:
+        raise LockError(f"{name} {entry['version']}: the {ruled[0]} exception fixes "
+                        f"{', '.join(ruled[1])}, not {entry['fixes']}")
+
+
 MAX_BYTES = 256 * 1024 * 1024
 
 
@@ -168,10 +201,14 @@ def load(lock: Path, today: dt.date | None = None) -> dict:
         if not (str(entry["source"]).startswith("https://")
                 and names_version(str(entry["source"]), str(entry["version"]))):
             raise LockError(f"{name}: source must be an https URL naming version {entry['version']}")
-        if entry["rule"] not in ("cooled", "security"):
-            raise LockError(f"{name}: rule must be cooled or security")
+        if entry["rule"] not in ("cooled", "security", "exception"):
+            raise LockError(f"{name}: rule must be cooled, security or exception")
         if entry["rule"] == "security" and not entry.get("fixes"):
             raise LockError(f"{name}: a security pin must list fixes")
+        if "ruling" in entry and entry["rule"] != "exception":
+            raise LockError(f"{name}: only an exception pin names a ruling")
+        if entry["rule"] == "exception":
+            check_exception(name, entry)
         check_dates(name, entry, today)
         for key, f in entry["files"].items():
             if key not in ("noarch", *ARCHES):

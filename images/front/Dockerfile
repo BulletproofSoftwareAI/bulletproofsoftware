@@ -51,7 +51,9 @@ RUN --mount=type=bind,from=bpbuild,source=fetch_verified.py,target=/tmp/bp-build
 # and build/check_go_published.py must pass: every module compiled into it is in
 # build/caddy/modules.published, none is replaced, the record's cutoff is at least
 # 14 days before this build, and the module proxy's own .info (downloaded by this
-# build) dates each module exactly as recorded and at least 14 days ago.
+# build) dates each module exactly as recorded and at least 14 days ago (a module under
+# the owner's exception, named in the record and in check_go_published.py, skips the
+# 14 days but not the date check).
 RUN --mount=type=bind,from=bpbuild,source=caddy,target=/tmp/bp-build/caddy \
     --mount=type=bind,from=bpbuild,source=check_go_published.py,target=/tmp/bp-build/check_go_published.py \
     set -eu; \
@@ -64,15 +66,15 @@ RUN --mount=type=bind,from=bpbuild,source=caddy,target=/tmp/bp-build/caddy \
     [ "$(go env GOSUMDB)" = sum.golang.org ] || { echo "the checksum database is off" >&2; exit 1; }; \
     [ "$(go env GOWORK)" = off ] || { echo "a go.work file is in use: $(go env GOWORK)" >&2; exit 1; }; \
     cd /tmp/bp-build/caddy; \
-    go version | grep -q '^go version go1\.26\.10 ' || { echo "unexpected $(go version)" >&2; exit 1; }; \
+    go version | grep -q '^go version go1\.26\.12 ' || { echo "unexpected $(go version)" >&2; exit 1; }; \
     go mod download; \
     go mod verify; \
     mkdir -p /caddy; \
     go build -mod=readonly -trimpath -buildvcs=false -ldflags='-s -w -buildid=' -o /caddy/caddy .; \
     go version -m /caddy/caddy > /caddy/buildinfo.txt; \
-    for want in '^/caddy/caddy: go1\.26\.10$' \
+    for want in '^/caddy/caddy: go1\.26\.12$' \
         '^	dep	github\.com/caddyserver/caddy/v2	v2\.11\.7	' \
-        '^	dep	golang\.org/x/net	v0\.62\.0	' \
+        '^	dep	golang\.org/x/net	v0\.64\.0	' \
         '^	dep	github\.com/go-jose/go-jose/v4	v4\.1\.6	' \
         '^	build	-trimpath=true$' '^	build	CGO_ENABLED=0$' "^	build	GOARCH=$TARGETARCH\$"; do \
       grep -q "$want" /caddy/buildinfo.txt || { echo "the built caddy lacks $want" >&2; \

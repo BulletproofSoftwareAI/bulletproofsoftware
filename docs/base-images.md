@@ -2,7 +2,7 @@
 title: bulletproofsoftware, base images and vendor-image facts (Task 1.2 / 1.3 evidence)
 project: Bulletproof
 type: decision record
-status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 re-pinned to the cooled 2.10.0-r0 on 2026-11-16 under D1 (cutoff 2026-11-02; made autonomously, pending the owner's review); Task 1.5 third-party tools recorded; 2026-12-07: python-3.14 re-pinned to the cooled 3.14.10 (cutoff 2026-11-23) and openssl-4.0 to 4.0.4-r0 under the owner's exception ruling of 2026-12-07
+status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 re-pinned to the cooled 2.10.0-r0 on 2026-11-16 under D1 (cutoff 2026-11-02; made autonomously, pending the owner's review); Task 1.5 third-party tools recorded; 2026-12-07: python-3.14 re-pinned to the cooled 3.14.10 (cutoff 2026-11-23) and openssl-4.0 to 4.0.4-r0 under the owner's exception ruling of 2026-12-07; 2026-12-18: nodejs-26 re-pinned to 26.15.1-r0 under the owner's exception ruling of 2026-12-18 (v1.0.5); 2026-12-18: Caddy's Go toolchain to 1.26.12 and golang.org/x/net to v0.64.0 under the owner's exceptions of 2026-12-18 (v1.0.5)
 date: 2026-11-08
 tags: [bulletproof, docker, base-images, wolfi, cooldown, trivy]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
@@ -37,7 +37,9 @@ criterion 4 it carried **2 fixable HIGH** in `libexpat1` until the fixed upstrea
 below). On 2026-12-07 the lock was re-pinned for the v1.0.3 release scan's three HIGH: the cutoff
 is **2026-11-23**, `python-3.14*` is the cooled 3.14.10, and the OpenSSL 4.0 packages are 4.0.4-r0
 under a third rule, `exception`, the owner's ruling of 2026-12-07, which admits that one build and
-nothing else ("Re-pin of python-3.14 and openssl-4.0 (2026-12-07)", below).
+nothing else ("Re-pin of python-3.14 and openssl-4.0 (2026-12-07)", below). On 2026-12-18 the
+owner's second exception ruling admitted one more build the same way, `nodejs-26` 26.15.1-r0 in
+`build/wolfi-node.lock`, for v1.0.5 ("Re-pin of nodejs-26 (2026-12-18)", below).
 
 # Wolfi accept test, re-run under the ruling (2026-11-08)
 
@@ -71,7 +73,7 @@ recorded build dates (cutoff 2026-11-02)`.
 | # | Criterion | Result | Evidence |
 |---|---|---|---|
 | 1 | Pinned by digest, digest at least 14 days old | **PASS** | The index served for `sha256:d69a74aa…` hashes to that digest (re-fetched 2026-11-08) and lists linux/amd64 (`sha256:386b3674…`) and linux/arm64 (`sha256:4e354e15…`). The `.sig` tag's bundle names Rekor log index **3431670292**; `rekor.sigstore.dev` returns `integratedTime` **2026-10-24T01:09:45Z** for it. |
-| 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures; since the 2026-11-25 re-pin `nodejs-26=26.13.1-r0`, `v26.13.1`: "Re-pin of nodejs-26 (2026-11-25)"; since the 2026-12-07 re-pin
+| 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures; since the 2026-11-25 re-pin `nodejs-26=26.13.1-r0`, `v26.13.1`: "Re-pin of nodejs-26 (2026-11-25)"; since the 2026-12-18 re-pin `nodejs-26=26.15.1-r0` under the owner's exception, `v26.15.1`: "Re-pin of nodejs-26 (2026-12-18)"; since the 2026-12-07 re-pin
 `python-3.14=3.14.10_git20261118-r0`, `Python 3.14.10`: "Re-pin of python-3.14 and openssl-4.0
 (2026-12-07)"). Every one of the 42 probe packages is cooled since the 2026-11-16 re-pin (the two former security builds, `libexpat1` and `py3-pip-wheel`, are now cooled too; before it they were the two exceptions); the same set and versions on both architectures. |
 | 3 | Both architectures build | **PASS** | init, python-services and front each build for linux/arm64 (native) and linux/amd64 (emulated). `uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six. |
@@ -197,8 +199,8 @@ the `.sha256` file next to each archive; Go: `go.dev/dl/?mode=json`).
 | s6-overlay | 3.2.3.2 | 2026-07-16 | cooled | ISC | `s6-overlay-noarch.tar.xz` | `5379750ed30a84bbd2e2dd74847ba6b5bd29cd0b2e3ea2ec58049b57eb2eda12` |
 | | | | | | `s6-overlay-x86_64.tar.xz` (amd64) | `e6befcc96a437a3831386ecfc51808c5d3e939dc5fe3c02ae9284599e8aa2408` |
 | | | | | | `s6-overlay-aarch64.tar.xz` (arm64) | `b17f17a82e7a515c682a91edaf2ffdabb73f891981b6c1fd712115693a2f8b4c` |
-| Go toolchain (builds Caddy; builder stage only) | 1.26.10 | 2026-10-20 | cooled | BSD-3-Clause | `go1.26.10.linux-amd64.tar.gz` | `ccfe7ae822d2c2f41f4fe7c956199967a4dac22d0ee0d2b2bfdb440aab3b20c5` |
-| | | | | | `go1.26.10.linux-arm64.tar.gz` | `3f4227ce7b206a513e794f1393adb473a07b46e94d18bd15d1c684bbb7319797` |
+| Go toolchain (builds Caddy; builder stage only) | 1.26.12 | 2026-12-08 | exception (owner, 2026-12-18) | BSD-3-Clause | `go1.26.12.linux-amd64.tar.gz` | `625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f` |
+| | | | | | `go1.26.12.linux-arm64.tar.gz` | `f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428` |
 | IBM Plex Sans (the home app's font) | 1.1.0 | 2024-11-11 | cooled | OFL-1.1 | `plex-sans-1.1.0.tgz` (noarch) | `c3818979c2a2c82927ea3e7c485e389a18de0b7462887dd4f7acc9a525568962` |
 | IBM Plex Sans Condensed (figures) | 1.1.0 | 2024-11-11 | cooled | OFL-1.1 | `plex-sans-condensed-1.1.0.tgz` (noarch) | `2ebf09d0b32873692b14d34b6d7665c20c1ab8193d2f7e2fa290b0272a4f8868` |
 | ttyd (the terminal's server; Task 4.4) | 1.7.7 | 2024-03-30 | cooled | MIT | `ttyd.x86_64` (amd64; a bare binary, not an archive) | `8a217c968aba172e0dbf3f34447218dc015bc4d5e59bf51db2f2cd12b7be4f55` |
@@ -211,6 +213,8 @@ measured is under "ttyd (Task 4.4, 2026-11-18)" below.
 
 Go 1.26.10's toolchain module is dated 2026-10-19T22:20:36Z on `proxy.golang.org`, and
 `dl.google.com` gives the archive a Last-Modified of 2026-10-20; the later date is recorded.
+Since 2026-12-18 the pin is Go 1.26.12, under the owner's exception ("Re-pin of Go and
+golang.org/x/net (2026-12-18)", below).
 
 **The home app's fonts** (Task 1.7, plan Revision 6, call 14) come from a third origin, kept
 as narrow as the other two: `https://registry.npmjs.org/@ibm/plex-sans/` and
@@ -458,6 +462,127 @@ six packages above; the same on both architectures), among them `apk-tools` 2.14
 `zlib` 1.4-r0, and in the workspace's tools `curl` and `libcurl-openssl4` 8.23.0-r4, `git`
 2.56.1-r1 and `krb5-libs` 1.22.3-r0.
 
+## Re-pin of nodejs-26 (2026-12-18)
+
+**Why.** `trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` (trivy 0.69.1)
+of the published v1.0.4 `-node-services` image
+(`ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-node-services@sha256:56b68edd…`) reports five
+fixable HIGH, all in `nodejs-26` 26.13.1-r0: **CVE-2026-143941**, **CVE-2026-143942**,
+**CVE-2026-143943** and **CVE-2026-143948** (fixed in 26.15.0-r0) and **CVE-2026-143945** (fixed in
+26.15.1-r0; arbitrary code execution via malformed JSON). Wolfi's security database
+(`packages.wolfi.dev/os/security.json`, read 2026-12-18) records 26.15.0-r0 as the fix for the
+first four (among others) and 26.15.1-r0 for CVE-2026-143945 and GHSA-x786-6gw9-p85p.
+
+**The owner's exception.** 26.15.1-r0 (`t:` 1797521840, **2026-12-17T15:37:20Z**) is a new upstream
+release, so D1 does not admit it as `security`, and it clears the 14-day cooldown only on
+2026-12-31, so it is not `cooled`. The owner ruled on 2026-12-18 ("Exception now, v1.0.5
+(Recommended)"; not chosen: two releases, 26.15.0-r0 on 2026-12-23 and 26.15.1-r0 on 2026-12-31,
+or one release on 2026-12-31), in the form of the 2026-12-07 exception:
+
+```
+nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=CVE-2026-143941,CVE-2026-143942,CVE-2026-143943,CVE-2026-143945,CVE-2026-143948 ruling=2026-12-18
+```
+
+`build/install_wolfi_python.sh` (`check_exception`) and the tests' rule check now know two rulings.
+An `exception` line needs both its `fixes=` and its `ruling=`; `ruling=2026-12-18` admits only
+`nodejs-26`, only at **26.15.1-r0**, and only with exactly those five fixes, built after the cutoff.
+A missing ruling or fixes, another ruling (or `ruling=owner-2026-12-18`), the OpenSSL ruling for
+Node or the Node ruling for OpenSSL, other or reordered fixes, another Node build (26.15.0-r1,
+26.15.1-r1), a young dependency such as `libicu79` 79.1-r3 under the Node ruling, or the same pin as
+`cooled` or `security` is refused before `apk` runs
+(`test_the_node_exception_refuses_anything_wider`,
+`test_rule_check_admits_the_node_exception_and_nothing_wider`). Like the OpenSSL pins, it skips the
+14-day cooldown at build time and its build date is still checked against the signed index; at a
+re-pin whose cutoff is on or after 2026-12-17 the installer refuses the line ("pin it as cooled").
+
+**The cutoff.** Pinned on 2026-12-18, the Node lock's cutoff is **2026-12-04**, so the installer
+refuses a build of it before **2026-12-18T00:00:00Z**
+(`test_real_node_lock_builds_from_2026_12_18_under_the_exception`).
+
+**The closure.** `apk add nodejs-26=26.15.1-r0` in throwaway containers of the pinned base, with
+`build/wolfi-python.lock` installed first, on linux/amd64 and linux/arm64, adds the same six
+packages as 26.13.1-r0 did. 26.15.1-r0 depends only on unversioned `so:` names, the same as
+26.13.1-r0 (ICU 79 included), so no dependency needs the exception: `c-ares=1.34.9-r0`,
+`icu79-data-full` and `libicu79` 79.1-r2, `libnghttp2-14=1.70.0-r6` and `libuv=1.53.0-r0` keep their
+cooled pins, and `apk add --simulate` with all six pinned resolves to exactly them on both
+architectures (42 packages). apk on its own would take `c-ares` 1.34.9-r1 (2026-11-18), `libuv`
+1.53.0-r1 (2026-11-17) and `libnghttp2-14` 1.71.0-r2 (2026-11-23), cooled under the new cutoff but
+not needed, and `icu79-data-full`/`libicu79` 79.1-r3 (2026-12-08), younger than the cutoff. Every
+version and `t:` above is the same in the aarch64 and x86_64 APKINDEX of `apk.cgr.dev/chainguard`
+(fetched 2026-12-18). `build/wolfi-npm.lock` (`node-gyp` and `npm-12`, which depend on `nodejs`,
+unversioned) does not change.
+
+**Build and re-scan (2026-12-18, linux/amd64).** `docker buildx bake --file compose.yaml --set
+'*.platform=linux/amd64' memory` against the real signed index logged `install_wolfi_python: signed
+APKINDEX: 42 pins and 0 rebuild_of builds listed with the recorded build dates (cutoff 2026-11-23,
+2026-12-04)` and `42 packages installed as locked; Python 3.14.10, node v26.15.1` (and 44 with
+`build/wolfi-npm.lock` in the builder stage). In the image, `node --version` prints `v26.15.1`.
+`trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` reports **0** for every
+target; the same command on the v1.0.4 image lists the five CVEs above. Node's
+`usr/include/node/v8-internal.h` is the same file (SHA-256 `73db93ba…`) as in 26.13.1-r0, so its
+`build/gitleaks-allow.lock` line stands.
+
+## Re-pin of Go and golang.org/x/net (2026-12-18)
+
+**Why.** The v1.0.5 dry run's risk step (`sh build/release.sh --version 1.0.5 ... risk`) stopped on
+the front image, and `trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` of
+the published v1.0.4 front image reports the same seven fixable HIGH in Caddy's build:
+**CVE-2026-97044**, **CVE-2026-97047**, **CVE-2026-97048**, **CVE-2026-97049** and
+**CVE-2026-97053** in the standard library of go1.26.10 (fixed in 1.26.12), and CVE-2026-97044 and
+CVE-2026-97047 in `golang.org/x/net` v0.62.0 (fixed in v0.64.0). The owner ruled on 2026-12-18:
+"Fix the problem!!!!", that is, fix it now, with an owner exception where the cooldown blocks.
+
+**Go 1.26.12: the owner's exception.** Its toolchain module is dated 2026-12-04T21:51:27Z on
+`proxy.golang.org`, but `dl.google.com` gives both linux archives a Last-Modified of 2026-12-08
+(16:45:08Z and 16:47:09Z), and this lock records the later date, so it is cooled only from
+2026-12-23 (and even by the proxy date a pin of 2026-12-18 would be one date short). It is pinned as
+`rule = "exception"` with `ruling = "owner-2026-12-18"` and the five `fixes`.
+`build/fetch_verified.py` now knows that rule: it needs both `ruling` and `fixes`, and admits only
+`go` at 1.26.12 with exactly that ruling and those fixes in that order; any other entry or version,
+ruling, fixes list, a missing field, or a ruling on a non-exception pin is refused
+(`test_the_go_exception_refuses_anything_wider`). It skips the cooldown only: the other date rules
+still hold. The SHA-256 values are go.dev's (`/dl/?mode=json&include=all`), checked against both
+downloads on 2026-12-18: amd64 `625e6b3f…` (67114759 bytes), arm64 `f9d17b1a…` (64002990 bytes).
+`go.mod`'s `go` line is `1.26.12`; the Dockerfile checks `go version` and the binary's build info for
+go1.26.12.
+
+**x/net v0.64.0: the owner's exception.** Published 2026-12-08T21:49:24Z, it is cooled only from
+2026-12-22. `build/check_go_published.py` now accepts, in the form of `check_npm_cooldown.py`'s
+exceptions, one exception line right after the record's cutoff line that must equal its
+`EXCEPTIONS` entry character for character:
+
+```
+exception=golang.org/x/net v0.64.0 ruling=owner-2026-12-18 fixes=CVE-2026-97044,CVE-2026-97047
+```
+
+An excepted module skips the 14-day check at build time; the module proxy's `.info` must still date
+it exactly as recorded. A line without its ruling or its fixes, another ruling, other or reordered
+fixes, another version, a doubled line, a line for a module not younger than the cutoff, and a
+young module without its line are each refused (`tests/build/test_check_go_published.py`).
+`check_go_cooldown.py` never writes the line; it is added by hand after the record run reports
+the module as younger than the cutoff.
+
+**The closure.** `go get golang.org/x/net@v0.64.0` and `go mod tidy` under the pinned go1.26.12
+(`GOTOOLCHAIN=local`, checksum database on) moved only x/net's own requirements:
+`golang.org/x/crypto` v0.58.0 to **v0.60.0** (2026-12-04T22:11:39Z), `x/sync` v0.24.0 to v0.25.0
+(2026-10-15), `x/sys` v0.49.0 to v0.50.0 (2026-11-06), `x/term` v0.47.0 to v0.48.0 (2026-11-09) and
+`x/text` v0.43.0 to v0.44.0 (2026-11-09). All five are cooled under the new cutoff, **2026-12-04**
+(14 days before pinning), so none needs an exception; x/crypto v0.60.0 is 14 days old from
+2026-12-18T22:11:39Z, and the build's per-module check refuses it before then. `go mod verify`
+passed; `modules.published` was re-recorded with `check_go_cooldown.py go.mod 2026-12-04`, which
+reported only x/net as younger.
+
+**Build and re-scan (2026-12-18, linux/amd64 and linux/arm64).** `sh build/release.sh --version
+1.0.5 components build export risk` on commit `b4add79b` built every role image for both platforms;
+both front builds logged `check_go_published: caddy: 160 compiled modules, all in
+modules.published, dated by the module proxy as recorded and at least 14 days before this build;
+except under the owner's exception: golang.org/x/net v0.64.0 ruling=owner-2026-12-18
+fixes=CVE-2026-97044,CVE-2026-97047`, and `caddy build-info` reports `go1.26.12` and x/net
+v0.64.0. The risk step printed `operating system wolfi: 0 fixable HIGH or CRITICAL finding(s)` for
+all ten images (five roles, two platforms) and `risk: passed`. `trivy image` of the front and
+node-services images reports 0 on both platforms; the same command on the v1.0.4 front image lists
+the seven findings above.
+
 ## Decision D2: Caddy built from source
 
 > [!note] Made autonomously during the owner's flight 2026-11-08; **confirmed by the owner on 2026-11-10**
@@ -545,7 +670,8 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
 - Reproducible flags: `-trimpath`, `-buildvcs=false`, `-ldflags='-s -w -buildid='`,
   `CGO_ENABLED=0`. The builder runs on the build machine's platform and cross-compiles for the
   target, so an amd64 image is not compiled under emulation.
-- The build fails unless `go version -m` reports go1.26.10, Caddy v2.11.7, x/net v0.62.0,
+- The build fails unless `go version -m` reports go1.26.12, Caddy v2.11.7, x/net v0.64.0 (go1.26.10
+  and v0.62.0 until the 2026-12-18 re-pin),
   go-jose v4.1.6, `-trimpath=true`, `CGO_ENABLED=0` and the target `GOARCH`, and unless
   `build/check_go_published.py` passes: every `dep` line (path and version) is a module
   `modules.published` records, with no `=>` replacement; the record's cutoff is at least 14 days

@@ -162,7 +162,7 @@ def test_unsupported_architectures_are_refused(tmp_path, arch):
      "tool: published must be a YYYY-MM-DD date"),
     (lambda t: t.replace('pinned = "2026-11-08"', 'pinned = 2026-11-08'),
      "tool: pinned must be a YYYY-MM-DD date"),
-    (lambda t: t.replace('rule = "cooled"', 'rule = "latest"'), "rule must be cooled or security"),
+    (lambda t: t.replace('rule = "cooled"', 'rule = "latest"'), "rule must be cooled, security or exception"),
     (lambda t: t.replace('rule = "cooled"', 'rule = "security"'), "must list fixes"),
     (lambda t: t.replace('license = "MIT"\n', ""), "missing license"),
     (lambda t: t[:t.index("[tool.files.arm64]")], "needs files for amd64, arm64"),
@@ -581,14 +581,22 @@ def test_the_repo_lock_is_valid_and_cooled():
         for f in entry["files"].values():
             assert fv.names_version(f["url"], entry["version"]), (name, f["url"])
     assert data["s6-overlay"]["source"].endswith(f"/releases/tag/v{data['s6-overlay']['version']}")
-    assert data["go"]["source"] == "https://go.dev/dl/#go1.26.10"
+    assert data["go"]["source"] == "https://go.dev/dl/#go1.26.12"
     assert set(data["s6-overlay"]["files"]) == {"noarch", "amd64", "arm64"}
     # The Go toolchain that builds Caddy from source (images/front/Dockerfile):
-    # 1.26.10 carries the standard-library fixes trivy names for Caddy 2.11.7.
-    assert data["go"]["version"] == "1.26.10"
+    # 1.26.12 carries the standard-library fixes trivy names for the v1.0.4 front image, under
+    # the owner's exception of 2026-12-18 (published 2026-12-08, cooled only from 2026-12-23).
+    assert data["go"]["version"] == "1.26.12"
+    assert (data["go"]["rule"], data["go"]["ruling"], data["go"]["published"]) == (
+        "exception", "owner-2026-12-18", "2026-12-08")
+    assert data["go"]["fixes"] == ["CVE-2026-97044", "CVE-2026-97047", "CVE-2026-97048",
+                                   "CVE-2026-97049", "CVE-2026-97053"]
+    assert {arch: f["sha256"] for arch, f in data["go"]["files"].items()} == {
+        "amd64": "625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f",
+        "arm64": "f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428"}
     assert set(data["go"]["files"]) == {"amd64", "arm64"}
     for arch, f in data["go"]["files"].items():
-        assert f["url"] == f"https://dl.google.com/go/go1.26.10.linux-{arch}.tar.gz", arch
+        assert f["url"] == f"https://dl.google.com/go/go1.26.12.linux-{arch}.tar.gz", arch
     # The fonts (call 14): IBM Plex 1.1.0, SIL OFL 1.1, one npm tarball each, no architecture.
     for name in ("plex-sans", "plex-sans-condensed"):
         entry = data[name]
@@ -681,3 +689,78 @@ def test_the_better_sqlite3_pin_is_the_glibc_node_147_release_asset():
         assert isinstance(f["size"], int) and f["size"] > 0, arch
     assert entry["files"]["arm64"]["size"] == 1074678
     assert entry["files"]["amd64"]["size"] == 1114012
+
+
+# --- the owner's exception of 2026-12-18: the Go toolchain 1.26.12, and nothing else ----------
+
+GO_EXC = """[go]
+version = "1.26.12"
+published = "2026-12-08"
+pinned = "2026-12-18"
+rule = "exception"
+ruling = "owner-2026-12-18"
+fixes = ["CVE-2026-97044", "CVE-2026-97047", "CVE-2026-97048", "CVE-2026-97049", "CVE-2026-97053"]
+license = "BSD-3-Clause"
+source = "https://go.dev/dl/#go1.26.12"
+
+[go.files.amd64]
+url = "https://dl.google.com/go/go1.26.12.linux-amd64.tar.gz"
+sha256 = "625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f"
+
+[go.files.arm64]
+url = "https://dl.google.com/go/go1.26.12.linux-arm64.tar.gz"
+sha256 = "f9d17b1a3568a74cf5ff519f43de64dd6b90460fb0fc875324b3df8aba991428"
+"""
+GO_EXC_TODAY = dt.date(2026, 12, 18)
+GO_FIXES = '["CVE-2026-97044", "CVE-2026-97047", "CVE-2026-97048", "CVE-2026-97049", "CVE-2026-97053"]'
+
+
+def test_the_owners_exception_admits_go_1_26_12(tmp_path):
+    """Published 2026-12-08, pinned 2026-12-18: 10 dates, not cooled; the exception skips the
+    cooldown, while the other date rules still hold."""
+    assert fv.EXCEPTIONS == {("go", "1.26.12"): ("owner-2026-12-18", (
+        "CVE-2026-97044", "CVE-2026-97047", "CVE-2026-97048", "CVE-2026-97049", "CVE-2026-97053"))}
+    lock = tmp_path / "third-party.lock"
+    lock.write_text(GO_EXC)
+    assert fv.load(lock, today=GO_EXC_TODAY)["go"]["rule"] == "exception"
+
+
+@pytest.mark.parametrize("edit, message", [
+    # Without its ruling, without its fixes, or with neither.
+    (lambda t: t.replace('ruling = "owner-2026-12-18"\n', ""),
+     "go: an exception pin needs the owner's ruling (ruling)"),
+    (lambda t: t.replace(f"fixes = {GO_FIXES}\n", ""), "go: an exception pin must list fixes"),
+    (lambda t: t.replace(f"fixes = {GO_FIXES}\n", "fixes = []\n"), "go: an exception pin must list fixes"),
+    (lambda t: t.replace('ruling = "owner-2026-12-18"\n', "").replace(f"fixes = {GO_FIXES}\n", ""),
+     "go: an exception pin needs the owner's ruling (ruling)"),
+    # Another ruling, or other, partial or reordered fixes.
+    (lambda t: t.replace('ruling = "owner-2026-12-18"', 'ruling = "owner-2026-12-17"'),
+     "go 1.26.12: the exception's ruling is owner-2026-12-18, not owner-2026-12-17"),
+    (lambda t: t.replace(GO_FIXES, '["CVE-2026-97044"]'),
+     "go 1.26.12: the owner-2026-12-18 exception fixes CVE-2026-97044, CVE-2026-97047"),
+    (lambda t: t.replace(GO_FIXES, '["CVE-2026-97053", "CVE-2026-97049", "CVE-2026-97048", '
+                                   '"CVE-2026-97047", "CVE-2026-97044"]'),
+     "go 1.26.12: the owner-2026-12-18 exception fixes"),
+    (lambda t: t.replace(GO_FIXES, '"CVE-2026-97044,CVE-2026-97047,CVE-2026-97048,CVE-2026-97049,'
+                                   'CVE-2026-97053"'),
+     "go 1.26.12: the owner-2026-12-18 exception fixes"),
+    # Another Go version (not ruled), even with the same ruling and fixes.
+    (lambda t: t.replace("1.26.12", "1.26.11"), "go 1.26.11: not an exception the owner ruled"),
+    # Another entry riding on the ruling.
+    (lambda t: t.replace("[go]", "[ttyd]").replace("[go.files", "[ttyd.files"),
+     "ttyd 1.26.12: not an exception the owner ruled"),
+    # A ruling on a pin that is not an exception, and the young pin as cooled.
+    (lambda t: t.replace('rule = "exception"', 'rule = "security"'),
+     "go: only an exception pin names a ruling"),
+    (lambda t: t.replace('rule = "exception"', 'rule = "cooled"').replace(
+        'ruling = "owner-2026-12-18"\n', "").replace(f"fixes = {GO_FIXES}\n", ""),
+     "go: a cooled pin must be published at least 14 full days before it is pinned"),
+    # The exception skips the cooldown only: the other date rules still hold.
+    (lambda t: t.replace('published = "2026-12-08"', 'published = "2026-12-19"'),
+     "go: published 2026-12-19 is after pinned 2026-12-18"),
+])
+def test_the_go_exception_refuses_anything_wider(tmp_path, edit, message):
+    lock = tmp_path / "third-party.lock"
+    lock.write_text(edit(GO_EXC))
+    with pytest.raises(fv.LockError, match=re.escape(message)):
+        fv.load(lock, today=GO_EXC_TODAY)

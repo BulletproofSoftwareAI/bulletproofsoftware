@@ -13,23 +13,33 @@
 # No npm: Wolfi's nodejs-26 ships /usr/bin/node only; a service that needs npm packages
 # installs them in a builder stage, as -python-services does with pip.
 #
-# Same line format and rules as build/wolfi-python.lock (its header). Every pin is cooled.
-# Read on 2026-11-25: the nodejs-26=26.13.1-r0 closure on the pinned base with
+# Same line format and rules as build/wolfi-python.lock (its header). Every pin is cooled but
+# nodejs-26, which is pinned under the owner's exception of 2026-12-18 (below).
+# Read on 2026-12-18: the nodejs-26=26.15.1-r0 closure on the pinned base with
 # wolfi-python.lock installed (`apk add` in a throwaway container on linux/arm64 and
 # linux/amd64), minus the packages wolfi-python.lock already pins; every build date from the
 # signed APKINDEX of apk.cgr.dev/chainguard, the same versions and UTC dates on aarch64 and
 # x86_64. tests/build/test_wolfi_python_lock.py pins the set.
-# Re-pinned 2026-11-25 from 26.12.1-r2: Wolfi's security database records 26.13.1-r0 as the
-# fix for CVE-2026-123863 (HIGH, found by the 1.0.0 release scan). It is a new upstream
-# release, so it is pinned cooled: built 2026-11-11T21:46:55Z, on the cutoff, it is the
-# youngest pin, and the installer refuses a build before 2026-11-25T21:46:55Z. Node 26.13
-# links ICU 79, so icu78 became icu79 (79.1-r2, the newest cooled build). c-ares, libuv and
-# libnghttp2-14 keep their cooled pins: the newer builds apk would take (1.34.9-r1, 1.53.0-r1,
-# 1.71.0-r2) are younger than the cutoff, and the security database lists no fix for them.
-cutoff=2026-11-11
+# Re-pinned 2026-11-25 from 26.12.1-r2 for CVE-2026-123863 (HIGH, the 1.0.0 release scan) to
+# the cooled 26.13.1-r0 (built 2026-11-11T21:46:55Z); Node 26.13 links ICU 79, so icu78 became
+# icu79 (79.1-r2, the newest build cooled then).
+# Re-pinned 2026-12-18 from 26.13.1-r0 (docs/base-images.md, "Re-pin of nodejs-26
+# (2026-12-18)"): the published v1.0.4 node-services image has five fixable HIGH in
+# 26.13.1-r0. Wolfi's security database records 26.15.0-r0 as the fix for CVE-2026-143941,
+# CVE-2026-143942, CVE-2026-143943 and CVE-2026-143948, and 26.15.1-r0 for CVE-2026-143945
+# (arbitrary code execution via malformed JSON). 26.15.1-r0 (built 2026-12-17T15:37:20Z) is a
+# new upstream release, younger than the cutoff, so neither the cooled nor the security rule
+# admits it; the owner's ruling of 2026-12-18 ("Exception now, v1.0.5") does, for nodejs-26 at
+# 26.15.1-r0 with exactly these five fixes, and install_wolfi_python.sh refuses it for anything
+# wider. It skips the cooldown at build time; its build date is still checked against the
+# signed index. Its dependencies are unversioned so: names (the same as 26.13.1-r0's, ICU 79
+# included), so the five other pins keep their cooled builds and need no exception: apk on its
+# own would take c-ares 1.34.9-r1, libuv 1.53.0-r1 and libnghttp2-14 1.71.0-r2 (cooled now,
+# not needed) and icu79 79.1-r3 (built 2026-12-08, younger than the cutoff).
+cutoff=2026-12-04
 c-ares=1.34.9-r0 cooled built=2026-10-20
 icu79-data-full=79.1-r2 cooled built=2026-11-09
 libicu79=79.1-r2 cooled built=2026-11-09
 libnghttp2-14=1.70.0-r6 cooled built=2026-10-25
 libuv=1.53.0-r0 cooled built=2026-09-24
-nodejs-26=26.13.1-r0 cooled built=2026-11-11
+nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=CVE-2026-143941,CVE-2026-143942,CVE-2026-143943,CVE-2026-143945,CVE-2026-143948 ruling=2026-12-18
