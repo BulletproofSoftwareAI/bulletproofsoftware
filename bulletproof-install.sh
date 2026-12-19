@@ -219,9 +219,10 @@ home_id() {
     fi
 }
 
-# uses_home_id ID: some field of the tool's catalog entry names {home_id}.
+# uses_home_id ID: some field of the tool's catalog entry names {home_id}, outside its optional
+# links (a link's token name names it, but only once the partner, which made the id, is there).
 uses_home_id() {
-    awk -F "$TAB" -v p="tools.$(tool_idx "$1")." 'index($1, p) == 1 && index($2, "{home_id}") { f = 1 } END { exit f ? 0 : 1 }' "$FLAT"
+    awk -F "$TAB" -v p="tools.$(tool_idx "$1")." 'index($1, p) == 1 && index($1, p "optional_links.") != 1 && index($2, "{home_id}") { f = 1 } END { exit f ? 0 : 1 }' "$FLAT"
 }
 
 # ensure_home_id IDS: when one of IDS uses {home_id}, the home's id exists before any change
@@ -387,6 +388,31 @@ check_catalog() {
     while IFS="$TAB" read -r c_t c_p c_path; do
         tool_idx "$c_p" >/dev/null || die "catalog: $c_t has an optional link to $c_p, which is not in the catalog"
         cat_get "$c_path.without" >/dev/null || die "catalog: $c_t's optional link to $c_p does not say what is off without it"
+        c_m=0
+        c_mn=$(cat_get "$c_path.mint.#" || echo 0)
+        [ "$c_mn" = 0 ] || [ -n "$(tf "$c_t" env_file)" ] || die "catalog: $c_t's link to $c_p mints a token, but $c_t has no env_file to keep it in"
+        while [ "$c_m" -lt "$c_mn" ]; do
+            c_k=$(cat_get "$c_path.mint.$c_m.key" || :)
+            case $c_k in
+                '' | [0-9]* | *[!A-Za-z0-9_]*) die "catalog: $c_t's link to $c_p mints into '$c_k', which is not a setting name" ;;
+            esac
+            c_n=$(cat_get "$c_path.mint.$c_m.name" || :)
+            if [ -z "$(cat_get "$c_path.mint.$c_m.service" || :)" ] || [ -z "$c_n" ] ||
+                ! cat_list "$c_path.mint.$c_m.command" | grep -qxF "$c_n"; then
+                die "catalog: $c_t's link to $c_p mints $c_k without a service, a token name, or a command that names that token"
+            fi
+            c_m=$((c_m + 1))
+        done
+        if cat_get "$c_path.join.service" >/dev/null || cat_get "$c_path.join.network" >/dev/null; then
+            case $(cat_get "$c_path.join.service" || :) in
+                '' | *[!A-Za-z0-9_.-]*) die "catalog: $c_t's link to $c_p joins no service of $c_t (join.service)" ;;
+            esac
+            case $(cat_get "$c_path.join.network" || :) in
+                '' | *[!a-z0-9_-]*) die "catalog: $c_t's link to $c_p joins no network of $c_p (join.network)" ;;
+            esac
+            cat_list "tools.$(tool_idx "$c_p").compose.args" | grep -qx -e -p -e --project-name ||
+                die "catalog: $c_t joins $c_p's compose network, but $c_p's compose.args name no project (-p)"
+        fi
     done <"$TMP/links"
 }
 
@@ -614,10 +640,68 @@ release_files() {
 # compose.override.yaml this script did not write (its first line is not OVERLAY_MARK) is the
 # user's own: it is never replaced or removed. So is an override under another name Compose
 # loads unasked (OVERLAY_OTHERS): Compose merges only one, so beside it none is written.
+#
+# The same file joins a tool to a partner's compose project network (a link's "join": AgentXDR
+# to a broker installed on its own, which it then reaches by its service name) while that
+# partner is installed on its own: one more YAML document in it per partner, naming the
+# partner's project network (its compose.args -p, then _<join.network>) as an external network
+# for the tool's service (join.service). A partner run by the dashboard stack is joined to
+# nothing this way.
 OVERLAY_MARK='# Written by bulletproof-install.sh from the release overlay; it rewrites or removes this file.'
 OVERLAY_OTHERS='compose.override.yml docker-compose.override.yml docker-compose.override.yaml'
 
 overlay_target() { printf '%s/compose.override.yaml' "$(expand "$(tf "$1" compose.dir)" "$1")"; }
+
+# has_overlay ID: this script may write ID a compose.override.yaml (a stack overlay, or a link
+# with a "join").
+has_overlay() {
+    [ -z "$(tf "$1" stack_overlay.file)" ] || return 0
+    awk -F "$TAB" -v i="$(tool_idx "$1")" '
+        index($1, "tools." i ".optional_links.") == 1 && $1 ~ /\.join\.service$/ { f = 1 }
+        END { exit f ? 0 : 1 }' "$FLAT"
+}
+
+# link_project PARTNER: the compose project PARTNER of a link runs in, as its own compose commands
+# resolve it (compose_project: docker compose config with its compose.args, whose -p names it;
+# check_catalog requires one, so no record is kept for it). When docker compose config fails
+# there (its folder is not there yet in a dry run), the -p of its compose.args, filled in.
+link_project() {
+    compose_project "$1" && return 0
+    lp_raw=$(cat_list "tools.$(tool_idx "$1").compose.args" | awk 'p { print; exit } $0 == "-p" || $0 == "--project-name" { p = 1 }')
+    [ -z "$lp_raw" ] || expand "$lp_raw" "$1"
+}
+
+# link_on PARTNER [PLANNED]: a link to PARTNER is in place: PARTNER is installed on its own (or
+# in PLANNED), not run by the dashboard stack, and not the tool being removed (LEAVING).
+link_on() {
+    [ "$1" != "${LEAVING:-}" ] || return 1
+    { is_installed "$1" || in_list "$1" "${2-}"; } && ! in_dashboard "$1" "${2-}"
+}
+
+# join_partners ID: the partners whose compose network a link of ID joins.
+join_partners() {
+    all_links >"$TMP/links.jp"
+    while IFS="$TAB" read -r jp_t jp_p jp_at; do
+        [ "$jp_t" != "$1" ] || ! cat_get "$jp_at.join.service" >/dev/null || printf '%s\n' "$jp_p"
+    done <"$TMP/links.jp"
+}
+
+# join_docs ID: one compose document, each after a "---" line, per link of ID that joins a
+# partner's compose network while that link is in place.
+join_docs() {
+    all_links >"$TMP/links.jd"
+    while IFS="$TAB" read -r jd_t jd_p jd_at; do
+        [ "$jd_t" = "$1" ] || continue
+        jd_s=$(cat_get "$jd_at.join.service") || continue
+        link_on "$jd_p" || continue
+        jd_net=$(link_project "$jd_p")_$(cat_get "$jd_at.join.network")
+        printf '%s\n' '---' \
+            "# The link to $jd_p (catalog \"join\"): $jd_t reaches it by its service names on its" \
+            "# compose project's network, $jd_net, while $jd_p is installed on its own." \
+            'services:' "  $jd_s:" '    networks:' '      default: {}' "      bp-link-$jd_p: {}" \
+            'networks:' "  bp-link-$jd_p:" '    external: true' "    name: $jd_net"
+    done <"$TMP/links.jd"
+}
 
 # dash_on [PLANNED]: 1 when the dashboard is installed (or in PLANNED), else 0.
 dash_on() {
@@ -636,13 +720,19 @@ overlay_files() {
     done
 }
 
-# sync_overlay ID WANT: ID's compose.override.yaml written (WANT 1) or absent (WANT 0).
-# OVERLAY_CHANGED is 1 when it changed (for a dry run: would change); overlay_undo ID puts back
-# what was there before.
+# sync_overlay ID WANT: ID's compose.override.yaml written with its stack overlay (WANT 1) or
+# without it (WANT 0), and with a document per link join in place (join_docs); absent when it
+# would hold neither. OVERLAY_CHANGED is 1 when it changed (for a dry run: would change);
+# overlay_undo ID puts back what was there before.
 sync_overlay() {
     OVERLAY_CHANGED=0
+    has_overlay "$1" || return 0
     so_f=$(tf "$1" stack_overlay.file)
-    [ -n "$so_f" ] || return 0
+    so_stack=0
+    [ "$2" = 0 ] || [ -z "$so_f" ] || so_stack=1
+    join_docs "$1" >"$TMP/joins"
+    so_want=0
+    if [ "$so_stack" = 1 ] || [ -s "$TMP/joins" ]; then so_want=1; fi
     so_to=$(overlay_target "$1")
     so_user=
     if [ -f "$so_to" ] && [ "$(head -n 1 "$so_to")" != "$OVERLAY_MARK" ]; then
@@ -650,55 +740,80 @@ sync_overlay() {
     fi
     # Beside an override under another name none is written; one this script wrote is still
     # removed (the user's may have come after it), and the user's is left as it is.
-    if [ "$2" = 1 ] || [ ! -f "$so_to" ]; then
+    if [ "$so_want" = 1 ] || [ ! -f "$so_to" ]; then
         for so_n in $OVERLAY_OTHERS; do
             [ -n "$so_user" ] || [ ! -f "$(dirname "$so_to")/$so_n" ] || so_user=$(dirname "$so_to")/$so_n
         done
     fi
     if [ -n "$so_user" ]; then
-        warn "$1: $so_user was not written by bulletproof-install.sh; it is left as it is (the dashboard reaches $1 only while that folder's compose files join it to the stack as $so_f does)"
+        if [ -n "$so_f" ]; then
+            warn "$1: $so_user was not written by bulletproof-install.sh; it is left as it is (the dashboard reaches $1 only while that folder's compose files join it to the stack as $so_f does)"
+        else
+            warn "$1: $so_user was not written by bulletproof-install.sh; it is left as it is ($1 reaches a linked tool's compose network only while that folder's compose files join it)"
+        fi
         return 0
     fi
-    if [ "$2" = 0 ]; then
+    if [ "$so_want" = 0 ]; then
         [ -f "$so_to" ] || return 0
         OVERLAY_CHANGED=1
+        so_why='nothing for it to join'
+        [ -z "$so_f" ] || so_why='the dashboard is not installed'
         if [ "$DRY" = 1 ]; then
-            printf '  would remove %s (the dashboard is not installed)\n' "$so_to"
+            printf '  would remove %s (%s)\n' "$so_to" "$so_why"
             return 0
         fi
         cp "$so_to" "$TMP/overlay.undo"
         rm -f "$so_to"
-        say "  $1: removed $so_to (the dashboard is not installed)"
+        say "  $1: removed $so_to ($so_why)"
         return 0
     fi
-    if [ ! -f "$STACK_DIR/$so_f" ]; then
+    if [ "$so_stack" = 1 ] && [ ! -f "$STACK_DIR/$so_f" ]; then
         warn "$1: $so_f is not in $STACK_DIR, so $so_to is not written and the dashboard cannot reach $1: download it from the same release as this script and run --add $1"
         return 0
     fi
-    # The stack's project as its own compose commands resolve it (compose_project: docker compose
-    # config with the same env files, so a COMPOSE_PROJECT_NAME in $STACK_ENV and a
-    # compose.override.yaml beside it count): its xdr network is <project>_xdr. When docker
-    # compose config fails there, stack_project stands in.
-    so_proj=$(compose_project dashboard || stack_project)
+    so_what=
+    so_proj=
+    if [ "$so_stack" = 1 ]; then
+        # The stack's project as its own compose commands resolve it (compose_project: docker
+        # compose config with the same env files, so a COMPOSE_PROJECT_NAME in $STACK_ENV and a
+        # compose.override.yaml beside it count): its xdr network is <project>_xdr. When docker
+        # compose config fails there, stack_project stands in.
+        so_proj=$(compose_project dashboard || stack_project)
+    fi
     {
         printf '%s\n' "$OVERLAY_MARK"
-        P="$so_proj" awk 'function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }
-            { print rep($0, "${BP_PROJECT:-bulletproofsoftware}", ENVIRON["P"]) }' "$STACK_DIR/$so_f"
+        if [ "$so_stack" = 1 ]; then
+            P="$so_proj" awk 'function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }
+                { print rep($0, "${BP_PROJECT:-bulletproofsoftware}", ENVIRON["P"]) }' "$STACK_DIR/$so_f"
+            cat "$TMP/joins"
+        else
+            # The file's first document needs no "---" before it.
+            sed '1d' "$TMP/joins"
+        fi
     } >"$TMP/overlay"
+    [ "$so_stack" = 0 ] || so_what="the dashboard stack $so_proj"
+    sed -n 's/^    name: //p' "$TMP/joins" >"$TMP/joins.names"
+    while IFS= read -r so_net; do
+        so_what="${so_what:+$so_what, }the compose network $so_net"
+    done <"$TMP/joins.names"
     if [ -f "$so_to" ] && cmp -s "$TMP/overlay" "$so_to"; then
         return 0
     fi
     OVERLAY_CHANGED=1
     if [ "$DRY" = 1 ]; then
-        printf '  would write %s (joins %s to the dashboard stack %s)\n' "$so_to" "$1" "$so_proj"
+        printf '  would write %s (joins %s to %s)\n' "$so_to" "$1" "$so_what"
         return 0
     fi
     if [ -f "$so_to" ]; then cp "$so_to" "$TMP/overlay.undo"; else rm -f "$TMP/overlay.undo"; fi
     mkdir -p "$(dirname "$so_to")"
     cp "$TMP/overlay" "$so_to.new"
     mv "$so_to.new" "$so_to"
-    say "  $1: wrote $so_to (joins it to the dashboard stack $so_proj)"
+    say "  $1: wrote $so_to (joins it to $so_what)"
 }
+
+# overlay_pending ID: ID's compose.override.yaml is about to change, so sync_overlays starts it
+# again then (once).
+overlay_pending() { [ -n "$(DRY=1 sync_overlay "$1" "$(dash_on)" 2>/dev/null)" ]; }
 
 overlay_undo() {
     ou_to=$(overlay_target "$1")
@@ -1216,6 +1331,18 @@ link_block() {
                     fi
                     lb_c=$((lb_c + 1))
                 done
+                # A minted token (mint_links): the one made in this run, else the one the block
+                # already holds; none yet, and the line waits for mint_links.
+                lb_tf=$(expand "$(tf "$1" env_file)" "$1")
+                lb_c=0
+                lb_cn=$(cat_get "$lb_at.mint.#" || echo 0)
+                while [ "$lb_c" -lt "$lb_cn" ]; do
+                    lb_to=$(cat_get "$lb_at.mint.$lb_c.key")
+                    lb_val=$(minted_value "$1" "$lb_to")
+                    [ -n "$lb_val" ] || lb_val=$(block_value "$lb_tf" "$lb_to")
+                    [ -z "$lb_val" ] || printf '%s=%s\n' "$lb_to" "$lb_val"
+                    lb_c=$((lb_c + 1))
+                done
             fi
         fi
     done <"$TMP/links.lb"
@@ -1236,7 +1363,7 @@ install_needs() {
 # has_env_links ID: some link writes into this tool's .env.
 has_env_links() {
     awk -F "$TAB" -v i="$(tool_idx "$1")" '
-        index($1, "tools." i ".optional_links.") == 1 && $1 ~ /\.(set\.[^.]+|copy\.#)$/ { f = 1 }
+        index($1, "tools." i ".optional_links.") == 1 && $1 ~ /\.(set\.[^.]+|copy\.#|mint\.#)$/ { f = 1 }
         END { exit f ? 0 : 1 }' "$FLAT"
 }
 
@@ -1289,6 +1416,178 @@ rewire_installed() {
             compose_in "$rw_id" up -d || warn "$rw_id: restarting it with its new links failed; run 'docker compose up -d' in its folder"
         fi
     done
+}
+
+# ---------------------------------------------------------------------------------------------
+# Minted link values (catalog link "mint"). A token the partner makes for the tool: each entry's
+# command runs in the partner's container, in the partner's own compose project (docker compose
+# <its compose.args> exec -T SERVICE COMMAND), and its one line of output goes into the tool's
+# links block like a copied value: mode 0600, the setting's name printed, the value never. A
+# token the block already holds is kept, so each is made once. Then the partner's service
+# restarts so it loads the new token, and the tool restarts so it reads it. A command that fails
+# (the partner refuses a token name it already has, after the block lost its value) stops the
+# run with the way back. $TMP/minted holds the tokens made in this run (tool<TAB>key<TAB>value)
+# for link_block.
+
+# block_value FILE KEY: KEY's value in FILE's links block ("" when none).
+block_value() {
+    [ -f "$1" ] || return 0
+    B="$LINK_BEGIN" E="$LINK_END" K="$2=" awk '$0 == ENVIRON["E"] { on = 0 }
+        on && index($0, ENVIRON["K"]) == 1 { v = substr($0, length(ENVIRON["K"]) + 1) }
+        $0 == ENVIRON["B"] { on = 1 } END { print v }' "$1"
+}
+
+# minted_value ID KEY: the token made for ID's KEY in this run ("" when none).
+minted_value() {
+    [ -f "$TMP/minted" ] || return 0
+    T="$1" K="$2" awk -F "$TAB" '$1 == ENVIRON["T"] && $2 == ENVIRON["K"] { v = $3 } END { print v }' "$TMP/minted"
+}
+
+# pending_mints ID: one "partner<TAB>link path<TAB>entry" line per mint of ID's links in place
+# whose key ID's links block does not hold yet.
+pending_mints() {
+    pm_file=$(tf "$1" env_file)
+    [ -n "$pm_file" ] || return 0
+    pm_file=$(expand "$pm_file" "$1")
+    all_links >"$TMP/links.pm"
+    while IFS="$TAB" read -r pm_t pm_p pm_at; do
+        [ "$pm_t" = "$1" ] || continue
+        link_on "$pm_p" || continue
+        pm_n=$(cat_get "$pm_at.mint.#" || echo 0)
+        pm_m=0
+        while [ "$pm_m" -lt "$pm_n" ]; do
+            pm_k=$(cat_get "$pm_at.mint.$pm_m.key")
+            [ -n "$(block_value "$pm_file" "$pm_k")" ] || printf '%s\t%s\t%s\n' "$pm_p" "$pm_at" "$pm_m"
+            pm_m=$((pm_m + 1))
+        done
+    done <"$TMP/links.pm"
+}
+
+# mint_one ID PARTNER PATH ENTRY: make the token of mint entry ENTRY of ID's link at PATH, with
+# PARTNER, and write it into ID's links block.
+mint_one() {
+    mo_t=$1 mo_p=$2 mo_at=$3 mo_m=$4
+    mo_k=$(cat_get "$mo_at.mint.$mo_m.key")
+    mo_s=$(cat_get "$mo_at.mint.$mo_m.service")
+    mo_raw=$(cat_get "$mo_at.mint.$mo_m.name")
+    mo_name=$(expand "$mo_raw" "$mo_p")
+    mo_file=$(expand "$(tf "$mo_t" env_file)" "$mo_t")
+    mo_dir=$(expand "$(tf "$mo_p" compose.dir)" "$mo_p")
+    case $mo_raw in
+        *"{home_id}"*)
+            [ "$DRY" = 1 ] || [ -s "$BP_HOME/home-id" ] ||
+                die "$mo_t: the token $mo_k needs is named with this install home's id, but $BP_HOME/home-id is missing; no token was made and nothing further was changed. Write that id back to the file (COMPOSE_PROJECT_NAME in $mo_dir/.env ends with it) and run this again"
+            ;;
+    esac
+    set -- exec -T "$mo_s"
+    while IFS= read -r mo_a; do
+        set -- "$@" "$(expand "$mo_a" "$mo_p")"
+    done <<EOF
+$(cat_list "$mo_at.mint.$mo_m.command")
+EOF
+    if [ "$DRY" = 1 ]; then
+        say "  would mint $mo_k for $mo_t: $mo_p makes the token $mo_name, in its compose project $(link_project "$mo_p") (the value is never shown)"
+        compose_in "$mo_p" "$@" </dev/null
+        printf '%s\t%s\n' "$mo_p" "$mo_s" >>"$TMP/mint.partners"
+        printf '%s\t%s\n' "$mo_t" "$mo_at" >>"$TMP/mint.tools"
+        return 0
+    fi
+    say "  $mo_t: minting $mo_k: $mo_p makes the token $mo_name, in its compose project $(link_project "$mo_p") (the value is not shown)"
+    if ! (umask 077 && CI_CAPTURE=1 compose_in "$mo_p" "$@" </dev/null >"$TMP/mint.out" 2>"$TMP/mint.err"); then
+        rm -f "$TMP/mint.out"
+        mo_why=$(head -n 1 "$TMP/mint.err")
+        mint_stop_restart
+        die "$mo_t: $mo_p did not make the token $mo_name for $mo_k (${mo_why:-no reason given}); nothing further was changed. If $mo_p already has a token of that name, $mo_k was lost from $mo_file: remove the token named $mo_name from $mo_p's tokens file, or put $mo_k's value back in the links block of $mo_file, then run this again"
+    fi
+    # One line, trimmed, holding no blank: anything else is refused, never written.
+    if ! (umask 077 && T="$mo_t" K="$mo_k" awk '{ sub(/^[ \t\r]+/, ""); sub(/[ \t\r]+$/, "") }
+            $0 != "" { n++; v = $0 }
+            END { if (n != 1 || v ~ /[ \t]/) exit 1; print ENVIRON["T"] "\t" ENVIRON["K"] "\t" v }' "$TMP/mint.out" >>"$TMP/minted"); then
+        rm -f "$TMP/mint.out"
+        mint_stop_restart
+        die "$mo_t: making the token $mo_name with $mo_p printed no single token line, so $mo_k is not written and nothing further was changed. $mo_p may have made it anyway: remove the token named $mo_name from $mo_p's tokens file, then run this again"
+    fi
+    rm -f "$TMP/mint.out"
+    printf '%s\t%s\n' "$mo_p" "$mo_s" >>"$TMP/mint.partners"
+    wire "$mo_t" ""
+    printf '%s\t%s\n' "$mo_t" "$mo_at" >>"$TMP/mint.tools"
+}
+
+# mint_stop_restart: before a stop, a partner that made a token earlier in this run restarts,
+# so the token now in its tool's links block works.
+mint_stop_restart() {
+    [ -s "$TMP/mint.partners" ] || return 0
+    sort -u "$TMP/mint.partners" >"$TMP/mint.restart"
+    while IFS="$TAB" read -r ms_p ms_s; do
+        compose_in "$ms_p" restart "$ms_s" </dev/null || :
+    done <"$TMP/mint.restart"
+}
+
+# mint_links: make every token a link in place still needs (pending_mints), for every tool
+# installed; then restart each partner that made one, then each tool that got one (unless its
+# compose.override.yaml is about to change: sync_overlays starts it then). A dry run prints
+# what it would run.
+mint_links() {
+    : >"$TMP/mint.partners"
+    : >"$TMP/mint.tools"
+    # Tool ids hold no spaces, and the loop body must not read the state file as its stdin.
+    # shellcheck disable=SC2013
+    for ml_t in $(cat "$WSTATE"); do
+        pending_mints "$ml_t" >"$TMP/mints"
+        while IFS="$TAB" read -r ml_p ml_at ml_m; do
+            mint_one "$ml_t" "$ml_p" "$ml_at" "$ml_m" </dev/null
+        done <"$TMP/mints"
+    done
+    [ -s "$TMP/mint.partners" ] || return 0
+    sort -u "$TMP/mint.partners" >"$TMP/mint.restart"
+    while IFS="$TAB" read -r ml_p ml_s; do
+        compose_in "$ml_p" restart "$ml_s" </dev/null || {
+            warn "$ml_p: restarting $ml_s so it loads its new token failed; run 'docker compose restart $ml_s' in $(expand "$(tf "$ml_p" compose.dir)" "$ml_p")"
+            EXIT_CODE=1
+        }
+    done <"$TMP/mint.restart"
+    awk '!seen[$0]++' "$TMP/mint.tools" >"$TMP/mint.wired"
+    ml_done=
+    while IFS="$TAB" read -r ml_t ml_at; do
+        if ! in_list "$ml_t" "$ml_done"; then
+            ml_done="$ml_done $ml_t"
+            if in_list "$ml_t" "${FRESH:-}" || ! overlay_pending "$ml_t"; then
+                compose_in "$ml_t" up -d </dev/null || {
+                    warn "$ml_t: restarting it with its new token failed; run 'docker compose up -d' in $(expand "$(tf "$ml_t" compose.dir)" "$ml_t")"
+                    EXIT_CODE=1
+                }
+            fi
+        fi
+        ml_note=$(cat_get "$ml_at.wired" || :)
+        [ -z "$ml_note" ] || say "  $ml_t: $(expand "$ml_note" "$ml_t")"
+    done <"$TMP/mint.wired"
+}
+
+# mint_notes ID: before ID is removed, the tokens its links made that stay behind (the partner
+# that made one keeps it: the picker cannot take a token back). As the tool, its tokens stay on
+# the partner; as the partner, kept (not purged), it keeps the tokens the tool loses from its
+# links block, so adding it back stops at the first one until they are removed from it.
+mint_notes() {
+    all_links >"$TMP/links.mn"
+    while IFS="$TAB" read -r mn_t mn_p mn_at; do
+        mn_n=$(cat_get "$mn_at.mint.#" || echo 0)
+        if [ "$mn_n" = 0 ] || ! is_installed "$mn_t" || ! link_on "$mn_p"; then continue; fi
+        [ "$mn_t" = "$1" ] || { [ "$mn_p" = "$1" ] && [ "$PURGE" = 0 ]; } || continue
+        mn_names='' mn_m=0
+        while [ "$mn_m" -lt "$mn_n" ]; do
+            mn_names="${mn_names:+$mn_names, }$(expand "$(cat_get "$mn_at.mint.$mn_m.name")" "$mn_p")"
+            mn_m=$((mn_m + 1))
+        done
+        if [ "$mn_t" = "$1" ]; then
+            if [ "$PURGE" = 1 ]; then
+                say "  $mn_t leaves the tokens $mn_names on $mn_p, which still accepts them: remove them from $mn_p's tokens file, or installing $mn_t again stops when it asks $mn_p for them"
+            else
+                say "  $mn_t leaves the tokens $mn_names on $mn_p, which still accepts them (its kept settings hold them): remove them from $mn_p's tokens file if $mn_t is not coming back"
+            fi
+        else
+            say "  $mn_p keeps the tokens $mn_names it made for $mn_t, which loses them from its links block: remove them from $mn_p's tokens file before adding $mn_p back, or that install stops when it asks for them"
+        fi
+    done <"$TMP/links.mn"
 }
 
 # degraded SET: one line per soft link whose partner is not in SET (or runs inside the
@@ -1395,13 +1694,18 @@ install_tools() {
     if [ -z "$it_own" ]; then
         if [ -z "$it_bundled" ] && [ "${ADOPTED:-0}" = 0 ]; then
             # A run that recorded the dashboard and then stopped at a tool that did not start
-            # again with its stack overlay put that file back (sync_overlays): the same command
-            # goes on from there. A dry run of it, quiet, in a subshell, says whether one is
+            # again with its stack overlay put that file back (sync_overlays), and one that
+            # stopped at a token a link makes left it unmade (mint_links): the same command
+            # goes on from there. A dry run of each, quiet, in a subshell, says whether one is
             # pending.
-            if [ -n "$(DRY=1 sync_overlays "$(dash_on)" 2>/dev/null)" ]; then
-                say "Nothing to install, but a stack overlay is not up to date (a run before this one stopped there)."
+            it_ovp=$(DRY=1 sync_overlays "$(dash_on)" 2>/dev/null)
+            it_mip=$(DRY=1 mint_links 2>/dev/null)
+            if [ -n "$it_ovp" ] || [ -n "$it_mip" ]; then
+                [ -z "$it_ovp" ] || say "Nothing to install, but a stack overlay is not up to date (a run before this one stopped there)."
+                [ -z "$it_mip" ] || say "Nothing to install, but a token a link makes is not made yet (a run before this one stopped there, or a tool lost it from its links block)."
                 confirm "Bring it up to date and start its tool again?"
-                sync_overlays "$(dash_on)"
+                [ -z "$it_mip" ] || mint_links
+                [ -z "$it_ovp" ] || sync_overlays "$(dash_on)"
                 [ "$DRY" = 0 ] || say "Dry run: nothing was changed."
                 return 0
             fi
@@ -1433,6 +1737,29 @@ install_tools() {
             done
             it_own="dashboard$it_rest"
         fi
+    fi
+    # A tool that joins a partner's compose network (a link's "join") starts after the partner,
+    # whose start makes that network: the partner, with what it needs, goes first (after the
+    # dashboard).
+    it_lead=
+    for it_id in $it_own; do
+        for it_p in $(join_partners "$it_id"); do
+            ! in_list "$it_p" "$it_own" || it_lead="$it_lead $it_p"
+        done
+    done
+    if [ -n "$it_lead" ]; then
+        it_lead=$(with_deps "$it_lead")
+        it_first='' it_rest=
+        for it_id in $it_own; do
+            if [ "$it_id" = dashboard ]; then
+                it_first="dashboard$it_first"
+            elif in_list "$it_id" "$it_lead"; then
+                it_first="$it_first $it_id"
+            else
+                it_rest="$it_rest $it_id"
+            fi
+        done
+        it_own=$(printf '%s' "$it_first$it_rest" | sed 's/^ *//')
     fi
     say "To install: $it_own"
     it_deg=$(degraded "$it_after")
@@ -1518,6 +1845,8 @@ install_tools() {
         it_note=$(tf "$it_id" note)
         [ -z "$it_note" ] || say "  $it_id: $(expand "$it_note" "$it_id")"
     done
+    # Every tool is running now, so a partner can make the tokens its links need.
+    mint_links
     rewire_installed
     sync_overlays "$(dash_on)"
     for it_id in $it_bundled; do
@@ -1549,7 +1878,10 @@ repair_tool() {
     rp_self=$(tf "$rp_id" self_detected)
     rp_dash=0
     is_installed dashboard && rp_dash=1
-    if [ "$rp_dash" = 0 ] && [ -z "$rp_self" ]; then
+    # A token a link makes that a run before this one did not make (it stopped there, or a
+    # tool lost it from its links block) is made now: the same command goes on from there.
+    rp_mint=$(DRY=1 mint_links 2>/dev/null)
+    if [ "$rp_dash" = 0 ] && [ -z "$rp_self" ] && [ -z "$rp_mint" ]; then
         say "$rp_id is already installed; nothing to add."
         return 0
     fi
@@ -1557,7 +1889,12 @@ repair_tool() {
     # overlay may be in place while the tool is stopped, or after a start that failed.
     rp_ov=
     [ "$rp_dash" = 0 ] || [ -z "$(tf "$rp_id" stack_overlay.file)" ] || rp_ov=$rp_id
-    say "$rp_id is already installed; setting it up again, so the dashboard sees it:"
+    if [ "$rp_dash" = 0 ] && [ -z "$rp_self" ]; then
+        say "$rp_id is already installed; making the tokens links between installed tools need that are not made yet:"
+    else
+        say "$rp_id is already installed; setting it up again, so the dashboard sees it:"
+    fi
+    [ -z "$rp_mint" ] || say "  make each token a link needs that is not made yet (catalog \"mint\"), then restart the tools it concerns"
     [ "$rp_dash" = 0 ] || say "  dashboard: bring $TOOLS_ENV up to date and start the stack with it"
     [ -z "$rp_self" ] || say "  $rp_id: run its own install again ($(tf "$rp_id" install.command)), which keeps what works"
     [ -z "$rp_ov" ] || say "  $rp_id: start it with its compose.override.yaml (docker compose up -d in its folder)"
@@ -1588,6 +1925,7 @@ repair_tool() {
         run_steps "$rp_id" ||
             die "$rp_id: its install failed; run the same command again to go on"
     fi
+    [ -z "$rp_mint" ] || mint_links
     # sync_overlays starts a tool only when its file changed, so it leaves this one aside.
     FRESH=$rp_ov
     sync_overlays "$(dash_on)"
@@ -1820,6 +2158,7 @@ remove_tool() {
         say "Removing $rm_id; its data is kept. A backup is taken first"
     fi
     [ "$rm_kind" != stack ] || say "The dashboard stack also runs: $(tf_list "$rm_id" bundles | tr '\n' ' ')"
+    mint_notes "$rm_id"
     preflight "$rm_id"
     check_project "$rm_id"
     # The project its backup and its `down` address, known before any change (resolve_project).
@@ -1853,8 +2192,15 @@ remove_tool() {
                 backup_settings "$rm_id" "$rm_bdir"
             fi
             # A tool joined to the stack's network leaves it first, so the stack's `down` can
-            # remove the network.
-            [ "$rm_kind" != stack ] || sync_overlays 0
+            # remove the network; so does a tool joined to this one's compose network (a link's
+            # "join").
+            if [ "$rm_kind" = stack ]; then
+                sync_overlays 0
+            else
+                LEAVING=$rm_id
+                sync_overlays "$(dash_on)"
+                LEAVING=
+            fi
             if [ "$PURGE" = 1 ]; then
                 compose_in "$rm_id" down -v || die "$rm_id: 'docker compose down -v' failed"
             else
@@ -1863,7 +2209,7 @@ remove_tool() {
             # Its own compose.override.yaml (the one this script wrote; never the user's) goes
             # with it: kept, a later `docker compose up -d` in that folder would look for the
             # stack's network after the dashboard has gone.
-            if [ "$rm_kind" != stack ] && [ -n "$(tf "$rm_id" stack_overlay.file)" ]; then
+            if [ "$rm_kind" != stack ] && has_overlay "$rm_id"; then
                 rm_ov=$(overlay_target "$rm_id")
                 if [ -f "$rm_ov" ] && [ "$(head -n 1 "$rm_ov")" = "$OVERLAY_MARK" ]; then
                     if [ "$DRY" = 1 ]; then

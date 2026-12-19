@@ -123,21 +123,36 @@ printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
+    # The broker's token create (aab token create, v0.4.0): the token alone on stdout, once; a
+    # name it already has is refused. STUB_MINT_OUTPUT replaces what it prints.
+    *" exec -T authz-broker aab-entrypoint token create "*)
+        name=$(printf '%s\n' "$*" | sed 's/.* token create \([^ ]*\) .*/\1/')
+        if grep -qxF "$name" "$STUB_DIR/broker-tokens" 2>/dev/null; then
+            echo "aab: a token named '$name' already exists" >&2
+            exit 1
+        fi
+        echo "$name" >>"$STUB_DIR/broker-tokens"
+        if [ -n "${STUB_MINT_OUTPUT+set}" ]; then printf "$STUB_MINT_OUTPUT"; else echo "EXAMPLE-minted-$name"; fi
+        echo "(shown once; only its hash is stored in /var/lib/aab/node/tokens.yaml)" >&2 ;;
     "ps -q --filter label=com.docker.compose.project=$STUB_RUNNING") echo c0 ;;
     # The project Compose resolves in a folder: COMPOSE_PROJECT_NAME, else a "<folder><TAB><name>"
     # line in $STUB_DIR/compose-names (what a user's compose.override.yaml names, say), else
     # compose.yaml's name, else the folder's name.
-    # (Then a COMPOSE_PROJECT_NAME in an --env-file it is given, the last one's.)
+    # (Then a COMPOSE_PROJECT_NAME in an --env-file it is given, the last one's.) A -p it is
+    # given (the broker's compose.args) comes before all of them, as in Compose.
     "compose config" | *" config")
         n=${COMPOSE_PROJECT_NAME-}
         p=
+        pn=
         for a in "$@"; do
             if [ -z "${COMPOSE_PROJECT_NAME-}" ] && [ "$p" = --env-file ] && [ -f "$a" ]; then
                 v=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$a" | tail -n 1)
                 [ -z "$v" ] || n=$v
             fi
+            [ "$p" != -p ] && [ "$p" != --project-name ] || pn=$a
             p=$a
         done
+        [ -z "$pn" ] || n=$pn
         [ -n "$n" ] || [ ! -f "$STUB_DIR/compose-names" ] ||
             n=$(awk -F '\t' -v d="$(pwd)" '$1 == d { print $2 }' "$STUB_DIR/compose-names")
         [ -n "$n" ] || [ ! -f compose.yaml ] || n=$(sed -n 's/^name: *//p' compose.yaml)
@@ -323,7 +338,8 @@ def test_the_catalog_holds_marcs_recommended_set_and_the_one_plugin_dependency()
     assert len(TOOLS["agentxdr"]["install"]["sha256"]) == 64
     for tool, link in LINKS:
         assert link["tool"] in TOOLS and link["without"], tool
-        assert set(link.get("env", [])) == set(link.get("set", {})) | {c[0] for c in link.get("copy", [])}
+        assert set(link.get("env", [])) == (set(link.get("set", {})) | {c[0] for c in link.get("copy", [])}
+                                            | {m["key"] for m in link.get("mint", [])})
 
 
 def test_help_and_list_need_no_terminal(world):
@@ -1981,3 +1997,292 @@ def test_the_overlay_joins_the_network_of_the_project_the_stacks_env_file_names(
     ok(world.run("--add", "dashboard", "--yes", BP_STACK_ENV_FILE="stack.env",
                  COMPOSE_PROJECT_NAME="mine"))
     assert "name: mine_xdr" in overlay(world).read_text()
+
+
+# --- AgentXDR and a broker installed on its own: minted tokens and a shared network (C5.2) ---
+#
+# The catalog link's "mint" entries make AgentXDR's two broker tokens with the broker's own
+# command line, in the broker's compose project, into AgentXDR's links block; its "join" puts
+# AgentXDR on the broker's project network, so http://authz-broker:8440 resolves. The broker
+# the dashboard stack runs is never wired this way (Marc, 2026-12-19: standalone only).
+
+MINT = " exec -T authz-broker aab-entrypoint token create "
+XDR_BROKER = next(link for link in TOOLS["agentxdr"]["optional_links"] if link["tool"] == "authz-broker")
+
+
+def broker_run(world) -> Path:
+    return world.tool_dir("authz-broker") / "run"
+
+
+def broker_compose(world) -> str:
+    """The broker's compose command prefix, as its catalog compose.args give it."""
+    d = broker_run(world)
+    return f"docker | {d} | compose -f {d}/compose.yaml -p {home_project(world.bp)}"
+
+
+def mints(world) -> list[str]:
+    return [c for c in world.calls() if MINT in c]
+
+
+def hid(world) -> str:
+    return (world.bp / "home-id").read_text().strip()
+
+
+def wired_block(world) -> list[str]:
+    h = hid(world)
+    return ["AGENTXDR_BROKER_URL=http://authz-broker:8440",
+            f"AGENTXDR_BROKER_TOKEN=EXAMPLE-minted-agentxdr-feed-{h}",
+            f"AGENTXDR_BROKER_CONTAIN_TOKEN=EXAMPLE-minted-agentxdr-contain-{h}"]
+
+
+def test_the_catalog_wires_agentxdr_to_a_broker_of_its_own_with_two_minted_tokens():
+    assert "manual" not in XDR_BROKER
+    assert XDR_BROKER["set"] == {"AGENTXDR_BROKER_URL": "http://authz-broker:8440"}
+    assert [(m["key"], m["service"], m["command"]) for m in XDR_BROKER["mint"]] == [
+        ("AGENTXDR_BROKER_TOKEN", "authz-broker",
+         ["aab-entrypoint", "token", "create", "agentxdr-feed-{home_id}", "--roles", "auditor"]),
+        ("AGENTXDR_BROKER_CONTAIN_TOKEN", "authz-broker",
+         ["aab-entrypoint", "token", "create", "agentxdr-contain-{home_id}", "--roles", "responder"])]
+    for m in XDR_BROKER["mint"]:
+        assert m["name"] in m["command"]
+    assert XDR_BROKER["join"] == {"service": "agentxdr", "network": "default"}
+    assert "AGENTXDR_MODE=enforce" in XDR_BROKER["wired"]
+    # The broker's reverse link stays a step by hand (ruling D5).
+    back = next(link for link in TOOLS["authz-broker"]["optional_links"] if link["tool"] == "agentxdr")
+    assert back["manual"] and back["without"] and "mint" not in back and "set" not in back
+
+
+@pytest.mark.parametrize("first,second", [("agentxdr", "authz-broker"), ("authz-broker", "agentxdr")])
+def test_adding_the_partner_mints_both_tokens_once_in_the_broker_s_project(world, first, second):
+    ok(world.run("--tools", first, "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", second, "--yes"))
+    h, bc = hid(world), broker_compose(world)
+    assert mints(world) == [
+        f"{bc} exec -T authz-broker aab-entrypoint token create agentxdr-feed-{h} --roles auditor",
+        f"{bc} exec -T authz-broker aab-entrypoint token create agentxdr-contain-{h} --roles responder"]
+    env = world.env_file("agentxdr")
+    assert links_block(env) == wired_block(world)
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    out = proc.stdout + proc.stderr
+    # Key and token names are printed; a value never is.
+    assert "EXAMPLE-minted" not in out
+    assert "minting AGENTXDR_BROKER_TOKEN" in proc.stdout and f"token agentxdr-contain-{h}" in proc.stdout
+    calls = world.calls()
+    # The broker restarts to load the tokens, then AgentXDR (once) to read them.
+    restart = calls.index(f"{bc} restart authz-broker")
+    ups = [i for i, c in enumerate(calls) if c == f"docker | {run_dir(world)} | compose up -d"]
+    assert len(ups) == 1 and max(calls.index(m) for m in mints(world)) < restart < ups[0]
+    assert "stays in shadow mode, so containment records not_acted" in proc.stdout
+    assert f"set AGENTXDR_MODE=enforce in {world.tool_dir('agentxdr')}/run/.env" in proc.stdout
+    if second == "agentxdr":
+        # AgentXDR's own install starts it already joined to the broker's network.
+        assert calls.index("override present") < next(
+            i for i, c in enumerate(calls) if c.startswith("install.sh ran"))
+
+
+@pytest.mark.parametrize("order", ["agentxdr,authz-broker", "authz-broker,agentxdr"])
+def test_both_in_one_run_install_the_broker_first_and_mint_after_both_start(world, order):
+    proc = ok(world.run("--tools", order, "--yes"))
+    assert "To install: authz-broker agentxdr" in proc.stdout
+    assert world.installed() == ["authz-broker", "agentxdr"]
+    assert links_block(world.env_file("agentxdr")) == wired_block(world)
+    calls = world.calls()
+    ran = [i for i, c in enumerate(calls) if c.startswith("install.sh ran")]
+    assert len(ran) == 2 and len(mints(world)) == 2
+    # Both installs have run before the first mint, and AgentXDR's started joined.
+    assert max(ran) < calls.index(mints(world)[0])
+    assert calls.index("override present") < max(ran)
+    assert calls.index(f"{broker_compose(world)} restart authz-broker") < calls.index(
+        f"docker | {run_dir(world)} | compose up -d")
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+
+
+def test_the_standalone_overlay_joins_the_broker_s_project_network(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    project = home_project(world.bp)
+    text = overlay(world).read_text()
+    assert text.startswith("# Written by bulletproof-install.sh")
+    body = [ln for ln in text.splitlines() if not ln.startswith("#")]
+    assert body == ["services:", "  agentxdr:", "    networks:", "      default: {}",
+                    "      bp-link-authz-broker: {}", "networks:", "  bp-link-authz-broker:",
+                    "    external: true", f"    name: {project}_default"]
+    assert "the dashboard stack" not in text and "_xdr" not in text
+    # Compose itself reads it so: AgentXDR stays on its own network and joins the broker's.
+    real = shutil.which("docker", path=os.environ.get("PATH", ""))
+    if real is None:
+        pytest.skip("no docker CLI here to read the file with compose (CI's runner has it)")
+    folder = world.tmp / "merge"
+    folder.mkdir()
+    (folder / "compose.yaml").write_text("name: agentxdr\nservices:\n  agentxdr:\n    image: busybox\n")
+    (folder / "compose.override.yaml").write_text(text)
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("BP_", "COMPOSE_"))}
+    merged = subprocess.run([real, "compose", "config", "--format", "json"], cwd=folder, env=env,
+                            capture_output=True, text=True, timeout=60)
+    assert merged.returncode == 0, merged.stderr
+    cfg = json.loads(merged.stdout)
+    assert set(cfg["services"]["agentxdr"]["networks"]) == {"default", "bp-link-authz-broker"}
+    assert {k: v for k, v in cfg["networks"]["bp-link-authz-broker"].items() if k != "ipam"} == {
+        "name": f"{project}_default", "external": True}
+
+
+def test_a_rerun_mints_nothing_and_keeps_the_tokens(world):
+    ok(world.run("--tools", "agentxdr,authz-broker", "--yes"))
+    env = world.env_file("agentxdr")
+    before = env.read_text()
+    world.log.write_text("")
+    assert "Nothing to install." in ok(world.run("--tools", "agentxdr,authz-broker", "--yes")).stdout
+    assert world.calls() == []
+    for tool in ("agentxdr", "authz-broker"):
+        assert "already installed; nothing to add" in ok(world.run("--add", tool, "--yes")).stdout
+    assert world.calls() == []
+    # Another install rewires every tool: the tokens it holds are kept, none is made again.
+    ok(world.run("--add", "governance", "--yes"))
+    assert mints(world) == [] and env.read_text() == before
+    assert not any(" restart " in c for c in world.calls())
+
+
+def test_a_dashboard_bundled_broker_is_not_wired_and_nothing_is_minted(world):
+    proc = ok(world.run("--tools", "dashboard,agentxdr,authz-broker", "--yes"))
+    assert "Provided by the dashboard stack: authz-broker" in proc.stdout
+    assert "agentxdr is not wired to authz-broker, which runs inside the dashboard stack" in proc.stdout
+    assert mints(world) == [] and not any(" restart " in c for c in world.calls())
+    assert links_block(world.env_file("agentxdr")) == []
+    # Its overlay joins the stack only, no broker project network.
+    assert "bp-link-" not in overlay(world).read_text()
+    assert not (world.bp / "home-id").exists()
+
+
+def test_a_broker_of_its_own_counts_as_the_stack_s_once_the_dashboard_comes(world):
+    # The dashboard runs its own broker: from then on AgentXDR is linked to that one (not
+    # wired), so it leaves the standalone broker's network, its block drops the link, and
+    # nothing is minted.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", "dashboard", "--yes"))
+    assert "agentxdr is not wired to authz-broker, which runs inside the dashboard stack" in proc.stdout
+    text = overlay(world).read_text()
+    assert "bp-link-" not in text and "name: stack_xdr" in text
+    assert mints(world) == [] and links_block(world.env_file("agentxdr")) == []
+
+
+def test_a_lost_token_stops_with_the_way_back_and_changes_nothing(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    h = hid(world)
+    env = world.env_file("agentxdr")
+    # The block loses its feed token; the broker still has a token of that name, and v0.4.0
+    # cannot revoke one.
+    env.write_text("".join(ln + "\n" for ln in env.read_text().splitlines()
+                           if not ln.startswith("AGENTXDR_BROKER_TOKEN=")))
+    before = env.read_text()
+    for args in (("--tools", "authz-broker,agentxdr", "--yes"), ("--add", "authz-broker", "--yes")):
+        world.log.write_text("")
+        proc = world.run(*args)
+        assert proc.returncode == 1, proc.stdout
+        assert (f"authz-broker did not make the token agentxdr-feed-{h} for AGENTXDR_BROKER_TOKEN "
+                f"(aab: a token named 'agentxdr-feed-{h}' already exists); nothing further was "
+                f"changed") in proc.stderr
+        assert (f"remove the token named agentxdr-feed-{h} from authz-broker's tokens file, or put "
+                f"AGENTXDR_BROKER_TOKEN's value back in the links block of {env}, then run this "
+                f"again") in proc.stderr
+        assert env.read_text() == before
+        calls = world.calls()
+        assert len(mints(world)) == 1
+        assert not any(" restart " in c or c.endswith(" up -d") for c in calls)
+    # The way back: the name taken off the broker, the same command makes it and goes on.
+    tokens = world.stub / "broker-tokens"
+    tokens.write_text("".join(ln + "\n" for ln in tokens.read_text().split()
+                              if ln != f"agentxdr-feed-{h}"))
+    world.log.write_text("")
+    proc = ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    assert "a token a link makes is not made yet" in proc.stdout
+    assert sorted(links_block(env)) == sorted(wired_block(world))
+    calls = world.calls()
+    assert len(mints(world)) == 1
+    assert calls.index(f"{broker_compose(world)} restart authz-broker") < calls.index(
+        f"docker | {run_dir(world)} | compose up -d")
+
+
+@pytest.mark.parametrize("printed", ["", "EXAMPLE-one\\nEXAMPLE-two\\n", "EXAMPLE token\\n"])
+def test_a_mint_that_prints_no_single_token_line_is_refused(world, printed):
+    proc = world.run("--tools", "authz-broker,agentxdr", "--yes", STUB_MINT_OUTPUT=printed)
+    assert proc.returncode == 1, proc.stdout
+    h = hid(world)
+    assert (f"making the token agentxdr-feed-{h} with authz-broker printed no single token line, "
+            f"so AGENTXDR_BROKER_TOKEN is not written") in proc.stderr
+    assert links_block(world.env_file("agentxdr")) == ["AGENTXDR_BROKER_URL=http://authz-broker:8440"]
+    assert "EXAMPLE-one" not in proc.stdout + proc.stderr and "EXAMPLE token" not in proc.stdout + proc.stderr
+    assert len(mints(world)) == 1
+
+
+def test_a_dry_run_prints_the_mints_and_restarts_and_mints_nothing(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", "authz-broker", "--dry-run"))
+    d = broker_run(world)
+    assert ("would mint AGENTXDR_BROKER_TOKEN for agentxdr: authz-broker makes the token "
+            "agentxdr-feed-new, in its compose project bp-authz-broker-new") in proc.stdout
+    assert ("would mint AGENTXDR_BROKER_CONTAIN_TOKEN for agentxdr: authz-broker makes the token "
+            "agentxdr-contain-new") in proc.stdout
+    assert (f"would run (in {d}): docker compose -f {d}/compose.yaml -p bp-authz-broker-new exec -T "
+            f"authz-broker aab-entrypoint token create agentxdr-feed-new --roles auditor") in proc.stdout
+    assert (f"would run (in {d}): docker compose -f {d}/compose.yaml -p bp-authz-broker-new "
+            f"restart authz-broker") in proc.stdout
+    assert (f"would write {overlay(world)} (joins agentxdr to the compose network "
+            f"bp-authz-broker-new_default)") in proc.stdout
+    assert f"would run (in {run_dir(world)}): docker compose up -d" in proc.stdout
+    assert world.calls() == [] and world.installed() == ["agentxdr"]
+    assert links_block(world.env_file("agentxdr")) == [] and not overlay(world).exists()
+    assert not (world.stub / "broker-tokens").exists() and not (world.bp / "home-id").exists()
+
+
+def test_removing_either_names_the_tokens_left_and_agentxdr_leaves_the_network_first(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    h = hid(world)
+    names = f"agentxdr-feed-{h}, agentxdr-contain-{h}"
+    proc = ok(world.run("--remove", "agentxdr", "--yes"))
+    assert f"agentxdr leaves the tokens {names} on authz-broker, which still accepts them" in proc.stdout
+    assert not overlay(world).exists()
+    # Back again, from its kept folder: the tokens its block kept are used, none is made.
+    world.log.write_text("")
+    ok(world.run("--add", "agentxdr", "--yes"))
+    assert mints(world) == [] and links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert f"name: {home_project(world.bp)}_default" in overlay(world).read_text()
+    # The broker goes: AgentXDR leaves its network before the broker's `down` removes it.
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "authz-broker", "--yes"))
+    assert f"authz-broker keeps the tokens {names} it made for agentxdr" in proc.stdout
+    calls = world.calls()
+    down = calls.index(f"{broker_compose(world)} down")
+    assert calls.index(f"docker | {run_dir(world)} | compose up -d") < down
+    assert not overlay(world).exists() and links_block(world.env_file("agentxdr")) == []
+    assert world.installed() == ["agentxdr"]
+
+
+@pytest.mark.parametrize("change,message", [
+    (lambda link: link["mint"][0].update(command=["aab-entrypoint", "token", "create", "other"]),
+     "mints AGENTXDR_BROKER_TOKEN without a service, a token name, or a command that names that token"),
+    (lambda link: link["mint"][0].update(key="BAD KEY"), "mints into 'BAD KEY', which is not a setting name"),
+    (lambda link: link["join"].update(network=""), "joins no network of authz-broker"),
+])
+def test_a_catalog_with_a_broken_mint_or_join_is_refused(world, tmp_path, change, message):
+    cat = json.loads(world.catalog.read_text())
+    link = next(lk for t in cat["tools"] if t["name"] == "agentxdr"
+                for lk in t["optional_links"] if lk["tool"] == "authz-broker")
+    change(link)
+    path = tmp_path / "broken.json"
+    path.write_text(json.dumps(cat))
+    proc = world.run("--list", BP_CATALOG=str(path))
+    assert proc.returncode == 1 and f"catalog: agentxdr's link to authz-broker {message}" in proc.stderr
+
+
+def test_a_join_to_a_partner_with_no_compose_project_is_refused(world, tmp_path):
+    cat = json.loads(world.catalog.read_text())
+    broker = next(t for t in cat["tools"] if t["name"] == "authz-broker")
+    broker["compose"]["args"] = ["-f", "{dir}/run/compose.yaml"]
+    path = tmp_path / "noproject.json"
+    path.write_text(json.dumps(cat))
+    proc = world.run("--list", BP_CATALOG=str(path))
+    assert proc.returncode == 1
+    assert ("catalog: agentxdr joins authz-broker's compose network, but authz-broker's "
+            "compose.args name no project (-p)") in proc.stderr
