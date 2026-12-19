@@ -252,6 +252,28 @@ def test_degraded_is_amber_and_names_the_degraded_checks(secrets_dir, api):
     assert '<li class="check" data-state="amber">' in panel
 
 
+def test_the_panel_shows_one_document_while_the_round_that_kept_it_is_not_published(
+        secrets_dir, api):
+    home = Home(secrets_dir, api)
+    home.round()
+    assert home.light().state == "green"
+    # AgentXDR turns degraded. The probe keeps the new document at once; the collector publishes
+    # the round's entry only once every source has answered. A page in between still shows one
+    # document: its heading, line and fix with its own status and checks.
+    checks = copy.deepcopy(HEALTH["checks"])
+    checks[1] = {"name": "judge", "status": "degraded", "detail": "last call failed"}
+    FakeAgentXDR.answer = answer(status="degraded", checks=checks)
+    asyncio.run(home.source.fn())
+    assert home.light().state == "green"
+    panel = home.panel()
+    text = text_of(panel)
+    assert '<span class="word" data-state="amber">Degraded</span>' in panel
+    assert "Healthy" not in text and "answers; mode shadow" not in text
+    assert "agentxdr: degraded: judge" in text and "Status degraded" in text
+    assert f"Fix: {agentxdr.DEGRADED_FIX}" in text
+    assert "judge degraded last call failed" in checks_of(panel)
+
+
 @pytest.mark.parametrize("case, status, body, reason", [
     ("down", 503, {**HEALTH, "status": "down", "ok": False, "checks": [
         {"name": "ledger", "status": "down", "detail": "unreadable (OSError)"}]},

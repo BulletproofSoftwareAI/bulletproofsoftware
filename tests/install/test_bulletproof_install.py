@@ -1206,6 +1206,29 @@ def test_a_later_add_dashboard_writes_it_and_restarts_agentxdr(world):
     assert not any(c.startswith("install.sh ran") for c in calls)
 
 
+def test_add_agentxdr_to_an_installed_dashboard_starts_the_stack_first(world):
+    # The stack may have been taken down since (its `xdr` network goes with it): it is started
+    # before AgentXDR's own install starts AgentXDR with the overlay that needs that network.
+    ok(world.run("--tools", "dashboard", "--yes"))
+    world.log.write_text("")
+    ok(world.run("--add", "agentxdr", "--yes"))
+    calls = world.calls()
+    assert stack_up(world) in calls
+    assert calls.index(stack_up(world)) < calls.index("override present") < next(
+        i for i, c in enumerate(calls) if c.startswith("install.sh ran"))
+    assert world.installed() == ["dashboard", "agentxdr"]
+    # When the stack cannot start, nothing of AgentXDR's is touched.
+    ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--add", "agentxdr", "--yes",
+                     STUB_FAIL="compose --env-file images.lock --env-file tools.env up -d")
+    assert proc.returncode == 1
+    assert "dashboard: starting the stack, whose network agentxdr joins, failed; nothing else " \
+           "was changed" in proc.stderr
+    assert world.calls() == [stack_up(world)]
+    assert not world.tool_dir("agentxdr").exists() and world.installed() == ["dashboard"]
+
+
 def test_remove_dashboard_removes_it_and_restarts_agentxdr_before_the_stack_goes(world):
     ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
     assert overlay(world).is_file()
@@ -1227,6 +1250,33 @@ def test_remove_dashboard_removes_it_and_restarts_agentxdr_before_the_stack_goes
     ok(world.run("--remove", "event-router", "--yes"))
     assert overlay(world).is_file()
     assert f"docker | {run_dir(world)} | compose up -d" not in world.calls()
+
+
+def test_a_failed_restart_with_the_overlay_fails_the_run_and_the_same_command_retries(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    up = f"docker | {run_dir(world)} | compose up -d"
+    # --add dashboard: AgentXDR does not start again joined to the stack. The run fails, and the
+    # file is put back as it was (absent), so the same command writes it and starts it again.
+    proc = world.run("--add", "dashboard", "--yes", STUB_FAIL="compose up -d")
+    assert proc.returncode == 1 and "Installed: dashboard" not in proc.stdout
+    assert ("agentxdr: starting it again with its compose.override.yaml written failed, so that "
+            "file is put back as it was") in proc.stderr
+    assert not overlay(world).exists()
+    assert world.installed() == ["agentxdr", "dashboard"]
+    world.log.write_text("")
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert overlay(world).is_file() and up in world.calls()
+    # --remove dashboard: AgentXDR still holds the stack's network, so the stack is not taken
+    # down; the file is back and the same command retries.
+    world.log.write_text("")
+    proc = world.run("--remove", "dashboard", "--yes", STUB_FAIL="compose up -d")
+    assert proc.returncode == 1
+    assert "compose.override.yaml removed failed, so that file is put back" in proc.stderr
+    assert overlay(world).is_file() and world.installed() == ["agentxdr", "dashboard"]
+    assert not any(c.startswith(f"docker | {world.stack} |") and c.endswith(" down")
+                   for c in world.calls())
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert not overlay(world).exists() and world.installed() == ["agentxdr"]
 
 
 def test_a_dry_run_writes_nothing(world):
@@ -1266,6 +1316,24 @@ def test_an_override_the_installer_did_not_write_is_left_alone(world):
     assert "was not written by bulletproof-install.sh; it is left as it is" in proc.stderr
     proc = ok(world.run("--remove", "dashboard", "--yes"))
     assert overlay(world).read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
+
+
+@pytest.mark.parametrize("name", ["compose.override.yml", "docker-compose.override.yml",
+                                  "docker-compose.override.yaml"])
+def test_an_override_under_another_name_compose_loads_is_left_active(world, name):
+    # Compose merges one override file of the folder, so writing compose.override.yaml beside
+    # the user's would shadow it (or be ignored): neither is written, and the user's stays.
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    mine = overlay(world).parent / name
+    mine.parent.mkdir(parents=True, exist_ok=True)
+    mine.write_text("services: {agentxdr: {mem_limit: 1g}}\n")
+    proc = ok(world.run("--add", "dashboard", "--yes"))
+    assert not overlay(world).exists()
+    assert mine.read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
+    assert f"{mine} was not written by bulletproof-install.sh; it is left as it is" in proc.stderr
+    assert f"docker | {run_dir(world)} | compose up -d" not in world.calls()
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert mine.read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
 
 
 def test_add_agentxdr_on_a_stack_started_by_hand_counts_the_stack_in_and_joins_it(world):

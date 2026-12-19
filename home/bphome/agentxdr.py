@@ -134,6 +134,18 @@ def named(view: dict, status: str) -> str:
     return ", ".join(c["name"] for c in view["checks"] if c["status"] == status)
 
 
+def kept(view: dict) -> Result:
+    """The light for a document that is kept (ok or degraded). The panel's heading, line and
+    fix come from here too, so they always describe the same document as its checks."""
+    if view["status"] == "degraded":
+        which = named(view, "degraded")
+        return Result("amber", f"{LIGHT}: degraded" + (f": {which}" if which else ""),
+                      DEGRADED_FIX)
+    n = len(view["checks"])
+    return Result("green", f"{LIGHT}: ok: AgentXDR {view['version']} answers; mode "
+                           f"{view['mode']}; {n} check{'' if n == 1 else 's'}")
+
+
 # --- the source --------------------------------------------------------------------------
 
 
@@ -182,13 +194,7 @@ def agentxdr_source(store, cache: AgentXDRCache, clock=time.time, host: str = HO
         if status != 200:
             return down(f"GET {PATH} answered HTTP {status}")
         cache.view, cache.fetched_at = view, clock()
-        if view["status"] == "degraded":
-            which = named(view, "degraded")
-            return Result("amber", f"{LIGHT}: degraded" + (f": {which}" if which else ""),
-                          DEGRADED_FIX)
-        n = len(view["checks"])
-        return Result("green", f"{LIGHT}: ok: AgentXDR {view['version']} answers; mode "
-                               f"{view['mode']}; {n} check{'' if n == 1 else 's'}")
+        return kept(view)
 
     async def probe() -> dict[str, Result]:
         try:
@@ -228,7 +234,10 @@ def panel_view(entry, cache: AgentXDRCache, now: float, when) -> dict:
                 "line": f"The last health document from AgentXDR is "
                         f"{int(now - cache.fetched_at)} s old.",
                 "last_good": when(cache.fetched_at), "fix": STALE_FIX}
-    amber = entry.state == "amber"
+    # The probe keeps a new document before the collector publishes the round's entry (after
+    # every other source has answered), so the live panel reads all of it from the document.
+    seen = kept(cache.view)
+    amber = seen.state == "amber"
     return {"state": "live", "word": "Degraded" if amber else "Healthy",
             "dot": "amber" if amber else "green", "checked": when(cache.fetched_at),
-            "line": entry.reason, "fix": entry.fix if amber else None, **cache.view}
+            "line": seen.reason, "fix": seen.fix if amber else None, **cache.view}

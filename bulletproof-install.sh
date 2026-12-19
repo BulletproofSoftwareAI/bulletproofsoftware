@@ -519,8 +519,10 @@ release_files() {
 # release as this script), with the stack's compose project for ${BP_PROJECT:-...}. The tool's
 # own `docker compose up -d` merges it unasked. Without the dashboard the file is not there. A
 # compose.override.yaml this script did not write (its first line is not OVERLAY_MARK) is the
-# user's own: it is never replaced or removed.
+# user's own: it is never replaced or removed. So is an override under another name Compose
+# loads unasked (OVERLAY_OTHERS): Compose merges only one, so beside it none is written.
 OVERLAY_MARK='# Written by bulletproof-install.sh from the release overlay; it rewrites or removes this file.'
+OVERLAY_OTHERS='compose.override.yml docker-compose.override.yml docker-compose.override.yaml'
 
 overlay_target() { printf '%s/compose.override.yaml' "$(expand "$(tf "$1" compose.dir)" "$1")"; }
 
@@ -542,14 +544,22 @@ overlay_files() {
 }
 
 # sync_overlay ID WANT: ID's compose.override.yaml written (WANT 1) or absent (WANT 0).
-# OVERLAY_CHANGED is 1 when it changed (for a dry run: would change).
+# OVERLAY_CHANGED is 1 when it changed (for a dry run: would change); overlay_undo ID puts back
+# what was there before.
 sync_overlay() {
     OVERLAY_CHANGED=0
     so_f=$(tf "$1" stack_overlay.file)
     [ -n "$so_f" ] || return 0
     so_to=$(overlay_target "$1")
+    so_user=
     if [ -f "$so_to" ] && [ "$(head -n 1 "$so_to")" != "$OVERLAY_MARK" ]; then
-        warn "$1: $so_to was not written by bulletproof-install.sh; it is left as it is (the dashboard reaches $1 only while that folder's compose files join it to the stack as $so_f does)"
+        so_user=$so_to
+    fi
+    for so_n in $OVERLAY_OTHERS; do
+        [ -n "$so_user" ] || [ ! -f "$(dirname "$so_to")/$so_n" ] || so_user=$(dirname "$so_to")/$so_n
+    done
+    if [ -n "$so_user" ]; then
+        warn "$1: $so_user was not written by bulletproof-install.sh; it is left as it is (the dashboard reaches $1 only while that folder's compose files join it to the stack as $so_f does)"
         return 0
     fi
     if [ "$2" = 0 ]; then
@@ -559,6 +569,7 @@ sync_overlay() {
             printf '  would remove %s (the dashboard is not installed)\n' "$so_to"
             return 0
         fi
+        cp "$so_to" "$TMP/overlay.undo"
         rm -f "$so_to"
         say "  $1: removed $so_to (the dashboard is not installed)"
         return 0
@@ -581,15 +592,28 @@ sync_overlay() {
         printf '  would write %s (joins %s to the dashboard stack %s)\n' "$so_to" "$1" "$so_proj"
         return 0
     fi
+    if [ -f "$so_to" ]; then cp "$so_to" "$TMP/overlay.undo"; else rm -f "$TMP/overlay.undo"; fi
     mkdir -p "$(dirname "$so_to")"
     cp "$TMP/overlay" "$so_to.new"
     mv "$so_to.new" "$so_to"
     say "  $1: wrote $so_to (joins it to the dashboard stack $so_proj)"
 }
 
+overlay_undo() {
+    ou_to=$(overlay_target "$1")
+    if [ -f "$TMP/overlay.undo" ]; then
+        cp "$TMP/overlay.undo" "$ou_to.new"
+        mv "$ou_to.new" "$ou_to"
+    else
+        rm -f "$ou_to"
+    fi
+}
+
 # sync_overlays WANT: sync_overlay every tool installed before this run (FRESH aside), and start
 # again each whose file changed (docker compose up -d in its folder recreates it), so it joins or
-# leaves the stack's network.
+# leaves the stack's network. When that start fails, the file is put back as it was, so the
+# same command sees the change again and retries, and the run stops there: nothing after it (the
+# stack's `down` on --remove dashboard) is done.
 sync_overlays() {
     # Tool ids hold no spaces, and the loop body must not read the state file as its stdin.
     # shellcheck disable=SC2013
@@ -597,8 +621,9 @@ sync_overlays() {
         in_list "$sy_id" "${FRESH:-}" && continue
         sync_overlay "$sy_id" "$1"
         if [ "$OVERLAY_CHANGED" = 1 ]; then
-            compose_in "$sy_id" up -d ||
-                warn "$sy_id: restarting it with its new compose.override.yaml failed; run 'docker compose up -d' in $(expand "$(tf "$sy_id" compose.dir)" "$sy_id")"
+            compose_in "$sy_id" up -d && continue
+            [ "$DRY" = 1 ] || overlay_undo "$sy_id"
+            die "$sy_id: starting it again with its compose.override.yaml $([ "$1" = 1 ] && echo written || echo removed) failed, so that file is put back as it was. What was done before it is kept; run the same command again to go on ('docker compose up -d' in $(expand "$(tf "$sy_id" compose.dir)" "$sy_id") shows why)"
         fi
     done
 }
@@ -1067,6 +1092,22 @@ install_tools() {
     overlay_files "$it_ovl" "$it_after"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     save_adopted
+
+    # A tool that joins the stack's network, added to a dashboard installed before, needs that
+    # network now: the stack may have been stopped, or taken down (docker compose down removes
+    # it), since. As in repair_tool, the stack is started first (up -d starts what is stopped
+    # and recreates only what changed), before any of the tool's files are touched.
+    if ! in_list dashboard "$it_own" && [ "$(dash_on)" = 1 ]; then
+        it_join=
+        for it_id in $it_own; do
+            [ -z "$(tf "$it_id" stack_overlay.file)" ] || it_join="$it_join $it_id"
+        done
+        if [ -n "$it_join" ]; then
+            write_tools_env || :
+            compose_in dashboard up -d ||
+                die "dashboard: starting the stack, whose network$it_join joins, failed; nothing else was changed. Run 'docker compose --env-file $STACK_ENV --env-file tools.env up -d' in $STACK_DIR to see why"
+        fi
+    fi
 
     FRESH=$it_own
     # The dashboard reads tools.env when it starts, so it is written first, with the tools about
