@@ -718,16 +718,16 @@ def test_a_link_a_setup_script_pairs_is_not_called_manual(world):
 
 
 def home_project(bp_home: Path) -> str:
-    out = subprocess.run(["cksum"], input=str(bp_home).encode(), capture_output=True, check=True)
-    return "bp-authz-broker-" + out.stdout.split()[0].decode()
+    # The id the install made and kept in its home (random, not derived from the path).
+    return "bp-authz-broker-" + (bp_home / "home-id").read_text().strip()
 
 
-def test_the_broker_runs_in_a_compose_project_of_its_own(world, tmp_path):
+def test_the_broker_runs_in_a_compose_project_of_its_own(world):
     # Never the default "authz-broker" project a direct install of the release uses, nor
-    # another install home's on the same Docker daemon.
-    project = home_project(world.bp)
-    assert project != home_project(tmp_path / "another-home")
+    # another install's on the same Docker daemon, even one with the same BP_HOME path.
     proc = ok(world.run("--tools", "authz-broker", "--yes"))
+    project = home_project(world.bp)
+    assert project.rsplit("-", 1)[1].isdigit()
     assert f"AAB_PROJECT={project} " in proc.stdout
     # An image or skip-verify setting left in the environment cannot bypass the cosign check.
     assert " AAB_IMAGE= " in proc.stdout and " AAB_SKIP_VERIFY= " in proc.stdout
@@ -740,9 +740,8 @@ def test_the_broker_runs_in_a_compose_project_of_its_own(world, tmp_path):
 
 def test_the_broker_keeps_its_project_when_the_home_is_spelled_another_way(world):
     # The id is kept in the home, so BP_HOME with a trailing slash removes the same project.
-    project = home_project(world.bp)
     ok(world.run("--tools", "authz-broker", "--yes"))
-    assert (world.bp / "home-id").read_text().strip() == project.rsplit("-", 1)[1]
+    project = home_project(world.bp)
     world.log.write_text("")
     ok(world.run("--remove", "authz-broker", "--yes", BP_HOME=f"{world.bp}/"))
     downs = [c for c in world.calls() if c.endswith(" down")]

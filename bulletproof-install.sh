@@ -37,15 +37,6 @@ TAB=$(printf '\t')
 HERE=$(cd "$(dirname "$0")" && pwd)
 CATALOG=${BP_CATALOG:-$HERE/catalog.json}
 BP_HOME=${BP_HOME:-${HOME:?HOME is not set}/.bulletproof}
-# HOME_ID: a stable short id of this install home, for names that must not collide with another
-# home's on the same Docker daemon (catalog "{home_id}": the broker's compose project). Kept in
-# the home itself once written (save_state), so the same home spelled another way (a trailing
-# slash, a symlink) keeps the id its tools were installed with.
-if [ -f "$BP_HOME/home-id" ]; then
-    HOME_ID=$(cat "$BP_HOME/home-id")
-else
-    HOME_ID=$(printf '%s' "$BP_HOME" | sed 's:/*$::' | cksum | cut -d ' ' -f 1)
-fi
 STACK_DIR=${BP_STACK_DIR:-$HERE}
 STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -211,9 +202,29 @@ tf() { cat_get "tools.$(tool_idx "$1").$2" || true; }
 tf_list() { cat_list "tools.$(tool_idx "$1").$2"; }
 tool_dir() { printf '%s/tools/bp-%s' "$BP_HOME" "$1"; }
 
-# expand TEXT ID: TEXT with {dir}, {stack} and {stack_env} filled in for tool ID.
+# home_id: a random id of this install home, for names that must not collide with another
+# install's on the same Docker daemon (catalog "{home_id}": the broker's compose project), even
+# one with the same BP_HOME path on another machine. Made and kept in the home the first time
+# it is needed, before any compose command uses it, and read back from there ever after.
+home_id() {
+    if [ -f "$BP_HOME/home-id" ]; then
+        cat "$BP_HOME/home-id"
+        return 0
+    fi
+    hi_new=$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')
+    if [ "${DRY:-0}" = 0 ]; then
+        if ! { mkdir -p "$BP_HOME" && chmod 700 "$BP_HOME" && printf '%s\n' "$hi_new" >"$BP_HOME/home-id"; }; then
+            die "could not write $BP_HOME/home-id"
+        fi
+    fi
+    printf '%s\n' "$hi_new"
+}
+
+# expand TEXT ID: TEXT with {dir}, {stack}, {stack_env} and {home_id} filled in for tool ID.
 expand() {
-    X_TEXT=$1 X_DIR=$(tool_dir "$2") X_STACK=$STACK_DIR X_ENV=$STACK_ENV X_HOME_ID=$HOME_ID awk 'BEGIN {
+    x_hid=
+    case $1 in *"{home_id}"*) x_hid=$(home_id) ;; esac
+    X_TEXT=$1 X_DIR=$(tool_dir "$2") X_STACK=$STACK_DIR X_ENV=$STACK_ENV X_HOME_ID=$x_hid awk 'BEGIN {
         t = ENVIRON["X_TEXT"]
         t = rep(t, "{dir}", ENVIRON["X_DIR"]); t = rep(t, "{stack_env}", ENVIRON["X_ENV"])
         t = rep(t, "{home_id}", ENVIRON["X_HOME_ID"])
@@ -356,7 +367,6 @@ save_state() {
     [ "$DRY" = 1 ] && return 0
     mkdir -p "$BP_HOME"
     chmod 700 "$BP_HOME"
-    [ -f "$BP_HOME/home-id" ] || printf '%s\n' "$HOME_ID" >"$BP_HOME/home-id"
     cp "$WSTATE" "$STATE.new"
     mv "$STATE.new" "$STATE"
 }
