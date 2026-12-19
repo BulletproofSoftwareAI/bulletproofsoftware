@@ -99,7 +99,8 @@ def test_the_overlay_joins_agentxdr_to_the_stack_s_xdr_network_as_agentxdr(folde
     # Its own network stays: the host port and its way out to its feeds are as they were.
     assert set(svc["networks"]) == {"default", "bp-xdr"}
     assert svc["ports"] == plain["services"]["agentxdr"]["ports"]
-    assert merged["networks"]["bp-xdr"] == {"name": "bpx_xdr", "external": True}
+    assert {k: v for k, v in merged["networks"]["bp-xdr"].items() if k != "ipam"} == {
+        "name": "bpx_xdr", "external": True}
     # Nothing else of the service changes.
     rest = {k: v for k, v in svc.items() if k != "networks"}
     assert rest == {k: v for k, v in plain["services"]["agentxdr"].items() if k != "networks"}

@@ -1,0 +1,22 @@
+{# The overview's AgentXDR panel (C5.3): AgentXDR's own health document, its version, overall
+   status, mode and one row per check, or truthfully why none is shown (agentxdr.py). Its alerts
+   need a reader token and are not shown. Every value from AgentXDR is untrusted text:
+   autoescaped, never a link, class or request; a check's status is one of four known words. #}
+<section class="panel {{ span }}" data-panel="agentxdr" data-state="{{ ax.state }}">
+<header><span class="dot" data-state="{{ ax.dot }}" aria-hidden="true"></span><h2>{{ heading }}</h2></header>
+{% if ax.state == "live" %}
+<div class="live" data-state="{{ ax.dot }}"><p><span class="word" data-state="{{ ax.dot }}">{{ ax.word }}</span> <span class="reason">{{ ax.line }}</span></p><p class="counts">Version {{ ax.version }} · Status {{ ax.status }} · Mode {{ ax.mode }}</p>{% if ax.fix %}<p class="fix">Fix: {{ ax.fix }}</p>{% endif %}</div>
+<ul class="checks" aria-label="AgentXDR's checks">
+{% for check in ax.checks %}
+<li class="check" data-state="{{ check.word }}"><span class="dot" data-state="{{ check.word }}" aria-hidden="true"></span><strong>{{ check.name }}</strong> <span class="status">{{ check.status }}</span> <span class="cap">{{ check.detail }}</span></li>
+{% endfor %}
+</ul>
+<p class="checked">Checked: {{ ax.checked }}</p>
+{% elif ax.state == "absent" %}
+<div class="live" data-state="{{ ax.dot }}"><p><span class="word" data-state="{{ ax.dot }}">{{ ax.word }}</span></p><p><span class="add">{{ ax.add.lead }} <code>{{ ax.add.command }}</code></span></p></div>
+{% elif ax.state in ("down", "stale") %}
+<div class="live" data-state="{{ ax.dot }}"><p><span class="word" data-state="{{ ax.dot }}">{{ ax.word }}</span> <span class="reason">{{ ax.line }}</span></p><p class="last-good">Last good: {{ ax.last_good }}</p><p class="fix">Fix: {{ ax.fix }}</p></div>
+{% else %}
+<div class="live" data-state="{{ ax.dot }}"><p><span class="word" data-state="{{ ax.dot }}">{{ ax.word }}</span> <span class="reason">Asking AgentXDR for its health.</span></p></div>
+{% endif %}
+</section>

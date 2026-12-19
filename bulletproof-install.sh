@@ -21,7 +21,9 @@
 #     default images.lock).
 # A hard dependency installs with the tool that needs it (conductor-dev needs conductor-kernel).
 # A soft link wires two tools together only when both are installed; a missing partner turns a
-# feature off and never fails the install. Secrets it generates are written to the tool's own
+# feature off and never fails the install. A tool the dashboard reaches beside its stack (catalog
+# "stack_overlay": AgentXDR) gets the release's overlay as compose.override.yaml in its compose
+# folder while the dashboard is installed, and loses it when the dashboard goes. Secrets it generates are written to the tool's own
 # .env (mode 0600) and never printed.
 #
 # Needs: a POSIX shell, awk, sed, od, tar; claude for plugins; git and docker (with compose) for
@@ -261,6 +263,11 @@ check_catalog() {
                 '' | .* | *[!A-Za-z0-9._-]*) die "catalog: $c_id's install.files names '$c_f', which is not a plain file name" ;;
             esac
         done <"$TMP/files"
+        c_ov=$(tf "$c_id" stack_overlay.file)
+        case $c_ov in
+            '') ;;
+            .* | *[!A-Za-z0-9._-]*) die "catalog: $c_id's stack_overlay.file names '$c_ov', which is not a plain file name" ;;
+        esac
         [ "$c_status" = available ] || continue
         case $c_kind in
             plugin) [ -n "$(tf "$c_id" plugin)" ] || die "catalog: the plugin $c_id names no plugin" ;;
@@ -499,6 +506,98 @@ release_files() {
             [ -f "$rf_cwd/$rf_f" ] ||
                 die "$rf_id needs $rf_f in $rf_cwd: download it from the same release as this script (docs/install.md); nothing was changed"
         done
+    done
+}
+
+# ---------------------------------------------------------------------------------------------
+# Stack overlays (C5.3). A tool that runs beside the dashboard stack, as its own compose project,
+# and that the dashboard reaches (catalog "stack_overlay": AgentXDR, whose light the dashboard
+# fills from its /health) has a compose.override.yaml in its compose folder while the dashboard
+# is installed: the release file the catalog names (beside the stack's files, from the same
+# release as this script), with the stack's compose project for ${BP_PROJECT:-...}. The tool's
+# own `docker compose up -d` merges it unasked. Without the dashboard the file is not there. A
+# compose.override.yaml this script did not write (its first line is not OVERLAY_MARK) is the
+# user's own: it is never replaced or removed.
+OVERLAY_MARK='# Written by bulletproof-install.sh from the release overlay; it rewrites or removes this file.'
+
+overlay_target() { printf '%s/compose.override.yaml' "$(expand "$(tf "$1" compose.dir)" "$1")"; }
+
+# dash_on [PLANNED]: 1 when the dashboard is installed (or in PLANNED), else 0.
+dash_on() {
+    if is_installed dashboard || in_list dashboard "${1-}"; then echo 1; else echo 0; fi
+}
+
+# overlay_files IDS PLANNED: with the dashboard installed or in PLANNED, every tool of IDS with a
+# stack overlay needs its release file beside the stack; checked before any change.
+overlay_files() {
+    [ "$(dash_on "$2")" = 1 ] || return 0
+    for of_id in $1; do
+        of_f=$(tf "$of_id" stack_overlay.file)
+        [ -n "$of_f" ] || continue
+        [ -f "$STACK_DIR/$of_f" ] ||
+            die "$of_id needs $of_f in $STACK_DIR: download it from the same release as this script (docs/install.md); nothing was changed"
+    done
+}
+
+# sync_overlay ID WANT: ID's compose.override.yaml written (WANT 1) or absent (WANT 0).
+# OVERLAY_CHANGED is 1 when it changed (for a dry run: would change).
+sync_overlay() {
+    OVERLAY_CHANGED=0
+    so_f=$(tf "$1" stack_overlay.file)
+    [ -n "$so_f" ] || return 0
+    so_to=$(overlay_target "$1")
+    if [ -f "$so_to" ] && [ "$(head -n 1 "$so_to")" != "$OVERLAY_MARK" ]; then
+        warn "$1: $so_to was not written by bulletproof-install.sh; it is left as it is (the dashboard reaches $1 only while that folder's compose files join it to the stack as $so_f does)"
+        return 0
+    fi
+    if [ "$2" = 0 ]; then
+        [ -f "$so_to" ] || return 0
+        OVERLAY_CHANGED=1
+        if [ "$DRY" = 1 ]; then
+            printf '  would remove %s (the dashboard is not installed)\n' "$so_to"
+            return 0
+        fi
+        rm -f "$so_to"
+        say "  $1: removed $so_to (the dashboard is not installed)"
+        return 0
+    fi
+    if [ ! -f "$STACK_DIR/$so_f" ]; then
+        warn "$1: $so_f is not in $STACK_DIR, so $so_to is not written and the dashboard cannot reach $1: download it from the same release as this script and run --add $1"
+        return 0
+    fi
+    so_proj=$(stack_project)
+    {
+        printf '%s\n' "$OVERLAY_MARK"
+        P="$so_proj" awk 'function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }
+            { print rep($0, "${BP_PROJECT:-bulletproofsoftware}", ENVIRON["P"]) }' "$STACK_DIR/$so_f"
+    } >"$TMP/overlay"
+    if [ -f "$so_to" ] && cmp -s "$TMP/overlay" "$so_to"; then
+        return 0
+    fi
+    OVERLAY_CHANGED=1
+    if [ "$DRY" = 1 ]; then
+        printf '  would write %s (joins %s to the dashboard stack %s)\n' "$so_to" "$1" "$so_proj"
+        return 0
+    fi
+    mkdir -p "$(dirname "$so_to")"
+    cp "$TMP/overlay" "$so_to.new"
+    mv "$so_to.new" "$so_to"
+    say "  $1: wrote $so_to (joins it to the dashboard stack $so_proj)"
+}
+
+# sync_overlays WANT: sync_overlay every tool installed before this run (FRESH aside), and start
+# again each whose file changed (docker compose up -d in its folder recreates it), so it joins or
+# leaves the stack's network.
+sync_overlays() {
+    # Tool ids hold no spaces, and the loop body must not read the state file as its stdin.
+    # shellcheck disable=SC2013
+    for sy_id in $(cat "$WSTATE"); do
+        in_list "$sy_id" "${FRESH:-}" && continue
+        sync_overlay "$sy_id" "$1"
+        if [ "$OVERLAY_CHANGED" = 1 ]; then
+            compose_in "$sy_id" up -d ||
+                warn "$sy_id: restarting it with its new compose.override.yaml failed; run 'docker compose up -d' in $(expand "$(tf "$sy_id" compose.dir)" "$sy_id")"
+        fi
     done
 }
 
@@ -929,8 +1028,24 @@ install_tools() {
             [ "$it_id" = dashboard ] || pick_add "$it_id"
         done
         sync_tools_env
+        sync_overlays "$(dash_on)"
         say "Now counted as installed (the dashboard no longer shows them as Not installed):$it_bundled"
         return 0
+    fi
+    # A tool that joins the dashboard stack's network (a stack overlay) starts after the stack,
+    # which makes that network: the dashboard goes first.
+    if in_list dashboard "$it_own"; then
+        it_join=0
+        for it_id in $it_own; do
+            [ -z "$(tf "$it_id" stack_overlay.file)" ] || it_join=1
+        done
+        if [ "$it_join" = 1 ]; then
+            it_rest=
+            for it_id in $it_own; do
+                [ "$it_id" = dashboard ] || it_rest="$it_rest $it_id"
+            done
+            it_own="dashboard$it_rest"
+        fi
     fi
     say "To install: $it_own"
     it_deg=$(degraded "$it_after")
@@ -940,6 +1055,7 @@ install_tools() {
     fi
     preflight "$it_own"
     release_files "$it_own"
+    overlay_files "$it_after" "$it_after"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     save_adopted
 
@@ -967,6 +1083,8 @@ install_tools() {
                     die "$it_id: 'claude plugin install' failed. What installed before it is kept; run the same command again to go on"
                 ;;
             *)
+                # Its overlay is in place before its own install starts it.
+                sync_overlay "$it_id" "$(dash_on "$it_after")"
                 run_steps "$it_id" ||
                     die "$it_id: its install failed. What installed before it is kept; run the same command again to go on"
                 ;;
@@ -976,6 +1094,7 @@ install_tools() {
         [ -z "$it_note" ] || say "  $it_id: $(expand "$it_note" "$it_id")"
     done
     rewire_installed
+    sync_overlays "$(dash_on)"
     for it_id in $it_bundled; do
         pick_add "$it_id"
     done
@@ -1017,6 +1136,7 @@ repair_tool() {
     [ -z "$rp_self" ] || rp_need="$rp_need $rp_id"
     preflight "$rp_need"
     [ -z "$rp_self" ] || release_files "$rp_id"
+    overlay_files "$(tr '\n' ' ' <"$WSTATE")" ""
     confirm "Set $rp_id up again?"
     save_adopted
     if [ "$rp_dash" = 1 ]; then
@@ -1028,6 +1148,7 @@ repair_tool() {
         run_steps "$rp_id" ||
             die "$rp_id: its install failed; run the same command again to go on"
     fi
+    sync_overlays "$(dash_on)"
     if [ "$DRY" = 1 ]; then
         say "Dry run: nothing was changed."
     else
@@ -1261,6 +1382,9 @@ remove_tool() {
                 backup_volumes "$rm_id" "$rm_bdir"
                 backup_settings "$rm_id" "$rm_bdir"
             fi
+            # A tool joined to the stack's network leaves it first, so the stack's `down` can
+            # remove the network.
+            [ "$rm_kind" != stack ] || sync_overlays 0
             if [ "$PURGE" = 1 ]; then
                 compose_in "$rm_id" down -v || die "$rm_id: 'docker compose down -v' failed"
             else
@@ -1288,6 +1412,7 @@ remove_tool() {
     fi
     FRESH=
     rewire_installed
+    [ "$rm_kind" = stack ] || sync_overlays "$(dash_on)"
     sync_tools_env
     rm_deg=$(degraded "$(tr '\n' ' ' <"$WSTATE")")
     if [ -n "$rm_deg" ]; then

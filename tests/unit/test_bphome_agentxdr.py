@@ -64,7 +64,7 @@ HEALTH = {"contract": "health/v1", "name": "agentxdr", "version": "0.4.4", "stat
 
 
 class Clock:
-    def __init__(self, t: float = 1_797_000_000.0):  # 2026-12-11T13:20:00Z
+    def __init__(self, t: float = 1_797_000_000.0):  # 2026-12-11T14:40:00Z
         self.t = t
 
     def __call__(self) -> float:
@@ -117,8 +117,8 @@ def secrets_dir(tmp_path) -> Path:
     return d
 
 
-def answer(status: int = 200, **changes) -> tuple:
-    return (status, {**copy.deepcopy(HEALTH), **changes})
+def answer(http: int = 200, **changes) -> tuple:
+    return (http, {**copy.deepcopy(HEALTH), **changes})
 
 
 class Home:
@@ -216,7 +216,7 @@ def test_ok_is_green_and_the_panel_shows_version_status_mode_and_each_check(secr
     assert 'data-state="live"' in panel and '<span class="dot" data-state="green"' in panel
     text = text_of(panel)
     for line in ("Healthy", "Version 0.4.4", "Status ok", "Mode shadow",
-                 "Checked: 2026-12-11 13:20:00 UTC"):
+                 "Checked: 2026-12-11 14:40:00 UTC"):
         assert line in text, line
     assert checks_of(panel) == ["ledger ok 128 records", "judge off not configured",
                                 "broker_feed off not configured", "router_feed ok cursor 42",
@@ -295,7 +295,7 @@ def test_down_and_bad_answers_are_red_with_a_short_reason(secrets_dir, api, caps
     text = text_of(panel)
     assert 'data-state="down"' in panel and '<span class="dot" data-state="red"' in panel
     assert reason in text and "Down" in text, case
-    assert "Last good: 2026-12-11 13:20:00 UTC" in text, case
+    assert "Last good: 2026-12-11 14:40:00 UTC" in text, case
     assert f"Fix: {agentxdr.DOWN_FIX}" in text, case
     # The last good document is not shown as live, and nothing of the answer is.
     for gone in ("Version 0.4.4", "128 records", "Traceback", "x.py", "hello", "Service "
@@ -391,7 +391,7 @@ def test_stale_and_checking_are_never_shown_as_live(secrets_dir, api):
     panel = home.panel()
     assert 'data-state="stale"' in panel and "Stale" in text_of(panel)
     assert "Version 0.4.4" not in text_of(panel)
-    assert "Last good: 2026-12-11 13:20:00 UTC" in text_of(panel)
+    assert "Last good: 2026-12-11 14:40:00 UTC" in text_of(panel)
 
 
 def test_no_proxy_setting_is_read(secrets_dir, api, monkeypatch):

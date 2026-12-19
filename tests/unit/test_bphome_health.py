@@ -456,7 +456,7 @@ def test_the_page_shows_the_fix_line_under_an_amber_ollama_light(home):
         assert f"{len(stack) - 1} of {len(stack)} healthy" in page
         assert '<span class="dot" data-state="amber"' in page
         assert {n: v["word"] for n, v in lights_of(page).items()
-                if n not in ("ollama", "memory", "codehardener")} == {
+                if n not in ("ollama", "memory", "codehardener", "agentxdr")} == {
             name: "Healthy" for name in STACK_LIGHTS if name != "memory"}
 
 

@@ -17,14 +17,18 @@ and is left out of /healthz, the stack's own answer, because an Ollama that is d
 the stack and does not take it down. That light is green or amber, never red, and its
 source always sends its own fix line. codehardener (the owner's ruling, 2026-11-30) is outside
 the stack too: Code Hardener is its own compose project, so /healthz does not count its light,
-which is red when it is installed and does not answer (codehardener.py).
+which is red when it is installed and does not answer (codehardener.py). agentxdr (C5.3) is
+outside the stack the same way: AgentXDR is its own compose project, which the installer joins
+to this stack's `xdr` network while the dashboard is installed; its light is green, amber or
+red as AgentXDR's own health document says, and red when it is installed and does not answer
+(agentxdr.py).
 
 ``tool`` names the Bulletproof tool a light belongs to, as the installer's ``--add`` takes it
 (each tool installs on its own, and the user picks which tools to install). A light with a
 tool may read "Not installed" (ABSENT, grey): its source found that tool not there, from what
 the install set up (BP_TOOLS_NOT_INSTALLED, which compose passes to the home app,
-probes.not_installed, or the key Code Hardener's pairing writes, codehardener.py), never
-from a list kept here. A light that is not installed is never red or amber, /healthz does
+probes.not_installed, which AgentXDR's own source reads too, agentxdr.py; or the key Code
+Hardener's pairing writes, codehardener.py), never from a list kept here. A light that is not installed is never red or amber, /healthz does
 not count it, ``bp status`` does not fail on it, and NEEDS does not follow it; it shows the
 one line that adds the tool (add_line). A light with no tool is the dashboard's own (its
 stores, its front door, its terminal) and is always there: a source that says one of those
@@ -133,6 +137,12 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("codehardener", "Code hardener", "codehardener",
               "Run docker compose logs bphome to see why the check of Code hardener did not "
               "run", stack=False, tool="codehardener"),
+    # AgentXDR (C5.3), its own stack beside this one, joined to it by the installer. Its
+    # source sends the fix line of each state; this one stands for a result gone stale or
+    # missing.
+    LightSpec("agentxdr", "AgentXDR", "agentxdr",
+              "Run docker compose logs bphome to see why the check of AgentXDR did not run",
+              stack=False, tool="agentxdr"),
 )
 
 BY_NAME = {spec.name: spec for spec in LIGHTS}
