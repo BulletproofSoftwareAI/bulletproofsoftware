@@ -72,9 +72,12 @@ LIGHTS: tuple[LightSpec, ...] = (
     # The AAB release (2026-12-09): the gateway's policy decision point. Its line is its own
     # authenticated check: the published node id is the one it signs with, the token gate
     # and the pep token's role hold, and the decision ledger verifies.
+    # Core, not a tool (C5.2, 2026-12-19): the broker can be picked on its own now, but the stack
+    # always runs its own and the gateway blocks on it, so a down broker stays red, never "Not
+    # installed".
     LightSpec("authz-broker", "Agent authorization", "authz-broker",
               "Run docker compose logs authz-broker to see why, then docker compose up -d "
-              "authz-broker", tool="authz-broker"),
+              "authz-broker"),
     # egress: the workspace's one way out (Task 4.10), its own container's gateway.
     LightSpec("egress", "Outbound proxy", "egress",
               "Run docker compose logs egress to see why, then docker compose up -d egress"),
@@ -146,6 +149,23 @@ LIGHTS: tuple[LightSpec, ...] = (
 )
 
 BY_NAME = {spec.name: spec for spec in LIGHTS}
+
+# A light's fix line for one known reason of its own check, where the light's ``fix`` (read
+# the logs, start it again) would send the user the wrong way: (light, the reason's end, the
+# fix). The Terminal is amber until Claude Code is signed in, which no restart changes; the
+# workspace check's sentence is NOT_SIGNED_IN in images/workspace/.../data/check.
+REASON_FIXES: tuple[tuple[str, str, str], ...] = (
+    ("workspace", "Claude Code is not signed in: open the terminal and run /login",
+     "Open Terminal, run claude, then /login, and sign in with your own Claude subscription"),
+)
+
+
+def reason_fix(light: str, reason: str) -> str | None:
+    """The fix line REASON_FIXES names for ``light`` when ``reason`` ends with its sentence."""
+    for name, ending, fix in REASON_FIXES:
+        if name == light and reason.endswith(ending):
+            return fix
+    return None
 
 # Light -> the lights its service needs. The rows are the components that need a model
 # from the user's Ollama (models.REQUIRED_MODELS; tests/unit/test_bphome_health.py pins the

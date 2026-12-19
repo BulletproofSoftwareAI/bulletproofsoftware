@@ -237,7 +237,8 @@
         },
         {
           "tool": "authz-broker",
-          "without": "the gateway asks no broker for a decision before an invocation"
+          "without": "the gateway asks no broker for a decision before an invocation",
+          "manual": "point the gateway at the broker with a pep token (the broker's docs/OPERATIONS.md)"
         }
       ]
     },
@@ -248,13 +249,13 @@
       "description": "Detection and response for AI agents",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
-      "ref": "v0.4.4",
-      "commit": "fc1109cc28c3c4477d6e22255b93794eb4022259",
-      "version": "0.4.4",
+      "ref": "v0.4.5",
+      "commit": "dedd153eeda91fa01667465a9c7ceb7d8e8d3340",
+      "version": "0.4.5",
       "env_file": "{dir}/run/.env",
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.4/install.sh",
-        "sha256": "19df0f76f519a74a9124d99ba0d8885acddb545a009bf22a813dec913400f698",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.5/install.sh",
+        "sha256": "34c2db1973c91cd192fafdbbec31bb44bd0e1edafa9bac19dcc876da596c4ff0",
         "command": "sh install.sh",
         "cwd": "{dir}",
         "env": {
@@ -291,7 +292,8 @@
         },
         {
           "tool": "authz-broker",
-          "without": "AgentXDR alerts only: it pulls no broker decisions"
+          "without": "AgentXDR alerts only: it pulls no broker decisions",
+          "manual": "set AGENTXDR_BROKER_URL and AGENTXDR_BROKER_TOKEN (an auditor token) in AgentXDR's run/.env"
         }
       ],
       "stack_overlay": {
@@ -461,7 +463,8 @@
         "metrics-engine",
         "a2a-gateway",
         "runtime-security",
-        "docs-portal"
+        "docs-portal",
+        "authz-broker"
       ],
       "install": {
         "command": "docker compose --env-file {stack_env} --env-file tools.env pull && docker compose --env-file {stack_env} --env-file tools.env up -d",
@@ -546,8 +549,52 @@
       "kind": "service",
       "title": "Authz broker",
       "description": "Agent authorization and a signed decision ledger",
-      "status": "coming-soon",
-      "reason": "v0.3.1, the release the marketplace pins, has its own install.sh, but the picker does not run it yet (its first run prints the broker's tokens)"
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-authz-broker",
+      "ref": "v0.4.0",
+      "commit": "7e0c7f733b337e05048c1b7eb456e41b6bd16787",
+      "version": "0.4.0",
+      "env_file": "{dir}/run/.env",
+      "install": {
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.4.0/install.sh",
+        "sha256": "28794b112c36c81681a3d81a56df8e669813e0ab62bb239f7bd68e700a139e2f",
+        "command": "sh install.sh --tokens-out {dir}/run/first-run-tokens",
+        "cwd": "{dir}",
+        "env": {
+          "AAB_HOME": "{dir}/run",
+          "AAB_PROJECT": "bp-authz-broker-{home_id}",
+          "AAB_IMAGE": "",
+          "AAB_SKIP_VERIFY": ""
+        },
+        "steps": [
+          [
+            "sh",
+            "install.sh",
+            "--tokens-out",
+            "{dir}/run/first-run-tokens"
+          ]
+        ],
+        "needs": {
+          "cosign": "the broker's install.sh checks its release image's signature with cosign (https://docs.sigstore.dev/cosign/system_config/installation/)"
+        }
+      },
+      "compose": {
+        "dir": "{dir}/run",
+        "args": [
+          "-f",
+          "{dir}/run/compose.yaml",
+          "-p",
+          "bp-authz-broker-{home_id}"
+        ]
+      },
+      "note": "A new broker node writes its first-run tokens (pep, operator, approver) to {dir}/run/first-run-tokens (mode 0600), never to the screen: store them in your vault, then delete the file. A node kept from an earlier install writes none and keeps its earlier credentials.",
+      "optional_links": [
+        {
+          "tool": "agentxdr",
+          "without": "the broker neither asks AgentXDR to check a call before it answers (so AgentXDR cannot hold a call policy allows) nor sends it decision events; if AAB_AGENTXDR_URL is still set in its run/.env from a manual setup, it keeps checking and holds riskier calls while AgentXDR is unreachable: unset AAB_AGENTXDR_URL and AAB_AGENTXDR_TOKEN there and recreate the broker container",
+          "manual": "set AAB_AGENTXDR_URL and AAB_AGENTXDR_TOKEN in the broker's run/.env (its docs/OPERATIONS.md)"
+        }
+      ]
     },
     {
       "name": "process-knowledge-mcp",

@@ -118,14 +118,13 @@ def test_the_tools_are_the_optional_services_and_code_hardener():
     """Pinned once, so a light that moves in or out of a tool is a visible change. A light
     with no tool is the dashboard's own: its stores, front door, terminal and first start."""
     assert TOOLS == {"event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
-                     "authz-broker": ["authz-broker"],
                      "runtime-security": ["runtime-security"],
                      "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
                      "docs-portal": ["docs-portal"],
                      "memory": ["memory", "memory-mcp", "memory-dashboard", "ollama-relay"],
                      "codehardener": ["codehardener"], "agentxdr": ["agentxdr"]}
     assert set(CORE_STACK) == {"first-start", "postgres", "qdrant", "valkey", "egress",
-                               "project-state", "bphome", "front", "workspace"}
+                               "project-state", "bphome", "front", "workspace", "authz-broker"}
     assert lights_module.WORDS[ABSENT] == "Not installed"
     for tool in TOOLS:
         assert lights_module.add_line(tool) == add_line(tool)

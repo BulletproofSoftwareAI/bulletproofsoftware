@@ -113,7 +113,7 @@ from .codehardener import panel_view as codehardener_view
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
                    LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
-from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view
+from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view, reason_fix
 from .memory import HOST as MEMORY_LIGHT
 from .memory import MemoryCache
 from .memory import panel_view as memory_panel_view
@@ -385,7 +385,8 @@ def view(collector: Collector, now: float) -> list[dict]:
         else:
             light.update(state=entry.state, reason=entry.reason, checked=when(entry.checked_at))
             if entry.state != "green":
-                light.update(last_good=when(entry.last_good_at), fix=entry.fix or spec.fix)
+                light.update(last_good=when(entry.last_good_at),
+                             fix=entry.fix or reason_fix(spec.name, entry.reason) or spec.fix)
         light["word"] = WORDS[light["state"]]
         out.append(light)
     # Task 3.5: what /healthz counts, and amber for a light whose service needs an amber one.
