@@ -148,6 +148,10 @@ case "$*" in
     "ps -a --filter label=com.docker.compose.project.working_dir="*)
         [ ! -f "$STUB_DIR/containers" ] ||
             awk -F '\t' -v d="${4#label=com.docker.compose.project.working_dir=}" '$1 == d { print $2 }' "$STUB_DIR/containers" ;;
+    # The containers of a compose project, from the same $STUB_DIR/containers lines.
+    "ps -a --filter label=com.docker.compose.project="*)
+        [ ! -f "$STUB_DIR/containers" ] ||
+            awk -F '\t' -v p="${4#label=com.docker.compose.project=}" '$2 == p { print "id-" NR }' "$STUB_DIR/containers" ;;
     # The volumes a compose file names ($STUB_DIR/compose-volumes), and "<project> <volume>"
     # for each volume Docker has ($STUB_DIR/volumes).
     *" config --volumes") [ ! -f "$STUB_DIR/compose-volumes" ] || cat "$STUB_DIR/compose-volumes" ;;
@@ -1947,6 +1951,18 @@ def test_a_reinstall_beside_data_an_old_installer_kept_starts_it_in_that_project
         in proc.stderr
     assert not any(c.startswith("install.sh ran") for c in world.calls())
     assert world.installed() == [] and not project_record(world).exists()
+    # The one project its volume names match is a live install from another folder: never
+    # adopted, its install is not started, and nothing is recorded.
+    (world.stub / "volumes").write_text("custom ledger\n")
+    (world.stub / "containers").write_text("/elsewhere/agentxdr\tcustom\n")
+    world.log.write_text("")
+    proc = world.run("--add", "agentxdr", "--yes")
+    assert proc.returncode == 1 and \
+        "in the compose project custom, which still has containers started from another folder" \
+        in proc.stderr
+    assert not any(c.startswith("install.sh ran") for c in world.calls())
+    assert world.installed() == [] and not project_record(world).exists()
+    (world.stub / "containers").unlink()
     # A fresh install, with no folder kept, never asks.
     world.log.write_text("")
     ok(world.run("--add", "markdown-for-agents", "--yes"))

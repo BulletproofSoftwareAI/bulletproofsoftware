@@ -1137,6 +1137,15 @@ EOF
 "*) die "$kp_id: $kp_what in more than one compose project ($(printf '%s' "$kp_found" | tr '\n' ' ' | sed 's/ $//')), so the one its kept data is in is unknown; its install was not started. $kp_fix" ;;
         *[!a-z0-9_-]* | [_-]*) die "$kp_id: $kp_what in '$kp_found', which is no compose project name; its install was not started. $kp_fix" ;;
     esac
+    # Volume names are matched across the whole Docker host, so the project found may be a live
+    # install of the same tool from another folder: data a removal kept has no containers left,
+    # and a project that still has any is never adopted (starting it from here would act on it).
+    if [ "$kp_what" != "its containers are" ]; then
+        kp_live=$(docker ps -a --filter "label=com.docker.compose.project=$kp_found" --format '{{.ID}}') ||
+            die "$kp_id: docker ps could not say whether the compose project $kp_found still has containers, so the project of its kept data is unknown; its install was not started. $kp_fix"
+        [ -z "$(printf '%s\n' "$kp_live" | sed '/^$/d')" ] ||
+            die "$kp_id: $kp_what in the compose project $kp_found, which still has containers started from another folder, so it is not data a removal kept beside $kp_dir; its install was not started. $kp_fix"
+    fi
     KP_PROJ=$kp_found
     printf '%s\n' "$KP_PROJ" >"$TMP/project.$kp_id"
     save_project "$kp_id"
