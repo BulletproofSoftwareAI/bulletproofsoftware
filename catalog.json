@@ -581,7 +581,7 @@
           "bp-authz-broker-{home_id}"
         ]
       },
-      "note": "The broker's first-run tokens (pep, operator, approver) are written to {dir}/run/first-run-tokens (mode 0600), never printed: store them in your vault, then delete the file.",
+      "note": "A new broker node writes its first-run tokens (pep, operator, approver) to {dir}/run/first-run-tokens (mode 0600), never to the screen: store them in your vault, then delete the file. A node kept from an earlier install writes none and keeps its earlier credentials.",
       "optional_links": [
         {
           "tool": "agentxdr",

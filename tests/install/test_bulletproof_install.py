@@ -685,6 +685,8 @@ def test_remove_with_purge_deletes_the_volumes_after_the_backup(world):
 
 
 def test_the_broker_stops_before_any_change_without_cosign(world):
+    if shutil.which("cosign", path="/usr/bin:/bin"):
+        pytest.skip("this host has cosign on the test PATH (/usr/bin or /bin)")
     (world.bin / "cosign").unlink()
     proc = world.run("--tools", "governance,authz-broker", "--yes")
     assert proc.returncode == 1
@@ -734,6 +736,17 @@ def test_the_broker_runs_in_a_compose_project_of_its_own(world, tmp_path):
     ok(world.run("--remove", "authz-broker", "--yes"))
     downs = [c for c in world.calls() if c.endswith(" down")]
     assert downs == [f"docker | {d}/run | compose -p {project} down"]
+
+
+def test_the_broker_keeps_its_project_when_the_home_is_spelled_another_way(world):
+    # The id is kept in the home, so BP_HOME with a trailing slash removes the same project.
+    project = home_project(world.bp)
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    assert (world.bp / "home-id").read_text().strip() == project.rsplit("-", 1)[1]
+    world.log.write_text("")
+    ok(world.run("--remove", "authz-broker", "--yes", BP_HOME=f"{world.bp}/"))
+    downs = [c for c in world.calls() if c.endswith(" down")]
+    assert len(downs) == 1 and downs[0].endswith(f"compose -p {project} down")
 
 
 def test_purging_the_broker_backs_up_first_run_tokens_not_yet_collected(world):

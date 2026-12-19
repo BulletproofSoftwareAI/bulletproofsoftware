@@ -38,8 +38,14 @@ HERE=$(cd "$(dirname "$0")" && pwd)
 CATALOG=${BP_CATALOG:-$HERE/catalog.json}
 BP_HOME=${BP_HOME:-${HOME:?HOME is not set}/.bulletproof}
 # HOME_ID: a stable short id of this install home, for names that must not collide with another
-# home's on the same Docker daemon (catalog "{home_id}": the broker's compose project).
-HOME_ID=$(printf '%s' "$BP_HOME" | cksum | cut -d ' ' -f 1)
+# home's on the same Docker daemon (catalog "{home_id}": the broker's compose project). Kept in
+# the home itself once written (save_state), so the same home spelled another way (a trailing
+# slash, a symlink) keeps the id its tools were installed with.
+if [ -f "$BP_HOME/home-id" ]; then
+    HOME_ID=$(cat "$BP_HOME/home-id")
+else
+    HOME_ID=$(printf '%s' "$BP_HOME" | sed 's:/*$::' | cksum | cut -d ' ' -f 1)
+fi
 STACK_DIR=${BP_STACK_DIR:-$HERE}
 STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -350,6 +356,7 @@ save_state() {
     [ "$DRY" = 1 ] && return 0
     mkdir -p "$BP_HOME"
     chmod 700 "$BP_HOME"
+    [ -f "$BP_HOME/home-id" ] || printf '%s\n' "$HOME_ID" >"$BP_HOME/home-id"
     cp "$WSTATE" "$STATE.new"
     mv "$STATE.new" "$STATE"
 }
@@ -849,7 +856,8 @@ degraded() {
                 printf '  %s without %s: %s\n' "$dg_t" "$dg_p" "$dg_w"
             elif in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" && has_env_links "$dg_t"; then
                 printf '  %s is not wired to %s, which runs inside the dashboard stack: %s\n' "$dg_t" "$dg_p" "$dg_w"
-            elif ! in_dashboard "$dg_p" "$1" && [ -n "$(cat_get "$dg_at.manual")" ]; then
+            elif ! in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" &&
+                [ -n "$(cat_get "$dg_at.manual")" ]; then
                 # Both installed is not both connected: a link marked manual is set up by hand
                 # (catalog "manual" says how) until a release wires it.
                 printf '  %s is not wired to %s; set it up by hand: %s\n' "$dg_t" "$dg_p" "$(cat_get "$dg_at.manual")"
