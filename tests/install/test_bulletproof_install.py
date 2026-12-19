@@ -111,7 +111,6 @@ printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
-    "compose exec -T authz-broker aab-entrypoint token create agentxdr-contain --roles responder") echo EXAMPLE-responder-token ;;
     "ps -q --filter label=com.docker.compose.project=$STUB_RUNNING") echo c0 ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
@@ -320,13 +319,10 @@ def test_every_tool_installs_alone(world, tool):
         if step[0] == "docker":
             assert calls[-1] == f"docker | {d} | {' '.join(step[1:])}"
         elif tool == "authz-broker":
-            # The release script, then the one responder token AgentXDR contains with (C5.2),
-            # minted into the broker's env file and loaded by a restart.
-            assert calls[-3].startswith(f"install.sh ran in {d}")
-            assert calls[-2:] == [
-                f"docker | {d}/run | compose exec -T authz-broker aab-entrypoint token create agentxdr-contain --roles responder",
-                f"docker | {d}/run | compose restart authz-broker"]
-            assert "AAB_RESPONDER_TOKEN=EXAMPLE-responder-token\n" in (d / "run" / ".env").read_text()
+            # The release script writes the first-run tokens to a 0600 file, never the screen,
+            # and the note tells the operator to move them into a vault.
+            assert calls[-1].startswith(f"install.sh ran in {d}")
+            assert f"--tokens-out {d}/run/first-run-tokens" in proc.stdout
             assert "store them in your vault, then delete the file" in proc.stdout
         else:
             assert calls[-1].startswith(f"install.sh ran in {d}")
@@ -686,6 +682,18 @@ def test_remove_with_purge_deletes_the_volumes_after_the_backup(world):
     copy = [i for i, c in enumerate(calls) if c.endswith("| cp c1:/data -")]
     assert copy and copy[0] < calls.index(f"docker | {d} | compose down -v")
     assert not d.exists() and world.installed() == []
+
+
+def test_purging_the_broker_backs_up_first_run_tokens_not_yet_collected(world):
+    # After --tokens-out the node keeps only the tokens' hashes: the file is the last copy.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    d = world.tool_dir("authz-broker")
+    (d / "run" / "first-run-tokens").write_text("EXAMPLE first-run tokens\n")
+    ok(world.run("--remove", "authz-broker", "--purge", "--yes"))
+    assert not d.exists()
+    kept = list(world.bp.glob("backups/*/settings/run/first-run-tokens"))
+    assert [k.read_text() for k in kept] == ["EXAMPLE first-run tokens\n"]
+    assert oct(kept[0].stat().st_mode & 0o777) == "0o600"
 
 
 def test_remove_a_plugin_backs_up_its_data_and_keeps_it_unless_purged(world):

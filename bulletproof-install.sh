@@ -1139,18 +1139,20 @@ make_backup_dir() {
 
 # backup_settings ID DIR: copy every .env in the tool's folder, and the .env of its compose
 # folder when that lies elsewhere (the secrets its kept or backed up data needs: a restored
-# database opens only with its own password), into DIR/settings/.
+# database opens only with its own password), into DIR/settings/. A first-run-tokens file left
+# in the folder (the broker's --tokens-out file, not yet moved to a vault) is copied too: after
+# a purge the node keeps only the tokens' hashes, so it is the last copy.
 backup_settings() {
     bs_dir=$(tool_dir "$1")
     bs_cdir=$(expand "$(tf "$1" compose.dir)" "$1")
     case $bs_cdir in "$bs_dir" | "$bs_dir"/*) bs_cdir= ;; esac
     if [ "$DRY" = 1 ]; then
-        printf '  would copy each .env in %s%s into %s/settings\n' "$bs_dir" "${bs_cdir:+ and $bs_cdir/.env}" "$2"
+        printf '  would copy each .env and first-run-tokens in %s%s into %s/settings\n' "$bs_dir" "${bs_cdir:+ and $bs_cdir/.env}" "$2"
         return 0
     fi
     bs_n=0
     : >"$TMP/envs"
-    [ ! -d "$bs_dir" ] || find "$bs_dir" -name .git -prune -o -type f -name .env -print >"$TMP/envs"
+    [ ! -d "$bs_dir" ] || find "$bs_dir" -name .git -prune -o -type f \( -name .env -o -name first-run-tokens \) -print >"$TMP/envs"
     [ -z "$bs_cdir" ] || [ ! -f "$bs_cdir/.env" ] || printf '%s\n' "$bs_cdir/.env" >>"$TMP/envs"
     while IFS= read -r bs_f; do
         case $bs_f in

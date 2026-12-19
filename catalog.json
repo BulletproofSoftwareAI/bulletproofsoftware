@@ -291,20 +291,7 @@
         },
         {
           "tool": "authz-broker",
-          "env": [
-            "AGENTXDR_BROKER_URL",
-            "AGENTXDR_BROKER_CONTAIN_TOKEN"
-          ],
-          "set": {
-            "AGENTXDR_BROKER_URL": "http://host.docker.internal:8440"
-          },
-          "copy": [
-            [
-              "AGENTXDR_BROKER_CONTAIN_TOKEN",
-              "AAB_RESPONDER_TOKEN"
-            ]
-          ],
-          "without": "AgentXDR alerts only: it cannot freeze an agent at the broker"
+          "without": "AgentXDR alerts only: it pulls no broker decisions"
         }
       ]
     },
@@ -576,11 +563,6 @@
             "install.sh",
             "--tokens-out",
             "{dir}/run/first-run-tokens"
-          ],
-          [
-            "sh",
-            "-c",
-            "cd run && grep -q '^AAB_RESPONDER_TOKEN=' .env || { t=$(docker compose exec -T authz-broker aab-entrypoint token create agentxdr-contain --roles responder) && [ -n \"$t\" ] && umask 077 && printf 'AAB_RESPONDER_TOKEN=%s\\n' \"$t\" >> .env && docker compose restart authz-broker; }"
           ]
         ]
       },
@@ -588,7 +570,7 @@
         "dir": "{dir}/run",
         "args": []
       },
-      "note": "The broker's first-run tokens (pep, operator, approver) are written to {dir}/run/first-run-tokens (mode 0600), never printed: store them in your vault, then delete the file. A responder token for AgentXDR's containment is minted once into {dir}/run/.env as AAB_RESPONDER_TOKEN.",
+      "note": "The broker's first-run tokens (pep, operator, approver) are written to {dir}/run/first-run-tokens (mode 0600), never printed: store them in your vault, then delete the file.",
       "optional_links": []
     },
     {
