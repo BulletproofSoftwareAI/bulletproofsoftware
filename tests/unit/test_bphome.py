@@ -1577,3 +1577,10 @@ def test_the_terminal_light_other_faults_keep_the_logs_and_restart_line():
     assert light["fix"] == lights_module.BY_NAME["workspace"].fix
     light = _workspace_light("workspace: not reachable: connection refused", state="red")
     assert light["fix"] == lights_module.BY_NAME["workspace"].fix
+
+
+def test_the_terminal_reason_fix_matches_the_workspace_checks_sentence():
+    check = (REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "services"
+             / "workspace" / "data" / "check").read_text()
+    sentence = re.search(r'^NOT_SIGNED_IN = "([^"]+)"', check, re.M).group(1)
+    assert ("workspace", sentence) in {(n, e) for n, e, _ in lights_module.REASON_FIXES}
