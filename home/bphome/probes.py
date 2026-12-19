@@ -26,6 +26,8 @@ when every store step this release ships is marked done (plan Revision 8, step A
 The ollama light (Task 3.5) is not part of the stack: health.py runs the setup form's
 address check on the address setup stored, under a cap of its own. Nor is the codehardener
 light: codehardener.py asks Code Hardener's own API, and fills the Code hardener view's cache.
+Nor is the agentxdr light (C5.3): agentxdr.py asks AgentXDR's own GET /health, and fills the
+AgentXDR panel's cache.
 Three sources fill no light: the band's (above), metrics-engine's outcomes for the System
 view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
 
@@ -39,7 +41,8 @@ the env file or the shell that runs it, empty unless set. Each light of a tool n
 reads "Not installed" (grey) without asking anything, and a panel that reads one of its
 containers (the Memory panel, the task-outcomes panel) is not asked either. An id that is no
 service light's tool (a tool the dashboard shows no light for, a typo, or codehardener, whose
-light its pairing key decides: codehardener.py) changes nothing, so the
+light its pairing key decides: codehardener.py) changes nothing, and agentxdr makes the AgentXDR
+light grey and nothing else (its own source reads the setting: agentxdr.py), so the
 setting can only ever make a tool grey that the install says is absent: a container that is
 installed and does not answer stays red. The setting chooses nothing else: every address and
 every credential's destination stays a constant.
@@ -233,7 +236,8 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
 
 # The lights whose probe is their own code above or in health.py; every other light is a
 # service container read through its gateway.
-OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "front", "ollama", "codehardener")
+OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "front", "ollama", "codehardener",
+              "agentxdr")
 GATEWAY_HEALTH_PORT = 8099
 # How the gateway's last exit begins when the kernel killed the service for memory (Task 2.11).
 OUT_OF_MEMORY = "out of memory"
@@ -406,10 +410,13 @@ def front_source(store, host: str = FRONT_HEALTH[0], port: int = FRONT_HEALTH[1]
 
 
 def default_sources(store, project, outcomes=None, memory=None,
-                    codehardener=None, environ: Mapping[str, str] | None = None) -> list[Source]:
+                    codehardener=None, environ: Mapping[str, str] | None = None,
+                    agentxdr=None) -> list[Source]:
     """One source per light: the stores' and the front door's own probes, the Ollama check
     on the stored address (health.py), Code Hardener's own API (codehardener.py, which fills
-    ``codehardener``, a CodeHardenerCache), and a gateway source for every other light, each
+    ``codehardener``, a CodeHardenerCache), AgentXDR's own health document (agentxdr.py, which
+    fills ``agentxdr``, an AgentXDRCache, and reads BP_TOOLS_NOT_INSTALLED itself), and a
+    gateway source for every other light, each
     service container by its compose name (the app's own on loopback); a light whose tool
     BP_TOOLS_NOT_INSTALLED names is "Not installed" (not_installed). Then the
     sources that are no light's: the band's summary request to the exporter (project.py), the
@@ -418,6 +425,7 @@ def default_sources(store, project, outcomes=None, memory=None,
     they read (metrics-engine, memory-dashboard) is installed. ``environ`` is the home app's
     environment unless one is given."""
     from . import health
+    from .agentxdr import AgentXDRCache, agentxdr_source
     from .codehardener import CodeHardenerCache, codehardener_source
     from .memory import HOST as MEMORY_LIGHT
     from .outcomes import HOST as OUTCOMES_LIGHT
@@ -426,11 +434,13 @@ def default_sources(store, project, outcomes=None, memory=None,
     env = os.environ if environ is None else environ
     outcomes = outcomes if outcomes is not None else OutcomesCache()
     codehardener = codehardener if codehardener is not None else CodeHardenerCache()
+    agentxdr = agentxdr if agentxdr is not None else AgentXDRCache()
     own = {"first-start": firststart_source(),
            "postgres": postgres_source(store), "qdrant": qdrant_source(store),
            "valkey": valkey_source(store),
            "front": front_source(store), "ollama": health.ollama_source(),
-           "codehardener": codehardener_source(store, codehardener)}
+           "codehardener": codehardener_source(store, codehardener),
+           "agentxdr": agentxdr_source(store, agentxdr, environ=env)}
     assert set(own) == set(OWN_PROBES)
     tools_absent = not_installed(env)
     absent: set[str] = set()

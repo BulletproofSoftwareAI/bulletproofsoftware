@@ -27,7 +27,7 @@ import urllib.parse
 
 import pytest
 
-from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_ABSENT,
+from compose_harness import (EXPECTED_AMBER, EXPECTED_OUTSIDE_ABSENT,
                              REPO_ROOT, SESSION_COOKIE, HarnessError, healthz_answer,
                              signal_service, stopped_reason_ok)
 
@@ -406,7 +406,7 @@ def test_light_red_when_service_stopped(stack):
     wait_all_healthy(stack)
     _, lights = page_lights(stack)
     # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, amber "not installed".
-    assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT, CODEHARDENER_LIGHT])
+    assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT, *EXPECTED_OUTSIDE_ABSENT])
     assert lights[OLLAMA_LIGHT]["reason"] == "ollama: not set yet: no Ollama address is stored"
     assert signal_service(stack, "event-router", "STOP")
     try:

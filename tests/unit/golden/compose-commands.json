@@ -29,6 +29,11 @@
       "internal": true,
       "ipam": {},
       "name": "bulletproofsoftware_work"
+    },
+    "xdr": {
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_xdr"
     }
   },
   "secrets": {},
@@ -1170,7 +1175,8 @@
         "BP_GATEWAY_ALLOW": "front",
         "BP_GATEWAY_FORWARD": "8180:8001",
         "BP_SERVICE": "bphome",
-        "BP_TOOLS_NOT_INSTALLED": ""
+        "BP_TOOLS_JOINED": "",
+        "BP_TOOLS_NOT_INSTALLED": "agentxdr"
       },
       "extra_hosts": [
         "host.docker.internal=host-gateway"
@@ -1217,7 +1223,8 @@
         "agent": null,
         "edge": null,
         "internal": null,
-        "work": null
+        "work": null,
+        "xdr": null
       },
       "read_only": true,
       "restart": "unless-stopped",

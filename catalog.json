@@ -295,7 +295,11 @@
           "without": "AgentXDR alerts only: it pulls no broker decisions",
           "manual": "set AGENTXDR_BROKER_URL and AGENTXDR_BROKER_TOKEN (an auditor token) in AgentXDR's run/.env"
         }
-      ]
+      ],
+      "stack_overlay": {
+        "file": "agentxdr.bps.yaml",
+        "why": "joins AgentXDR to the dashboard's internal xdr network as agentxdr, so the dashboard's AgentXDR light can read its /health"
+      }
     },
     {
       "name": "runtime-security",

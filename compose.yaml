@@ -805,15 +805,21 @@ services:
     # volumes, so the files the home app writes there carry them (shares.py).
     group_add: ["7005", "7400", "7018", "7019"]
     # BP_TOOLS_NOT_INSTALLED: the ids of the tools the install left out, from the env file or
-    # the shell that runs compose (empty unless set). A light whose tool it names is grey, "Not
-    # installed", and neither it nor its panels are asked (home/bphome/probes.py,
-    # not_installed). It chooses no address and no credential's destination: those stay
-    # constants in the home app.
+    # the shell that runs compose (the installer's tools.env always sets it, empty when nothing
+    # is left out). A light whose tool it names is grey, "Not installed", and neither it nor its
+    # panels are asked (home/bphome/probes.py, not_installed). Unset, in a stack started by hand
+    # with no tools.env, it is "agentxdr": only the installer joins AgentXDR to this stack (the
+    # xdr network, below), so such a stack has none beside it (C5.3). BP_TOOLS_JOINED: the ids
+    # of the tools beside the stack that the installer joined to it (tools.env); empty unless
+    # set, so AgentXDR's light is "Not installed" until the installer names it there, whatever
+    # BP_TOOLS_NOT_INSTALLED says (a list kept from before C5.3 never named agentxdr). Neither
+    # chooses an address or a credential's destination: those stay constants in the home app.
     environment:
       BP_SERVICE: bphome
       BP_GATEWAY_FORWARD: "8180:8001"
       BP_GATEWAY_ALLOW: "front"
-      BP_TOOLS_NOT_INSTALLED: "${BP_TOOLS_NOT_INSTALLED:-}"
+      BP_TOOLS_NOT_INSTALLED: "${BP_TOOLS_NOT_INSTALLED-agentxdr}"
+      BP_TOOLS_JOINED: "${BP_TOOLS_JOINED:-}"
     # The first-start light (plan Revision 8, step A) and the setup gate (Task 3.1) read
     # the store steps' markers that firststart writes: the second mount is that one
     # directory of the state volume, read-only (the root, 0700, stays out of reach; the
@@ -849,7 +855,11 @@ services:
     # services (home/bphome/ollama.py). bphome publishes no port on it. agent (Task 4.4, M4
     # slice S9): the terminal's network, for the light "Terminal", which reads workspace:8099;
     # bphome's own gateway still lets in front alone, so the terminal reaches nothing of it.
-    networks: [edge, internal, work, agent]
+    # xdr (C5.3): AgentXDR's way in, for the AgentXDR light and panel, which read
+    # agentxdr:8701/health; AgentXDR, its own compose project, joins it only by the overlay the
+    # installer writes beside it (agentxdr/agentxdr.bps.yaml). The gateway lets in front alone
+    # here too, so AgentXDR reaches nothing of the home app.
+    networks: [edge, internal, work, agent, xdr]
     # The address the setup form suggests, http://host.docker.internal:11434: Docker
     # Desktop knows the name by itself; on Linux this line gives it the host's gateway
     # address (spec F6).
@@ -2010,6 +2020,13 @@ networks:
   install:
     internal: true
   agent:
+    internal: true
+  # C5.3: the home app's network to AgentXDR, which runs as its own compose project beside this
+  # stack and joins this network, as `agentxdr`, only through the overlay the installer writes
+  # beside it (agentxdr/agentxdr.bps.yaml) while the dashboard is installed. Internal: no way
+  # out through it. bphome is the one service of this stack on it; never the terminal, which
+  # is untrusted and on `agent` (tests/unit/test_agentxdr_beside.py).
+  xdr:
     internal: true
   # The host-stores profile's (opt-in, gap 7a): the network the relay's two published
   # ports go through, on 127.0.0.1 only. Not internal, because a published port needs a

@@ -4,7 +4,8 @@ Each Bulletproof tool installs on its own, so a dashboard may run beside any sub
 A light that belongs to a tool (lights.LightSpec.tool) reads "Not installed" when its source
 finds that tool not there, from what is actually present: the host configured for its
 container (its id in BP_TOOLS_NOT_INSTALLED, which compose.yaml passes to the home app from
-the env file or the shell; probes.not_installed) or, for Code Hardener, the read key its pairing
+the env file or the shell; probes.not_installed; AgentXDR's light, outside the stack, reads the
+same setting: tests/unit/test_bphome_agentxdr.py) or, for Code Hardener, the read key its pairing
 writes (tests/unit/test_bphome_codehardener.py). These tests pin the rules:
 
   - a tool that is not installed is never red or amber, on the light or on its panel;
@@ -41,7 +42,7 @@ from test_bphome_look import themes  # noqa: E402
 from test_compose_config import DEV_ENV, config, services  # noqa: E402
 
 from bphome import app as home_app  # noqa: E402
-from bphome import codehardener, health, probes, status  # noqa: E402
+from bphome import agentxdr, codehardener, health, probes, status  # noqa: E402
 from bphome import lights as lights_module  # noqa: E402
 from bphome.collector import Collector, Result, Source  # noqa: E402
 from bphome.lights import ABSENT, LIGHTS  # noqa: E402
@@ -62,7 +63,7 @@ CORE_STACK = [spec.name for spec in LIGHTS if spec.stack and spec.tool is None]
 # The panels that read a tool's container: the overview's (by data-panel) and the System
 # view's task outcomes.
 OVERVIEW_PANELS = {"memory": "memory", "docs": "docs-portal", "compliance": "compliance",
-                   "codehardener": "codehardener"}
+                   "codehardener": "codehardener", "agentxdr": "agentxdr"}
 
 
 def add_line(tool: str) -> str:
@@ -121,7 +122,7 @@ def test_the_tools_are_the_optional_services_and_code_hardener():
                      "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
                      "docs-portal": ["docs-portal"],
                      "memory": ["memory", "memory-mcp", "memory-dashboard", "ollama-relay"],
-                     "codehardener": ["codehardener"]}
+                     "codehardener": ["codehardener"], "agentxdr": ["agentxdr"]}
     assert set(CORE_STACK) == {"first-start", "postgres", "qdrant", "valkey", "egress",
                                "project-state", "bphome", "front", "workspace", "authz-broker"}
     assert lights_module.WORDS[ABSENT] == "Not installed"
@@ -209,7 +210,7 @@ def test_a_tool_installed_and_down_is_still_red(app_home, tool):
         assert r.status_code == 503
         assert r.text == (f"healthz: {len(STACK) - len(stack)} of {len(STACK)} services "
                           f"healthy; not healthy: {', '.join(stack)}\n")
-    else:  # Code Hardener: outside the stack, installed or not.
+    else:  # Code Hardener and AgentXDR: outside the stack, installed or not.
         assert r.status_code == 200
     assert bp_status(collector, clock)[0] == 1
 
@@ -365,15 +366,32 @@ def test_default_sources_take_presence_from_the_setting(secrets_dir):
 
 
 def test_an_id_that_is_no_light_s_tool_changes_nothing(secrets_dir):
-    """A tool the dashboard shows no light for (here one the catalog may offer), a typo, and
+    """A tool the dashboard shows no light for (here one the catalog offers), a typo, and
     Code Hardener (whose light reads its pairing key, not this setting) leave every source
     as it is installed."""
     installed = sources_for(secrets_dir, {}, memory=MemoryCache())
-    named = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED": "agentxdr,memroy,codehardener"},
+    named = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED":
+                                      "markdown-for-agents,memroy,codehardener"},
                         memory=MemoryCache())
     assert set(named) == set(installed)
     for key in named:
         assert named[key].fn.__qualname__ == installed[key].fn.__qualname__, key
+
+
+def test_agentxdr_named_switches_the_agentxdr_light_only(secrets_dir):
+    """AgentXDR runs beside the stack, not in it, and its light reads the same setting
+    (home/bphome/agentxdr.py): named there, its light is "Not installed" and nothing is asked;
+    every other source is as it is installed."""
+    installed = sources_for(secrets_dir, {}, memory=MemoryCache())
+    named = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED": "agentxdr"},
+                        memory=MemoryCache())
+    assert set(named) == set(installed)
+    for key in named:
+        if key != "agentxdr":
+            assert named[key].fn.__qualname__ == installed[key].fn.__qualname__, key
+    assert answers(named["agentxdr"]) == {"agentxdr": Result(
+        ABSENT, "agentxdr: not installed: BP_TOOLS_NOT_INSTALLED names agentxdr")}
+    assert named["agentxdr"].decides_presence
 
 
 def test_an_installed_tool_whose_container_does_not_answer_is_red_not_absent(secrets_dir,
@@ -394,12 +412,24 @@ def test_an_installed_tool_whose_container_does_not_answer_is_red_not_absent(sec
 
 
 def test_compose_passes_the_setting_and_nothing_else(tmp_path):
-    """compose.yaml hands bphome BP_TOOLS_NOT_INSTALLED, empty unless the env file or the
-    shell sets it. No address or other value comes from it."""
+    """compose.yaml hands bphome BP_TOOLS_NOT_INSTALLED as the env file or the shell sets it,
+    even empty. Unset (a stack started by hand, with no tools.env), it is "agentxdr": only the
+    installer joins AgentXDR to the stack, so a stack it did not set up has none beside it.
+    BP_TOOLS_JOINED, the tools the installer joined to the stack, is passed the same way, empty
+    unless set. No address or other value comes from either."""
     env = services(config("compose.yaml"))["bphome"]["environment"]
     assert env == {"BP_SERVICE": "bphome", "BP_GATEWAY_FORWARD": "8180:8001",
-                   "BP_GATEWAY_ALLOW": "front", "BP_TOOLS_NOT_INSTALLED": ""}
-    assert probes.not_installed(env) == frozenset()
+                   "BP_GATEWAY_ALLOW": "front", "BP_TOOLS_NOT_INSTALLED": "agentxdr",
+                   "BP_TOOLS_JOINED": ""}
+    assert probes.not_installed(env) == {"agentxdr"} and agentxdr.joined(env) == frozenset()
+    # A list kept from before, which never named agentxdr, does not join AgentXDR.
+    kept = services(config("compose.yaml", BP_TOOLS_NOT_INSTALLED="memory,event-router"))
+    assert agentxdr.joined(kept["bphome"]["environment"]) == frozenset()
+    joined = services(config("compose.yaml", BP_TOOLS_JOINED="agentxdr"))["bphome"]
+    assert joined["environment"]["BP_TOOLS_JOINED"] == "agentxdr"
+    # Set and empty, as the installer writes it when nothing is left out: nothing is grey.
+    empty = services(config("compose.yaml", BP_TOOLS_NOT_INSTALLED=""))["bphome"]
+    assert empty["environment"]["BP_TOOLS_NOT_INSTALLED"] == ""
     # From the shell that runs compose.
     shell = services(config("compose.yaml", BP_TOOLS_NOT_INSTALLED="memory"))["bphome"]
     assert shell["environment"]["BP_TOOLS_NOT_INSTALLED"] == "memory"
@@ -510,15 +540,22 @@ def _assigned(path: Path, name: str):
     raise AssertionError(f"{name} is not assigned in {path}")
 
 
-def test_the_container_suite_expects_code_hardener_s_own_not_installed_light():
+def test_the_container_suite_expects_the_outside_lights_own_not_installed_lines():
+    """A test stack runs without Code Hardener (no pairing key) and without AgentXDR (started
+    by hand: BP_TOOLS_NOT_INSTALLED unset names it): both lights are grey, with their own
+    reasons and add lines."""
     import ast
     harness = REPO_ROOT / "tests" / "container" / "compose_harness.py"
     expected = _assigned(harness, "EXPECTED_OUTSIDE_ABSENT")
-    assert isinstance(expected, ast.Dict) and len(expected.values) == 1
+    assert isinstance(expected, ast.Dict) and len(expected.values) == 2
     assert ast.literal_eval(_assigned(harness, "CODEHARDENER_LIGHT")) == codehardener.LIGHT
-    reason, add = ast.literal_eval(expected.values[0])
-    assert reason == codehardener.NOT_INSTALLED
-    assert add == lights_module.add_line(lights_module.BY_NAME[codehardener.LIGHT].tool)
+    assert ast.literal_eval(_assigned(harness, "AGENTXDR_LIGHT")) == agentxdr.LIGHT
+    keys = [ast.literal_eval(_assigned(harness, k.id)) for k in expected.keys]
+    lines = dict(zip(keys, (ast.literal_eval(v) for v in expected.values)))
+    assert lines == {
+        codehardener.LIGHT: (codehardener.NOT_INSTALLED, lights_module.add_line("codehardener")),
+        agentxdr.LIGHT: (probes.not_installed_reason(agentxdr.LIGHT, "agentxdr"),
+                         lights_module.add_line("agentxdr"))}
 
 
 def test_the_browser_suite_knows_every_word_a_light_can_show():

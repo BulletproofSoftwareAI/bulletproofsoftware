@@ -21,7 +21,9 @@
 #     default images.lock).
 # A hard dependency installs with the tool that needs it (conductor-dev needs conductor-kernel).
 # A soft link wires two tools together only when both are installed; a missing partner turns a
-# feature off and never fails the install. Secrets it generates are written to the tool's own
+# feature off and never fails the install. A tool the dashboard reaches beside its stack (catalog
+# "stack_overlay": AgentXDR) gets the release's overlay as compose.override.yaml in its compose
+# folder while the dashboard is installed, and loses it when the dashboard goes. Secrets it generates are written to the tool's own
 # .env (mode 0600) and never printed.
 #
 # Needs: a POSIX shell, awk, sed, od, tar; claude for plugins; git and docker (with compose) for
@@ -44,6 +46,7 @@ STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 STATE=$BP_HOME/installed
 PICKS=$BP_HOME/picked-in-dashboard
+PROJECTS=$BP_HOME/projects
 TOOLS_ENV=$STACK_DIR/tools.env
 LINK_BEGIN='# >>> bulletproof-install links: written by bulletproof-install.sh, which replaces this block'
 LINK_END='# <<< bulletproof-install links'
@@ -353,6 +356,11 @@ check_catalog() {
                 '' | .* | *[!A-Za-z0-9._-]*) die "catalog: $c_id's install.files names '$c_f', which is not a plain file name" ;;
             esac
         done <"$TMP/files"
+        c_ov=$(tf "$c_id" stack_overlay.file)
+        case $c_ov in
+            '') ;;
+            .* | *[!A-Za-z0-9._-]*) die "catalog: $c_id's stack_overlay.file names '$c_ov', which is not a plain file name" ;;
+        esac
         [ "$c_status" = available ] || continue
         case $c_kind in
             plugin) [ -n "$(tf "$c_id" plugin)" ] || die "catalog: the plugin $c_id names no plugin" ;;
@@ -497,10 +505,11 @@ stack_running() {
     [ -n "$sr_ids" ]
 }
 
-# adopt_stack IDS: when IDS (with what they need) holds the dashboard or a tool it runs, the
-# dashboard is not installed by this script, and its stack is running, count the stack as
-# installed with every tool it runs picked: that is what its lights show with no tools.env.
-# Only the working copies change here; save_adopted writes them once the user has said yes.
+# adopt_stack IDS: when IDS (with what they need) holds the dashboard, a tool it runs, or a tool
+# with a stack overlay (which joins the stack), the dashboard is not installed by this script,
+# and its stack is running, count the stack as installed with every tool it runs picked: that is
+# what its lights show with no tools.env. Only the working copies change here; save_adopted
+# writes them once the user has said yes.
 adopt_stack() {
     ADOPTED=0
     tool_idx dashboard >/dev/null 2>&1 || return 0
@@ -508,7 +517,8 @@ adopt_stack() {
     as_bundles=$(tf_list dashboard bundles | tr '\n' ' ')
     as_hit=0
     for as_id in $(with_deps "$1"); do
-        if [ "$as_id" = dashboard ] || in_list "$as_id" "$as_bundles"; then
+        if [ "$as_id" = dashboard ] || in_list "$as_id" "$as_bundles" ||
+            [ -n "$(tf "$as_id" stack_overlay.file)" ]; then
             as_hit=1
         fi
     done
@@ -591,6 +601,131 @@ release_files() {
             [ -f "$rf_cwd/$rf_f" ] ||
                 die "$rf_id needs $rf_f in $rf_cwd: download it from the same release as this script (docs/install.md); nothing was changed"
         done
+    done
+}
+
+# ---------------------------------------------------------------------------------------------
+# Stack overlays (C5.3). A tool that runs beside the dashboard stack, as its own compose project,
+# and that the dashboard reaches (catalog "stack_overlay": AgentXDR, whose light the dashboard
+# fills from its /health) has a compose.override.yaml in its compose folder while the dashboard
+# is installed: the release file the catalog names (beside the stack's files, from the same
+# release as this script), with the stack's compose project for ${BP_PROJECT:-...}. The tool's
+# own `docker compose up -d` merges it unasked. Without the dashboard the file is not there. A
+# compose.override.yaml this script did not write (its first line is not OVERLAY_MARK) is the
+# user's own: it is never replaced or removed. So is an override under another name Compose
+# loads unasked (OVERLAY_OTHERS): Compose merges only one, so beside it none is written.
+OVERLAY_MARK='# Written by bulletproof-install.sh from the release overlay; it rewrites or removes this file.'
+OVERLAY_OTHERS='compose.override.yml docker-compose.override.yml docker-compose.override.yaml'
+
+overlay_target() { printf '%s/compose.override.yaml' "$(expand "$(tf "$1" compose.dir)" "$1")"; }
+
+# dash_on [PLANNED]: 1 when the dashboard is installed (or in PLANNED), else 0.
+dash_on() {
+    if is_installed dashboard || in_list dashboard "${1-}"; then echo 1; else echo 0; fi
+}
+
+# overlay_files IDS PLANNED: with the dashboard installed or in PLANNED, every tool of IDS with a
+# stack overlay needs its release file beside the stack; checked before any change.
+overlay_files() {
+    [ "$(dash_on "$2")" = 1 ] || return 0
+    for of_id in $1; do
+        of_f=$(tf "$of_id" stack_overlay.file)
+        [ -n "$of_f" ] || continue
+        [ -f "$STACK_DIR/$of_f" ] ||
+            die "$of_id needs $of_f in $STACK_DIR: download it from the same release as this script (docs/install.md); nothing was changed"
+    done
+}
+
+# sync_overlay ID WANT: ID's compose.override.yaml written (WANT 1) or absent (WANT 0).
+# OVERLAY_CHANGED is 1 when it changed (for a dry run: would change); overlay_undo ID puts back
+# what was there before.
+sync_overlay() {
+    OVERLAY_CHANGED=0
+    so_f=$(tf "$1" stack_overlay.file)
+    [ -n "$so_f" ] || return 0
+    so_to=$(overlay_target "$1")
+    so_user=
+    if [ -f "$so_to" ] && [ "$(head -n 1 "$so_to")" != "$OVERLAY_MARK" ]; then
+        so_user=$so_to
+    fi
+    # Beside an override under another name none is written; one this script wrote is still
+    # removed (the user's may have come after it), and the user's is left as it is.
+    if [ "$2" = 1 ] || [ ! -f "$so_to" ]; then
+        for so_n in $OVERLAY_OTHERS; do
+            [ -n "$so_user" ] || [ ! -f "$(dirname "$so_to")/$so_n" ] || so_user=$(dirname "$so_to")/$so_n
+        done
+    fi
+    if [ -n "$so_user" ]; then
+        warn "$1: $so_user was not written by bulletproof-install.sh; it is left as it is (the dashboard reaches $1 only while that folder's compose files join it to the stack as $so_f does)"
+        return 0
+    fi
+    if [ "$2" = 0 ]; then
+        [ -f "$so_to" ] || return 0
+        OVERLAY_CHANGED=1
+        if [ "$DRY" = 1 ]; then
+            printf '  would remove %s (the dashboard is not installed)\n' "$so_to"
+            return 0
+        fi
+        cp "$so_to" "$TMP/overlay.undo"
+        rm -f "$so_to"
+        say "  $1: removed $so_to (the dashboard is not installed)"
+        return 0
+    fi
+    if [ ! -f "$STACK_DIR/$so_f" ]; then
+        warn "$1: $so_f is not in $STACK_DIR, so $so_to is not written and the dashboard cannot reach $1: download it from the same release as this script and run --add $1"
+        return 0
+    fi
+    # The stack's project as its own compose commands resolve it (compose_project: docker compose
+    # config with the same env files, so a COMPOSE_PROJECT_NAME in $STACK_ENV and a
+    # compose.override.yaml beside it count): its xdr network is <project>_xdr. When docker
+    # compose config fails there, stack_project stands in.
+    so_proj=$(compose_project dashboard || stack_project)
+    {
+        printf '%s\n' "$OVERLAY_MARK"
+        P="$so_proj" awk 'function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }
+            { print rep($0, "${BP_PROJECT:-bulletproofsoftware}", ENVIRON["P"]) }' "$STACK_DIR/$so_f"
+    } >"$TMP/overlay"
+    if [ -f "$so_to" ] && cmp -s "$TMP/overlay" "$so_to"; then
+        return 0
+    fi
+    OVERLAY_CHANGED=1
+    if [ "$DRY" = 1 ]; then
+        printf '  would write %s (joins %s to the dashboard stack %s)\n' "$so_to" "$1" "$so_proj"
+        return 0
+    fi
+    if [ -f "$so_to" ]; then cp "$so_to" "$TMP/overlay.undo"; else rm -f "$TMP/overlay.undo"; fi
+    mkdir -p "$(dirname "$so_to")"
+    cp "$TMP/overlay" "$so_to.new"
+    mv "$so_to.new" "$so_to"
+    say "  $1: wrote $so_to (joins it to the dashboard stack $so_proj)"
+}
+
+overlay_undo() {
+    ou_to=$(overlay_target "$1")
+    if [ -f "$TMP/overlay.undo" ]; then
+        cp "$TMP/overlay.undo" "$ou_to.new"
+        mv "$ou_to.new" "$ou_to"
+    else
+        rm -f "$ou_to"
+    fi
+}
+
+# sync_overlays WANT: sync_overlay every tool installed before this run (FRESH aside), and start
+# again each whose file changed (docker compose up -d in its folder recreates it), so it joins or
+# leaves the stack's network. When that start fails, the file is put back as it was, so the
+# same command sees the change again and retries, and the run stops there: nothing after it (the
+# stack's `down` on --remove dashboard) is done.
+sync_overlays() {
+    # Tool ids hold no spaces, and the loop body must not read the state file as its stdin.
+    # shellcheck disable=SC2013
+    for sy_id in $(cat "$WSTATE"); do
+        in_list "$sy_id" "${FRESH:-}" && continue
+        sync_overlay "$sy_id" "$1"
+        if [ "$OVERLAY_CHANGED" = 1 ]; then
+            compose_in "$sy_id" up -d && continue
+            [ "$DRY" = 1 ] || overlay_undo "$sy_id"
+            die "$sy_id: starting it again with its compose.override.yaml $([ "$1" = 1 ] && echo written || echo removed) failed, so that file is put back as it was. What was done before it is kept; run the same command again to go on ('docker compose up -d' in $(expand "$(tf "$sy_id" compose.dir)" "$sy_id") shows why)"
+        fi
     done
 }
 
@@ -775,6 +910,22 @@ run_steps() {
     if [ "$DRY" = 0 ] && [ ! -d "$rs_cwd" ]; then
         die "$rs_id: its install folder $rs_cwd does not exist"
     fi
+    # A service removed with its data kept still has its project record: its install starts it
+    # again in that project (COMPOSE_PROJECT_NAME), with the volumes it kept. With no record, a
+    # folder kept from before projects were recorded is started in the project Docker finds
+    # its kept data in (kept_project).
+    rs_proj=
+    if records_project "$rs_id" && [ -f "$PROJECTS/$rs_id" ]; then
+        rs_proj=$(cat "$PROJECTS/$rs_id")
+        case $rs_proj in
+            '' | *[!a-z0-9_-]* | [_-]*)
+                die "$rs_id: $PROJECTS/$rs_id holds no compose project name (lower case letters, digits, - and _); write the name of the compose project its kept data is in there (one line), or delete the file to start it in the project its own files make, and run this again" ;;
+        esac
+        say "  $rs_id: its install starts it in the compose project $rs_proj, which $PROJECTS/$rs_id records from its earlier install"
+    elif records_project "$rs_id" && [ -f "$TMP/kept.$rs_id" ]; then
+        kept_project "$rs_id"
+        rs_proj=$KP_PROJ
+    fi
     while [ "$rs_k" -lt "$rs_n" ]; do
         set --
         if [ -n "$rs_env" ]; then
@@ -790,9 +941,215 @@ EOF
         done <<EOF
 $(cat_list "tools.$rs_i.install.steps.$rs_k")
 EOF
-        run_in "$rs_cwd" "$@" || return 1
+        (own_project "$rs_id" && { [ -z "$rs_proj" ] || export COMPOSE_PROJECT_NAME="$rs_proj"; } &&
+            run_in "$rs_cwd" "$@") || return 1
         rs_k=$((rs_k + 1))
     done
+}
+
+# own_project ID: in the subshell that runs ID's commands, COMPOSE_PROJECT_NAME is the dashboard
+# stack's alone (stack_project): any other tool's compose commands, its install's included, use
+# the project its own compose files make, so a name meant for the stack never moves a tool that
+# runs beside it into the stack's project.
+own_project() {
+    [ "$(tf "$1" kind)" = stack ] || unset COMPOSE_PROJECT_NAME
+}
+
+# A service's install records the compose project its compose commands use (own_project: the
+# one Compose resolves from its own files, compose_project) in $PROJECTS/<tool>, mode 0600, so a
+# repair, a restart and its removal address that project whatever COMPOSE_PROJECT_NAME the
+# caller has then. A removal that keeps its data keeps the record too, for a later --add; a
+# --purge deletes it. A service whose compose.args name its project (-p: the broker, Code
+# Hardener) needs no record.
+
+# records_project ID: ID is a service whose compose project is recorded.
+records_project() {
+    [ "$(tf "$1" kind)" = service ] || return 1
+    [ -n "$(tf "$1" compose.dir)" ] || return 1
+    ! cat_list "tools.$(tool_idx "$1").compose.args" | grep -Eqx -e '-p.*' -e '--project-name(=.*)?'
+}
+
+# own_files_project ID: the compose project ID's own files make with COMPOSE_PROJECT_NAME unset,
+# as Compose picks it: COMPOSE_PROJECT_NAME in its compose folder's .env, else the top-level name
+# of its compose file, else the folder's name (lower case; a-z, 0-9, - and _ only).
+own_files_project() {
+    ofp_dir=$(expand "$(tf "$1" compose.dir)" "$1")
+    ofp_name=$(env_value "$ofp_dir/.env" COMPOSE_PROJECT_NAME)
+    if [ -z "$ofp_name" ]; then
+        for ofp_f in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+            [ -f "$ofp_dir/$ofp_f" ] || continue
+            ofp_name=$(sed -n 's/^name:[[:space:]]*["'"'"']\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p' "$ofp_dir/$ofp_f" | head -n 1)
+            break
+        done
+    fi
+    [ -n "$ofp_name" ] || ofp_name=$(basename "$ofp_dir")
+    printf '%s' "$ofp_name" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cd 'a-z0-9_-'
+}
+
+# compose_project ID: the compose project Compose itself resolves for ID with COMPOSE_PROJECT_NAME
+# unset (own_project), in its compose folder with its compose.args: the top-level name that
+# `docker compose config` prints, so a compose.override.yaml of the user's that names another
+# project counts. Its output, which holds the values of the tool's .env, is read for that line
+# alone and never shown or kept. Returns 1 when docker compose config fails or names no
+# project. Asked once a run.
+compose_project() {
+    cp_id=$1
+    if [ ! -s "$TMP/compose-project.$cp_id" ]; then
+        cp_i=$(tool_idx "$cp_id")
+        cp_dir=$(expand "$(cat_get "tools.$cp_i.compose.dir")" "$cp_id")
+        set -- docker compose
+        while IFS= read -r cp_a; do
+            [ -z "$cp_a" ] || set -- "$@" "$(expand "$cp_a" "$cp_id")"
+        done <<EOF
+$(cat_list "tools.$cp_i.compose.args")
+EOF
+        cp_out=$(cd "$cp_dir" 2>/dev/null && own_project "$cp_id" && "$@" config 2>/dev/null) || return 1
+        cp_name=$(printf '%s\n' "$cp_out" | sed -n 's/^name:[[:space:]]*//p' | head -n 1 | tr -d "\"'")
+        cp_out=
+        case $cp_name in
+            '' | *[!a-z0-9_-]* | [_-]*) return 1 ;;
+        esac
+        printf '%s\n' "$cp_name" >"$TMP/compose-project.$cp_id"
+    fi
+    cat "$TMP/compose-project.$cp_id"
+}
+
+# install_project ID: the compose project ID's install just started it in, to record: the one
+# Compose resolves (compose_project). Should docker compose config fail, its own files' project
+# (own_files_project) stands in only when no container, running or stopped, was started from
+# its compose folder; otherwise, or when docker ps fails, it returns 1.
+install_project() {
+    compose_project "$1" && return 0
+    ip_dir=$(expand "$(tf "$1" compose.dir)" "$1")
+    ip_found=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$ip_dir" --format '{{.Label "com.docker.compose.project"}}') || return 1
+    [ -z "$(printf '%s\n' "$ip_found" | sed '/^$/d')" ] || return 1
+    own_files_project "$1"
+}
+
+# write_project ID NAME: record NAME as ID's compose project (a dry run writes nothing).
+write_project() {
+    [ "$DRY" = 0 ] || return 0
+    mkdir -p "$PROJECTS" && chmod 700 "$BP_HOME" "$PROJECTS" &&
+        (umask 077 && printf '%s\n' "$2" >"$PROJECTS/$1.new") && mv "$PROJECTS/$1.new" "$PROJECTS/$1"
+}
+
+# resolve_project ID [strict]: PROJECT_ARG is the compose project to name (-p) on ID's compose
+# commands, or "" when it is the one its own files make. That is the one $PROJECTS/ID records.
+# A service installed before projects were recorded ran in whatever COMPOSE_PROJECT_NAME its
+# install was given, so none is guessed: Docker says which project its containers, running or
+# stopped, are in (Compose labels each with com.docker.compose.project.working_dir, the folder
+# it was started from, and com.docker.compose.project). One found is used, and save_project
+# records it. None found: a removal (strict) stops before any change, and anything else uses
+# its own files' project, as no container of that folder exists. More than one, or Docker
+# failing to say: a removal stops, and anything else returns 1 so the command is not run.
+resolve_project() {
+    PROJECT_ARG=
+    pj_dir=$(expand "$(tf "$1" compose.dir)" "$1")
+    pj_fix="Write the name of the compose project it runs in to $PROJECTS/$1 (one line) and run this again"
+    if [ -f "$PROJECTS/$1" ]; then
+        pj_rec=$(cat "$PROJECTS/$1")
+        case $pj_rec in
+            '' | *[!a-z0-9_-]* | [_-]*) pj_why="$PROJECTS/$1 holds no compose project name (lower case letters, digits, - and _)" ;;
+            *) pj_why= ;;
+        esac
+    elif [ -f "$TMP/project.$1" ]; then
+        pj_rec=$(cat "$TMP/project.$1") pj_why=
+    elif ! pj_found=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$pj_dir" --format '{{.Label "com.docker.compose.project"}}'); then
+        pj_rec='' pj_why="docker ps could not say which compose project the containers of $pj_dir are in"
+    else
+        pj_found=$(printf '%s\n' "$pj_found" | sed '/^$/d' | sort -u)
+        pj_rec='' pj_why=''
+        case $pj_found in
+            '')
+                [ "${2-}" != strict ] ||
+                    die "$1: no container, running or stopped, was started from $pj_dir, so the compose project it runs in is unknown (it was installed before this script recorded it); nothing was changed. $pj_fix"
+                : >"$TMP/project.$1"
+                ;;
+            *"
+"*) pj_why="containers of more than one compose project were started from $pj_dir: $(printf '%s' "$pj_found" | tr '\n' ' ')" ;;
+            *)
+                pj_rec=$pj_found
+                printf '%s\n' "$pj_rec" >"$TMP/project.$1"
+                say "  $1: its containers run in the compose project $pj_rec (it was installed before this script recorded it): its compose commands name it, and $PROJECTS/$1 records it$([ "$DRY" = 0 ] || echo ' in a real run')"
+                ;;
+        esac
+    fi
+    if [ -n "$pj_why" ]; then
+        [ "${2-}" != strict ] || die "$1: $pj_why, so the compose project it runs in is unknown; nothing was changed. $pj_fix"
+        warn "$1: $pj_why, so its compose commands are not run. $pj_fix"
+        return 1
+    fi
+    [ -n "$pj_rec" ] || return 0
+    # Named (-p) unless it is the one Compose resolves from its files (compose_project). When
+    # docker compose config fails, a removal stops, and anything else names it.
+    if pj_own=$(compose_project "$1"); then
+        [ "$pj_rec" = "$pj_own" ] || PROJECT_ARG=$pj_rec
+    else
+        [ "${2-}" != strict ] ||
+            die "$1: 'docker compose config' failed in $pj_dir, so the compose project its files make is unknown; nothing was changed. Run 'docker compose config' there to see why, and run this again"
+        PROJECT_ARG=$pj_rec
+    fi
+}
+
+# save_project ID: record the project resolve_project found for ID by its containers.
+save_project() {
+    [ -s "$TMP/project.$1" ] && [ ! -f "$PROJECTS/$1" ] || return 0
+    write_project "$1" "$(cat "$TMP/project.$1")" || die "$1: could not write $PROJECTS/$1"
+}
+
+# kept_project ID: KP_PROJ is the compose project of the data a removal kept beside ID's compose
+# folder (there before this run) when no record names it: an installer from before projects
+# were recorded installed it in whatever COMPOSE_PROJECT_NAME it was given and removed it with
+# its volumes kept. Docker says which: the project of the containers started from that folder
+# (resolve_project), else, with none left, the project of the volumes its compose file names
+# (Compose labels each with com.docker.compose.project and com.docker.compose.volume). The one
+# found is recorded (save_project) and its install starts it there; none found, KP_PROJ is ""
+# (the project its own files make). More than one, or Docker failing to say, stops the install
+# before it starts it.
+kept_project() {
+    KP_PROJ=
+    kp_id=$1
+    kp_dir=$(expand "$(tf "$kp_id" compose.dir)" "$kp_id")
+    kp_fix="Write the name of the compose project its kept data is in to $PROJECTS/$kp_id (one line) and run this again"
+    kp_found=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$kp_dir" --format '{{.Label "com.docker.compose.project"}}') ||
+        die "$kp_id: docker ps could not say which compose project the containers of $kp_dir are in, so the project of its kept data is unknown; its install was not started. $kp_fix"
+    kp_what="its containers are"
+    if [ -z "$(printf '%s\n' "$kp_found" | sed '/^$/d')" ]; then
+        kp_i=$(tool_idx "$kp_id")
+        set -- docker compose
+        while IFS= read -r kp_a; do
+            [ -z "$kp_a" ] || set -- "$@" "$(expand "$kp_a" "$kp_id")"
+        done <<EOF
+$(cat_list "tools.$kp_i.compose.args")
+EOF
+        if ! kp_keys=$(cd "$kp_dir" && own_project "$kp_id" && "$@" config --volumes 2>/dev/null) ||
+            ! kp_vols=$(docker volume ls --format '{{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.volume"}}'); then
+            die "$kp_id: 'docker compose config --volumes' in $kp_dir or 'docker volume ls' failed, so the compose project of its kept data is unknown; its install was not started. $kp_fix"
+        fi
+        kp_found=$(printf '%s\n' "$kp_vols" | K="$kp_keys" awk 'BEGIN { n = split(ENVIRON["K"], k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") want[k[i]] = 1 }
+            $1 != "" && ($2 in want) { print $1 }')
+        kp_what="the volumes of its compose file are"
+    fi
+    kp_found=$(printf '%s\n' "$kp_found" | sed '/^$/d' | sort -u)
+    case $kp_found in
+        '') return 0 ;;
+        *"
+"*) die "$kp_id: $kp_what in more than one compose project ($(printf '%s' "$kp_found" | tr '\n' ' ' | sed 's/ $//')), so the one its kept data is in is unknown; its install was not started. $kp_fix" ;;
+        *[!a-z0-9_-]* | [_-]*) die "$kp_id: $kp_what in '$kp_found', which is no compose project name; its install was not started. $kp_fix" ;;
+    esac
+    # Volume names are matched across the whole Docker host, so the project found may be a live
+    # install of the same tool from another folder: data a removal kept has no containers left,
+    # and a project that still has any is never adopted (starting it from here would act on it).
+    if [ "$kp_what" != "its containers are" ]; then
+        kp_live=$(docker ps -a --filter "label=com.docker.compose.project=$kp_found" --format '{{.ID}}') ||
+            die "$kp_id: docker ps could not say whether the compose project $kp_found still has containers, so the project of its kept data is unknown; its install was not started. $kp_fix"
+        [ -z "$(printf '%s\n' "$kp_live" | sed '/^$/d')" ] ||
+            die "$kp_id: $kp_what in the compose project $kp_found, which still has containers started from another folder, so it is not data a removal kept beside $kp_dir; its install was not started. $kp_fix"
+    fi
+    KP_PROJ=$kp_found
+    printf '%s\n' "$KP_PROJ" >"$TMP/project.$kp_id"
+    save_project "$kp_id"
+    say "  $kp_id: $kp_what in the compose project $KP_PROJ (it was installed before this script recorded it): its install starts it there, and $PROJECTS/$kp_id records it$([ "$DRY" = 0 ] || echo ' in a real run')"
 }
 
 # compose_in ID ARGS...: docker compose <the tool's compose.args> ARGS, in its compose folder.
@@ -803,6 +1160,13 @@ compose_in() {
     ci_i=$(tool_idx "$ci_id")
     ci_dir=$(expand "$(cat_get "tools.$ci_i.compose.dir")" "$ci_id")
     ci_pre=$(cat_list "tools.$ci_i.compose.args" | while IFS= read -r ci_a; do expand "$ci_a" "$ci_id"; done)
+    # A service's recorded project (resolve_project), named when its own files make another.
+    ci_proj=
+    if records_project "$ci_id"; then
+        resolve_project "$ci_id" || return 1
+        save_project "$ci_id"
+        ci_proj=$PROJECT_ARG
+    fi
     ci_n=$#
     set -- "$@" docker compose
     while IFS= read -r ci_a; do
@@ -810,6 +1174,7 @@ compose_in() {
     done <<EOF
 $ci_pre
 EOF
+    [ -z "$ci_proj" ] || set -- "$@" -p "$ci_proj"
     # Move the caller's ARGS from the front to the end.
     while [ "$ci_n" -gt 0 ]; do
         set -- "$@" "$1"
@@ -817,9 +1182,9 @@ EOF
         ci_n=$((ci_n - 1))
     done
     if [ "${CI_CAPTURE:-0}" = 1 ]; then
-        (cd "$ci_dir" && "$@")
+        (cd "$ci_dir" && own_project "$ci_id" && "$@")
     else
-        run_in "$ci_dir" "$@"
+        (own_project "$ci_id" && run_in "$ci_dir" "$@")
     fi
 }
 
@@ -1029,6 +1394,17 @@ install_tools() {
     [ -z "$it_bundled" ] || say "Provided by the dashboard stack:$it_bundled"
     if [ -z "$it_own" ]; then
         if [ -z "$it_bundled" ] && [ "${ADOPTED:-0}" = 0 ]; then
+            # A run that recorded the dashboard and then stopped at a tool that did not start
+            # again with its stack overlay put that file back (sync_overlays): the same command
+            # goes on from there. A dry run of it, quiet, in a subshell, says whether one is
+            # pending.
+            if [ -n "$(DRY=1 sync_overlays "$(dash_on)" 2>/dev/null)" ]; then
+                say "Nothing to install, but a stack overlay is not up to date (a run before this one stopped there)."
+                confirm "Bring it up to date and start its tool again?"
+                sync_overlays "$(dash_on)"
+                [ "$DRY" = 0 ] || say "Dry run: nothing was changed."
+                return 0
+            fi
             say "Nothing to install."
             return 0
         fi
@@ -1039,8 +1415,24 @@ install_tools() {
             [ "$it_id" = dashboard ] || pick_add "$it_id"
         done
         sync_tools_env
+        sync_overlays "$(dash_on)"
         say "Now counted as installed (the dashboard no longer shows them as Not installed):$it_bundled"
         return 0
+    fi
+    # A tool that joins the dashboard stack's network (a stack overlay) starts after the stack,
+    # which makes that network: the dashboard goes first.
+    if in_list dashboard "$it_own"; then
+        it_join=0
+        for it_id in $it_own; do
+            [ -z "$(tf "$it_id" stack_overlay.file)" ] || it_join=1
+        done
+        if [ "$it_join" = 1 ]; then
+            it_rest=
+            for it_id in $it_own; do
+                [ "$it_id" = dashboard ] || it_rest="$it_rest $it_id"
+            done
+            it_own="dashboard$it_rest"
+        fi
     fi
     say "To install: $it_own"
     it_deg=$(degraded "$it_after")
@@ -1051,9 +1443,33 @@ install_tools() {
     preflight "$it_own"
     install_needs "$it_own"
     release_files "$it_own"
+    # An overlay's release file is needed only where this run makes the overlay: for the tools
+    # about to be installed, and for every tool when the dashboard comes in this run (installed
+    # or counted in). A tool already joined keeps the file it has.
+    it_ovl=$it_own
+    if in_list dashboard "$it_own" || [ "${ADOPTED:-0}" = 1 ]; then
+        it_ovl=$it_after
+    fi
+    overlay_files "$it_ovl" "$it_after"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     save_adopted
     ensure_home_id "$it_own"
+
+    # A tool that joins the stack's network, added to a dashboard installed before, needs that
+    # network now: the stack may have been stopped, or taken down (docker compose down removes
+    # it), since. As in repair_tool, the stack is started first (up -d starts what is stopped
+    # and recreates only what changed), before any of the tool's files are touched.
+    if ! in_list dashboard "$it_own" && [ "$(dash_on)" = 1 ]; then
+        it_join=
+        for it_id in $it_own; do
+            [ -z "$(tf "$it_id" stack_overlay.file)" ] || it_join="$it_join $it_id"
+        done
+        if [ -n "$it_join" ]; then
+            write_tools_env || :
+            compose_in dashboard up -d ||
+                die "dashboard: starting the stack, whose network$it_join joins, failed; nothing else was changed. Run 'docker compose --env-file $STACK_ENV --env-file tools.env up -d' in $STACK_DIR to see why"
+        fi
+    fi
 
     FRESH=$it_own
     # The dashboard reads tools.env when it starts, so it is written first, with the tools about
@@ -1064,6 +1480,11 @@ install_tools() {
     # Fetch every source and write every .env first, so a link can copy a partner's token
     # before either tool starts.
     for it_id in $it_own; do
+        # A service's compose folder there before this run is one a removal kept, with its data
+        # (kept_project).
+        if records_project "$it_id" && [ -d "$(expand "$(tf "$it_id" compose.dir)" "$it_id")" ]; then
+            : >"$TMP/kept.$it_id"
+        fi
         fetch_source "$it_id"
         prepare_env "$it_id"
     done
@@ -1079,8 +1500,18 @@ install_tools() {
                     die "$it_id: 'claude plugin install' failed. What installed before it is kept; run the same command again to go on"
                 ;;
             *)
+                # Its overlay is in place before its own install starts it.
+                sync_overlay "$it_id" "$(dash_on "$it_after")"
                 run_steps "$it_id" ||
                     die "$it_id: its install failed. What installed before it is kept; run the same command again to go on"
+                # The project its install started it in, for its later compose commands. A
+                # record kept from an earlier install (run_steps started it there) stays.
+                if [ "$DRY" = 0 ] && records_project "$it_id" && [ ! -f "$PROJECTS/$it_id" ]; then
+                    it_proj=$(install_project "$it_id") ||
+                        die "$it_id: it installed, but 'docker compose config' in its folder could not say which compose project it runs in; write that project's name to $PROJECTS/$it_id (one line) and run the same command again to go on"
+                    write_project "$it_id" "$it_proj" ||
+                        die "$it_id: it installed, but $PROJECTS/$it_id, which records its compose project, could not be written; run the same command again to go on"
+                fi
                 ;;
         esac
         state_add "$it_id"
@@ -1088,6 +1519,7 @@ install_tools() {
         [ -z "$it_note" ] || say "  $it_id: $(expand "$it_note" "$it_id")"
     done
     rewire_installed
+    sync_overlays "$(dash_on)"
     for it_id in $it_bundled; do
         pick_add "$it_id"
     done
@@ -1121,14 +1553,29 @@ repair_tool() {
         say "$rp_id is already installed; nothing to add."
         return 0
     fi
+    # A tool with a stack overlay is started again in its own folder, joined to the stack: its
+    # overlay may be in place while the tool is stopped, or after a start that failed.
+    rp_ov=
+    [ "$rp_dash" = 0 ] || [ -z "$(tf "$rp_id" stack_overlay.file)" ] || rp_ov=$rp_id
     say "$rp_id is already installed; setting it up again, so the dashboard sees it:"
     [ "$rp_dash" = 0 ] || say "  dashboard: bring $TOOLS_ENV up to date and start the stack with it"
     [ -z "$rp_self" ] || say "  $rp_id: run its own install again ($(tf "$rp_id" install.command)), which keeps what works"
+    [ -z "$rp_ov" ] || say "  $rp_id: start it with its compose.override.yaml (docker compose up -d in its folder)"
     rp_need=
     [ "$rp_dash" = 0 ] || rp_need=dashboard
     [ -z "$rp_self" ] || rp_need="$rp_need $rp_id"
     preflight "$rp_need"
     [ -z "$rp_self" ] || release_files "$rp_id"
+    # As in install_tools: an overlay's release file is needed only where this run makes the
+    # overlay, the tool set up again, or every tool when the dashboard is counted in now.
+    if [ "${ADOPTED:-0}" = 1 ]; then
+        overlay_files "$(tr '\n' ' ' <"$WSTATE")" ""
+    else
+        overlay_files "$rp_id" ""
+    fi
+    # The project it is started in again is known before any change (resolve_project).
+    [ -z "$rp_ov" ] || ! records_project "$rp_ov" || resolve_project "$rp_ov" ||
+        die "$rp_id: nothing was changed"
     confirm "Set $rp_id up again?"
     save_adopted
     [ -z "$rp_self" ] || ensure_home_id "$rp_id"
@@ -1140,6 +1587,14 @@ repair_tool() {
     if [ -n "$rp_self" ]; then
         run_steps "$rp_id" ||
             die "$rp_id: its install failed; run the same command again to go on"
+    fi
+    # sync_overlays starts a tool only when its file changed, so it leaves this one aside.
+    FRESH=$rp_ov
+    sync_overlays "$(dash_on)"
+    if [ -n "$rp_ov" ]; then
+        sync_overlay "$rp_id" 1
+        compose_in "$rp_id" up -d ||
+            die "$rp_id: starting it failed; run 'docker compose up -d' in $(expand "$(tf "$rp_id" compose.dir)" "$rp_id") to see why"
     fi
     if [ "$DRY" = 1 ]; then
         say "Dry run: nothing was changed."
@@ -1167,17 +1622,33 @@ not_installed_ids() {
     printf '%s' "${ni_out#,}"
 }
 
+# joined_ids [ASSUMED]: the tools beside the stack that the install joins to it (catalog
+# "stack_overlay"), comma-separated: each one installed (or in ASSUMED). The dashboard asks only
+# these (BP_TOOLS_JOINED, default none), so a list of tools left out that a stack kept from
+# before, which never named AgentXDR, does not turn its light on.
+joined_ids() {
+    jo_out=
+    for jo_id in $ALL_IDS; do
+        [ -n "$(tf "$jo_id" stack_overlay.file)" ] || continue
+        is_present "$jo_id" || in_list "$jo_id" "${1-}" || continue
+        jo_out="$jo_out,$jo_id"
+    done
+    printf '%s' "${jo_out#,}"
+}
+
 # write_tools_env [ASSUMED]: write tools.env beside the stack's files, which every compose
-# command of the dashboard names: BP_TOOLS_NOT_INSTALLED, the tools left out. Returns 1 when the
-# file already said that.
+# command of the dashboard names: BP_TOOLS_NOT_INSTALLED, the tools left out, and
+# BP_TOOLS_JOINED, the tools beside the stack joined to it. Returns 1 when the file already said
+# that.
 write_tools_env() {
     we_ids=$(not_installed_ids "${1-}")
     we_line="BP_TOOLS_NOT_INSTALLED=$we_ids"
-    if [ -f "$TOOLS_ENV" ] && grep -qxF "$we_line" "$TOOLS_ENV"; then
+    we_joined="BP_TOOLS_JOINED=$(joined_ids "${1-}")"
+    if [ -f "$TOOLS_ENV" ] && grep -qxF "$we_line" "$TOOLS_ENV" && grep -qxF "$we_joined" "$TOOLS_ENV"; then
         return 1
     fi
     if [ "$DRY" = 1 ]; then
-        printf '  would write %s: %s\n' "$TOOLS_ENV" "$we_line"
+        printf '  would write %s: %s %s\n' "$TOOLS_ENV" "$we_line" "$we_joined"
         return 0
     fi
     {
@@ -1185,6 +1656,8 @@ write_tools_env() {
         printf '# shown as "Not installed" on the dashboard. Every compose command of the stack names it:\n'
         printf '# docker compose --env-file %s --env-file tools.env ...\n' "$STACK_ENV"
         printf '%s\n' "$we_line"
+        printf '# The tools beside the stack this install joined to it, which the dashboard asks.\n'
+        printf '%s\n' "$we_joined"
     } >"$TOOLS_ENV.new"
     mv "$TOOLS_ENV.new" "$TOOLS_ENV"
     say "  wrote $TOOLS_ENV: ${we_ids:-no tool is left out}"
@@ -1349,6 +1822,8 @@ remove_tool() {
     [ "$rm_kind" != stack ] || say "The dashboard stack also runs: $(tf_list "$rm_id" bundles | tr '\n' ' ')"
     preflight "$rm_id"
     check_project "$rm_id"
+    # The project its backup and its `down` address, known before any change (resolve_project).
+    ! records_project "$rm_id" || resolve_project "$rm_id" strict
     confirm "Remove $rm_id?"
     case $rm_kind in
         plugin)
@@ -1377,14 +1852,38 @@ remove_tool() {
                 backup_volumes "$rm_id" "$rm_bdir"
                 backup_settings "$rm_id" "$rm_bdir"
             fi
+            # A tool joined to the stack's network leaves it first, so the stack's `down` can
+            # remove the network.
+            [ "$rm_kind" != stack ] || sync_overlays 0
             if [ "$PURGE" = 1 ]; then
                 compose_in "$rm_id" down -v || die "$rm_id: 'docker compose down -v' failed"
             else
                 compose_in "$rm_id" down || die "$rm_id: 'docker compose down' failed"
             fi
+            # Its own compose.override.yaml (the one this script wrote; never the user's) goes
+            # with it: kept, a later `docker compose up -d` in that folder would look for the
+            # stack's network after the dashboard has gone.
+            if [ "$rm_kind" != stack ] && [ -n "$(tf "$rm_id" stack_overlay.file)" ]; then
+                rm_ov=$(overlay_target "$rm_id")
+                if [ -f "$rm_ov" ] && [ "$(head -n 1 "$rm_ov")" = "$OVERLAY_MARK" ]; then
+                    if [ "$DRY" = 1 ]; then
+                        printf '  would remove %s (%s is removed)\n' "$rm_ov" "$rm_id"
+                    else
+                        rm -f "$rm_ov"
+                        say "  $rm_id: removed $rm_ov"
+                    fi
+                fi
+            fi
             ;;
     esac
     state_del "$rm_id"
+    # Its project record goes with its data: kept with the volumes, a later --add starts it
+    # again in that project (run_steps), and deleted with them on --purge.
+    if [ "$PURGE" = 1 ]; then
+        [ "$DRY" = 1 ] || rm -f "$PROJECTS/$rm_id"
+    elif records_project "$rm_id"; then
+        say "  kept $PROJECTS/$rm_id: a later --add $rm_id starts it again in the compose project of its kept data"
+    fi
     if [ "$rm_kind" = stack ]; then
         # What the stack ran goes with it, and so do the picks among it.
         for rm_b in $(tf_list "$rm_id" bundles); do
@@ -1404,6 +1903,7 @@ remove_tool() {
     fi
     FRESH=
     rewire_installed
+    [ "$rm_kind" = stack ] || sync_overlays "$(dash_on)"
     sync_tools_env
     rm_deg=$(degraded "$(tr '\n' ' ' <"$WSTATE")")
     if [ -n "$rm_deg" ]; then

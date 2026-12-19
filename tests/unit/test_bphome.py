@@ -81,7 +81,7 @@ NOT_A_CONTAINER = {"first-start"}
 # setup stored (Task 3.5), and Code Hardener, its own compose project (the owner's ruling,
 # 2026-11-30; tests/unit/test_bphome_codehardener.py). Each has a row on the page and is left
 # out of /healthz, the stack's own answer (tests/unit/test_bphome_health.py).
-OUTSIDE = {"ollama", "codehardener"}
+OUTSIDE = {"ollama", "codehardener", "agentxdr"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
 # The bar's count is the stack's (app.page): the lights outside it, the user's Ollama and Code
@@ -138,7 +138,8 @@ def fake_sources() -> dict[str, Fake]:
             "ollama-relay": Fake(("ollama-relay",)),
             "bphome": Fake(("bphome",)),
             "front": Fake(("front",)), "workspace": Fake(("workspace",)),
-            "ollama": Fake(("ollama",)), "codehardener": Fake(("codehardener",))}
+            "ollama": Fake(("ollama",)), "codehardener": Fake(("codehardener",)),
+            "agentxdr": Fake(("agentxdr",))}
 
 
 @pytest.fixture
@@ -742,7 +743,7 @@ def test_every_other_panel_tells_the_truth(home):
     panels = dict(re.findall(r'<section class="panel(?: [a-z0-9 -]+)?" data-panel="([a-z-]+)"'
                              r'[^>]*>(.*?)</section>', page, re.S))
     assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
-                           "compliance", "docs", "economics", "system"}
+                           "agentxdr", "compliance", "docs", "economics", "system"}
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
@@ -753,6 +754,9 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["memory"]
     assert '<span class="word" data-state="checking">Checking</span>' in panels["codehardener"]
     assert home_app.PREVIEW not in panels["codehardener"]
+    # AgentXDR's panel (tests/unit/test_bphome_agentxdr.py) is live the same way.
+    assert '<span class="word" data-state="checking">Checking</span>' in panels["agentxdr"]
+    assert home_app.PREVIEW not in panels["agentxdr"]
     previewed = ("activity", "economics")
     assert set(home_app.PANEL_PREVIEWS) == set(previewed)
     for name in previewed:
@@ -1170,7 +1174,7 @@ def test_every_service_light_reads_its_own_container():
     # M4 slice S8: the exporter's container is a service container like the others (it runs
     # under stack-gateway), so its light is its gateway's verdict, not a probe of the app's own.
     assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "front",
-                                      "ollama", "codehardener"}
+                                      "ollama", "codehardener", "agentxdr"}
     assert probes.gateway_target("project-state") == ("project-state", 8099)
     spec = next(s for s in LIGHTS if s.name == "project-state")
     assert (spec.label, spec.source, spec.stack) == ("Project state", "project-state", True)
@@ -1201,8 +1205,10 @@ def test_home_shows_bphome(home):
         assert '<span class="name">Dashboard</span>' in light["body"], path
         order = re.findall(r'data-light="([a-z0-9-]+)"', page)
         # Task 3.5: the lights outside the stack, the user's Ollama and (the owner's ruling,
-        # 2026-11-30) Code Hardener, come after them; M4 slice S9's Terminal light just before.
-        assert order[-5:] == ["bphome", "front", "workspace", "ollama", "codehardener"], path
+        # 2026-11-30) Code Hardener, then AgentXDR, come after them; M4 slice S9's Terminal
+        # light just before.
+        assert order[-6:] == ["bphome", "front", "workspace", "ollama", "codehardener",
+                              "agentxdr"], path
     spec = lights_module.BY_NAME["bphome"]
     assert (spec.label, spec.source, spec.fix) == (
         "Dashboard", "bphome",
@@ -1422,7 +1428,8 @@ def test_default_sources_cover_every_light(secrets_dir):
                                         BAND_ENTRY, "runtime-security", "metrics-engine",
                                         "compliance", "docs-portal", "memory", "memory-dashboard",
                                         "memory-mcp", "ollama-relay", "bphome", "front", "workspace",
-                                        "ollama", "codehardener", "metrics-outcomes"}
+                                        "ollama", "codehardener", "agentxdr",
+                                        "metrics-outcomes"}
     band = next(s for s in sources if s.key == BAND_ENTRY)
     assert band.lights == (BAND_ENTRY,)
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale", "absent"}

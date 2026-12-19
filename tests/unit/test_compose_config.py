@@ -451,8 +451,9 @@ def test_stores_only_on_internal_network():
         elif name == "bphome":
             # The home app: the stores and gateways it probes, the exporter on work, and
             # since Task 3.3 edge, the only way out, for the setup form's Ollama check; since
-            # slice S9 agent, for the Terminal light (workspace:8099).
-            assert nets == {"edge", "internal", "work", "agent"}
+            # slice S9 agent, for the Terminal light (workspace:8099); since C5.3 xdr, for the
+            # AgentXDR light (agentxdr:8701, AgentXDR's own project beside the stack).
+            assert nets == {"edge", "internal", "work", "agent", "xdr"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "egress":
             # Task 4.10: the one way out besides the front door (spec M4, section 2).
@@ -1477,8 +1478,9 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
 # asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge,
 # and since slice S9 the terminal's light on agent. The Ollama relay (M10) reaches the user's
 # Ollama through edge, and nothing on work, and is on agent for the terminal's judge (Task
-# 4.3); egress is the workspace's way out (Task 4.10).
-SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
+# 4.3); egress is the workspace's way out (Task 4.10). C5.3: the home app is the one service
+# on xdr, AgentXDR's way in (tests/unit/test_agentxdr_beside.py).
+SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent", "xdr"},
                     "ollama-relay": {"edge", "internal", "agent"},
                     "egress": {"edge", "install", "agent"},
                     # F3: internal for the stores and the Ollama relay, agent where the

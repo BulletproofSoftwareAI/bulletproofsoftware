@@ -1,0 +1,28 @@
+# AgentXDR beside the BPS stack (C5.3): the dashboard's AgentXDR light and panel.
+#
+# AgentXDR runs as its own compose project, from the compose.yaml its release's install.sh
+# writes into AGENTXDR_HOME (the picker's {dir}/run). While the dashboard is installed, the
+# picker (bulletproof-install.sh, catalog "stack_overlay") copies this file there as
+# compose.override.yaml, with BP_PROJECT filled in, before AgentXDR's own install runs; a plain
+# `docker compose up -d` in that folder merges it unasked, as does install.sh. Without the
+# dashboard the file is not there. What it changes, and nothing else:
+#   - agentxdr joins BPS's `xdr` network (internal: no way out through it) as `agentxdr`,
+#     where the home app (bphome, the one service of the stack on that network) reads
+#     http://agentxdr:8701/health for the AgentXDR light. Never the terminal's network: the
+#     terminal is untrusted, and `xdr` holds bphome alone.
+#   - agentxdr stays on its own project's `default` network too: its host port
+#     (127.0.0.1:8701, the console) and its way to its feeds are as they were.
+# BP_PROJECT is the BPS stack's compose project (default bulletproofsoftware, compose.yaml's
+# `name:`); the external name below is that project's.
+
+services:
+  agentxdr:
+    networks:
+      default: {}
+      bp-xdr:
+        aliases: [agentxdr]
+
+networks:
+  bp-xdr:
+    external: true
+    name: ${BP_PROJECT:-bulletproofsoftware}_xdr
