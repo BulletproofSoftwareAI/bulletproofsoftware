@@ -291,7 +291,20 @@
         },
         {
           "tool": "authz-broker",
-          "without": "AgentXDR alerts only: it pulls no broker decisions"
+          "env": [
+            "AGENTXDR_BROKER_URL",
+            "AGENTXDR_BROKER_CONTAIN_TOKEN"
+          ],
+          "set": {
+            "AGENTXDR_BROKER_URL": "http://host.docker.internal:8440"
+          },
+          "copy": [
+            [
+              "AGENTXDR_BROKER_CONTAIN_TOKEN",
+              "AAB_RESPONDER_TOKEN"
+            ]
+          ],
+          "without": "AgentXDR alerts only: it cannot freeze an agent at the broker"
         }
       ]
     },
@@ -457,7 +470,8 @@
         "metrics-engine",
         "a2a-gateway",
         "runtime-security",
-        "docs-portal"
+        "docs-portal",
+        "authz-broker"
       ],
       "install": {
         "command": "docker compose --env-file {stack_env} --env-file tools.env pull && docker compose --env-file {stack_env} --env-file tools.env up -d",
@@ -542,8 +556,40 @@
       "kind": "service",
       "title": "Authz broker",
       "description": "Agent authorization and a signed decision ledger",
-      "status": "coming-soon",
-      "reason": "v0.3.1, the release the marketplace pins, has its own install.sh, but the picker does not run it yet (its first run prints the broker's tokens)"
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-authz-broker",
+      "ref": "v0.4.0",
+      "commit": "7e0c7f733b337e05048c1b7eb456e41b6bd16787",
+      "version": "0.4.0",
+      "env_file": "{dir}/run/.env",
+      "install": {
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.4.0/install.sh",
+        "sha256": "28794b112c36c81681a3d81a56df8e669813e0ab62bb239f7bd68e700a139e2f",
+        "command": "sh install.sh --tokens-out {dir}/run/first-run-tokens",
+        "cwd": "{dir}",
+        "env": {
+          "AAB_HOME": "{dir}/run"
+        },
+        "steps": [
+          [
+            "sh",
+            "install.sh",
+            "--tokens-out",
+            "{dir}/run/first-run-tokens"
+          ],
+          [
+            "sh",
+            "-c",
+            "cd run && grep -q '^AAB_RESPONDER_TOKEN=' .env || { t=$(docker compose exec -T authz-broker aab-entrypoint token create agentxdr-contain --roles responder) && [ -n \"$t\" ] && umask 077 && printf 'AAB_RESPONDER_TOKEN=%s\\n' \"$t\" >> .env && docker compose restart authz-broker; }"
+          ]
+        ]
+      },
+      "compose": {
+        "dir": "{dir}/run",
+        "args": []
+      },
+      "note": "The broker's first-run tokens (pep, operator, approver) are written to {dir}/run/first-run-tokens (mode 0600), never printed: store them in your vault, then delete the file. A responder token for AgentXDR's containment is minted once into {dir}/run/.env as AAB_RESPONDER_TOKEN.",
+      "optional_links": []
     },
     {
       "name": "process-knowledge-mcp",

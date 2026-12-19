@@ -129,3 +129,26 @@ def test_the_catalog_pins_agentxdr_at_the_release_read_from_its_sources():
     entry = SERVICES["agentxdr"]
     assert [i["digest"] for i in entry["images"]] == [AGENTXDR_PIN["image"]]
     assert entry["images"][0]["ref"].endswith(":0.4.5")
+
+
+# authz-broker 0.4.0 (C5.2): the first release with the responder role AgentXDR contains with,
+# and install.sh --tokens-out, so the picker never prints the first-run tokens. Read from the
+# release on 2026-12-19: the tag's commit, the install.sh asset's sha256, ghcr's index digest.
+BROKER_PIN = {
+    "ref": "v0.4.0",
+    "commit": "7e0c7f733b337e05048c1b7eb456e41b6bd16787",
+    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.4.0/install.sh",
+    "sha256": "28794b112c36c81681a3d81a56df8e669813e0ab62bb239f7bd68e700a139e2f",
+    "image": "sha256:61e3a0dbf795d685e64fc58874c2c0606ce597dc8f74e00a7c252219c7109600",
+}
+
+
+def test_the_catalog_pins_the_broker_at_the_release_read_from_its_sources():
+    tool = next(t for t in CATALOG["tools"] if t["name"] == "authz-broker")
+    assert tool["status"] == "available"
+    assert (tool["ref"], tool["commit"], tool["version"]) == (BROKER_PIN["ref"], BROKER_PIN["commit"], "0.4.0")
+    assert (tool["install"]["script"], tool["install"]["sha256"]) == (BROKER_PIN["script"], BROKER_PIN["sha256"])
+    assert tool["install"]["steps"][0] == ["sh", "install.sh", "--tokens-out", "{dir}/run/first-run-tokens"]
+    entry = SERVICES["authz-broker"]
+    assert [i["digest"] for i in entry["images"]] == [BROKER_PIN["image"]]
+    assert entry["images"][0]["ref"].endswith(":0.4.0")

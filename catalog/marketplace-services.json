@@ -51,9 +51,10 @@
           "tool": "authz-broker",
           "env": [
             "AGENTXDR_BROKER_URL",
-            "AGENTXDR_BROKER_TOKEN"
+            "AGENTXDR_BROKER_TOKEN",
+            "AGENTXDR_BROKER_CONTAIN_TOKEN"
           ],
-          "role": "auditor"
+          "role": "auditor for AGENTXDR_BROKER_TOKEN (read-only feed); responder for AGENTXDR_BROKER_CONTAIN_TOKEN (optional: containment, freeze and unfreeze)"
         },
         {
           "tool": "event-router",

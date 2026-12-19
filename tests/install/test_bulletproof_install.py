@@ -111,6 +111,7 @@ printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
+    "compose exec -T authz-broker aab-entrypoint token create agentxdr-contain --roles responder") echo EXAMPLE-responder-token ;;
     "ps -q --filter label=com.docker.compose.project=$STUB_RUNNING") echo c0 ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
@@ -262,7 +263,7 @@ def test_the_catalog_holds_marcs_recommended_set_and_the_one_plugin_dependency()
         "memory", "dashboard", "codehardener", "compliance"]
     plugin_deps = {t["name"]: t.get("requires", []) for t in CATALOG["tools"] if t["kind"] == "plugin"}
     assert {k: v for k, v in plugin_deps.items() if v} == {"conductor-dev": ["conductor-kernel"]}
-    assert "authz-broker" in COMING_SOON and "compliance" in AVAILABLE
+    assert "process-knowledge-mcp" in COMING_SOON and {"authz-broker", "compliance"} <= set(AVAILABLE)
     assert CATALOG["contract"] == "catalog/v1-draft"
     for t in CATALOG["tools"]:
         assert t["description"] and len(t["description"]) <= 60, t["name"]
@@ -318,6 +319,15 @@ def test_every_tool_installs_alone(world, tool):
         step = t["install"]["steps"][0]
         if step[0] == "docker":
             assert calls[-1] == f"docker | {d} | {' '.join(step[1:])}"
+        elif tool == "authz-broker":
+            # The release script, then the one responder token AgentXDR contains with (C5.2),
+            # minted into the broker's env file and loaded by a restart.
+            assert calls[-3].startswith(f"install.sh ran in {d}")
+            assert calls[-2:] == [
+                f"docker | {d}/run | compose exec -T authz-broker aab-entrypoint token create agentxdr-contain --roles responder",
+                f"docker | {d}/run | compose restart authz-broker"]
+            assert "AAB_RESPONDER_TOKEN=EXAMPLE-responder-token\n" in (d / "run" / ".env").read_text()
+            assert "store them in your vault, then delete the file" in proc.stdout
         else:
             assert calls[-1].startswith(f"install.sh ran in {d}")
         if tool == "agentxdr":
@@ -407,9 +417,9 @@ def test_the_recommended_set_installs_every_tool_in_it_compliance_included(world
 
 
 def with_a_blocked_recommended_tool(world, tmp_path) -> Path:
-    """The world's catalog with authz-broker (coming soon) added to the recommended set."""
+    """The world's catalog with process-knowledge-mcp (coming soon) added to the recommended set."""
     cat = json.loads(world.catalog.read_text())
-    cat["profiles"]["recommended"] = cat["profiles"]["recommended"] + ["authz-broker"]
+    cat["profiles"]["recommended"] = cat["profiles"]["recommended"] + ["process-knowledge-mcp"]
     path = tmp_path / "blocked-catalog.json"
     path.write_text(json.dumps(cat))
     return path
@@ -419,7 +429,7 @@ def test_the_recommended_set_fails_clearly_while_one_of_its_tools_cannot_install
     blocked = str(with_a_blocked_recommended_tool(world, tmp_path))
     proc = world.run("--profile", "recommended", "--yes", BP_CATALOG=blocked)
     assert proc.returncode == 1
-    assert "the recommended set includes authz-broker (Authz broker), which cannot be installed yet" in proc.stderr
+    assert "the recommended set includes process-knowledge-mcp (Process knowledge), which cannot be installed yet" in proc.stderr
     rest = CATALOG["profiles"]["recommended"]
     hint = f"sh bulletproof-install.sh --tools {','.join(rest)} --yes"
     assert hint in proc.stderr
@@ -565,9 +575,9 @@ def stack_up(world) -> str:
 
 def test_tools_env_names_every_tool_left_out_before_the_dashboard_starts(world):
     assert "codehardener" not in NAMEABLE and "dashboard" not in NAMEABLE
-    # The stack runs authz-broker, which cannot be picked yet, so it is not named (a down broker
-    # must stay red, not turn grey). Compliance can be picked, so it is named when left out.
-    assert "authz-broker" not in NAMEABLE and "compliance" in NAMEABLE
+    # authz-broker can be picked on its own (C5.2), so it is named when left out, like any bundled
+    # tool; its light is core (lights.py), so a down broker still stays red, never grey.
+    assert {"authz-broker", "compliance"} <= set(NAMEABLE)
     ok(world.run("--tools", "dashboard,memory,governance", "--yes"))
     left_out = [t for t in NAMEABLE if t not in ("memory", "governance")]
     assert not_installed(world) == left_out
@@ -910,13 +920,13 @@ def test_the_checklist_ticks_the_recommended_set_and_installs_it(world):
 def test_the_checklist_will_not_drop_a_ticked_tool_that_cannot_install_silently(world, tmp_path):
     tty = Tty(world, BP_CATALOG=str(with_a_blocked_recommended_tool(world, tmp_path)))
     screen = tty.until("> ")
-    assert f"  [x] {number_of('authz-broker'):2d}  Authz broker" in screen
+    assert f"  [x] {number_of("process-knowledge-mcp"):2d}  Process knowledge" in screen
     tty.send("")
     screen = tty.until("> ")
-    assert "Authz broker is ticked but cannot be installed yet" in screen
-    tty.send(str(number_of("authz-broker")))
+    assert "Process knowledge is ticked but cannot be installed yet" in screen
+    tty.send(str(number_of("process-knowledge-mcp")))
     screen = tty.until("> ")
-    assert f"   -  {number_of('authz-broker'):2d}  Authz broker" in screen
+    assert f"   -  {number_of("process-knowledge-mcp"):2d}  Process knowledge" in screen
     tty.send("")
     tty.until("[Y/n] ")
     tty.send("y")
@@ -935,7 +945,7 @@ def test_the_checklist_toggles_with_dependencies_and_q_changes_nothing(world):
     tty.send(str(number_of("conductor-kernel")))
     screen = tty.until("> ")
     assert f"[ ] {number_of('conductor-dev'):2d}" in screen
-    tty.send(f"{number_of('authz-broker')} 99 x")
+    tty.send(f"{number_of("process-knowledge-mcp")} 99 x")
     screen = tty.until("> ")
     assert "'x' is not a number in the list." in screen
     tty.send("q")
