@@ -707,13 +707,18 @@ def test_removing_the_broker_does_not_need_cosign(world):
 def test_a_manual_link_is_reported_even_with_both_installed(world):
     # Both installed is not both connected: the gateway's broker link is set up by hand.
     proc = ok(world.run("--tools", "a2a-gateway,authz-broker", "--yes"))
-    assert "a2a-gateway is not wired to authz-broker; set it up by hand: point the gateway" in proc.stdout
-    assert "authz-broker is not wired to" not in proc.stdout  # its AgentXDR partner is not installed
+    # It reads as a step to do by hand, not as a link known to be down: the picker cannot see
+    # whether it was done.
+    assert ("a2a-gateway and authz-broker are linked by hand (the picker cannot tell whether it is"
+            " done): point the gateway") in proc.stdout
+    assert "is not wired to authz-broker" not in proc.stdout
+    assert "authz-broker and agentxdr are linked by hand" not in proc.stdout  # AgentXDR is not installed
 
 
 def test_a_link_a_setup_script_pairs_is_not_called_manual(world):
     # conductor-dev's link to Code Hardener writes nothing: codehardener-setup.sh pairs them.
     proc = ok(world.run("--profile", "recommended", "--yes"))
+    assert "and codehardener are linked by hand" not in proc.stdout
     assert "is not wired to codehardener" not in proc.stdout
 
 
@@ -732,6 +737,9 @@ def test_the_broker_runs_in_a_compose_project_of_its_own(world):
     # An image or skip-verify setting left in the environment cannot bypass the cosign check.
     assert " AAB_IMAGE= " in proc.stdout and " AAB_SKIP_VERIFY= " in proc.stdout
     d = world.tool_dir("authz-broker")
+    # What the broker's install.sh records in run/.env agrees with the home's id.
+    with (d / "run" / ".env").open("a") as f:
+        f.write(f"COMPOSE_PROJECT_NAME={project}\n")
     world.log.write_text("")
     ok(world.run("--remove", "authz-broker", "--yes"))
     downs = [c for c in world.calls() if c.endswith(" down")]
@@ -746,6 +754,84 @@ def test_the_broker_keeps_its_project_when_the_home_is_spelled_another_way(world
     ok(world.run("--remove", "authz-broker", "--yes", BP_HOME=f"{world.bp}/"))
     downs = [c for c in world.calls() if c.endswith(" down")]
     assert len(downs) == 1 and downs[0].endswith(f"compose -p {project} down")
+
+
+def test_the_home_id_is_made_before_the_install_or_the_install_stops(world):
+    # Made in the installer's own shell: a home-id it cannot write stops the run before the
+    # broker's install.sh runs, instead of starting it under an empty project name.
+    world.bp.mkdir()
+    (world.bp / "home-id").mkdir()
+    proc = world.run("--tools", "authz-broker", "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert "home-id is not a file" in proc.stderr
+    assert not any("install.sh ran" in c for c in world.calls()) and world.installed() == []
+
+
+def test_a_dry_run_shows_a_new_home_id_and_writes_none(world):
+    proc = ok(world.run("--tools", "authz-broker", "--yes", "--dry-run"))
+    assert "AAB_PROJECT=bp-authz-broker-new " in proc.stdout
+    assert "would make " + str(world.bp / "home-id") in proc.stdout
+    assert not (world.bp / "home-id").exists()
+    # A tool that names no {home_id} makes none.
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    assert not (world.bp / "home-id").exists()
+
+
+def test_the_home_id_is_made_once_atomically_and_kept(world):
+    # ln stands in for a second first install that links its id between this one's check and
+    # its own link: this one's link fails, and it goes on with the winner's id.
+    (world.bin / "ln").write_text('#!/bin/sh\nfor a; do t=$a; done\n'
+                                  '[ -e "$t" ] || printf \'4242\\n\' >"$t"\n'
+                                  'PATH=/usr/bin:/bin exec ln "$@"\n')
+    (world.bin / "ln").chmod(0o755)
+    proc = ok(world.run("--tools", "authz-broker", "--yes"))
+    assert (world.bp / "home-id").read_text() == "4242\n"
+    assert "AAB_PROJECT=bp-authz-broker-4242 " in proc.stdout
+    assert sorted(p.name for p in world.bp.glob("home-id*")) == ["home-id"]
+
+
+def test_a_new_home_id_is_private_and_an_empty_one_is_refused(world):
+    old = os.umask(0o022)
+    try:
+        ok(world.run("--tools", "authz-broker", "--yes"))
+    finally:
+        os.umask(old)
+    hid = world.bp / "home-id"
+    assert stat.S_IMODE(hid.stat().st_mode) == 0o600
+    assert sorted(p.name for p in world.bp.glob("home-id*")) == ["home-id"]
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    world.log.write_text("")
+    hid.write_text("")
+    proc = world.run("--tools", "authz-broker", "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert "home-id holds no id" in proc.stderr
+    assert not any("install.sh ran" in c for c in world.calls()) and world.installed() == []
+
+
+def test_removing_the_broker_without_its_home_id_changes_nothing(world):
+    # A new id would name an empty project: its down would succeed and leave the broker running.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    d = world.tool_dir("authz-broker")
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    proc = world.run("--remove", "authz-broker", "--purge", "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert "home-id, the id its compose project is named with, is missing" in proc.stderr
+    assert world.calls() == [] and d.is_dir() and world.installed() == ["authz-broker"]
+    assert not (world.bp / "home-id").exists() and not (world.bp / "backups").exists()
+
+
+def test_removing_the_broker_refuses_a_project_its_env_does_not_record(world):
+    # The broker's install.sh records its project as COMPOSE_PROJECT_NAME in run/.env.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    d = world.tool_dir("authz-broker")
+    with (d / "run" / ".env").open("a") as f:
+        f.write("COMPOSE_PROJECT_NAME=bp-authz-broker-4242\n")
+    world.log.write_text("")
+    proc = world.run("--remove", "authz-broker", "--purge", "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert "records the compose project bp-authz-broker-4242" in proc.stderr
+    assert world.calls() == [] and d.is_dir() and world.installed() == ["authz-broker"]
 
 
 def test_purging_the_broker_backs_up_first_run_tokens_not_yet_collected(world):

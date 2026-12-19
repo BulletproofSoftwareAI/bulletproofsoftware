@@ -204,20 +204,76 @@ tool_dir() { printf '%s/tools/bp-%s' "$BP_HOME" "$1"; }
 
 # home_id: a random id of this install home, for names that must not collide with another
 # install's on the same Docker daemon (catalog "{home_id}": the broker's compose project), even
-# one with the same BP_HOME path on another machine. Made and kept in the home the first time
-# it is needed, before any compose command uses it, and read back from there ever after.
+# one with the same BP_HOME path on another machine. ensure_home_id makes and keeps it in the
+# home before any change uses it; this only reads it back ("new" in a dry run before it exists).
 home_id() {
     if [ -f "$BP_HOME/home-id" ]; then
         cat "$BP_HOME/home-id"
-        return 0
+    elif [ "${DRY:-0}" = 1 ]; then
+        printf 'new\n'
     fi
-    hi_new=$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')
-    if [ "${DRY:-0}" = 0 ]; then
-        if ! { mkdir -p "$BP_HOME" && chmod 700 "$BP_HOME" && printf '%s\n' "$hi_new" >"$BP_HOME/home-id"; }; then
-            die "could not write $BP_HOME/home-id"
+}
+
+# uses_home_id ID: some field of the tool's catalog entry names {home_id}.
+uses_home_id() {
+    awk -F "$TAB" -v p="tools.$(tool_idx "$1")." 'index($1, p) == 1 && index($2, "{home_id}") { f = 1 } END { exit f ? 0 : 1 }' "$FLAT"
+}
+
+# ensure_home_id IDS: when one of IDS uses {home_id}, the home's id exists before any change
+# uses it, or the run stops. Run in this shell, never in a command substitution, so a failure
+# stops the installer. The id is written to a temporary file in the home (mode 0600) and
+# linked to home-id, which fails when it already exists: of two first installs at once, the
+# first to link wins, and both go on with its id.
+ensure_home_id() {
+    eh_need=0
+    for eh_id in $1; do
+        ! uses_home_id "$eh_id" || eh_need=1
+    done
+    [ "$eh_need" = 1 ] || return 0
+    eh_file=$BP_HOME/home-id
+    if [ -e "$eh_file" ] && [ ! -f "$eh_file" ]; then
+        die "$eh_file is not a file, so this install home has no id; nothing was changed"
+    fi
+    if [ ! -e "$eh_file" ]; then
+        if [ "$DRY" = 1 ]; then
+            printf '  would make %s, a random id of this install home (mode 0600)\n' "$eh_file"
+            return 0
         fi
+        eh_new=$(od -An -N4 -tu4 /dev/urandom | tr -d ' \n')
+        [ -n "$eh_new" ] || die "could not make a random id for $eh_file; nothing was changed"
+        eh_tmp=$BP_HOME/home-id.new.$$
+        if ! { mkdir -p "$BP_HOME" && chmod 700 "$BP_HOME" &&
+            (umask 077 && printf '%s\n' "$eh_new" >"$eh_tmp"); }; then
+            rm -f "$eh_tmp"
+            die "could not write $eh_file; nothing was changed"
+        fi
+        ln "$eh_tmp" "$eh_file" 2>/dev/null || :
+        rm -f "$eh_tmp"
+        [ -f "$eh_file" ] || die "could not write $eh_file; nothing was changed"
     fi
-    printf '%s\n' "$hi_new"
+    eh_id=$(cat "$eh_file") || die "could not read $eh_file; nothing was changed"
+    case $eh_id in
+        '' | *[!a-z0-9_-]*) die "$eh_file holds no id (empty, or not lowercase letters and digits); nothing was changed" ;;
+    esac
+}
+
+# check_project ID: before a backup or removal of a tool whose compose project (compose.args
+# "-p") names {home_id}, the project is the one it runs in. Refused, before any change, when
+# home-id is gone (a new id would name an empty project: its down would succeed and leave the
+# tool running) or when the compose folder's .env records another COMPOSE_PROJECT_NAME.
+check_project() {
+    cp_i=$(tool_idx "$1")
+    cp_raw=$(cat_list "tools.$cp_i.compose.args" | awk 'p { print; exit } $0 == "-p" || $0 == "--project-name" { p = 1 }')
+    case $cp_raw in *"{home_id}"*) ;; *) return 0 ;; esac
+    cp_dir=$(expand "$(cat_get "tools.$cp_i.compose.dir")" "$1")
+    if [ ! -f "$BP_HOME/home-id" ] || [ ! -s "$BP_HOME/home-id" ]; then
+        die "$1: $BP_HOME/home-id, the id its compose project is named with, is missing, so the project it runs in is unknown; nothing was changed. Write that id back to the file (COMPOSE_PROJECT_NAME in $cp_dir/.env names the project) and run this again"
+    fi
+    cp_want=$(expand "$cp_raw" "$1")
+    cp_have=$(env_value "$cp_dir/.env" COMPOSE_PROJECT_NAME)
+    if [ -n "$cp_have" ] && [ "$cp_have" != "$cp_want" ]; then
+        die "$1: $cp_dir/.env records the compose project $cp_have, but $BP_HOME/home-id names $cp_want; nothing was changed. Put back the home-id that names $cp_have and run this again"
+    fi
 }
 
 # expand TEXT ID: TEXT with {dir}, {stack}, {stack_env} and {home_id} filled in for tool ID.
@@ -869,8 +925,9 @@ degraded() {
             elif ! in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" &&
                 [ -n "$(cat_get "$dg_at.manual")" ]; then
                 # Both installed is not both connected: a link marked manual is set up by hand
-                # (catalog "manual" says how) until a release wires it.
-                printf '  %s is not wired to %s; set it up by hand: %s\n' "$dg_t" "$dg_p" "$(cat_get "$dg_at.manual")"
+                # (catalog "manual" says how) until a release wires it, and whether it was is
+                # not something the picker can see.
+                printf '  %s and %s are linked by hand (the picker cannot tell whether it is done): %s\n' "$dg_t" "$dg_p" "$(cat_get "$dg_at.manual")"
             fi
         fi
     done <"$TMP/links.dg"
@@ -981,6 +1038,7 @@ install_tools() {
     release_files "$it_own"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     save_adopted
+    ensure_home_id "$it_own"
 
     FRESH=$it_own
     # The dashboard reads tools.env when it starts, so it is written first, with the tools about
@@ -1058,6 +1116,7 @@ repair_tool() {
     [ -z "$rp_self" ] || release_files "$rp_id"
     confirm "Set $rp_id up again?"
     save_adopted
+    [ -z "$rp_self" ] || ensure_home_id "$rp_id"
     if [ "$rp_dash" = 1 ]; then
         write_tools_env || :
         compose_in dashboard up -d ||
@@ -1274,6 +1333,7 @@ remove_tool() {
     fi
     [ "$rm_kind" != stack ] || say "The dashboard stack also runs: $(tf_list "$rm_id" bundles | tr '\n' ' ')"
     preflight "$rm_id"
+    check_project "$rm_id"
     confirm "Remove $rm_id?"
     case $rm_kind in
         plugin)
