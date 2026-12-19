@@ -7,13 +7,13 @@
       "title": "AgentXDR",
       "description": "Detection and response for agents: signed telemetry, tiered detection (rules, session, local LLM judge), alerts.",
       "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
-      "ref": "v0.4.4",
-      "commit": "fc1109cc28c3c4477d6e22255b93794eb4022259",
-      "version": "0.4.4",
+      "ref": "v0.4.5",
+      "commit": "dedd153eeda91fa01667465a9c7ceb7d8e8d3340",
+      "version": "0.4.5",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agentxdr:0.4.4",
-          "digest": "sha256:a7db31428c3f8b14e20887600b9ed41395a20796b3df9775d1f3b57e4cb0d0c6"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agentxdr:0.4.5",
+          "digest": "sha256:c2ecb0aaefcbb1b3071649766bd9b18a9f596a1ce3d55dc1aafb51b2a4feb888"
         }
       ],
       "signer": {
@@ -22,8 +22,8 @@
         "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-agentxdr"
       },
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.4/install.sh",
-        "sha256": "19df0f76f519a74a9124d99ba0d8885acddb545a009bf22a813dec913400f698",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.5/install.sh",
+        "sha256": "34c2db1973c91cd192fafdbbec31bb44bd0e1edafa9bac19dcc876da596c4ff0",
         "command": "sh install.sh"
       },
       "ports": [
@@ -71,13 +71,13 @@
       "title": "Authz broker",
       "description": "Agent Authorization Broker: one policy decision point for agent actions, with a signed decision ledger.",
       "repo": "BulletproofSoftwareAI/bulletproof-authz-broker",
-      "ref": "v0.3.1",
-      "commit": "4bc806d2ce6d6b939cd025de42957e866e86a18a",
-      "version": "0.3.1",
+      "ref": "v0.4.0",
+      "commit": "7e0c7f733b337e05048c1b7eb456e41b6bd16787",
+      "version": "0.4.0",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.3.1",
-          "digest": "sha256:697a246d51dfc299716f237dcf1416ee0bd10442f8a223903d662c5139f33605"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-authz-broker:0.4.0",
+          "digest": "sha256:61e3a0dbf795d685e64fc58874c2c0606ce597dc8f74e00a7c252219c7109600"
         }
       ],
       "signer": {
@@ -86,8 +86,8 @@
         "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-authz-broker"
       },
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.3.1/install.sh",
-        "sha256": "2a5e8ceb1bc84fd6dbc1b3eeff89384a3edb029ddd81b99a118eb4eef0563a55",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.4.0/install.sh",
+        "sha256": "28794b112c36c81681a3d81a56df8e669813e0ab62bb239f7bd68e700a139e2f",
         "command": "sh install.sh"
       },
       "ports": [

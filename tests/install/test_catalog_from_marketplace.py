@@ -113,19 +113,19 @@ def test_a_repo_the_marketplace_names_differently_is_refused():
 # This checks the catalog and the marketplace copy, not what runs: the release's install.sh
 # pulls its image by tag, so the digest here is the record of what was verified at re-pin time.
 AGENTXDR_PIN = {
-    "ref": "v0.4.4",
-    "commit": "fc1109cc28c3c4477d6e22255b93794eb4022259",
-    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.4/install.sh",
-    "sha256": "19df0f76f519a74a9124d99ba0d8885acddb545a009bf22a813dec913400f698",
-    "image": "sha256:a7db31428c3f8b14e20887600b9ed41395a20796b3df9775d1f3b57e4cb0d0c6",
+    "ref": "v0.4.5",
+    "commit": "dedd153eeda91fa01667465a9c7ceb7d8e8d3340",
+    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.5/install.sh",
+    "sha256": "34c2db1973c91cd192fafdbbec31bb44bd0e1edafa9bac19dcc876da596c4ff0",
+    "image": "sha256:c2ecb0aaefcbb1b3071649766bd9b18a9f596a1ce3d55dc1aafb51b2a4feb888",
 }
 
 
 def test_the_catalog_pins_agentxdr_at_the_release_read_from_its_sources():
     tool = next(t for t in CATALOG["tools"] if t["name"] == "agentxdr")
     assert tool["status"] == "available"
-    assert (tool["ref"], tool["commit"], tool["version"]) == (AGENTXDR_PIN["ref"], AGENTXDR_PIN["commit"], "0.4.4")
+    assert (tool["ref"], tool["commit"], tool["version"]) == (AGENTXDR_PIN["ref"], AGENTXDR_PIN["commit"], "0.4.5")
     assert (tool["install"]["script"], tool["install"]["sha256"]) == (AGENTXDR_PIN["script"], AGENTXDR_PIN["sha256"])
     entry = SERVICES["agentxdr"]
     assert [i["digest"] for i in entry["images"]] == [AGENTXDR_PIN["image"]]
-    assert entry["images"][0]["ref"].endswith(":0.4.4")
+    assert entry["images"][0]["ref"].endswith(":0.4.5")
