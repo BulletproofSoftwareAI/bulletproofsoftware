@@ -45,7 +45,10 @@ CHECKOUT = ["      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af67
 GUARD = ["      - name: Refuse to run outside this repository",
          "        run: |",
          f'          test "$GITHUB_REPOSITORY" = "{REPO}"']
-CALL = '          sh build/release.sh --version "$VERSION" all'
+# Every step but the three that read the personal-data patterns or need their check, which by
+# the owner's ruling of 2026-11-28 ("Keep it off GitHub") run only on his Mac.
+HOSTED_STEPS = "preflight components build export risk gitleaks placeholders sbom licences tests guard"
+CALL = f'          sh build/release.sh --version "$VERSION" {HOSTED_STEPS}'
 QEMU = "docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0"
 BINFMT = "tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0"
 
@@ -312,13 +315,27 @@ def test_the_containerd_store_is_turned_on_or_the_job_fails():
     assert script.splitlines()[-4].strip().startswith("*) printf '::error::")
 
 
-def test_the_script_is_called_once_with_every_step_and_cannot_publish():
+def test_the_script_is_called_once_without_the_patterns_steps_and_cannot_publish():
     lines = body()
     assert [ln for ln in lines if "release.sh" in ln] == [CALL]
     assert lines[-1] == CALL
-    call = named("Build, check, and print what would be published (a dry run)")
+    call = named("Build and check, all but the steps that need the personal-data patterns")
     assert "          VERSION: ${{ steps.tag.outputs.version }}" in call.splitlines()
     assert [ln for ln in lines if PUBLISHING.search(ln) and ln not in COSIGN_LINES] == []
+
+
+def test_the_hosted_steps_are_every_step_but_personal_manifest_and_publish():
+    script = (ROOT / "build" / "release.sh").read_text(encoding="utf-8")
+    all_steps = re.search(r'^ALL_STEPS="([^"]+)"$', script, re.M).group(1).split()
+    left_out = {"personal", "manifest", "publish"}
+    assert HOSTED_STEPS.split() == [s for s in all_steps if s not in left_out]
+    # Each step left out reads the patterns or needs the personal check: preflight asks for them
+    # only for personal or manifest, manifest scans its files with them, publish needs every check.
+    assert '*" personal "* | *" manifest "*) check_patterns ;;' in script
+    manifest = script.split("step_manifest() {")[1].split("\n}\n")[0]
+    assert "release_files_are_clean" in manifest
+    publish = script.split("step_publish() {")[1].split("\n}\n")[0]
+    assert 'for _check in $CHECKS; do\n        require_check "$_check"' in publish
 
 
 def test_cosign_is_only_installed_and_asked_for_its_version():
@@ -340,17 +357,17 @@ def test_a_publishing_line_would_be_seen(line):
     assert PUBLISHING.search(line) and line not in COSIGN_LINES
 
 
-def test_secrets_reach_a_step_only_as_environment_and_only_these_two():
+def test_secrets_reach_a_step_only_as_environment_and_only_the_component_token():
     lines = body()
     named_ = re.findall(r"secrets\.([A-Za-z0-9_]+)", "\n".join(lines))
-    assert named_ == ["BP_SCRUB_PATTERNS", "BP_COMPONENT_READ_TOKEN"], named_
+    assert named_ == ["BP_COMPONENT_READ_TOKEN"], named_
     for ln in lines:
         if "secrets." in ln:
             # `NAME: ${{ secrets.X }}` under an env: key; never inside a run: script.
             assert re.fullmatch(r"          [A-Z_]+: \$\{\{ secrets\.[A-Z_]+ \}\}", ln), ln
-    # The patterns go to a file outside the checkout; the script is given the path, not the text.
-    assert '          printf \'%s\\n\' "$PATTERNS_TEXT" > "$RUNNER_TEMP/personal-data-patterns"' in lines
-    assert "          BP_SCRUB_PATTERNS: ${{ runner.temp }}/personal-data-patterns" in lines
+    # The personal-data patterns stay on the owner's Mac (ruling of 2026-11-28): nothing here
+    # reads, writes or names them.
+    assert not re.search(r"BP_SCRUB_PATTERNS|PATTERNS_TEXT|personal-data-patterns", "\n".join(lines))
     assert "set -x" not in text() and "echo" not in "\n".join(lines)
 
 
