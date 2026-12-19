@@ -83,11 +83,18 @@ RUN set -eu; \
 
 # memory's finished tree (dist/, db/, the production node_modules), built above.
 COPY --from=builder /opt/bp/memory /opt/bp/memory
-# better-sqlite3's prebuilt binding (build/third-party.lock), unpacked in the
-# builder: it must be here, a regular file owned by root, and not writable by group or others
-# (so by no service user; the loop below checks every service uid as well).
-RUN set -eu; f=/opt/bp/memory/node_modules/better-sqlite3/build/Release/better_sqlite3.node; \
+# better-sqlite3's prebuilt binding (build/third-party.lock), checked in the
+# builder: the one prebuild left must be this architecture's, with no compiled build/ beside
+# it, a regular file owned by root, and not writable by group or others (so by no service
+# user; the loop below checks every service uid as well).
+RUN set -eu; d=/opt/bp/memory/node_modules/better-sqlite3; \
+    case "$TARGETARCH" in amd64) m=linux-x64 ;; arm64) m=linux-arm64 ;; \
+      *) echo "unsupported TARGETARCH $TARGETARCH" >&2; exit 1 ;; esac; \
+    [ -d "$d/prebuilds" ] && [ ! -L "$d/prebuilds" ] || { echo "$d/prebuilds is not a real directory" >&2; exit 1; }; \
+    f=$d/prebuilds/$m.node; \
     [ -f "$f" ] && [ ! -L "$f" ] || { echo "no better-sqlite3 binding at $f" >&2; exit 1; }; \
+    [ "$(ls -A "$d/prebuilds")" = "$m.node" ] || { echo "$d/prebuilds holds more than $m.node" >&2; exit 1; }; \
+    { [ ! -e "$d/build" ] && [ ! -L "$d/build" ]; } || { echo "$d/build exists; the binding must be the prebuild" >&2; exit 1; }; \
     [ -n "$(find "$f" -user 0 -group 0 ! -perm -0020 ! -perm -0002)" ] \
       || { echo "$f is not owned by root or is not writable only by root" >&2; exit 1; }
 

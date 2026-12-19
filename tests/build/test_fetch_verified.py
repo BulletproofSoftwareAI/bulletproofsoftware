@@ -346,6 +346,27 @@ def test_the_npm_registry_is_an_origin_for_ghostty_web_too(url, ok):
     assert bool(fv.URL.match(url)) is ok
 
 
+@pytest.mark.parametrize("url, ok", [
+    ("https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-13.2.0.tgz", True),
+    # The unscoped package only, under its own name, a plain version, a .tgz.
+    ("https://registry.npmjs.org/@evil/better-sqlite3/-/better-sqlite3-13.2.0.tgz", False),
+    ("https://registry.npmjs.org/better-sqlite3/-/sqlite3-5.1.7.tgz", False),
+    ("https://registry.npmjs.org/sqlite3/-/sqlite3-5.1.7.tgz", False),
+    ("https://registry.npmjs.org/better-sqlite3-multiple-ciphers/-/better-sqlite3-multiple-ciphers-12.4.1.tgz", False),
+    ("https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-13.2.0-beta.1.tgz", False),
+    ("https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-latest.tgz", False),
+    ("https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-13.2.0.tar.gz", False),
+    ("http://registry.npmjs.org/better-sqlite3/-/better-sqlite3-13.2.0.tgz", False),
+    ("https://registry.npmjs.org.example.net/better-sqlite3/-/better-sqlite3-13.2.0.tgz", False),
+    ("https://registry.npmjs.org/better-sqlite3/-/../../left-pad/-/better-sqlite3-13.2.0.tgz", False),
+])
+def test_the_npm_registry_is_an_origin_for_better_sqlite3_too(url, ok):
+    """Task 2.2: from 13.0.0 better-sqlite3 publishes its prebuilt bindings only inside its
+    npm package, so memory's pin is that package's tarball: the unscoped package only, a .tgz
+    named by it and a plain version."""
+    assert bool(fv.URL.match(url)) is ok
+
+
 # --- a single release binary: ttyd (Task 4.4; spec M4 open call N12, option b) ----------------
 
 TTYD = "https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd"
@@ -567,7 +588,7 @@ def test_a_binary_entry_has_no_noarch_file(tmp_path):
 
 def test_the_repo_lock_is_valid_and_cooled():
     data = fv.load(LOCK)
-    # Task 2.2: better-sqlite3's prebuilt binding, for memory (one file per architecture).
+    # Task 2.2: better-sqlite3's prebuilt bindings, for memory (its npm tarball, noarch).
     assert set(data) == {"s6-overlay", "go", "plex-sans", "plex-sans-condensed", "ttyd", "xterm",
                          "xterm-addon-fit", "better-sqlite3", "ghostty-web"}
     for name, entry in data.items():
@@ -675,20 +696,18 @@ def test_a_size_is_a_positive_whole_number(tmp_path, size):
         fv.load(sized_lock(tmp_path, blobs, {"arm64": size}))
 
 
-def test_the_better_sqlite3_pin_is_the_glibc_node_147_release_asset():
-    """Task 2.2 (conductor's ruling): better-sqlite3's own prebuilt binding, v12.11.1 for Node
-    ABI 147 on glibc Linux, one sized and hashed asset per architecture."""
+def test_the_better_sqlite3_pin_is_its_npm_tarball():
+    """Task 2.2 (conductor's ruling): better-sqlite3's own prebuilt binding, which from 13.0.0
+    ships only in its npm package (Node-API prebuilds for glibc Linux), so the pin is that
+    package's registry tarball, sized and hashed, one archive for both architectures."""
     entry = fv.load(LOCK)["better-sqlite3"]
-    assert (entry["version"], entry["rule"], entry["license"]) == ("12.11.1", "cooled", "MIT")
-    assert entry["source"] == "https://github.com/WiseLibs/better-sqlite3/releases/tag/v12.11.1"
-    names = {"arm64": "linux-arm64", "amd64": "linux-x64"}
-    assert set(entry["files"]) == set(names)
-    for arch, f in entry["files"].items():
-        assert f["url"] == ("https://github.com/WiseLibs/better-sqlite3/releases/download/v12.11.1/"
-                            f"better-sqlite3-v12.11.1-node-v147-{names[arch]}.tar.gz"), arch
-        assert isinstance(f["size"], int) and f["size"] > 0, arch
-    assert entry["files"]["arm64"]["size"] == 1074678
-    assert entry["files"]["amd64"]["size"] == 1114012
+    assert (entry["version"], entry["rule"], entry["license"], entry["published"], entry["pinned"]) == (
+        "13.2.0", "cooled", "MIT", "2026-11-14", "2026-12-19")
+    assert entry["source"] == "https://www.npmjs.com/package/better-sqlite3/v/13.2.0"
+    assert entry["files"] == {"noarch": {
+        "url": "https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-13.2.0.tgz",
+        "size": 11623888,
+        "sha256": "40487589df3496f2ee0079d22b73c63fccebe7db0e8ee9a2c42421861e321e0b"}}
 
 
 # --- the owner's exception of 2026-12-18: the Go toolchain 1.26.12, and nothing else ----------
