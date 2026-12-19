@@ -906,6 +906,17 @@ run_steps() {
     if [ "$DRY" = 0 ] && [ ! -d "$rs_cwd" ]; then
         die "$rs_id: its install folder $rs_cwd does not exist"
     fi
+    # A service removed with its data kept still has its project record: its install starts it
+    # again in that project (COMPOSE_PROJECT_NAME), with the volumes it kept.
+    rs_proj=
+    if records_project "$rs_id" && [ -f "$PROJECTS/$rs_id" ]; then
+        rs_proj=$(cat "$PROJECTS/$rs_id")
+        case $rs_proj in
+            '' | *[!a-z0-9_-]* | [_-]*)
+                die "$rs_id: $PROJECTS/$rs_id holds no compose project name (lower case letters, digits, - and _); write the name of the compose project its kept data is in there (one line), or delete the file to start it in the project its own files make, and run this again" ;;
+        esac
+        say "  $rs_id: its install starts it in the compose project $rs_proj, which $PROJECTS/$rs_id records from its earlier install"
+    fi
     while [ "$rs_k" -lt "$rs_n" ]; do
         set --
         if [ -n "$rs_env" ]; then
@@ -921,7 +932,8 @@ EOF
         done <<EOF
 $(cat_list "tools.$rs_i.install.steps.$rs_k")
 EOF
-        (own_project "$rs_id" && run_in "$rs_cwd" "$@") || return 1
+        (own_project "$rs_id" && { [ -z "$rs_proj" ] || export COMPOSE_PROJECT_NAME="$rs_proj"; } &&
+            run_in "$rs_cwd" "$@") || return 1
         rs_k=$((rs_k + 1))
     done
 }
@@ -935,9 +947,11 @@ own_project() {
 }
 
 # A service's install records the compose project its compose commands use (own_project: the
-# one its own files make) in $PROJECTS/<tool>, mode 0600, so a repair, a restart and its
-# removal address that project whatever COMPOSE_PROJECT_NAME the caller has then. A service
-# whose compose.args name its project (-p: the broker, Code Hardener) needs no record.
+# one Compose resolves from its own files, compose_project) in $PROJECTS/<tool>, mode 0600, so a
+# repair, a restart and its removal address that project whatever COMPOSE_PROJECT_NAME the
+# caller has then. A removal that keeps its data keeps the record too, for a later --add; a
+# --purge deletes it. A service whose compose.args name its project (-p: the broker, Code
+# Hardener) needs no record.
 
 # records_project ID: ID is a service whose compose project is recorded.
 records_project() {
@@ -961,6 +975,46 @@ own_files_project() {
     fi
     [ -n "$ofp_name" ] || ofp_name=$(basename "$ofp_dir")
     printf '%s' "$ofp_name" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cd 'a-z0-9_-'
+}
+
+# compose_project ID: the compose project Compose itself resolves for ID with COMPOSE_PROJECT_NAME
+# unset (own_project), in its compose folder with its compose.args: the top-level name that
+# `docker compose config` prints, so a compose.override.yaml of the user's that names another
+# project counts. Its output, which holds the values of the tool's .env, is read for that line
+# alone and never shown or kept. Returns 1 when docker compose config fails or names no
+# project. Asked once a run.
+compose_project() {
+    cp_id=$1
+    if [ ! -s "$TMP/compose-project.$cp_id" ]; then
+        cp_i=$(tool_idx "$cp_id")
+        cp_dir=$(expand "$(cat_get "tools.$cp_i.compose.dir")" "$cp_id")
+        set -- docker compose
+        while IFS= read -r cp_a; do
+            [ -z "$cp_a" ] || set -- "$@" "$(expand "$cp_a" "$cp_id")"
+        done <<EOF
+$(cat_list "tools.$cp_i.compose.args")
+EOF
+        cp_out=$(cd "$cp_dir" 2>/dev/null && own_project "$cp_id" && "$@" config 2>/dev/null) || return 1
+        cp_name=$(printf '%s\n' "$cp_out" | sed -n 's/^name:[[:space:]]*//p' | head -n 1 | tr -d "\"'")
+        cp_out=
+        case $cp_name in
+            '' | *[!a-z0-9_-]* | [_-]*) return 1 ;;
+        esac
+        printf '%s\n' "$cp_name" >"$TMP/compose-project.$cp_id"
+    fi
+    cat "$TMP/compose-project.$cp_id"
+}
+
+# install_project ID: the compose project ID's install just started it in, to record: the one
+# Compose resolves (compose_project). Should docker compose config fail, its own files' project
+# (own_files_project) stands in only when no container, running or stopped, was started from
+# its compose folder; otherwise, or when docker ps fails, it returns 1.
+install_project() {
+    compose_project "$1" && return 0
+    ip_dir=$(expand "$(tf "$1" compose.dir)" "$1")
+    ip_found=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$ip_dir" --format '{{.Label "com.docker.compose.project"}}') || return 1
+    [ -z "$(printf '%s\n' "$ip_found" | sed '/^$/d')" ] || return 1
+    own_files_project "$1"
 }
 
 # write_project ID NAME: record NAME as ID's compose project (a dry run writes nothing).
@@ -1016,7 +1070,16 @@ resolve_project() {
         warn "$1: $pj_why, so its compose commands are not run. $pj_fix"
         return 1
     fi
-    [ -z "$pj_rec" ] || [ "$pj_rec" = "$(own_files_project "$1")" ] || PROJECT_ARG=$pj_rec
+    [ -n "$pj_rec" ] || return 0
+    # Named (-p) unless it is the one Compose resolves from its files (compose_project). When
+    # docker compose config fails, a removal stops, and anything else names it.
+    if pj_own=$(compose_project "$1"); then
+        [ "$pj_rec" = "$pj_own" ] || PROJECT_ARG=$pj_rec
+    else
+        [ "${2-}" != strict ] ||
+            die "$1: 'docker compose config' failed in $pj_dir, so the compose project its files make is unknown; nothing was changed. Run 'docker compose config' there to see why, and run this again"
+        PROJECT_ARG=$pj_rec
+    fi
 }
 
 # save_project ID: record the project resolve_project found for ID by its containers.
@@ -1372,9 +1435,14 @@ install_tools() {
                 sync_overlay "$it_id" "$(dash_on "$it_after")"
                 run_steps "$it_id" ||
                     die "$it_id: its install failed. What installed before it is kept; run the same command again to go on"
-                # The project its install started it in, for its later compose commands.
-                ! records_project "$it_id" || write_project "$it_id" "$(own_files_project "$it_id")" ||
-                    die "$it_id: it installed, but $PROJECTS/$it_id, which records its compose project, could not be written; run the same command again to go on"
+                # The project its install started it in, for its later compose commands. A
+                # record kept from an earlier install (run_steps started it there) stays.
+                if [ "$DRY" = 0 ] && records_project "$it_id" && [ ! -f "$PROJECTS/$it_id" ]; then
+                    it_proj=$(install_project "$it_id") ||
+                        die "$it_id: it installed, but 'docker compose config' in its folder could not say which compose project it runs in; write that project's name to $PROJECTS/$it_id (one line) and run the same command again to go on"
+                    write_project "$it_id" "$it_proj" ||
+                        die "$it_id: it installed, but $PROJECTS/$it_id, which records its compose project, could not be written; run the same command again to go on"
+                fi
                 ;;
         esac
         state_add "$it_id"
@@ -1740,8 +1808,13 @@ remove_tool() {
             ;;
     esac
     state_del "$rm_id"
-    # Its project record goes with its install record.
-    [ "$DRY" = 1 ] || rm -f "$PROJECTS/$rm_id"
+    # Its project record goes with its data: kept with the volumes, a later --add starts it
+    # again in that project (run_steps), and deleted with them on --purge.
+    if [ "$PURGE" = 1 ]; then
+        [ "$DRY" = 1 ] || rm -f "$PROJECTS/$rm_id"
+    elif records_project "$rm_id"; then
+        say "  kept $PROJECTS/$rm_id: a later --add $rm_id starts it again in the compose project of its kept data"
+    fi
     if [ "$rm_kind" = stack ]; then
         # What the stack ran goes with it, and so do the picks among it.
         for rm_b in $(tf_list "$rm_id" bundles); do

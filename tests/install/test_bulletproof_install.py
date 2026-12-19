@@ -45,9 +45,12 @@ COMING_SOON = [t["name"] for t in CATALOG["tools"] if t["status"] == "coming-soo
 LINKS = [(t["name"], link) for t in CATALOG["tools"] for link in t.get("optional_links", [])]
 # What the curl stub serves as a tool's release install script. It also says whether the
 # picker's compose.override.yaml (C5.3) was in AGENTXDR_HOME when it ran, and, like the
-# broker's release script, records the compose project it was given (AAB_PROJECT).
+# broker's release script, records the compose project it was given (AAB_PROJECT). Like the
+# docker stub, it logs a COMPOSE_PROJECT_NAME it is given to projects.log.
 DOWNLOAD = ('[ ! -f "${AGENTXDR_HOME-}/compose.override.yaml" ] || echo "override present" '
             '>>"$STUB_LOG"\n'
+            '[ -z "${COMPOSE_PROJECT_NAME+set}" ] || printf \'%s | %s | install.sh\\n\' '
+            '"$COMPOSE_PROJECT_NAME" "$(pwd)" >>"$STUB_DIR/projects.log"\n'
             'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n'
             '[ -z "${AAB_PROJECT-}" ] || { mkdir -p "$AAB_HOME"; '
             'echo "COMPOSE_PROJECT_NAME=$AAB_PROJECT" >>"$AAB_HOME/.env"; }\n')
@@ -121,6 +124,16 @@ case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
     "ps -q --filter label=com.docker.compose.project=$STUB_RUNNING") echo c0 ;;
+    # The project Compose resolves in a folder: COMPOSE_PROJECT_NAME, else a "<folder><TAB><name>"
+    # line in $STUB_DIR/compose-names (what a user's compose.override.yaml names, say), else
+    # compose.yaml's name, else the folder's name.
+    "compose config" | *" config")
+        n=${COMPOSE_PROJECT_NAME-}
+        [ -n "$n" ] || [ ! -f "$STUB_DIR/compose-names" ] ||
+            n=$(awk -F '\t' -v d="$(pwd)" '$1 == d { print $2 }' "$STUB_DIR/compose-names")
+        [ -n "$n" ] || [ ! -f compose.yaml ] || n=$(sed -n 's/^name: *//p' compose.yaml)
+        echo "name: ${n:-$(basename "$(pwd)")}"
+        echo "services: {}" ;;
     # The compose project of each container started from a folder: "<folder><TAB><project>"
     # lines in $STUB_DIR/containers.
     "ps -a --filter label=com.docker.compose.project.working_dir="*)
@@ -209,10 +222,11 @@ class World:
                               stdin=stdin, env=self.env(**extra), timeout=60, cwd=cwd)
 
     def calls(self) -> list[str]:
-        # "docker compose version" is the preflight's probe and "docker ps" asks whether a
-        # stack started by hand runs (adopt_stack): neither changes anything.
+        # "docker compose version" is the preflight's probe, "docker ps" asks whether a stack
+        # started by hand runs (adopt_stack) and "docker compose config" which project a
+        # service's files make (compose_project): none changes anything.
         return [ln for ln in self.log.read_text().splitlines()
-                if ln and not ln.endswith("| compose version")
+                if ln and not ln.endswith("| compose version") and not ln.endswith("| compose config")
                 and "| ps -q --filter label=com.docker.compose.project=" not in ln]
 
     def probes(self) -> list[str]:
@@ -1392,6 +1406,12 @@ def test_compose_project_name_is_the_stacks_alone(world):
     # (docker ps and compose version, which only ask, aside.)
     seen = [ln for ln in (world.stub / "projects.log").read_text().splitlines()
             if " | compose " in ln and not ln.endswith(" | compose version")]
+    # Its removal kept its data and its project record, so its reinstall is given that project
+    # (the one its own files make), never the caller's.
+    mfa = world.tool_dir("markdown-for-agents")
+    reinstall = f"{mfa.name} | {mfa} | compose up -d --build"
+    assert seen.count(reinstall) == 1, seen
+    seen.remove(reinstall)
     assert seen and all(ln.startswith(f"mine | {world.stack} | ") for ln in seen), seen
     assert f"mine | {world.stack} | compose --env-file images.lock --env-file tools.env up -d" \
         in seen
@@ -1750,7 +1770,8 @@ def test_an_install_records_its_compose_project_and_its_removal_uses_it(world):
     assert not any(DISCOVER in c for c in calls)
     assert not any(f"| {run_dir(world)} |" in ln
                    for ln in (world.stub / "projects.log").read_text().splitlines())
-    assert not project_record(world).exists() and world.installed() == ["dashboard"]
+    # Its data is kept, and so is its record.
+    assert project_record(world).read_text() == "run\n" and world.installed() == ["dashboard"]
     # The record, not what its files say now, names the project it was started in.
     ok(world.run("--add", "agentxdr", "--yes"))
     (Path(run_dir(world)) / "compose.yaml").write_text("name: renamed\nservices: {}\n")
@@ -1775,8 +1796,8 @@ def test_a_service_installed_before_projects_were_recorded_keeps_the_project_it_
     assert f"docker | {run_dir(world)} | compose -p custom down" in calls
     assert not any(c.startswith(f"docker | {run_dir(world)} | compose ") and " -p custom " not in c
                    for c in calls)
-    # Its record goes with its install record.
-    assert world.installed() == [] and not project_record(world).exists()
+    # Its data is kept, and so is the record of the project it is in.
+    assert world.installed() == [] and project_record(world).read_text() == "custom\n"
     # A restart (--add dashboard joins it to the stack) finds it the same way, and records it.
     old = World(tmp_path / "old")
     ok(old.run("--tools", "agentxdr", "--yes"))
@@ -1826,3 +1847,54 @@ def test_removing_a_service_whose_project_is_unknown_changes_nothing(world, foun
     project_record(world).write_text("custom\n")
     ok(world.run("--remove", "agentxdr", "--yes"))
     assert f"docker | {run_dir(world)} | compose -p custom down" in world.calls()
+
+
+def test_a_removal_that_keeps_the_data_keeps_its_project_for_the_reinstall(world):
+    # Installed by the old installer under COMPOSE_PROJECT_NAME=custom: no record, its
+    # containers say which project it is in.
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    project_record(world).unlink()
+    containers(world, "custom")
+    proc = ok(world.run("--remove", "agentxdr", "--yes"))
+    assert f"docker | {run_dir(world)} | compose -p custom down" in world.calls()
+    # Its volumes are kept, so the project they are in is too.
+    assert world.installed() == [] and project_record(world).read_text() == "custom\n"
+    assert f"kept {project_record(world)}" in proc.stdout
+    # Its containers are gone; the reinstall starts it in that project, with its kept volume
+    # and node identity, whatever COMPOSE_PROJECT_NAME the caller has.
+    (world.stub / "containers").unlink()
+    (world.stub / "projects.log").write_text("")
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    assert "its install starts it in the compose project custom" in proc.stdout
+    assert [ln for ln in (world.stub / "projects.log").read_text().splitlines()
+            if ln.endswith(" | install.sh")] == [f"custom | {world.tool_dir('agentxdr')} | install.sh"]
+    assert world.installed() == ["agentxdr"] and project_record(world).read_text() == "custom\n"
+    assert not any(DISCOVER in c for c in world.calls())
+    # A purge deletes its volumes, and its record with them.
+    world.log.write_text("")
+    ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    assert f"docker | {run_dir(world)} | compose -p custom down -v" in world.calls()
+    assert world.installed() == [] and not project_record(world).exists()
+
+
+def test_the_project_recorded_is_the_one_compose_resolves_with_the_users_override(world):
+    # The user's compose.override.yaml, which the install loads, names the project `custom`:
+    # docker compose config says so (the stub, from compose-names).
+    (world.stub / "compose-names").write_text(f"{run_dir(world)}\tcustom\n")
+    ok(world.run("--tools", "agentxdr", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    assert project_record(world).read_text() == "custom\n"
+    # While the override names it, its compose commands need no -p.
+    proc = ok(world.run("--remove", "agentxdr", "--dry-run"))
+    assert f"would run (in {run_dir(world)}): docker compose down" in proc.stdout
+    # The override gone, its files make `run`: the recorded project is named, never the empty one.
+    (world.stub / "compose-names").unlink()
+    proc = ok(world.run("--remove", "agentxdr", "--dry-run"))
+    assert f"would run (in {run_dir(world)}): docker compose -p custom down" in proc.stdout
+    # docker compose config failing stops a removal before any change.
+    world.log.write_text("")
+    proc = world.run("--remove", "agentxdr", "--yes", STUB_FAIL="compose config")
+    assert proc.returncode == 1 and "'docker compose config' failed" in proc.stderr
+    assert "nothing was changed" in proc.stderr
+    assert world.calls() == [] and world.installed() == ["agentxdr"]
+    assert project_record(world).read_text() == "custom\n"
