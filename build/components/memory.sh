@@ -7,8 +7,8 @@
 #
 # Usage:
 #   memory.sh SRC DEST COMMIT BUILD_DIR
-#   memory.sh --check-prebuilt THIRD_PARTY_LOCK ARCH ABI
-#     (the prebuilt binding's asset check alone, as step 5 runs it; tests/build)
+#   memory.sh --check-prebuilt THIRD_PARTY_LOCK PACKAGE_LOCK
+#     (the prebuilt binding's pin check alone, as step 5 runs it; tests/build)
 #     SRC        the staged source (build/stage_component.py memory)
 #     DEST       install root, /opt/bp/memory
 #     COMMIT     the commit pinned in the Dockerfile (equal to components.lock)
@@ -23,13 +23,17 @@
 #   3. npm ci --ignore-scripts from that lock: every tarball checked against its integrity, no
 #      lifecycle script of any package run.
 #   4. The lock's own TypeScript compiler builds dist/; then npm prune --omit=dev.
-#   5. better-sqlite3's binding (the proof engine's SQLite, a native addon that npm ci builds
-#      no binding for): its own prebuilt release asset, pinned by size and sha256 in
-#      build/third-party.lock (conductor's ruling, 2026-11-17). The pin's version must equal
-#      the package-lock's better-sqlite3, and its asset must be for this Node's ABI
-#      (process.versions.modules) and for glibc Linux on this architecture. fetch_verified.py
-#      unpacks only build/Release/better_sqlite3.node into node_modules/better-sqlite3; no
-#      script from the archive runs, and nothing is compiled. An in-memory database must open.
+#   5. better-sqlite3's binding (the proof engine's SQLite, a native addon; conductor's
+#      ruling, 2026-11-17: its own prebuilt binding, pinned, nothing compiled). From 13.0.0
+#      the npm package itself carries Node-API prebuilds for glibc Linux
+#      (prebuilds/linux-<x64|arm64>.node, one binary for every Node version) and has no
+#      install script. The pin in build/third-party.lock is that package's registry tarball,
+#      by size and sha256, and its version must equal the package-lock's better-sqlite3.
+#      There must be no build/ directory (the loader would prefer a compiled binding).
+#      fetch_verified.py unpacks only package/prebuilds/linux-<arch>.node of the pinned
+#      tarball; npm's copy must be byte-identical to it; every other prebuild is removed, so
+#      the binding that loads is the one checked. No script from either archive runs. An
+#      in-memory database must open.
 #   6. dist/, db/, the production node_modules, package.json, LICENSE and NOTICE are copied to
 #      DEST; nothing of the development tree is.
 #   7. bulletproof-memory-init answers --help with the stack's Node.
@@ -42,28 +46,33 @@ die() {
   exit 1
 }
 
-# The asset for ARCH (amd64 or arm64) in the third-party lock must be better-sqlite3's own
-# release file for Node ABI ABI on glibc Linux: node-v<ABI>-linux-<arm64|x64>.
+# The third-party lock's better-sqlite3 pin must be the registry tarball of exactly the
+# version PACKAGE_LOCK locks, one archive for every architecture (its prebuilds are Node-API,
+# so there is no Node ABI to match).
 check_prebuilt() {
-  python3 -I - "$1" "$2" "$3" <<'EOF'
-import sys, tomllib
-lock, arch, abi = sys.argv[1], sys.argv[2], sys.argv[3]
+  python3 -I - "$1" "$2" <<'EOF'
+import json, sys, tomllib
+lock, package_lock = sys.argv[1], sys.argv[2]
 entry = tomllib.load(open(lock, "rb"))["better-sqlite3"]
-platform = {"arm64": "linux-arm64", "amd64": "linux-x64"}.get(arch)
-if platform is None or not abi.isdigit():
-    sys.exit(f"memory.sh: unsupported architecture {arch!r} or ABI {abi!r}")
 version = entry["version"]
-url = entry["files"][arch]["url"]
-name = url.rsplit("/", 1)[-1]
-if f"-node-v{abi}-" not in name:
-    sys.exit(f"memory.sh: the pinned better-sqlite3 asset {name} is not built for Node ABI {abi}")
-if name != f"better-sqlite3-v{version}-node-v{abi}-{platform}.tar.gz":
-    sys.exit(f"memory.sh: the pinned better-sqlite3 asset {name} is not the glibc {platform} asset")
+packages = json.load(open(package_lock))["packages"]
+copies = sorted(k for k in packages if k == "node_modules/better-sqlite3" or k.endswith("/node_modules/better-sqlite3"))
+if copies != ["node_modules/better-sqlite3"]:
+    sys.exit(f"memory.sh: the package-lock must lock exactly one better-sqlite3, at node_modules/; it has {copies}")
+locked = packages["node_modules/better-sqlite3"]["version"]
+if locked != version:
+    sys.exit(f"memory.sh: memory locks better-sqlite3 {locked}, build/third-party.lock pins "
+             f"{version}: review the prebuilt pin")
+if set(entry["files"]) != {"noarch"}:
+    sys.exit("memory.sh: the better-sqlite3 pin must be one noarch file, the npm tarball")
+url = entry["files"]["noarch"]["url"]
+if url != f"https://registry.npmjs.org/better-sqlite3/-/better-sqlite3-{version}.tgz":
+    sys.exit(f"memory.sh: the pinned better-sqlite3 file {url} is not the registry tarball of {version}")
 EOF
 }
 
-if [ "$#" -eq 4 ] && [ "$1" = "--check-prebuilt" ]; then
-  check_prebuilt "$2" "$3" "$4"
+if [ "$#" -eq 3 ] && [ "$1" = "--check-prebuilt" ]; then
+  check_prebuilt "$2" "$3"
   exit 0
 fi
 
@@ -100,23 +109,37 @@ for dev in typescript vitest tsx fast-check; do
 done
 
 case $(uname -m) in
-  aarch64 | arm64) ARCH=arm64 ;;
-  x86_64 | amd64) ARCH=amd64 ;;
+  aarch64 | arm64) ARCH=arm64 PREBUILD=linux-arm64.node ;;
+  x86_64 | amd64) ARCH=amd64 PREBUILD=linux-x64.node ;;
   *) die "unsupported machine $(uname -m)" ;;
 esac
-ABI=$(node -p process.versions.modules)
-check_prebuilt "$B/third-party.lock" "$ARCH" "$ABI"
-python3 -I - "$WORK/package-lock.json" "$B/third-party.lock" <<'EOF'
-import json, sys, tomllib
-locked = json.load(open(sys.argv[1]))["packages"]["node_modules/better-sqlite3"]["version"]
-pinned = tomllib.load(open(sys.argv[2], "rb"))["better-sqlite3"]["version"]
-if locked != pinned:
-    sys.exit(f"memory.sh: memory locks better-sqlite3 {locked}, build/third-party.lock pins "
-             f"{pinned}: review the prebuilt pin")
-EOF
-[ ! -e node_modules/better-sqlite3/build ] || die "better-sqlite3 already has a build directory"
+check_prebuilt "$B/third-party.lock" "$WORK/package-lock.json"
+BSQ=$WORK/node_modules/better-sqlite3
+{ [ ! -e "$BSQ/build" ] && [ ! -L "$BSQ/build" ]; } || die "better-sqlite3 has a build directory; its binding must be the pinned prebuild"
+PIN=$(mktemp -d /tmp/bp-better-sqlite3.XXXXXX)
 python3 -I "$B/fetch_verified.py" "$B/third-party.lock" better-sqlite3 "$ARCH" \
-  "$WORK/node_modules/better-sqlite3" --member build/Release/better_sqlite3.node
+  "$PIN" --member "package/prebuilds/$PREBUILD"
+python3 -I - "$PIN/package/prebuilds/$PREBUILD" "$BSQ/prebuilds" "$PREBUILD" <<'EOF'
+import os, stat, sys
+pinned, prebuilds, keep = sys.argv[1], sys.argv[2], sys.argv[3]
+if not (os.path.lexists(prebuilds) and stat.S_ISDIR(os.lstat(prebuilds).st_mode)):
+    sys.exit("memory.sh: better-sqlite3's prebuilds/ is not a real directory")
+mine = os.path.join(prebuilds, keep)
+st = os.lstat(mine) if os.path.lexists(mine) else None
+if st is None or not stat.S_ISREG(st.st_mode):
+    sys.exit(f"memory.sh: npm installed no regular file prebuilds/{keep}")
+if open(pinned, "rb").read() != open(mine, "rb").read():
+    sys.exit(f"memory.sh: npm's prebuilds/{keep} differs from the pinned tarball's")
+for name in os.listdir(prebuilds):
+    if name != keep:
+        path = os.path.join(prebuilds, name)
+        if os.path.isdir(path) and not os.path.islink(path):
+            sys.exit(f"memory.sh: unexpected directory prebuilds/{name}")
+        os.unlink(path)
+if os.listdir(prebuilds) != [keep]:
+    sys.exit("memory.sh: prebuilds/ must hold the one checked binding")
+EOF
+rm -rf "$PIN"
 node -e "
 const Database = require('./node_modules/better-sqlite3');
 const db = new Database(':memory:');
