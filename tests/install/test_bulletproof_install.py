@@ -111,6 +111,9 @@ cp "$STUB_DIR/download" "$out"
 
 DOCKER_STUB = r"""#!/bin/sh
 printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
+# The compose project a caller's COMPOSE_PROJECT_NAME names, beside each call that sees one.
+[ -z "${COMPOSE_PROJECT_NAME+set}" ] ||
+    printf '%s | %s | %s\n' "$COMPOSE_PROJECT_NAME" "$(pwd)" "$*" >>"$STUB_DIR/projects.log"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
@@ -628,6 +631,38 @@ def test_add_and_remove_keep_tools_env_current(world):
     assert stack_up(world) in world.calls()
 
 
+def joined(world) -> list[str]:
+    lines = [ln for ln in (world.stack / "tools.env").read_text().splitlines()
+             if ln.startswith("BP_TOOLS_JOINED=")]
+    assert len(lines) == 1
+    value = lines[0].split("=", 1)[1]
+    return value.split(",") if value else []
+
+
+def test_tools_env_names_the_tools_joined_to_the_stack(world):
+    # The dashboard asks AgentXDR only when the installer has joined it to the stack
+    # (BP_TOOLS_JOINED), never because a list of tools left out does not name it.
+    ok(world.run("--tools", "dashboard", "--yes"))
+    assert joined(world) == []
+    ok(world.run("--add", "agentxdr", "--yes"))
+    assert joined(world) == ["agentxdr"]
+    world.log.write_text("")
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    assert joined(world) == [] and stack_up(world) in world.calls()
+    other = World(world.tmp / "other")
+    ok(other.run("--tools", "agentxdr", "--yes"))
+    ok(other.run("--add", "dashboard", "--yes"))
+    assert joined(other) == ["agentxdr"]
+    # A tools.env that does not say it yet (an earlier install's) is brought up to date, and the
+    # stack restarted to read it.
+    lines = (other.stack / "tools.env").read_text().splitlines()
+    (other.stack / "tools.env").write_text(
+        "".join(ln + "\n" for ln in lines if not ln.startswith("BP_TOOLS_JOINED=")))
+    other.log.write_text("")
+    ok(other.run("--add", "event-router", "--yes"))
+    assert joined(other) == ["agentxdr"] and stack_up(other) in other.calls()
+
+
 def test_counting_a_stack_tool_in_asks_first(world):
     ok(world.run("--tools", "dashboard", "--yes"))
     world.log.write_text("")
@@ -1128,6 +1163,25 @@ def test_the_stacks_project_is_compose_project_name_then_compose_yamls_name_then
     assert world.probes()[-1].endswith(PROBE + "stack")
 
 
+def test_compose_project_name_is_the_stacks_alone(world):
+    # The stack's commands use it; a tool beside the stack, installed or started again (AgentXDR
+    # joining the stack on --add dashboard), keeps the compose project its own files make.
+    ok(world.run("--tools", "agentxdr,markdown-for-agents", "--yes"))
+    world.log.write_text("")
+    ok(world.run("--add", "dashboard", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    ok(world.run("--add", "event-router", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    ok(world.run("--remove", "markdown-for-agents", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    ok(world.run("--add", "markdown-for-agents", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    restart = f"docker | {run_dir(world)} | compose up -d"
+    assert restart in world.calls() and stack_up(world) in world.calls()
+    # (docker ps and compose version, which only ask, aside.)
+    seen = [ln for ln in (world.stub / "projects.log").read_text().splitlines()
+            if " | compose " in ln and not ln.endswith(" | compose version")]
+    assert seen and all(ln.startswith(f"mine | {world.stack} | ") for ln in seen), seen
+    assert f"mine | {world.stack} | compose --env-file images.lock --env-file tools.env up -d" \
+        in seen
+
+
 def test_tools_away_from_the_stack_never_look_for_it(world):
     # (AgentXDR joins the stack with its overlay, so it looks: see the C5.3 tests below.)
     ok(world.run("--tools", "governance,markdown-for-agents", "--yes"))
@@ -1279,6 +1333,28 @@ def test_a_failed_restart_with_the_overlay_fails_the_run_and_the_same_command_re
     assert not overlay(world).exists() and world.installed() == ["agentxdr"]
 
 
+def test_the_same_tools_command_retries_a_failed_restart_with_the_overlay(world):
+    # --tools records the dashboard before AgentXDR starts again joined to it; when that start
+    # fails the file is put back, and the same --tools command, with nothing left to install,
+    # still writes it and starts AgentXDR again (not only --add, which sets a tool up again).
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    up = f"docker | {run_dir(world)} | compose up -d"
+    proc = world.run("--tools", "dashboard", "--yes", STUB_FAIL="compose up -d")
+    assert proc.returncode == 1 and "file is put back as it was" in proc.stderr
+    assert not overlay(world).exists() and world.installed() == ["agentxdr", "dashboard"]
+    proc = ok(world.run("--tools", "dashboard", "--dry-run"))
+    assert f"would write {overlay(world)}" in proc.stdout and not overlay(world).exists()
+    assert proc.stdout.count(f"would write {overlay(world)}") == 1
+    world.log.write_text("")
+    proc = ok(world.run("--tools", "dashboard", "--yes"))
+    assert "a stack overlay is not up to date" in proc.stdout
+    assert overlay(world).is_file() and world.calls() == [up]
+    # Up to date: nothing to do, and nothing is run.
+    world.log.write_text("")
+    proc = ok(world.run("--tools", "dashboard", "--yes"))
+    assert "Nothing to install." in proc.stdout and world.calls() == []
+
+
 def test_a_dry_run_writes_nothing(world):
     proc = ok(world.run("--tools", "dashboard,agentxdr", "--dry-run"))
     assert f"would write {overlay(world)}" in proc.stdout
@@ -1334,6 +1410,25 @@ def test_an_override_under_another_name_compose_loads_is_left_active(world, name
     assert f"docker | {run_dir(world)} | compose up -d" not in world.calls()
     ok(world.run("--remove", "dashboard", "--yes"))
     assert mine.read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
+
+
+@pytest.mark.parametrize("name", ["compose.override.yml", "docker-compose.override.yml",
+                                  "docker-compose.override.yaml"])
+def test_remove_dashboard_takes_the_written_overlay_beside_one_the_user_added_later(world, name):
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    mine = overlay(world).parent / name
+    mine.write_text("services: {agentxdr: {mem_limit: 1g}}\n")
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "dashboard", "--yes"))
+    # The one this script wrote goes, and AgentXDR starts again off the stack's network before
+    # the stack goes; the user's stays.
+    assert not overlay(world).exists() and f"removed {overlay(world)}" in proc.stdout
+    assert mine.read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
+    calls = world.calls()
+    down = next(i for i, c in enumerate(calls) if c.startswith(f"docker | {world.stack} |")
+                and c.endswith(" down"))
+    assert calls.index(f"docker | {run_dir(world)} | compose up -d") < down
+    assert world.installed() == ["agentxdr"]
 
 
 def test_add_agentxdr_on_a_stack_started_by_hand_counts_the_stack_in_and_joins_it(world):

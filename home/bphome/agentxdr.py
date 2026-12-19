@@ -24,8 +24,10 @@ The source fills one light, LIGHT, and the cache the panel shows:
   - "Not installed" (lights.ABSENT, grey) when BP_TOOLS_NOT_INSTALLED names agentxdr
     (probes.not_installed: the installer writes it into tools.env while AgentXDR is not
     installed, and compose.yaml makes it name agentxdr in a stack started without the
-    installer, which never has AgentXDR beside it). Nothing is asked; the panel shows the one
-    line that adds it (lights.add_line);
+    installer, which never has AgentXDR beside it), and when BP_TOOLS_JOINED, the tools the
+    installer joined to the stack (tools.env; empty unless set), does not name it: a list of
+    tools left out kept from before, which never named agentxdr, leaves it grey. Nothing is
+    asked; the panel shows the one line that adds it (lights.add_line);
   - green when the document says ok;
   - amber when it says degraded: the reason names the degraded checks;
   - red when it says down (the reason names the checks that are down), and for a status but
@@ -61,6 +63,7 @@ HOST = "agentxdr"
 PORT = 8701
 PATH = "/health"
 CONTRACT = "health/v1"
+JOINED_VARIABLE = "BP_TOOLS_JOINED"
 CALL_S = 3.0  # the request's limit
 ASK_S = 3.5   # the whole round's, inside the collector's 4 s cap
 STALE_AFTER_S = 30
@@ -116,18 +119,29 @@ def normalize(doc, secrets: list[str]) -> dict:
     checks_in = doc.get("checks")
     if not isinstance(checks_in, list):
         raise Shape
-    checks = []
+    # Every check's shape is checked, but only the ones kept are cleaned and redacted: a long
+    # list costs this (synchronous) round no more than MAX_CHECKS of them.
     for item in checks_in:
-        if not isinstance(item, dict) or item.get("status") not in CHECK_STATUSES:
+        if (not isinstance(item, dict) or item.get("status") not in CHECK_STATUSES
+                or not isinstance(item.get("name"), str)
+                or not isinstance(item.get("detail"), str)):
             raise Shape
-        checks.append({"name": word(item.get("name"), secrets),
-                       "status": item["status"],
-                       "word": DOTS[item["status"]],
-                       "detail": word(item.get("detail"), secrets, MAX_DETAIL)})
+    checks = [{"name": word(item["name"], secrets),
+               "status": item["status"],
+               "word": DOTS[item["status"]],
+               "detail": word(item["detail"], secrets, MAX_DETAIL)}
+              for item in checks_in[:MAX_CHECKS]]
     return {"version": word(doc.get("version"), secrets),
             "status": doc["status"],
             "mode": word(doc.get("mode"), secrets),
-            "checks": checks[:MAX_CHECKS]}
+            "checks": checks}
+
+
+def joined(environ: Mapping[str, str]) -> frozenset[str]:
+    """The tool ids BP_TOOLS_JOINED names, read as probes.not_installed reads its list: the
+    tools beside the stack that the installer joined to it. Unset or empty, none."""
+    entries = (environ.get(JOINED_VARIABLE) or "").replace(",", " ").lower().split()
+    return frozenset(entries)
 
 
 def named(view: dict, status: str) -> str:
@@ -152,14 +166,18 @@ def kept(view: dict) -> Result:
 def agentxdr_source(store, cache: AgentXDRCache, clock=time.time, host: str = HOST,
                     port: int = PORT, environ: Mapping[str, str] | None = None) -> Source:
     """The light, LIGHT, and the panel's cache: GET /health. ``environ`` is the home app's
-    environment unless one is given; when its BP_TOOLS_NOT_INSTALLED names agentxdr, the
-    light is "Not installed" every round and nothing is asked."""
+    environment unless one is given; when its BP_TOOLS_NOT_INSTALLED names agentxdr, or its
+    BP_TOOLS_JOINED does not, the light is "Not installed" every round and nothing is asked."""
     from . import probes
     env = os.environ if environ is None else environ
 
     if TOOL in probes.not_installed(env):
         # It decides presence (collector.ABSENT): the install says AgentXDR is not there.
         return probes.absent_source(LIGHT, probes.not_installed_reason(LIGHT, TOOL))
+    if TOOL not in joined(env):
+        # Nor is it there for this stack until the installer says it joined AgentXDR to it.
+        return probes.absent_source(LIGHT, f"{LIGHT}: not installed: {JOINED_VARIABLE} does "
+                                           f"not name {TOOL}")
 
     def down(line: str) -> Result:
         return Result("red", f"{LIGHT}: {line}", DOWN_FIX)

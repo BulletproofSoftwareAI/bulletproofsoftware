@@ -61,6 +61,8 @@ HEALTH = {"contract": "health/v1", "name": "agentxdr", "version": "0.4.4", "stat
                       "detail": "alert-only (no broker link)"},
                      {"name": "alert_webhook", "status": "off", "detail": "not configured"}],
           "ok": True, "mode": "shadow"}
+# What the installer's tools.env says while it has joined AgentXDR to the stack.
+JOINED = {"BP_TOOLS_JOINED": "agentxdr"}
 
 
 class Clock:
@@ -130,7 +132,8 @@ class Home:
         self.cache = agentxdr.AgentXDRCache()
         self.source = agentxdr.agentxdr_source(self.store, self.cache, clock=self.clock,
                                                host="127.0.0.1", port=port,
-                                               environ=environ or {})
+                                               environ=JOINED if environ is None
+                                               else environ)
         self.collector = Collector([self.source], self.store, clock=self.clock)
         gate = open_gate(Path(tempfile.mkdtemp(dir=secrets_dir.parent)))
         app = home_app.create_app(self.collector, clock=self.clock, start_collector=False,
@@ -191,9 +194,10 @@ def test_the_light_is_agentxdr_s_outside_the_stack():
 
 def test_default_sources_ask_agentxdr_only_while_it_is_installed(secrets_dir):
     store = SecretStore(secrets_dir)
-    installed = {s.key: s for s in probes.default_sources(store, ProjectCache(), environ={})}
+    installed = {s.key: s for s in probes.default_sources(store, ProjectCache(), environ=JOINED)}
     assert installed["agentxdr"].lights == ("agentxdr",)
     assert installed["agentxdr"].decides_presence
+    assert asyncio.run(installed["agentxdr"].fn())["agentxdr"].state != ABSENT
     left_out = {s.key: s for s in probes.default_sources(
         store, ProjectCache(), environ={"BP_TOOLS_NOT_INSTALLED": "event-router,agentxdr"})}
     result = asyncio.run(left_out["agentxdr"].fn())["agentxdr"]
@@ -369,9 +373,28 @@ def test_not_installed_asks_nothing_and_shows_the_one_command(secrets_dir, api):
 
 
 def test_another_tool_left_out_changes_nothing(secrets_dir, api):
-    home = Home(secrets_dir, api, environ={"BP_TOOLS_NOT_INSTALLED": "memory,codehardener"})
+    home = Home(secrets_dir, api, environ={**JOINED,
+                                           "BP_TOOLS_NOT_INSTALLED": "memory,codehardener"})
     home.round()
     assert home.light().state == "green" and FakeAgentXDR.seen
+
+
+@pytest.mark.parametrize("environ", [{}, {"BP_TOOLS_NOT_INSTALLED": "memory,event-router"},
+                                     {"BP_TOOLS_NOT_INSTALLED": "", "BP_TOOLS_JOINED": ""},
+                                     {"BP_TOOLS_JOINED": "codehardener"}])
+def test_without_the_installers_join_it_is_grey_whatever_the_list_says(secrets_dir, api,
+                                                                         environ):
+    # A stack managed by hand keeps its own list of tools left out (the README's example names
+    # memory and event-router), from before AgentXDR had a light: AgentXDR stays "Not
+    # installed", and is not asked, until the installer's tools.env says it joined it.
+    home = Home(secrets_dir, api, environ=environ)
+    home.round()
+    light = home.light()
+    assert (light.state, light.reason, light.fix) == (
+        ABSENT, "agentxdr: not installed: BP_TOOLS_JOINED does not name agentxdr", None)
+    assert FakeAgentXDR.seen == [] and 'data-state="absent"' in home.panel()
+    assert agentxdr.joined({"BP_TOOLS_JOINED": " AgentXDR,codehardener "}) == {
+        "agentxdr", "codehardener"}
 
 
 def test_every_string_is_cleaned_cut_and_escaped(secrets_dir, api):
@@ -402,6 +425,26 @@ def test_too_many_checks_are_cut(secrets_dir, api):
     home = Home(secrets_dir, api)
     home.round()
     assert len(checks_of(home.panel())) == agentxdr.MAX_CHECKS
+
+
+def test_a_long_check_list_is_cleaned_only_as_far_as_it_is_kept(monkeypatch):
+    """normalize runs in the event loop, out of reach of the probe's timeout: a document of
+    hundreds of small checks costs it the cleaning (and redaction) of MAX_CHECKS of them, plus
+    the version and the mode. Every check's shape is still checked."""
+    cleaned = []
+    real = agentxdr.clean_text
+    monkeypatch.setattr(agentxdr, "clean_text",
+                        lambda value, secrets: cleaned.append(value) or real(value, secrets))
+    doc = {**copy.deepcopy(HEALTH),
+           "checks": [{"name": f"c{i}", "status": "ok", "detail": "d"} for i in range(500)]}
+    view = agentxdr.normalize(doc, [SECRET])
+    assert [c["name"] for c in view["checks"]] == [f"c{i}" for i in range(agentxdr.MAX_CHECKS)]
+    assert len(cleaned) == 2 * agentxdr.MAX_CHECKS + 2
+    for bad in ({"name": 7, "status": "ok", "detail": "d"},
+                {"name": "x", "status": "ok", "detail": None},
+                {"name": "x", "status": "fine", "detail": "d"}, "x"):
+        with pytest.raises(agentxdr.Shape):
+            agentxdr.normalize({**doc, "checks": doc["checks"] + [bad]}, [SECRET])
 
 
 def test_stale_and_checking_are_never_shown_as_live(secrets_dir, api):

@@ -416,11 +416,18 @@ def test_compose_passes_the_setting_and_nothing_else(tmp_path):
     """compose.yaml hands bphome BP_TOOLS_NOT_INSTALLED as the env file or the shell sets it,
     even empty. Unset (a stack started by hand, with no tools.env), it is "agentxdr": only the
     installer joins AgentXDR to the stack, so a stack it did not set up has none beside it.
-    No address or other value comes from it."""
+    BP_TOOLS_JOINED, the tools the installer joined to the stack, is passed the same way, empty
+    unless set. No address or other value comes from either."""
     env = services(config("compose.yaml"))["bphome"]["environment"]
     assert env == {"BP_SERVICE": "bphome", "BP_GATEWAY_FORWARD": "8180:8001",
-                   "BP_GATEWAY_ALLOW": "front", "BP_TOOLS_NOT_INSTALLED": "agentxdr"}
-    assert probes.not_installed(env) == {"agentxdr"}
+                   "BP_GATEWAY_ALLOW": "front", "BP_TOOLS_NOT_INSTALLED": "agentxdr",
+                   "BP_TOOLS_JOINED": ""}
+    assert probes.not_installed(env) == {"agentxdr"} and agentxdr.joined(env) == frozenset()
+    # A list kept from before, which never named agentxdr, does not join AgentXDR.
+    kept = services(config("compose.yaml", BP_TOOLS_NOT_INSTALLED="memory,event-router"))
+    assert agentxdr.joined(kept["bphome"]["environment"]) == frozenset()
+    joined = services(config("compose.yaml", BP_TOOLS_JOINED="agentxdr"))["bphome"]
+    assert joined["environment"]["BP_TOOLS_JOINED"] == "agentxdr"
     # Set and empty, as the installer writes it when nothing is left out: nothing is grey.
     empty = services(config("compose.yaml", BP_TOOLS_NOT_INSTALLED=""))["bphome"]
     assert empty["environment"]["BP_TOOLS_NOT_INSTALLED"] == ""

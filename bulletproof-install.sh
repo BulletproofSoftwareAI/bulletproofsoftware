@@ -555,9 +555,13 @@ sync_overlay() {
     if [ -f "$so_to" ] && [ "$(head -n 1 "$so_to")" != "$OVERLAY_MARK" ]; then
         so_user=$so_to
     fi
-    for so_n in $OVERLAY_OTHERS; do
-        [ -n "$so_user" ] || [ ! -f "$(dirname "$so_to")/$so_n" ] || so_user=$(dirname "$so_to")/$so_n
-    done
+    # Beside an override under another name none is written; one this script wrote is still
+    # removed (the user's may have come after it), and the user's is left as it is.
+    if [ "$2" = 1 ] || [ ! -f "$so_to" ]; then
+        for so_n in $OVERLAY_OTHERS; do
+            [ -n "$so_user" ] || [ ! -f "$(dirname "$so_to")/$so_n" ] || so_user=$(dirname "$so_to")/$so_n
+        done
+    fi
     if [ -n "$so_user" ]; then
         warn "$1: $so_user was not written by bulletproof-install.sh; it is left as it is (the dashboard reaches $1 only while that folder's compose files join it to the stack as $so_f does)"
         return 0
@@ -824,9 +828,17 @@ EOF
         done <<EOF
 $(cat_list "tools.$rs_i.install.steps.$rs_k")
 EOF
-        run_in "$rs_cwd" "$@" || return 1
+        (own_project "$rs_id" && run_in "$rs_cwd" "$@") || return 1
         rs_k=$((rs_k + 1))
     done
+}
+
+# own_project ID: in the subshell that runs ID's commands, COMPOSE_PROJECT_NAME is the dashboard
+# stack's alone (stack_project): any other tool's compose commands, its install's included, use
+# the project its own compose files make, so a name meant for the stack never moves a tool that
+# runs beside it into the stack's project.
+own_project() {
+    [ "$(tf "$1" kind)" = stack ] || unset COMPOSE_PROJECT_NAME
 }
 
 # compose_in ID ARGS...: docker compose <the tool's compose.args> ARGS, in its compose folder.
@@ -851,9 +863,9 @@ EOF
         ci_n=$((ci_n - 1))
     done
     if [ "${CI_CAPTURE:-0}" = 1 ]; then
-        (cd "$ci_dir" && "$@")
+        (cd "$ci_dir" && own_project "$ci_id" && "$@")
     else
-        run_in "$ci_dir" "$@"
+        (own_project "$ci_id" && run_in "$ci_dir" "$@")
     fi
 }
 
@@ -1045,6 +1057,17 @@ install_tools() {
     [ -z "$it_bundled" ] || say "Provided by the dashboard stack:$it_bundled"
     if [ -z "$it_own" ]; then
         if [ -z "$it_bundled" ] && [ "${ADOPTED:-0}" = 0 ]; then
+            # A run that recorded the dashboard and then stopped at a tool that did not start
+            # again with its stack overlay put that file back (sync_overlays): the same command
+            # goes on from there. A dry run of it, quiet, in a subshell, says whether one is
+            # pending.
+            if [ -n "$(DRY=1 sync_overlays "$(dash_on)" 2>/dev/null)" ]; then
+                say "Nothing to install, but a stack overlay is not up to date (a run before this one stopped there)."
+                confirm "Bring it up to date and start its tool again?"
+                sync_overlays "$(dash_on)"
+                [ "$DRY" = 0 ] || say "Dry run: nothing was changed."
+                return 0
+            fi
             say "Nothing to install."
             return 0
         fi
@@ -1243,17 +1266,33 @@ not_installed_ids() {
     printf '%s' "${ni_out#,}"
 }
 
+# joined_ids [ASSUMED]: the tools beside the stack that the install joins to it (catalog
+# "stack_overlay"), comma-separated: each one installed (or in ASSUMED). The dashboard asks only
+# these (BP_TOOLS_JOINED, default none), so a list of tools left out that a stack kept from
+# before, which never named AgentXDR, does not turn its light on.
+joined_ids() {
+    jo_out=
+    for jo_id in $ALL_IDS; do
+        [ -n "$(tf "$jo_id" stack_overlay.file)" ] || continue
+        is_present "$jo_id" || in_list "$jo_id" "${1-}" || continue
+        jo_out="$jo_out,$jo_id"
+    done
+    printf '%s' "${jo_out#,}"
+}
+
 # write_tools_env [ASSUMED]: write tools.env beside the stack's files, which every compose
-# command of the dashboard names: BP_TOOLS_NOT_INSTALLED, the tools left out. Returns 1 when the
-# file already said that.
+# command of the dashboard names: BP_TOOLS_NOT_INSTALLED, the tools left out, and
+# BP_TOOLS_JOINED, the tools beside the stack joined to it. Returns 1 when the file already said
+# that.
 write_tools_env() {
     we_ids=$(not_installed_ids "${1-}")
     we_line="BP_TOOLS_NOT_INSTALLED=$we_ids"
-    if [ -f "$TOOLS_ENV" ] && grep -qxF "$we_line" "$TOOLS_ENV"; then
+    we_joined="BP_TOOLS_JOINED=$(joined_ids "${1-}")"
+    if [ -f "$TOOLS_ENV" ] && grep -qxF "$we_line" "$TOOLS_ENV" && grep -qxF "$we_joined" "$TOOLS_ENV"; then
         return 1
     fi
     if [ "$DRY" = 1 ]; then
-        printf '  would write %s: %s\n' "$TOOLS_ENV" "$we_line"
+        printf '  would write %s: %s %s\n' "$TOOLS_ENV" "$we_line" "$we_joined"
         return 0
     fi
     {
@@ -1261,6 +1300,8 @@ write_tools_env() {
         printf '# shown as "Not installed" on the dashboard. Every compose command of the stack names it:\n'
         printf '# docker compose --env-file %s --env-file tools.env ...\n' "$STACK_ENV"
         printf '%s\n' "$we_line"
+        printf '# The tools beside the stack this install joined to it, which the dashboard asks.\n'
+        printf '%s\n' "$we_joined"
     } >"$TOOLS_ENV.new"
     mv "$TOOLS_ENV.new" "$TOOLS_ENV"
     say "  wrote $TOOLS_ENV: ${we_ids:-no tool is left out}"
