@@ -142,7 +142,7 @@ class World:
         for d in (self.home, self.stack, self.claude, self.stub, self.bin):
             d.mkdir(parents=True)
         for name, body in (("claude", CLAUDE_STUB), ("git", GIT_STUB), ("docker", DOCKER_STUB),
-                           ("curl", CURL_STUB)):
+                           ("curl", CURL_STUB), ("cosign", "#!/bin/sh\nexit 0\n")):
             p = self.bin / name
             p.write_text(body)
             p.chmod(0o755)
@@ -684,6 +684,33 @@ def test_remove_with_purge_deletes_the_volumes_after_the_backup(world):
     assert not d.exists() and world.installed() == []
 
 
+def test_the_broker_stops_before_any_change_without_cosign(world):
+    (world.bin / "cosign").unlink()
+    proc = world.run("--tools", "governance,authz-broker", "--yes")
+    assert proc.returncode == 1
+    assert "cosign is not on PATH: authz-broker:" in proc.stderr
+    assert world.calls() == [] and world.installed() == []
+    # The dashboard's own broker needs no cosign: it is not installed on its own.
+    ok(world.run("--tools", "dashboard", "--yes"))
+
+
+def test_a_link_that_wires_nothing_is_reported_even_with_both_installed(world):
+    # Both installed is not both connected: the gateway's broker link sets nothing yet.
+    proc = ok(world.run("--tools", "a2a-gateway,authz-broker", "--yes"))
+    assert "a2a-gateway is not wired to authz-broker; set it up by hand until then:" in proc.stdout
+
+
+def test_the_broker_runs_in_a_compose_project_of_its_own(world):
+    # Never the default "authz-broker" project a direct install of the release uses.
+    proc = ok(world.run("--tools", "authz-broker", "--yes"))
+    assert "AAB_PROJECT=bp-authz-broker sh install.sh" in proc.stdout
+    d = world.tool_dir("authz-broker")
+    world.log.write_text("")
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    downs = [c for c in world.calls() if c.endswith(" down")]
+    assert downs == [f"docker | {d}/run | compose -p bp-authz-broker down"]
+
+
 def test_purging_the_broker_backs_up_first_run_tokens_not_yet_collected(world):
     # After --tokens-out the node keeps only the tokens' hashes: the file is the last copy.
     ok(world.run("--tools", "authz-broker", "--yes"))
@@ -928,13 +955,13 @@ def test_the_checklist_ticks_the_recommended_set_and_installs_it(world):
 def test_the_checklist_will_not_drop_a_ticked_tool_that_cannot_install_silently(world, tmp_path):
     tty = Tty(world, BP_CATALOG=str(with_a_blocked_recommended_tool(world, tmp_path)))
     screen = tty.until("> ")
-    assert f"  [x] {number_of("process-knowledge-mcp"):2d}  Process knowledge" in screen
+    assert f"  [x] {number_of('process-knowledge-mcp'):2d}  Process knowledge" in screen
     tty.send("")
     screen = tty.until("> ")
     assert "Process knowledge is ticked but cannot be installed yet" in screen
     tty.send(str(number_of("process-knowledge-mcp")))
     screen = tty.until("> ")
-    assert f"   -  {number_of("process-knowledge-mcp"):2d}  Process knowledge" in screen
+    assert f"   -  {number_of('process-knowledge-mcp'):2d}  Process knowledge" in screen
     tty.send("")
     tty.until("[Y/n] ")
     tty.send("y")
@@ -953,7 +980,7 @@ def test_the_checklist_toggles_with_dependencies_and_q_changes_nothing(world):
     tty.send(str(number_of("conductor-kernel")))
     screen = tty.until("> ")
     assert f"[ ] {number_of('conductor-dev'):2d}" in screen
-    tty.send(f"{number_of("process-knowledge-mcp")} 99 x")
+    tty.send(f"{number_of('process-knowledge-mcp')} 99 x")
     screen = tty.until("> ")
     assert "'x' is not a number in the list." in screen
     tty.send("q")

@@ -555,7 +555,8 @@
         "command": "sh install.sh --tokens-out {dir}/run/first-run-tokens",
         "cwd": "{dir}",
         "env": {
-          "AAB_HOME": "{dir}/run"
+          "AAB_HOME": "{dir}/run",
+          "AAB_PROJECT": "bp-authz-broker"
         },
         "steps": [
           [
@@ -564,11 +565,17 @@
             "--tokens-out",
             "{dir}/run/first-run-tokens"
           ]
-        ]
+        ],
+        "needs": {
+          "cosign": "the broker's install.sh checks its release image's signature with cosign (https://docs.sigstore.dev/cosign/system_config/installation/)"
+        }
       },
       "compose": {
         "dir": "{dir}/run",
-        "args": []
+        "args": [
+          "-p",
+          "bp-authz-broker"
+        ]
       },
       "note": "The broker's first-run tokens (pep, operator, approver) are written to {dir}/run/first-run-tokens (mode 0600), never printed: store them in your vault, then delete the file.",
       "optional_links": []

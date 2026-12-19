@@ -517,6 +517,14 @@ preflight() {
             pf_git=1
         fi
     done
+    # A tool's own commands (catalog install.needs: the broker's install.sh needs cosign), read
+    # from a file so a missing one stops the whole run, not a subshell.
+    for pf_id in $1; do
+        cat_map "tools.$(tool_idx "$pf_id").install.needs" >"$TMP/needs"
+        while IFS="$TAB" read -r pf_c pf_why; do
+            [ -z "$pf_c" ] || check_command "$pf_c" "$pf_id: $pf_why"
+        done <"$TMP/needs"
+    done
     [ "$pf_curl" = 0 ] || check_command curl "a tool's own install script is downloaded from its release with curl"
     [ "$pf_plugin" = 0 ] || check_command claude "plugins install with Claude Code's own 'claude plugin install'; install Claude Code first"
     [ "$pf_git" = 0 ] || check_command git "services are fetched from their own repositories with git"
@@ -764,6 +772,13 @@ link_block() {
     done <"$TMP/links.lb"
 }
 
+# link_wires AT: the link at catalog path AT writes something (a set key or a copy pair).
+link_wires() {
+    awk -F "$TAB" -v at="$1" '
+        index($1, at ".set.") == 1 || $1 == at ".copy.#" { f = 1 }
+        END { exit f ? 0 : 1 }' "$FLAT"
+}
+
 # has_env_links ID: some link writes into this tool's .env.
 has_env_links() {
     awk -F "$TAB" -v i="$(tool_idx "$1")" '
@@ -833,6 +848,10 @@ degraded() {
                 printf '  %s without %s: %s\n' "$dg_t" "$dg_p" "$dg_w"
             elif in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" && has_env_links "$dg_t"; then
                 printf '  %s is not wired to %s, which runs inside the dashboard stack: %s\n' "$dg_t" "$dg_p" "$dg_w"
+            elif ! in_dashboard "$dg_p" "$1" && ! link_wires "$dg_at"; then
+                # Both installed is not both connected: this link writes nothing, so it is set up
+                # by hand (the tool's own docs) until a release wires it.
+                printf '  %s is not wired to %s; set it up by hand until then: %s\n' "$dg_t" "$dg_p" "$dg_w"
             fi
         fi
     done <"$TMP/links.dg"
@@ -935,7 +954,7 @@ install_tools() {
     say "To install: $it_own"
     it_deg=$(degraded "$it_after")
     if [ -n "$it_deg" ]; then
-        say "Soft links whose partner is not installed (the install still succeeds):"
+        say "Soft links not in place (the install still succeeds):"
         say "$it_deg"
     fi
     preflight "$it_own"
@@ -1293,7 +1312,7 @@ remove_tool() {
     sync_tools_env
     rm_deg=$(degraded "$(tr '\n' ' ' <"$WSTATE")")
     if [ -n "$rm_deg" ]; then
-        say "Soft links whose partner is not installed:"
+        say "Soft links not in place:"
         say "$rm_deg"
     fi
     if [ "$DRY" = 1 ]; then
