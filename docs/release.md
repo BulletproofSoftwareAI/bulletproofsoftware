@@ -300,8 +300,10 @@ The plan is silent or contradicts itself on these; each choice is the one that p
    workflow as it is now (a re-run of a tag's run uses that tag's own workflow file), start it
    by hand: `gh workflow run release.yml --repo BulletproofSoftwareAI/bulletproofsoftware -f
    ref=v1.0.0`; `ref` must be a tag `vX.Y.Z` whose commit is on main.
-5. **Hosted personal-data patterns**: `release.yml` reads them from a repository secret named
-   BP_SCRUB_PATTERNS, which this change does not create. Without it that job fails.
+5. **No personal-data patterns on GitHub**: by the owner's ruling of 2026-11-28 ("Keep it off
+   GitHub", kept on 2026-12-18) the patterns stay on his Mac, so `release.yml` runs every step
+   but `personal`, `manifest` (its release files are scanned with the patterns) and `publish`.
+   Those three run on the Mac, where `publish` refuses to run until `personal` has passed.
 6. **Placeholder matching**: a value of 12 characters or more is searched for anywhere. The
    short generic ones (`admin`, `password`, `memory`, `changeme`) count where they stand as a
    value: a whole line, indented or not; the value of a key that looks like a secret
@@ -427,8 +429,9 @@ built and no registry was reached. Open until the first real run:
   `libpython3.14.so`, `pydantic_core` and other binaries (118 hits in all 10 images), which the
   Mac's grep does not match and the allow list does not hold. GNU grep with `-a` does not match
   them either. Until the script's scans give the same result on Linux, no hosted run can pass that step.
-  It also needs the repository secret BP_SCRUB_PATTERNS, which does not exist yet; without it
-  the personal-data step stops the run.
+  The v1.0.2, v1.0.3 and v1.0.4 runs passed the placeholder scan and stopped at the
+  personal-data step, which needed patterns that by the owner's ruling are not on GitHub; since
+  2026-12-18 the workflow leaves that step out (item 5).
 - `amd64-suite.yml` on a real runner with `images=release`: that `gh workflow run -f` keeps the
   lock's line breaks, and that the anonymous clone and pull work without its two optional
   secrets; and, in both modes, that the hosted runner lets

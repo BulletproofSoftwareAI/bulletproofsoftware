@@ -1,11 +1,11 @@
 # The release pipeline of docs/plan.md Tasks 9.1 and 9.2, on a tag `v*`. It runs the SAME script
-# the owner runs on his Mac, build/release.sh, with every step: build of the five role images for
-# linux/amd64 and linux/arm64, the checks that block publishing, the release files.
+# the owner runs on his Mac, build/release.sh, with every step that does not need his personal-data
+# patterns: build of the five role images for linux/amd64 and linux/arm64, and the checks that
+# block publishing but the personal-data scan (see Secrets below).
 #
 # This workflow CANNOT publish. By the owner's ruling of 2026-11-18 a release is built and
 # published from his Mac (docs/release.md); here the script is called without `--publish` and
-# without `--confirm-publish`, so its last step is the dry run that prints what would be pushed
-# and where. The job's token may only read the repository, no step signs any tool in to a
+# without `--confirm-publish`, and without the publish step at all. The job's token may only read the repository, no step signs any tool in to a
 # registry, and no signing material is named: cosign is installed because the script's preflight
 # asks for it, and only its version is ever run. tests/build/test_release_workflow.py pins all of it.
 #
@@ -28,12 +28,14 @@
 # - BP_COMPONENT_READ_TOKEN: the read-only token for the component repos (as in measure.yml).
 #   The script hands it to the component fetch alone; the component repos are public, so an
 #   empty one clones anonymously.
-# - BP_SCRUB_PATTERNS: the owner's personal-data patterns, which are kept outside this
-#   repository. Without it the personal-data scan refuses to run and the job fails.
-#   It is deliberately NOT stored on GitHub (the owner's ruling of 2026-11-28, "Keep it off
-#   GitHub"): the patterns stay only on his Mac. So a hosted re-check stops at the
-#   personal-data step, after the build, trivy, gitleaks and the placeholder scan have run;
-#   the full check, signing and publishing are the run of build/release.sh on the Mac.
+# - The owner's personal-data patterns are not a secret here (the owner's ruling of 2026-11-28,
+#   "Keep it off GitHub", kept on 2026-12-18): they stay only on his Mac. So this run calls the
+#   script with every step but the three that read them or need their check: `personal`,
+#   `manifest` (its release files are scanned with the same patterns) and `publish` (its dry run
+#   needs every check passed). It runs the build, trivy, gitleaks, the placeholder scan, the
+#   SBOMs, licences, the container tests and the guard. The personal-data scan, the release
+#   files, signing and publishing are the run of build/release.sh on the Mac, where `publish`
+#   refuses to run until `personal` has passed.
 name: Release
 on:
   push: { tags: ['v*'] }
@@ -153,19 +155,10 @@ jobs:
           image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: arm64
           cache-image: 'false'
-      - name: Personal-data patterns, to a file outside the checkout
-        env:
-          PATTERNS_TEXT: ${{ secrets.BP_SCRUB_PATTERNS }}
-        run: |
-          umask 077
-          printf '%s\n' "$PATTERNS_TEXT" > "$RUNNER_TEMP/personal-data-patterns"
-          if [ -z "$PATTERNS_TEXT" ]; then
-            printf '::warning::The repository secret BP_SCRUB_PATTERNS is missing or empty, so the personal-data step will refuse to run and the job will fail there.\n'
-          fi
-      - name: Build, check, and print what would be published (a dry run)
+      - name: Build and check, all but the steps that need the personal-data patterns
         env:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}
-          BP_SCRUB_PATTERNS: ${{ runner.temp }}/personal-data-patterns
           VERSION: ${{ steps.tag.outputs.version }}
         run: |
-          sh build/release.sh --version "$VERSION" all
+          printf '::notice::The personal-data scan, the release files and the publish plan run on the Mac, not here.\n'
+          sh build/release.sh --version "$VERSION" preflight components build export risk gitleaks placeholders sbom licences tests guard
