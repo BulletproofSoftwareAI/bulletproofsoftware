@@ -314,3 +314,26 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
     head = base[:base.index("</head>")]
     assert '<script src="/static/theme.js"></script>' in head
     assert not re.search(r"<style\b|\sstyle\s*=|\son[a-z]+\s*=", allt, re.I)
+
+
+# The Memory panel (Task 2.2) is styled like the other live panels: its state word is a pill
+# in the state's colour, its counts and tiers are figures, its lists and notes are set apart.
+# Found unstyled in the v1.0.5 dashboard (2026-12-19): browser bullets and a plain "Live".
+MEMORY_PANEL_CLASSES = ("mem-state", "counts", "tiers", "recents", "decisions", "notes", "note")
+
+
+def test_every_class_of_the_memory_panel_is_styled_inside_that_panel():
+    used = set(re.findall(r'class="([a-z-]+)"', (TEMPLATES / "memory.html").read_text()))
+    assert set(MEMORY_PANEL_CLASSES) <= used, set(MEMORY_PANEL_CLASSES) - used
+    for name in MEMORY_PANEL_CLASSES:
+        assert re.search(r'\[data-panel="memory"\]\s+\.' + re.escape(name) + r'\b', CSS), name
+    assert re.search(r'\[data-panel="memory"\]\s+h3\b', CSS)
+
+
+def test_the_memory_panel_word_has_a_colour_for_each_of_its_states():
+    pill = block(r'\[data-panel="memory"\] \.mem-state \.word')
+    assert "border-radius" in pill and "padding" in pill
+    live = block(r'\[data-panel="memory"\] \.mem-state \.word\[data-state="live"\]')
+    assert "var(--pass-wash)" in live and "var(--pass)" in live
+    down = block(r'\[data-panel="memory"\] \.mem-state \.word\[data-state="down"\]')
+    assert "var(--fail-wash)" in down and "var(--fail)" in down

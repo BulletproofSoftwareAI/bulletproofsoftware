@@ -1551,3 +1551,36 @@ def test_prd_and_design_are_staged_in_the_navigation():
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()
     home_line = next(line for line in caddy.splitlines() if "@home path" in line).split()
     assert "/prd" in home_line and "/design" in home_line
+
+
+# The Terminal light reads amber until Claude Code is signed in. Its fix line says how to sign
+# in, not to read the container's logs and restart it (found in the v1.0.5 dashboard,
+# 2026-12-19); any other amber or red reason of the Terminal keeps the logs-and-restart line.
+def _workspace_light(reason: str, state: str = "amber") -> dict:
+    from bphome.collector import Entry
+    now = 1_000_000.0
+    collector = Collector([], None)
+    collector.entries["workspace"] = Entry(state, reason, None, now, None)
+    return next(light for light in home_app.view(collector, now) if light["name"] == "workspace")
+
+
+def test_the_terminal_light_not_signed_in_says_how_to_sign_in():
+    light = _workspace_light("workspace: Claude Code is not signed in: open the terminal and "
+                             "run /login")
+    assert light["state"] == "amber"
+    assert "docker compose" not in light["fix"]
+    assert "/login" in light["fix"] and "Terminal" in light["fix"]
+
+
+def test_the_terminal_light_other_faults_keep_the_logs_and_restart_line():
+    light = _workspace_light("workspace: the plugins did not install", state="amber")
+    assert light["fix"] == lights_module.BY_NAME["workspace"].fix
+    light = _workspace_light("workspace: not reachable: connection refused", state="red")
+    assert light["fix"] == lights_module.BY_NAME["workspace"].fix
+
+
+def test_the_terminal_reason_fix_matches_the_workspace_checks_sentence():
+    check = (REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "services"
+             / "workspace" / "data" / "check").read_text()
+    sentence = re.search(r'^NOT_SIGNED_IN = "([^"]+)"', check, re.M).group(1)
+    assert ("workspace", sentence) in {(n, e) for n, e, _ in lights_module.REASON_FIXES}
