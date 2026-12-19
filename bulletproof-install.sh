@@ -675,7 +675,11 @@ sync_overlay() {
         warn "$1: $so_f is not in $STACK_DIR, so $so_to is not written and the dashboard cannot reach $1: download it from the same release as this script and run --add $1"
         return 0
     fi
-    so_proj=$(stack_project)
+    # The stack's project as its own compose commands resolve it (compose_project: docker compose
+    # config with the same env files, so a COMPOSE_PROJECT_NAME in $STACK_ENV and a
+    # compose.override.yaml beside it count): its xdr network is <project>_xdr. When docker
+    # compose config fails there, stack_project stands in.
+    so_proj=$(compose_project dashboard || stack_project)
     {
         printf '%s\n' "$OVERLAY_MARK"
         P="$so_proj" awk 'function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }
@@ -907,7 +911,9 @@ run_steps() {
         die "$rs_id: its install folder $rs_cwd does not exist"
     fi
     # A service removed with its data kept still has its project record: its install starts it
-    # again in that project (COMPOSE_PROJECT_NAME), with the volumes it kept.
+    # again in that project (COMPOSE_PROJECT_NAME), with the volumes it kept. With no record, a
+    # folder kept from before projects were recorded is started in the project Docker finds
+    # its kept data in (kept_project).
     rs_proj=
     if records_project "$rs_id" && [ -f "$PROJECTS/$rs_id" ]; then
         rs_proj=$(cat "$PROJECTS/$rs_id")
@@ -916,6 +922,9 @@ run_steps() {
                 die "$rs_id: $PROJECTS/$rs_id holds no compose project name (lower case letters, digits, - and _); write the name of the compose project its kept data is in there (one line), or delete the file to start it in the project its own files make, and run this again" ;;
         esac
         say "  $rs_id: its install starts it in the compose project $rs_proj, which $PROJECTS/$rs_id records from its earlier install"
+    elif records_project "$rs_id" && [ -f "$TMP/kept.$rs_id" ]; then
+        kept_project "$rs_id"
+        rs_proj=$KP_PROJ
     fi
     while [ "$rs_k" -lt "$rs_n" ]; do
         set --
@@ -1086,6 +1095,52 @@ resolve_project() {
 save_project() {
     [ -s "$TMP/project.$1" ] && [ ! -f "$PROJECTS/$1" ] || return 0
     write_project "$1" "$(cat "$TMP/project.$1")" || die "$1: could not write $PROJECTS/$1"
+}
+
+# kept_project ID: KP_PROJ is the compose project of the data a removal kept beside ID's compose
+# folder (there before this run) when no record names it: an installer from before projects
+# were recorded installed it in whatever COMPOSE_PROJECT_NAME it was given and removed it with
+# its volumes kept. Docker says which: the project of the containers started from that folder
+# (resolve_project), else, with none left, the project of the volumes its compose file names
+# (Compose labels each with com.docker.compose.project and com.docker.compose.volume). The one
+# found is recorded (save_project) and its install starts it there; none found, KP_PROJ is ""
+# (the project its own files make). More than one, or Docker failing to say, stops the install
+# before it starts it.
+kept_project() {
+    KP_PROJ=
+    kp_id=$1
+    kp_dir=$(expand "$(tf "$kp_id" compose.dir)" "$kp_id")
+    kp_fix="Write the name of the compose project its kept data is in to $PROJECTS/$kp_id (one line) and run this again"
+    kp_found=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$kp_dir" --format '{{.Label "com.docker.compose.project"}}') ||
+        die "$kp_id: docker ps could not say which compose project the containers of $kp_dir are in, so the project of its kept data is unknown; its install was not started. $kp_fix"
+    kp_what="its containers are"
+    if [ -z "$(printf '%s\n' "$kp_found" | sed '/^$/d')" ]; then
+        kp_i=$(tool_idx "$kp_id")
+        set -- docker compose
+        while IFS= read -r kp_a; do
+            [ -z "$kp_a" ] || set -- "$@" "$(expand "$kp_a" "$kp_id")"
+        done <<EOF
+$(cat_list "tools.$kp_i.compose.args")
+EOF
+        if ! kp_keys=$(cd "$kp_dir" && own_project "$kp_id" && "$@" config --volumes 2>/dev/null) ||
+            ! kp_vols=$(docker volume ls --format '{{.Label "com.docker.compose.project"}} {{.Label "com.docker.compose.volume"}}'); then
+            die "$kp_id: 'docker compose config --volumes' in $kp_dir or 'docker volume ls' failed, so the compose project of its kept data is unknown; its install was not started. $kp_fix"
+        fi
+        kp_found=$(printf '%s\n' "$kp_vols" | K="$kp_keys" awk 'BEGIN { n = split(ENVIRON["K"], k, "\n"); for (i = 1; i <= n; i++) if (k[i] != "") want[k[i]] = 1 }
+            $1 != "" && ($2 in want) { print $1 }')
+        kp_what="the volumes of its compose file are"
+    fi
+    kp_found=$(printf '%s\n' "$kp_found" | sed '/^$/d' | sort -u)
+    case $kp_found in
+        '') return 0 ;;
+        *"
+"*) die "$kp_id: $kp_what in more than one compose project ($(printf '%s' "$kp_found" | tr '\n' ' ' | sed 's/ $//')), so the one its kept data is in is unknown; its install was not started. $kp_fix" ;;
+        *[!a-z0-9_-]* | [_-]*) die "$kp_id: $kp_what in '$kp_found', which is no compose project name; its install was not started. $kp_fix" ;;
+    esac
+    KP_PROJ=$kp_found
+    printf '%s\n' "$KP_PROJ" >"$TMP/project.$kp_id"
+    save_project "$kp_id"
+    say "  $kp_id: $kp_what in the compose project $KP_PROJ (it was installed before this script recorded it): its install starts it there, and $PROJECTS/$kp_id records it$([ "$DRY" = 0 ] || echo ' in a real run')"
 }
 
 # compose_in ID ARGS...: docker compose <the tool's compose.args> ARGS, in its compose folder.
@@ -1416,6 +1471,11 @@ install_tools() {
     # Fetch every source and write every .env first, so a link can copy a partner's token
     # before either tool starts.
     for it_id in $it_own; do
+        # A service's compose folder there before this run is one a removal kept, with its data
+        # (kept_project).
+        if records_project "$it_id" && [ -d "$(expand "$(tf "$it_id" compose.dir)" "$it_id")" ]; then
+            : >"$TMP/kept.$it_id"
+        fi
         fetch_source "$it_id"
         prepare_env "$it_id"
     done

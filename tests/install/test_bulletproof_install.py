@@ -127,8 +127,17 @@ case "$*" in
     # The project Compose resolves in a folder: COMPOSE_PROJECT_NAME, else a "<folder><TAB><name>"
     # line in $STUB_DIR/compose-names (what a user's compose.override.yaml names, say), else
     # compose.yaml's name, else the folder's name.
+    # (Then a COMPOSE_PROJECT_NAME in an --env-file it is given, the last one's.)
     "compose config" | *" config")
         n=${COMPOSE_PROJECT_NAME-}
+        p=
+        for a in "$@"; do
+            if [ -z "${COMPOSE_PROJECT_NAME-}" ] && [ "$p" = --env-file ] && [ -f "$a" ]; then
+                v=$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$a" | tail -n 1)
+                [ -z "$v" ] || n=$v
+            fi
+            p=$a
+        done
         [ -n "$n" ] || [ ! -f "$STUB_DIR/compose-names" ] ||
             n=$(awk -F '\t' -v d="$(pwd)" '$1 == d { print $2 }' "$STUB_DIR/compose-names")
         [ -n "$n" ] || [ ! -f compose.yaml ] || n=$(sed -n 's/^name: *//p' compose.yaml)
@@ -139,6 +148,10 @@ case "$*" in
     "ps -a --filter label=com.docker.compose.project.working_dir="*)
         [ ! -f "$STUB_DIR/containers" ] ||
             awk -F '\t' -v d="${4#label=com.docker.compose.project.working_dir=}" '$1 == d { print $2 }' "$STUB_DIR/containers" ;;
+    # The volumes a compose file names ($STUB_DIR/compose-volumes), and "<project> <volume>"
+    # for each volume Docker has ($STUB_DIR/volumes).
+    *" config --volumes") [ ! -f "$STUB_DIR/compose-volumes" ] || cat "$STUB_DIR/compose-volumes" ;;
+    "volume ls --format "*) [ ! -f "$STUB_DIR/volumes" ] || cat "$STUB_DIR/volumes" ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
     "volume ls -q --filter label=com.docker.compose.project=proj")
@@ -224,9 +237,11 @@ class World:
     def calls(self) -> list[str]:
         # "docker compose version" is the preflight's probe, "docker ps" asks whether a stack
         # started by hand runs (adopt_stack) and "docker compose config" which project a
-        # service's files make (compose_project): none changes anything.
+        # service's files, or the stack's with its env files, make (compose_project): none
+        # changes anything.
         return [ln for ln in self.log.read_text().splitlines()
-                if ln and not ln.endswith("| compose version") and not ln.endswith("| compose config")
+                if ln and not ln.endswith("| compose version")
+                and not (" | compose " in ln and ln.endswith(" config"))
                 and "| ps -q --filter label=com.docker.compose.project=" not in ln]
 
     def probes(self) -> list[str]:
@@ -1898,3 +1913,55 @@ def test_the_project_recorded_is_the_one_compose_resolves_with_the_users_overrid
     assert "nothing was changed" in proc.stderr
     assert world.calls() == [] and world.installed() == ["agentxdr"]
     assert project_record(world).read_text() == "custom\n"
+
+
+def test_a_reinstall_beside_data_an_old_installer_kept_starts_it_in_that_project(world):
+    # Installed under COMPOSE_PROJECT_NAME=custom and removed with its data kept by the old
+    # installer: its folder and its volumes are left, with no container and no record.
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    project_record(world).unlink()
+    assert world.installed() == [] and Path(run_dir(world)).is_dir()
+    (world.stub / "compose-volumes").write_text("ledger\n")
+    (world.stub / "volumes").write_text("custom ledger\nother cache\n data\n")
+    (world.stub / "projects.log").write_text("")
+    world.log.write_text("")
+    # A dry run says so and records nothing.
+    proc = ok(world.run("--add", "agentxdr", "--dry-run"))
+    assert "the volumes of its compose file are in the compose project custom" in proc.stdout
+    assert not project_record(world).exists()
+    # Its install starts it there, whatever COMPOSE_PROJECT_NAME the caller has, and records it.
+    proc = ok(world.run("--add", "agentxdr", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    assert "the volumes of its compose file are in the compose project custom" in proc.stdout
+    assert [ln for ln in (world.stub / "projects.log").read_text().splitlines()
+            if ln.endswith(" | install.sh")] == [f"custom | {world.tool_dir('agentxdr')} | install.sh"]
+    assert world.installed() == ["agentxdr"] and project_record(world).read_text() == "custom\n"
+    # Its volumes in more than one project: its install is not started, and nothing is recorded.
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    project_record(world).unlink()
+    (world.stub / "volumes").write_text("custom ledger\nrun ledger\n")
+    world.log.write_text("")
+    proc = world.run("--add", "agentxdr", "--yes")
+    assert proc.returncode == 1 and "in more than one compose project (custom run)" in proc.stderr
+    assert f"Write the name of the compose project its kept data is in to {project_record(world)}" \
+        in proc.stderr
+    assert not any(c.startswith("install.sh ran") for c in world.calls())
+    assert world.installed() == [] and not project_record(world).exists()
+    # A fresh install, with no folder kept, never asks.
+    world.log.write_text("")
+    ok(world.run("--add", "markdown-for-agents", "--yes"))
+    assert not any(DISCOVER in c or "| volume ls " in c for c in world.calls())
+
+
+def test_the_overlay_joins_the_network_of_the_project_the_stacks_env_file_names(world):
+    # BP_STACK_ENV_FILE sets COMPOSE_PROJECT_NAME: the dashboard's compose commands, which name
+    # that file, run the stack as `custom`, so its network is custom_xdr.
+    (world.stack / "stack.env").write_text("BP_INIT_IMAGE=stub\nCOMPOSE_PROJECT_NAME=custom\n")
+    proc = ok(world.run("--tools", "dashboard,agentxdr", "--yes", BP_STACK_ENV_FILE="stack.env"))
+    assert "name: custom_xdr" in overlay(world).read_text()
+    assert "joins it to the dashboard stack custom" in proc.stdout
+    # COMPOSE_PROJECT_NAME in the caller's shell comes first, as Compose takes it.
+    ok(world.run("--remove", "dashboard", "--yes", BP_STACK_ENV_FILE="stack.env"))
+    ok(world.run("--add", "dashboard", "--yes", BP_STACK_ENV_FILE="stack.env",
+                 COMPOSE_PROJECT_NAME="mine"))
+    assert "name: mine_xdr" in overlay(world).read_text()
