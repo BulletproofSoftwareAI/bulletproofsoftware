@@ -18,8 +18,9 @@ python-services generic-api-key opt/bp/bphome/app/bphome/static/xterm/xterm.js:1
 # `join(base.keys, "ed25519-....pem")`, the path of the key pair, not a key.
 node-services generic-api-key opt/bp/memory/dist/proof-config.js:54 sha256=b12e91cea5da1405889c966005b278479be1212da495466e0eedf508263d1b01
 
-# Node 26's own C++ headers (nodejs-26=26.13.1-r0, build/wolfi-node.lock): line 173 is the
-# constant `const int kApiTaggedSize = kApiInt32Size;`.
+# Node 26's own C++ headers (nodejs-26=26.15.1-r0, build/wolfi-node.lock): line 173 is the
+# constant `const int kApiTaggedSize = kApiInt32Size;`. Read again 2026-12-18 on a linux/amd64
+# build of the 26.15.1-r0 re-pin: the same file, line and SHA-256 as in 26.13.1-r0.
 node-services generic-api-key usr/include/node/v8-internal.h:173 sha256=73db93bad8c49dd348aa3aa1f3778e4110be5a00474e992be5cb2154a51ca909
 
 # The conductor-dev plugin's agent docs (marketplace, components.lock):

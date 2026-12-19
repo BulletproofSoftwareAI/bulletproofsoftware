@@ -36,7 +36,11 @@
 #             security database records 4.0.4-r0 as the fix for both). It is a new
 #             upstream release, so the security rule cannot admit it. The installer
 #             refuses `exception` for any other package, version, fixes list or ruling.
-#             Nothing else may be younger.
+#             The owner's ruling of 2026-12-18 ("Exception now, v1.0.5") admits one
+#             more build in the same form: nodejs-26 at 26.15.1-r0 (build/wolfi-node.lock),
+#             with fixes=CVE-2026-143941,CVE-2026-143942,CVE-2026-143943,CVE-2026-143945,
+#             CVE-2026-143948 ruling=2026-12-18. An exception line without its fixes or
+#             its ruling is refused. Nothing else may be younger.
 # The pins below and their history are wolfi-python.lock's, copied on 2026-11-18:
 # Pinned 2026-11-08; cutoff 2026-10-25. Re-pinned 2026-11-16 under decision D1
 # (libexpat1 only; made autonomously, pending the owner's review); cutoff

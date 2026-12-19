@@ -19,10 +19,13 @@
 # rebuilds (docs/base-images.md): that build must be dated on or before the
 # cutoff and be the same upstream version (only the -r<N> differs, and it is
 # lower, built earlier); a new upstream release is not a security rebuild. Or
-# "exception" (built after the cutoff), the owner's ruling of 2026-12-07 and
-# nothing wider: "fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07", for
-# openssl-4.0, openssl-4.0-libcrypto and openssl-4.0-libssl at 4.0.4-r0 only (a
-# new upstream release; check_exception below). Any other line is refused.
+# "exception" (built after the cutoff), one of the owner's two rulings and nothing
+# wider (check_exception below), each a new upstream release: 2026-12-07,
+# "fixes=CVE-2026-107494,CVE-2026-124709 ruling=2026-12-07", for openssl-4.0,
+# openssl-4.0-libcrypto and openssl-4.0-libssl at 4.0.4-r0 only; 2026-12-18,
+# "fixes=CVE-2026-143941,CVE-2026-143942,CVE-2026-143943,CVE-2026-143945,CVE-2026-143948
+# ruling=2026-12-18", for nodejs-26 at 26.15.1-r0 only. An exception line needs both
+# its fixes and its ruling. Any other line is refused.
 #
 # The dates are not taken on trust. `apk update` fetches the repository's
 # APKINDEX and verifies its signature against the keys in /etc/apk/keys (apk
@@ -107,23 +110,42 @@ check_rebuild() {
     die 2 "line $1: $2 rebuild_of $rb_ver is dated $rb_date, after the cutoff $cutoff: it is not a cooled build"
 }
 
-# check_exception LINENO NAME VERSION FIXES RULING: the one cooldown exception, the
-# owner's ruling of 2026-12-07 (docs/base-images.md, "Re-pin of python-3.14 and
-# openssl-4.0 (2026-12-07)"). It admits Wolfi's OpenSSL 4.0.4-r0, the new upstream
-# release that fixes CVE-2026-107494 and CVE-2026-124709, for the three packages of
-# that build the role images carry, and nothing else: no other package, version,
-# fixes list or ruling.
+# check_exception LINENO NAME VERSION FIXES RULING: the owner's cooldown exceptions,
+# each scoped to exactly one Wolfi build, its packages and the CVEs it fixes, and nothing
+# else (docs/base-images.md). An exception needs both fields: fixes=<CVE,...>, then the
+# ruling.
+#   ruling=2026-12-07 ("Exception for both, ship now"; "Re-pin of python-3.14 and
+#     openssl-4.0 (2026-12-07)"): Wolfi's OpenSSL 4.0.4-r0, which fixes CVE-2026-107494
+#     and CVE-2026-124709, for the three packages of that build the role images carry.
+#   ruling=2026-12-18 ("Exception now, v1.0.5"; "Re-pin of nodejs-26 (2026-12-18)"):
+#     Wolfi's nodejs-26 26.15.1-r0, which fixes CVE-2026-143941, -143942, -143943,
+#     -143945 and -143948 (HIGH, in 26.13.1-r0, the v1.0.4 node-services image).
 check_exception() {
-  [ "$5" = ruling=2026-12-07 ] ||
-    die 2 "line $1: an exception pin needs ruling=2026-12-07 (the owner's ruling), got '${5:-nothing}'"
-  case $2 in
-    openssl-4.0 | openssl-4.0-libcrypto | openssl-4.0-libssl) ;;
-    *) die 2 "line $1: the 2026-12-07 exception admits only openssl-4.0, openssl-4.0-libcrypto and openssl-4.0-libssl, not $2" ;;
+  case $4 in
+    fixes=CVE-*) ;;
+    *) die 2 "line $1: an exception pin needs fixes=<CVE,...> before its ruling, got '${4:-nothing}'" ;;
   esac
-  [ "$3" = 4.0.4-r0 ] ||
-    die 2 "line $1: the 2026-12-07 exception admits $2 only at 4.0.4-r0, not $3"
-  [ "$4" = fixes=CVE-2026-107494,CVE-2026-124709 ] ||
-    die 2 "line $1: the 2026-12-07 exception needs fixes=CVE-2026-107494,CVE-2026-124709, got '${4:-nothing}'"
+  case $5 in
+    ruling=2026-12-07)
+      case $2 in
+        openssl-4.0 | openssl-4.0-libcrypto | openssl-4.0-libssl) ;;
+        *) die 2 "line $1: the 2026-12-07 exception admits only openssl-4.0, openssl-4.0-libcrypto and openssl-4.0-libssl, not $2" ;;
+      esac
+      [ "$3" = 4.0.4-r0 ] ||
+        die 2 "line $1: the 2026-12-07 exception admits $2 only at 4.0.4-r0, not $3"
+      [ "$4" = fixes=CVE-2026-107494,CVE-2026-124709 ] ||
+        die 2 "line $1: the 2026-12-07 exception needs fixes=CVE-2026-107494,CVE-2026-124709, got '$4'"
+      ;;
+    ruling=2026-12-18)
+      [ "$2" = nodejs-26 ] ||
+        die 2 "line $1: the 2026-12-18 exception admits only nodejs-26, not $2"
+      [ "$3" = 26.15.1-r0 ] ||
+        die 2 "line $1: the 2026-12-18 exception admits $2 only at 26.15.1-r0, not $3"
+      [ "$4" = fixes=CVE-2026-143941,CVE-2026-143942,CVE-2026-143943,CVE-2026-143945,CVE-2026-143948 ] ||
+        die 2 "line $1: the 2026-12-18 exception needs fixes=CVE-2026-143941,CVE-2026-143942,CVE-2026-143943,CVE-2026-143945,CVE-2026-143948, got '$4'"
+      ;;
+    *) die 2 "line $1: an exception pin needs the owner's ruling, ruling=2026-12-07 or ruling=2026-12-18, got '${5:-nothing}'" ;;
+  esac
 }
 
 [ "$#" -ge 1 ] || die 2 "usage: install_wolfi_python.sh LOCKFILE [LOCKFILE...]"

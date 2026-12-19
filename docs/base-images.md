@@ -2,7 +2,7 @@
 title: bulletproofsoftware, base images and vendor-image facts (Task 1.2 / 1.3 evidence)
 project: Bulletproof
 type: decision record
-status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 re-pinned to the cooled 2.10.0-r0 on 2026-11-16 under D1 (cutoff 2026-11-02; made autonomously, pending the owner's review); Task 1.5 third-party tools recorded; 2026-12-07: python-3.14 re-pinned to the cooled 3.14.10 (cutoff 2026-11-23) and openssl-4.0 to 4.0.4-r0 under the owner's exception ruling of 2026-12-07
+status: decided 2026-11-08 (later) - Wolfi, under the owner's ruling read strictly (same upstream version only, D1, confirmed by the owner 2026-11-10); libexpat1 re-pinned to the cooled 2.10.0-r0 on 2026-11-16 under D1 (cutoff 2026-11-02; made autonomously, pending the owner's review); Task 1.5 third-party tools recorded; 2026-12-07: python-3.14 re-pinned to the cooled 3.14.10 (cutoff 2026-11-23) and openssl-4.0 to 4.0.4-r0 under the owner's exception ruling of 2026-12-07; 2026-12-18: nodejs-26 re-pinned to 26.15.1-r0 under the owner's exception ruling of 2026-12-18 (v1.0.5)
 date: 2026-11-08
 tags: [bulletproof, docker, base-images, wolfi, cooldown, trivy]
 repo_path: ~/Code/bulletproof/bulletproofsoftware/docs/base-images.md
@@ -37,7 +37,9 @@ criterion 4 it carried **2 fixable HIGH** in `libexpat1` until the fixed upstrea
 below). On 2026-12-07 the lock was re-pinned for the v1.0.3 release scan's three HIGH: the cutoff
 is **2026-11-23**, `python-3.14*` is the cooled 3.14.10, and the OpenSSL 4.0 packages are 4.0.4-r0
 under a third rule, `exception`, the owner's ruling of 2026-12-07, which admits that one build and
-nothing else ("Re-pin of python-3.14 and openssl-4.0 (2026-12-07)", below).
+nothing else ("Re-pin of python-3.14 and openssl-4.0 (2026-12-07)", below). On 2026-12-18 the
+owner's second exception ruling admitted one more build the same way, `nodejs-26` 26.15.1-r0 in
+`build/wolfi-node.lock`, for v1.0.5 ("Re-pin of nodejs-26 (2026-12-18)", below).
 
 # Wolfi accept test, re-run under the ruling (2026-11-08)
 
@@ -71,7 +73,7 @@ recorded build dates (cutoff 2026-11-02)`.
 | # | Criterion | Result | Evidence |
 |---|---|---|---|
 | 1 | Pinned by digest, digest at least 14 days old | **PASS** | The index served for `sha256:d69a74aa…` hashes to that digest (re-fetched 2026-11-08) and lists linux/amd64 (`sha256:386b3674…`) and linux/arm64 (`sha256:4e354e15…`). The `.sig` tag's bundle names Rekor log index **3431670292**; `rekor.sigstore.dev` returns `integratedTime` **2026-10-24T01:09:45Z** for it. |
-| 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures; since the 2026-11-25 re-pin `nodejs-26=26.13.1-r0`, `v26.13.1`: "Re-pin of nodejs-26 (2026-11-25)"; since the 2026-12-07 re-pin
+| 2 | Python 3.14 and Node 26 at exact package versions | **PASS** | `python-3.14=3.14.8_git20261021-r2` and `nodejs-26=26.12.1-r2`, both cooled. `python3 --version`: `Python 3.14.8`; `node --version`: `v26.12.1` (probe image, both architectures; since the 2026-11-25 re-pin `nodejs-26=26.13.1-r0`, `v26.13.1`: "Re-pin of nodejs-26 (2026-11-25)"; since the 2026-12-18 re-pin `nodejs-26=26.15.1-r0` under the owner's exception, `v26.15.1`: "Re-pin of nodejs-26 (2026-12-18)"; since the 2026-12-07 re-pin
 `python-3.14=3.14.10_git20261118-r0`, `Python 3.14.10`: "Re-pin of python-3.14 and openssl-4.0
 (2026-12-07)"). Every one of the 42 probe packages is cooled since the 2026-11-16 re-pin (the two former security builds, `libexpat1` and `py3-pip-wheel`, are now cooled too; before it they were the two exceptions); the same set and versions on both architectures. |
 | 3 | Both architectures build | **PASS** | init, python-services and front each build for linux/arm64 (native) and linux/amd64 (emulated). `uname -m` gives `aarch64` and `x86_64`, and `python3 --version` gives `Python 3.14.8` in all six. |
@@ -457,6 +459,66 @@ six packages above; the same on both architectures), among them `apk-tools` 2.14
 `openssl-provider-legacy-allowed` 4.1.0-r1, `py3-pip-wheel` 26.2.2-r3, `sqlite-libs` 3.54.1-r1,
 `zlib` 1.4-r0, and in the workspace's tools `curl` and `libcurl-openssl4` 8.23.0-r4, `git`
 2.56.1-r1 and `krb5-libs` 1.22.3-r0.
+
+## Re-pin of nodejs-26 (2026-12-18)
+
+**Why.** `trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` (trivy 0.69.1)
+of the published v1.0.4 `-node-services` image
+(`ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-node-services@sha256:56b68edd…`) reports five
+fixable HIGH, all in `nodejs-26` 26.13.1-r0: **CVE-2026-143941**, **CVE-2026-143942**,
+**CVE-2026-143943** and **CVE-2026-143948** (fixed in 26.15.0-r0) and **CVE-2026-143945** (fixed in
+26.15.1-r0; arbitrary code execution via malformed JSON). Wolfi's security database
+(`packages.wolfi.dev/os/security.json`, read 2026-12-18) records 26.15.0-r0 as the fix for the
+first four (among others) and 26.15.1-r0 for CVE-2026-143945 and GHSA-x786-6gw9-p85p.
+
+**The owner's exception.** 26.15.1-r0 (`t:` 1797521840, **2026-12-17T15:37:20Z**) is a new upstream
+release, so D1 does not admit it as `security`, and it clears the 14-day cooldown only on
+2026-12-31, so it is not `cooled`. The owner ruled on 2026-12-18 ("Exception now, v1.0.5
+(Recommended)"; not chosen: two releases, 26.15.0-r0 on 2026-12-23 and 26.15.1-r0 on 2026-12-31,
+or one release on 2026-12-31), in the form of the 2026-12-07 exception:
+
+```
+nodejs-26=26.15.1-r0 exception built=2026-12-17 fixes=CVE-2026-143941,CVE-2026-143942,CVE-2026-143943,CVE-2026-143945,CVE-2026-143948 ruling=2026-12-18
+```
+
+`build/install_wolfi_python.sh` (`check_exception`) and the tests' rule check now know two rulings.
+An `exception` line needs both its `fixes=` and its `ruling=`; `ruling=2026-12-18` admits only
+`nodejs-26`, only at **26.15.1-r0**, and only with exactly those five fixes, built after the cutoff.
+A missing ruling or fixes, another ruling (or `ruling=owner-2026-12-18`), the OpenSSL ruling for
+Node or the Node ruling for OpenSSL, other or reordered fixes, another Node build (26.15.0-r1,
+26.15.1-r1), a young dependency such as `libicu79` 79.1-r3 under the Node ruling, or the same pin as
+`cooled` or `security` is refused before `apk` runs
+(`test_the_node_exception_refuses_anything_wider`,
+`test_rule_check_admits_the_node_exception_and_nothing_wider`). Like the OpenSSL pins, it skips the
+14-day cooldown at build time and its build date is still checked against the signed index; at a
+re-pin whose cutoff is on or after 2026-12-17 the installer refuses the line ("pin it as cooled").
+
+**The cutoff.** Pinned on 2026-12-18, the Node lock's cutoff is **2026-12-04**, so the installer
+refuses a build of it before **2026-12-18T00:00:00Z**
+(`test_real_node_lock_builds_from_2026_12_18_under_the_exception`).
+
+**The closure.** `apk add nodejs-26=26.15.1-r0` in throwaway containers of the pinned base, with
+`build/wolfi-python.lock` installed first, on linux/amd64 and linux/arm64, adds the same six
+packages as 26.13.1-r0 did. 26.15.1-r0 depends only on unversioned `so:` names, the same as
+26.13.1-r0 (ICU 79 included), so no dependency needs the exception: `c-ares=1.34.9-r0`,
+`icu79-data-full` and `libicu79` 79.1-r2, `libnghttp2-14=1.70.0-r6` and `libuv=1.53.0-r0` keep their
+cooled pins, and `apk add --simulate` with all six pinned resolves to exactly them on both
+architectures (42 packages). apk on its own would take `c-ares` 1.34.9-r1 (2026-11-18), `libuv`
+1.53.0-r1 (2026-11-17) and `libnghttp2-14` 1.71.0-r2 (2026-11-23), cooled under the new cutoff but
+not needed, and `icu79-data-full`/`libicu79` 79.1-r3 (2026-12-08), younger than the cutoff. Every
+version and `t:` above is the same in the aarch64 and x86_64 APKINDEX of `apk.cgr.dev/chainguard`
+(fetched 2026-12-18). `build/wolfi-npm.lock` (`node-gyp` and `npm-12`, which depend on `nodejs`,
+unversioned) does not change.
+
+**Build and re-scan (2026-12-18, linux/amd64).** `docker buildx bake --file compose.yaml --set
+'*.platform=linux/amd64' memory` against the real signed index logged `install_wolfi_python: signed
+APKINDEX: 42 pins and 0 rebuild_of builds listed with the recorded build dates (cutoff 2026-11-23,
+2026-12-04)` and `42 packages installed as locked; Python 3.14.10, node v26.15.1` (and 44 with
+`build/wolfi-npm.lock` in the builder stage). In the image, `node --version` prints `v26.15.1`.
+`trivy image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed` reports **0** for every
+target; the same command on the v1.0.4 image lists the five CVEs above. Node's
+`usr/include/node/v8-internal.h` is the same file (SHA-256 `73db93ba…`) as in 26.13.1-r0, so its
+`build/gitleaks-allow.lock` line stands.
 
 ## Decision D2: Caddy built from source
 
