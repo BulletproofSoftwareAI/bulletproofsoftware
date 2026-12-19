@@ -37,6 +37,8 @@ TAB=$(printf '\t')
 HERE=$(cd "$(dirname "$0")" && pwd)
 CATALOG=${BP_CATALOG:-$HERE/catalog.json}
 BP_HOME=${BP_HOME:-${HOME:?HOME is not set}/.bulletproof}
+# Absolute, so a path handed to a release script that runs in its own folder still names this home.
+case $BP_HOME in /*) ;; *) BP_HOME=$(pwd)/$BP_HOME ;; esac
 STACK_DIR=${BP_STACK_DIR:-$HERE}
 STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
@@ -202,11 +204,101 @@ tf() { cat_get "tools.$(tool_idx "$1").$2" || true; }
 tf_list() { cat_list "tools.$(tool_idx "$1").$2"; }
 tool_dir() { printf '%s/tools/bp-%s' "$BP_HOME" "$1"; }
 
-# expand TEXT ID: TEXT with {dir}, {stack} and {stack_env} filled in for tool ID.
+# home_id: a random id of this install home, for names that must not collide with another
+# install's on the same Docker daemon (catalog "{home_id}": the broker's compose project), even
+# one with the same BP_HOME path on another machine. ensure_home_id makes and keeps it in the
+# home before any change uses it; this only reads it back ("new" in a dry run before it exists).
+home_id() {
+    if [ -f "$BP_HOME/home-id" ]; then
+        cat "$BP_HOME/home-id"
+    elif [ "${DRY:-0}" = 1 ]; then
+        printf 'new\n'
+    fi
+}
+
+# uses_home_id ID: some field of the tool's catalog entry names {home_id}.
+uses_home_id() {
+    awk -F "$TAB" -v p="tools.$(tool_idx "$1")." 'index($1, p) == 1 && index($2, "{home_id}") { f = 1 } END { exit f ? 0 : 1 }' "$FLAT"
+}
+
+# ensure_home_id IDS: when one of IDS uses {home_id}, the home's id exists before any change
+# uses it, or the run stops. Run in this shell, never in a command substitution, so a failure
+# stops the installer. The id is written to a temporary file in the home (mode 0600) and
+# linked to home-id, which fails when it already exists: of two first installs at once, the
+# first to link wins, and both go on with its id.
+ensure_home_id() {
+    eh_need=0
+    for eh_id in $1; do
+        ! uses_home_id "$eh_id" || eh_need=1
+    done
+    [ "$eh_need" = 1 ] || return 0
+    eh_file=$BP_HOME/home-id
+    if [ -e "$eh_file" ] && [ ! -f "$eh_file" ]; then
+        die "$eh_file is not a file, so this install home has no id; nothing was changed"
+    fi
+    if [ ! -e "$eh_file" ]; then
+        if [ "$DRY" = 1 ]; then
+            printf '  would make %s, a random id of this install home (mode 0600)\n' "$eh_file"
+            return 0
+        fi
+        # A kept tool folder may still record the project of an id this home lost: a new id
+        # would name an empty project beside it. Stop with the way back instead.
+        for eh_t in $1; do
+            uses_home_id "$eh_t" || continue
+            eh_dir=$(expand "$(cat_get "tools.$(tool_idx "$eh_t").compose.dir")" "$eh_t")
+            eh_old=$(env_value "$eh_dir/.env" COMPOSE_PROJECT_NAME)
+            [ -z "$eh_old" ] ||
+                die "$eh_t: $eh_dir/.env still records the compose project $eh_old, but $eh_file is gone; nothing was changed. Write that project's id (the part after its last '-') to $eh_file and run this again"
+        done
+        # 128 random bits: homes on one Docker daemon never meet by chance.
+        eh_new=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+        [ -n "$eh_new" ] || die "could not make a random id for $eh_file; nothing was changed"
+        eh_tmp=$BP_HOME/home-id.new.$$
+        if ! { mkdir -p "$BP_HOME" && chmod 700 "$BP_HOME" &&
+            (umask 077 && printf '%s\n' "$eh_new" >"$eh_tmp"); }; then
+            rm -f "$eh_tmp"
+            die "could not write $eh_file; nothing was changed"
+        fi
+        ln "$eh_tmp" "$eh_file" 2>/dev/null || :
+        rm -f "$eh_tmp"
+        [ -f "$eh_file" ] || die "could not write $eh_file; nothing was changed"
+    fi
+    eh_id=$(cat "$eh_file") || die "could not read $eh_file; nothing was changed"
+    case $eh_id in
+        '' | *[!a-z0-9_-]*) die "$eh_file holds no id (empty, or not lowercase letters and digits); nothing was changed" ;;
+    esac
+}
+
+# check_project ID: before a backup or removal of a tool whose compose project (compose.args
+# "-p") names {home_id}, the project is the one it runs in. Refused, before any change, when
+# home-id is gone (a new id would name an empty project: its down would succeed and leave the
+# tool running) or when the compose folder's .env records another COMPOSE_PROJECT_NAME.
+check_project() {
+    cp_i=$(tool_idx "$1")
+    cp_raw=$(cat_list "tools.$cp_i.compose.args" | awk 'p { print; exit } $0 == "-p" || $0 == "--project-name" { p = 1 }')
+    case $cp_raw in *"{home_id}"*) ;; *) return 0 ;; esac
+    cp_dir=$(expand "$(cat_get "tools.$cp_i.compose.dir")" "$1")
+    if [ ! -f "$BP_HOME/home-id" ] || [ ! -s "$BP_HOME/home-id" ]; then
+        die "$1: $BP_HOME/home-id, the id its compose project is named with, is missing, so the project it runs in is unknown; nothing was changed. Write that id back to the file (COMPOSE_PROJECT_NAME in $cp_dir/.env names the project) and run this again"
+    fi
+    cp_want=$(expand "$cp_raw" "$1")
+    cp_have=$(env_value "$cp_dir/.env" COMPOSE_PROJECT_NAME)
+    if [ -z "$cp_have" ]; then
+        die "$1: $cp_dir/.env does not record its compose project (COMPOSE_PROJECT_NAME), so the project it runs in is unknown; nothing was changed. Add COMPOSE_PROJECT_NAME=$cp_want there if that is its project, and run this again"
+    fi
+    if [ "$cp_have" != "$cp_want" ]; then
+        die "$1: $cp_dir/.env records the compose project $cp_have, but $BP_HOME/home-id names $cp_want; nothing was changed. Put back the home-id that names $cp_have and run this again"
+    fi
+}
+
+# expand TEXT ID: TEXT with {dir}, {stack}, {stack_env} and {home_id} filled in for tool ID.
 expand() {
-    X_TEXT=$1 X_DIR=$(tool_dir "$2") X_STACK=$STACK_DIR X_ENV=$STACK_ENV awk 'BEGIN {
+    x_hid=
+    case $1 in *"{home_id}"*) x_hid=$(home_id) ;; esac
+    X_TEXT=$1 X_DIR=$(tool_dir "$2") X_STACK=$STACK_DIR X_ENV=$STACK_ENV X_HOME_ID=$x_hid awk 'BEGIN {
         t = ENVIRON["X_TEXT"]
         t = rep(t, "{dir}", ENVIRON["X_DIR"]); t = rep(t, "{stack_env}", ENVIRON["X_ENV"])
+        t = rep(t, "{home_id}", ENVIRON["X_HOME_ID"])
         t = rep(t, "{stack}", ENVIRON["X_STACK"]); print t }
         function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }'
 }
@@ -764,6 +856,18 @@ link_block() {
     done <"$TMP/links.lb"
 }
 
+# install_needs IDS: each tool's own install-time commands (catalog install.needs: the broker's
+# install.sh needs cosign), checked before any change on the install path only, never on
+# removal. Read from a file so a missing one stops the whole run, not a subshell.
+install_needs() {
+    for in_id in $1; do
+        cat_map "tools.$(tool_idx "$in_id").install.needs" >"$TMP/needs"
+        while IFS="$TAB" read -r in_c in_why; do
+            [ -z "$in_c" ] || check_command "$in_c" "$in_id: $in_why"
+        done <"$TMP/needs"
+    done
+}
+
 # has_env_links ID: some link writes into this tool's .env.
 has_env_links() {
     awk -F "$TAB" -v i="$(tool_idx "$1")" '
@@ -833,6 +937,12 @@ degraded() {
                 printf '  %s without %s: %s\n' "$dg_t" "$dg_p" "$dg_w"
             elif in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" && has_env_links "$dg_t"; then
                 printf '  %s is not wired to %s, which runs inside the dashboard stack: %s\n' "$dg_t" "$dg_p" "$dg_w"
+            elif ! in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" &&
+                [ -n "$(cat_get "$dg_at.manual")" ]; then
+                # Both installed is not both connected: a link marked manual is set up by hand
+                # (catalog "manual" says how) until a release wires it, and whether it was is
+                # not something the picker can see.
+                printf '  %s and %s are linked by hand (the picker cannot tell whether it is done): %s\n' "$dg_t" "$dg_p" "$(cat_get "$dg_at.manual")"
             fi
         fi
     done <"$TMP/links.dg"
@@ -935,13 +1045,15 @@ install_tools() {
     say "To install: $it_own"
     it_deg=$(degraded "$it_after")
     if [ -n "$it_deg" ]; then
-        say "Soft links whose partner is not installed (the install still succeeds):"
+        say "Soft links not in place (the install still succeeds):"
         say "$it_deg"
     fi
     preflight "$it_own"
+    install_needs "$it_own"
     release_files "$it_own"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     save_adopted
+    ensure_home_id "$it_own"
 
     FRESH=$it_own
     # The dashboard reads tools.env when it starts, so it is written first, with the tools about
@@ -1019,6 +1131,7 @@ repair_tool() {
     [ -z "$rp_self" ] || release_files "$rp_id"
     confirm "Set $rp_id up again?"
     save_adopted
+    [ -z "$rp_self" ] || ensure_home_id "$rp_id"
     if [ "$rp_dash" = 1 ]; then
         write_tools_env || :
         compose_in dashboard up -d ||
@@ -1139,18 +1252,20 @@ make_backup_dir() {
 
 # backup_settings ID DIR: copy every .env in the tool's folder, and the .env of its compose
 # folder when that lies elsewhere (the secrets its kept or backed up data needs: a restored
-# database opens only with its own password), into DIR/settings/.
+# database opens only with its own password), into DIR/settings/. A first-run-tokens file left
+# in the folder (the broker's --tokens-out file, not yet moved to a vault) is copied too: after
+# a purge the node keeps only the tokens' hashes, so it is the last copy.
 backup_settings() {
     bs_dir=$(tool_dir "$1")
     bs_cdir=$(expand "$(tf "$1" compose.dir)" "$1")
     case $bs_cdir in "$bs_dir" | "$bs_dir"/*) bs_cdir= ;; esac
     if [ "$DRY" = 1 ]; then
-        printf '  would copy each .env in %s%s into %s/settings\n' "$bs_dir" "${bs_cdir:+ and $bs_cdir/.env}" "$2"
+        printf '  would copy each .env and first-run-tokens in %s%s into %s/settings\n' "$bs_dir" "${bs_cdir:+ and $bs_cdir/.env}" "$2"
         return 0
     fi
     bs_n=0
     : >"$TMP/envs"
-    [ ! -d "$bs_dir" ] || find "$bs_dir" -name .git -prune -o -type f -name .env -print >"$TMP/envs"
+    [ ! -d "$bs_dir" ] || find "$bs_dir" -name .git -prune -o -type f \( -name .env -o -name first-run-tokens \) -print >"$TMP/envs"
     [ -z "$bs_cdir" ] || [ ! -f "$bs_cdir/.env" ] || printf '%s\n' "$bs_cdir/.env" >>"$TMP/envs"
     while IFS= read -r bs_f; do
         case $bs_f in
@@ -1233,6 +1348,7 @@ remove_tool() {
     fi
     [ "$rm_kind" != stack ] || say "The dashboard stack also runs: $(tf_list "$rm_id" bundles | tr '\n' ' ')"
     preflight "$rm_id"
+    check_project "$rm_id"
     confirm "Remove $rm_id?"
     case $rm_kind in
         plugin)
@@ -1291,7 +1407,7 @@ remove_tool() {
     sync_tools_env
     rm_deg=$(degraded "$(tr '\n' ' ' <"$WSTATE")")
     if [ -n "$rm_deg" ]; then
-        say "Soft links whose partner is not installed:"
+        say "Soft links not in place:"
         say "$rm_deg"
     fi
     if [ "$DRY" = 1 ]; then

@@ -113,19 +113,42 @@ def test_a_repo_the_marketplace_names_differently_is_refused():
 # This checks the catalog and the marketplace copy, not what runs: the release's install.sh
 # pulls its image by tag, so the digest here is the record of what was verified at re-pin time.
 AGENTXDR_PIN = {
-    "ref": "v0.4.4",
-    "commit": "fc1109cc28c3c4477d6e22255b93794eb4022259",
-    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.4/install.sh",
-    "sha256": "19df0f76f519a74a9124d99ba0d8885acddb545a009bf22a813dec913400f698",
-    "image": "sha256:a7db31428c3f8b14e20887600b9ed41395a20796b3df9775d1f3b57e4cb0d0c6",
+    "ref": "v0.4.5",
+    "commit": "dedd153eeda91fa01667465a9c7ceb7d8e8d3340",
+    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.5/install.sh",
+    "sha256": "34c2db1973c91cd192fafdbbec31bb44bd0e1edafa9bac19dcc876da596c4ff0",
+    "image": "sha256:c2ecb0aaefcbb1b3071649766bd9b18a9f596a1ce3d55dc1aafb51b2a4feb888",
 }
 
 
 def test_the_catalog_pins_agentxdr_at_the_release_read_from_its_sources():
     tool = next(t for t in CATALOG["tools"] if t["name"] == "agentxdr")
     assert tool["status"] == "available"
-    assert (tool["ref"], tool["commit"], tool["version"]) == (AGENTXDR_PIN["ref"], AGENTXDR_PIN["commit"], "0.4.4")
+    assert (tool["ref"], tool["commit"], tool["version"]) == (AGENTXDR_PIN["ref"], AGENTXDR_PIN["commit"], "0.4.5")
     assert (tool["install"]["script"], tool["install"]["sha256"]) == (AGENTXDR_PIN["script"], AGENTXDR_PIN["sha256"])
     entry = SERVICES["agentxdr"]
     assert [i["digest"] for i in entry["images"]] == [AGENTXDR_PIN["image"]]
-    assert entry["images"][0]["ref"].endswith(":0.4.4")
+    assert entry["images"][0]["ref"].endswith(":0.4.5")
+
+
+# authz-broker 0.4.0 (C5.2): the first release with the responder role AgentXDR contains with,
+# and install.sh --tokens-out, so the picker never prints the first-run tokens. Read from the
+# release on 2026-12-19: the tag's commit, the install.sh asset's sha256, ghcr's index digest.
+BROKER_PIN = {
+    "ref": "v0.4.0",
+    "commit": "7e0c7f733b337e05048c1b7eb456e41b6bd16787",
+    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.4.0/install.sh",
+    "sha256": "28794b112c36c81681a3d81a56df8e669813e0ab62bb239f7bd68e700a139e2f",
+    "image": "sha256:61e3a0dbf795d685e64fc58874c2c0606ce597dc8f74e00a7c252219c7109600",
+}
+
+
+def test_the_catalog_pins_the_broker_at_the_release_read_from_its_sources():
+    tool = next(t for t in CATALOG["tools"] if t["name"] == "authz-broker")
+    assert tool["status"] == "available"
+    assert (tool["ref"], tool["commit"], tool["version"]) == (BROKER_PIN["ref"], BROKER_PIN["commit"], "0.4.0")
+    assert (tool["install"]["script"], tool["install"]["sha256"]) == (BROKER_PIN["script"], BROKER_PIN["sha256"])
+    assert tool["install"]["steps"][0] == ["sh", "install.sh", "--tokens-out", "{dir}/run/first-run-tokens"]
+    entry = SERVICES["authz-broker"]
+    assert [i["digest"] for i in entry["images"]] == [BROKER_PIN["image"]]
+    assert entry["images"][0]["ref"].endswith(":0.4.0")
