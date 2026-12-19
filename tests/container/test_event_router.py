@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_ABSENT,
+from compose_harness import (EXPECTED_AMBER, EXPECTED_OUTSIDE_ABSENT,
                              REPO_ROOT, HarnessError, Stack, healthz_answer, signal_service,
                              up_args)
 
@@ -456,8 +456,8 @@ def test_event_router_runs_without_the_economics_bridge(stack):
     lights = dict(ANY_LIGHT.findall(html))
     # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, outside the stack too,
     # is grey "Not installed" in a stack without it (EXPECTED_OUTSIDE_ABSENT).
-    assert set(lights) == SHIPPED_LIGHTS | {"ollama", CODEHARDENER_LIGHT} \
-        and len(lights) == LIGHTS + 2, sorted(lights)
+    assert set(lights) == SHIPPED_LIGHTS | {"ollama", *EXPECTED_OUTSIDE_ABSENT} \
+        and len(lights) == LIGHTS + 1 + len(EXPECTED_OUTSIDE_ABSENT), sorted(lights)
     # Since the merge of Milestone 3 the page also shows the user's Ollama (Task 3.5): this
     # stack is set up by seeding the admin record, so no address is stored and it reads amber,
     # "not set yet", and memory, which needs it (lights.NEEDS), reads amber with it; the

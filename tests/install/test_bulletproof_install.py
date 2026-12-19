@@ -43,8 +43,11 @@ TOOLS = {t["name"]: t for t in CATALOG["tools"]}
 AVAILABLE = [t["name"] for t in CATALOG["tools"] if t["status"] == "available"]
 COMING_SOON = [t["name"] for t in CATALOG["tools"] if t["status"] == "coming-soon"]
 LINKS = [(t["name"], link) for t in CATALOG["tools"] for link in t.get("optional_links", [])]
-# What the curl stub serves as a tool's release install script.
-DOWNLOAD = 'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n'
+# What the curl stub serves as a tool's release install script. It also says whether the
+# picker's compose.override.yaml (C5.3) was in AGENTXDR_HOME when it ran.
+DOWNLOAD = ('[ ! -f "${AGENTXDR_HOME-}/compose.override.yaml" ] || echo "override present" '
+            '>>"$STUB_LOG"\n'
+            'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n')
 BUNDLED = set(TOOLS["dashboard"]["bundles"])
 SHELL = "/bin/dash" if Path("/bin/dash").is_file() else "/bin/sh"
 
@@ -167,6 +170,9 @@ class World:
         (self.stack / "codehardener-setup.sh").write_text(
             'echo "codehardener-setup ran in $(pwd)" >>"$STUB_LOG"\n')
         (self.stack / "codehardener.bps.yaml").write_text("services: {}\n")
+        # AgentXDR's overlay for the stack (C5.3), as the release ships it.
+        (self.stack / "agentxdr.bps.yaml").write_text(
+            (ROOT / "agentxdr" / "agentxdr.bps.yaml").read_text())
         self.log.write_text("")
 
     def env(self, **extra) -> dict:
@@ -1125,3 +1131,137 @@ def test_the_stacks_project_is_compose_project_name_then_compose_yamls_name_then
 def test_tools_away_from_the_stack_never_look_for_it(world):
     ok(world.run("--tools", "governance,agentxdr", "--yes"))
     assert world.probes() == []
+
+
+# --- AgentXDR beside the dashboard (C5.3) ------------------------------------------------------
+# The dashboard's AgentXDR light asks http://agentxdr:8701/health on the stack's internal `xdr`
+# network. AgentXDR runs as its own compose project in {dir}/run, so the picker writes
+# agentxdr.bps.yaml (from beside the stack's files) there as compose.override.yaml, which a
+# plain `docker compose up -d` in that folder merges unasked: while the dashboard is installed
+# (or installed in the same run) and never otherwise.
+
+OVERLAY_SOURCE = ROOT / "agentxdr" / "agentxdr.bps.yaml"
+
+
+def overlay(world) -> Path:
+    return world.tool_dir("agentxdr") / "run" / "compose.override.yaml"
+
+
+def run_dir(world) -> str:
+    return str(world.tool_dir("agentxdr") / "run")
+
+
+def test_the_catalog_names_agentxdr_s_stack_overlay():
+    assert TOOLS["agentxdr"]["stack_overlay"]["file"] == "agentxdr.bps.yaml"
+    assert TOOLS["agentxdr"]["stack_overlay"]["why"]
+    assert OVERLAY_SOURCE.is_file()
+    assert [t for t in TOOLS if "stack_overlay" in TOOLS[t]] == ["agentxdr"]
+
+
+@pytest.mark.parametrize("order", ["dashboard,agentxdr", "agentxdr,dashboard"])
+def test_the_overlay_is_written_with_the_dashboard_before_agentxdr_installs(world, order):
+    proc = ok(world.run("--tools", order, "--yes"))
+    assert sorted(world.installed()) == ["agentxdr", "dashboard"]
+    text = overlay(world).read_text()
+    # The stack's own project (here the folder's name: its compose.yaml names none).
+    assert "name: stack_xdr" in text and "${BP_PROJECT" not in text
+    assert text.startswith("# Written by bulletproof-install.sh")
+    body = OVERLAY_SOURCE.read_text().replace("${BP_PROJECT:-bulletproofsoftware}", "stack")
+    assert text.endswith(body)
+    calls = world.calls()
+    # The dashboard starts first, so its network exists when AgentXDR's install starts it; the
+    # file is there before AgentXDR's own install runs.
+    stack_up = max(i for i, c in enumerate(calls) if c.startswith(f"docker | {world.stack} |")
+                   and c.endswith(" up -d"))
+    present = calls.index("override present")
+    ran = next(i for i, c in enumerate(calls) if c.startswith("install.sh ran"))
+    assert stack_up < present < ran
+    assert f"wrote {overlay(world)}" in proc.stdout
+
+
+def test_without_the_dashboard_there_is_no_overlay(world):
+    proc = ok(world.run("--tools", "agentxdr", "--yes"))
+    assert world.installed() == ["agentxdr"]
+    assert not overlay(world).exists() and "override present" not in world.calls()
+    assert "compose.override.yaml" not in proc.stdout
+    # Nor is the released file needed.
+    (world.stack / "agentxdr.bps.yaml").unlink()
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    assert not overlay(world).exists()
+
+
+def test_a_later_add_dashboard_writes_it_and_restarts_agentxdr(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    world.log.write_text("")
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert overlay(world).is_file()
+    calls = world.calls()
+    stack_up = max(i for i, c in enumerate(calls) if c.startswith(f"docker | {world.stack} |")
+                   and c.endswith(" up -d"))
+    restart = calls.index(f"docker | {run_dir(world)} | compose up -d")
+    assert stack_up < restart
+    # AgentXDR's own install does not run again.
+    assert not any(c.startswith("install.sh ran") for c in calls)
+
+
+def test_remove_dashboard_removes_it_and_restarts_agentxdr_before_the_stack_goes(world):
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    assert overlay(world).is_file()
+    world.log.write_text("")
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert not overlay(world).exists()
+    assert world.installed() == ["agentxdr"]
+    calls = world.calls()
+    restart = calls.index(f"docker | {run_dir(world)} | compose up -d")
+    down = next(i for i, c in enumerate(calls) if c.startswith(f"docker | {world.stack} |")
+                and c.endswith(" down"))
+    # AgentXDR leaves the stack's network first, so the stack's `down` can remove it.
+    assert restart < down
+    # Removing another tool leaves it alone.
+    world.log.write_text("")
+    ok(world.run("--tools", "dashboard", "--yes"))
+    assert overlay(world).is_file()
+    world.log.write_text("")
+    ok(world.run("--remove", "event-router", "--yes"))
+    assert overlay(world).is_file()
+    assert f"docker | {run_dir(world)} | compose up -d" not in world.calls()
+
+
+def test_a_dry_run_writes_nothing(world):
+    proc = ok(world.run("--tools", "dashboard,agentxdr", "--dry-run"))
+    assert f"would write {overlay(world)}" in proc.stdout
+    assert not overlay(world).exists() and world.installed() == []
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    proc = ok(world.run("--add", "dashboard", "--dry-run"))
+    assert f"would write {overlay(world)}" in proc.stdout
+    assert f"would run (in {run_dir(world)}): docker compose up -d" in proc.stdout
+    assert not overlay(world).exists() and world.installed() == ["agentxdr"]
+    ok(world.run("--add", "dashboard", "--yes"))
+    proc = ok(world.run("--remove", "dashboard", "--dry-run"))
+    assert f"would remove {overlay(world)}" in proc.stdout and overlay(world).is_file()
+
+
+def test_the_released_file_is_needed_with_the_dashboard_and_checked_first(world):
+    (world.stack / "agentxdr.bps.yaml").unlink()
+    proc = world.run("--tools", "dashboard,agentxdr", "--yes")
+    assert proc.returncode == 1
+    assert (f"agentxdr needs agentxdr.bps.yaml in {world.stack}: download it from the same "
+            f"release as this script") in proc.stderr
+    assert world.installed() == [] and world.calls() == [] and not overlay(world).exists()
+    # The same for a later --add dashboard while AgentXDR is installed.
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    world.log.write_text("")
+    proc = world.run("--add", "dashboard", "--yes")
+    assert proc.returncode == 1 and "agentxdr needs agentxdr.bps.yaml" in proc.stderr
+    assert world.installed() == ["agentxdr"] and world.calls() == []
+
+
+def test_an_override_the_installer_did_not_write_is_left_alone(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    overlay(world).write_text("services: {agentxdr: {mem_limit: 1g}}\n")
+    proc = ok(world.run("--add", "dashboard", "--yes"))
+    assert overlay(world).read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
+    assert "was not written by bulletproof-install.sh; it is left as it is" in proc.stderr
+    proc = ok(world.run("--remove", "dashboard", "--yes"))
+    assert overlay(world).read_text() == "services: {agentxdr: {mem_limit: 1g}}\n"
