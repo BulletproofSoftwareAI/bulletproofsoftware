@@ -51,6 +51,8 @@ sh bulletproof-install.sh --remove agentxdr
 
 It then removes the tool and keeps its data and its `.env` (add `--purge` to delete them after the backup), then un-wires its neighbours. It refuses to remove a tool that another installed tool needs.
 
+A service's install records the Docker Compose project it runs in (the one its own compose files make) in `~/.bulletproof/projects/<tool>`, mode 0600. `--add`, `--remove` and every restart the script does name that project, whatever `COMPOSE_PROJECT_NAME` is set to then, so a name meant for the stack never moves a service. A service installed before that record existed may run in a project named by the `COMPOSE_PROJECT_NAME` of its install, so the script asks Docker which project that service's containers are in (by the folder Compose started them from), uses it, and records it. When it finds no container, or containers of more than one project, `--remove` changes nothing and says so: write the right project's name into that file and run it again. A restart in that case runs with the service's own project only when no container of its folder exists.
+
 ## What you need
 
 - **A 64-bit machine**, linux/amd64 or linux/arm64 (an Apple Silicon Mac runs the arm64 images). The images exist for those two platforms only.

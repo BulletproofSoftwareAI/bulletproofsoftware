@@ -121,6 +121,11 @@ case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
     "ps -q --filter label=com.docker.compose.project=$STUB_RUNNING") echo c0 ;;
+    # The compose project of each container started from a folder: "<folder><TAB><project>"
+    # lines in $STUB_DIR/containers.
+    "ps -a --filter label=com.docker.compose.project.working_dir="*)
+        [ ! -f "$STUB_DIR/containers" ] ||
+            awk -F '\t' -v d="${4#label=com.docker.compose.project.working_dir=}" '$1 == d { print $2 }' "$STUB_DIR/containers" ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
     "volume ls -q --filter label=com.docker.compose.project=proj")
@@ -1708,3 +1713,116 @@ def test_installing_another_tool_does_not_need_agentxdr_s_overlay_file(world):
     proc = world.run("--add", "agentxdr", "--yes")
     assert proc.returncode == 1 and "agentxdr needs agentxdr.bps.yaml" in proc.stderr
     assert world.calls() == []
+
+
+# --- the compose project a service runs in ---------------------------------------------------
+# A service's install records the compose project its own files make (BP_HOME/projects/<tool>),
+# and a later repair, restart or removal names it, whatever COMPOSE_PROJECT_NAME the caller has
+# then. One installed before that record (the old installer gave its install the caller's
+# COMPOSE_PROJECT_NAME) is looked up by its containers, never guessed.
+
+DISCOVER = "| ps -a --filter label=com.docker.compose.project.working_dir="
+
+
+def project_record(world) -> Path:
+    return world.bp / "projects" / "agentxdr"
+
+
+def containers(world, *projects: str) -> None:
+    # What docker ps says: the compose projects of the containers started from AgentXDR's folder.
+    (world.stub / "containers").write_text("".join(f"{run_dir(world)}\t{p}\n" for p in projects))
+
+
+def test_an_install_records_its_compose_project_and_its_removal_uses_it(world):
+    ok(world.run("--tools", "agentxdr", "--dry-run"))
+    assert not (world.bp / "projects").exists()
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    # Its own files' project (the folder's name: its compose files name none), mode 0600; none
+    # for the stack, whose project COMPOSE_PROJECT_NAME names.
+    assert project_record(world).read_text() == "run\n"
+    assert stat.S_IMODE(project_record(world).stat().st_mode) == 0o600
+    assert [p.name for p in (world.bp / "projects").iterdir()] == ["agentxdr"]
+    # A caller's name for the stack never moves it, and no container is asked about.
+    world.log.write_text("")
+    ok(world.run("--remove", "agentxdr", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    calls = world.calls()
+    assert f"docker | {run_dir(world)} | compose down" in calls
+    assert not any(DISCOVER in c for c in calls)
+    assert not any(f"| {run_dir(world)} |" in ln
+                   for ln in (world.stub / "projects.log").read_text().splitlines())
+    assert not project_record(world).exists() and world.installed() == ["dashboard"]
+    # The record, not what its files say now, names the project it was started in.
+    ok(world.run("--add", "agentxdr", "--yes"))
+    (Path(run_dir(world)) / "compose.yaml").write_text("name: renamed\nservices: {}\n")
+    proc = ok(world.run("--remove", "agentxdr", "--dry-run", COMPOSE_PROJECT_NAME="mine"))
+    assert f"would run (in {run_dir(world)}): docker compose -p run down" in proc.stdout
+
+
+def test_a_service_installed_before_projects_were_recorded_keeps_the_project_it_runs_in(world, tmp_path):
+    # Installed by the old installer under COMPOSE_PROJECT_NAME=custom: no record.
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    project_record(world).unlink()
+    containers(world, "custom")
+    proc = ok(world.run("--remove", "agentxdr", "--dry-run", COMPOSE_PROJECT_NAME="mine"))
+    assert f"would run (in {run_dir(world)}): docker compose -p custom down" in proc.stdout
+    assert not project_record(world).exists()
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "agentxdr", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    assert "its containers run in the compose project custom" in proc.stdout
+    calls = world.calls()
+    assert DISCOVER in calls[0]
+    assert calls[1] == f"docker | {run_dir(world)} | compose -p custom stop"
+    assert f"docker | {run_dir(world)} | compose -p custom down" in calls
+    assert not any(c.startswith(f"docker | {run_dir(world)} | compose ") and " -p custom " not in c
+                   for c in calls)
+    # Its record goes with its install record.
+    assert world.installed() == [] and not project_record(world).exists()
+    # A restart (--add dashboard joins it to the stack) finds it the same way, and records it.
+    old = World(tmp_path / "old")
+    ok(old.run("--tools", "agentxdr", "--yes"))
+    project_record(old).unlink()
+    containers(old, "custom")
+    old.log.write_text("")
+    ok(old.run("--add", "dashboard", "--yes", COMPOSE_PROJECT_NAME="mine"))
+    assert f"docker | {run_dir(old)} | compose -p custom up -d" in old.calls()
+    assert project_record(old).read_text() == "custom\n"
+    old.log.write_text("")
+    ok(old.run("--remove", "agentxdr", "--yes"))
+    assert not any(DISCOVER in c for c in old.calls())
+    assert f"docker | {run_dir(old)} | compose -p custom down" in old.calls()
+
+
+@pytest.mark.parametrize("found", [[], ["custom", "agentxdr"]])
+def test_removing_a_service_whose_project_is_unknown_changes_nothing(world, found):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    project_record(world).unlink()
+    containers(world, *found)
+    for purge in ([], ["--purge"]):
+        world.log.write_text("")
+        proc = world.run("--remove", "agentxdr", *purge, "--yes")
+        assert proc.returncode == 1 and "nothing was changed" in proc.stderr
+        assert (f"Write the name of the compose project it runs in to {project_record(world)}"
+                in proc.stderr)
+        if found:
+            assert "containers of more than one compose project" in proc.stderr
+            assert "agentxdr custom" in proc.stderr
+        else:
+            assert f"no container, running or stopped, was started from {run_dir(world)}" in proc.stderr
+        assert [c for c in world.calls() if DISCOVER not in c] == []
+        assert world.installed() == ["agentxdr"] and world.tool_dir("agentxdr").is_dir()
+        assert not project_record(world).exists()
+    # A restart falls back to its own files' project only when no container of its folder
+    # exists; beside more than one project it is not run.
+    world.log.write_text("")
+    proc = world.run("--add", "dashboard", "--yes")
+    if found:
+        assert proc.returncode == 1 and "its compose commands are not run" in proc.stderr
+        assert not any(c.startswith(f"docker | {run_dir(world)} | compose") for c in world.calls())
+    else:
+        ok(proc)
+        assert f"docker | {run_dir(world)} | compose up -d" in world.calls()
+    assert not project_record(world).exists()
+    # The name written there as the message says is used.
+    project_record(world).write_text("custom\n")
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    assert f"docker | {run_dir(world)} | compose -p custom down" in world.calls()
