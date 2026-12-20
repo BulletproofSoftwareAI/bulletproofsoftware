@@ -292,12 +292,13 @@ class World:
     def calls(self) -> list[str]:
         # "docker compose version" is the preflight's probe, "docker ps" asks whether a stack
         # started by hand runs (adopt_stack), "docker compose config" which project a
-        # service's files, or the stack's with its env files, make (compose_project), and
+        # service's files, or the stack's with its env files, make (compose_project) and, as
+        # JSON, the stack's xdr network or a tool's networks (stack_xdr_net, stack_joined), and
         # "docker compose ps -q --status running" whether a link's partner runs
         # (partners_running): none changes anything.
         return [ln for ln in self.log.read_text().splitlines()
                 if ln and not ln.endswith("| compose version")
-                and not (" | compose " in ln and ln.endswith(" config"))
+                and not (" | compose " in ln and ln.endswith((" config", " config --format json")))
                 and " ps -q --status running" not in ln
                 and "| ps -q --filter label=com.docker.compose.project=" not in ln]
 

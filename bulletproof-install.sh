@@ -959,10 +959,13 @@ sync_overlays() {
         in_list "$sy_id" "${FRESH:-}" && continue
         # A partner whose network a link of it joins, whose compose project names {home_id}:
         # with home-id missing or naming another id, that network's name is unknown, so its
-        # file is left as it is (never rewritten to join a project of an empty or wrong id).
+        # file is left as it is (never rewritten to join a project of an empty or wrong id). A
+        # partner this run installs (FRESH) is not checked: ensure_home_id made its id, or a dry
+        # run names it "new".
         sy_skip=0
         for sy_p in $(join_partners "$sy_id"); do
             link_on "$sy_p" || continue
+            in_list "$sy_p" "${FRESH:-}" && continue
             check_project "$sy_p" warn "$sy_id's compose.override.yaml, which joins $sy_p's network, is left as it is and $sy_id is not started again" || sy_skip=1
         done
         [ "$sy_skip" = 0 ] || continue
