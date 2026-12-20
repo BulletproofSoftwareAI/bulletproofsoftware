@@ -3142,6 +3142,22 @@ def test_the_preflight_s_networks_carry_this_run_s_own_id(world):
     assert len(creates) == 2 and len(ids) == 1
 
 
+def test_no_random_bytes_for_the_run_id_stops_before_any_network(world):
+    # Without /dev/urandom, `od` fails and the id would fall back to the pid alone, which another
+    # run in another PID namespace on the same Docker can share (and its cleanup by label with it).
+    od = world.bin / "od"
+    # Only the preflight's 4-byte read fails; the home id's 32-byte read still works.
+    od.write_text('#!/bin/sh\ncase " $* " in *" -N4 "*)\n'
+                  "    echo 'od: /dev/urandom: No such file or directory' >&2; exit 1 ;;\nesac\n"
+                  'exec /usr/bin/od "$@"\n')
+    od.chmod(0o755)
+    proc = world.run("--tools", "authz-broker,agentxdr", "--yes")
+    assert proc.returncode == 1
+    assert "could not read 4 random bytes from /dev/urandom" in proc.stderr
+    assert [p for p in world.pool_probes() if p.startswith("network create ")] == []
+    assert live_networks(world) == [] and world.installed() == []
+
+
 def test_a_preflight_network_docker_refuses_midway_leaves_none_behind(world):
     proc = world.run("--tools", "authz-broker,agentxdr", "--yes", STUB_NET_FAIL="1")
     assert proc.returncode == 1

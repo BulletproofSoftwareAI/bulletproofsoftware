@@ -752,7 +752,14 @@ pool_preflight() {
         say "  would check that Docker can make the $pp_n network(s) this run's compose projects create (by making and removing $pp_n throwaway networks, bp-preflight-<run>-<n>)"
         return 0
     fi
-    POOL_ID=$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+    pp_id=$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+    # The pipeline's status is tr's, so check the id itself: the pid alone could be another
+    # run's in another PID namespace on the same Docker, and so could its cleanup by label.
+    case $pp_id in
+        "$$"-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]) ;;
+        *) die "could not read 4 random bytes from /dev/urandom for the address-pool check's run id; nothing was changed" ;;
+    esac
+    POOL_ID=$pp_id
     trap 'pool_cleanup; exit 129' HUP
     trap 'pool_cleanup; exit 130' INT
     trap 'pool_cleanup; exit 131' QUIT
