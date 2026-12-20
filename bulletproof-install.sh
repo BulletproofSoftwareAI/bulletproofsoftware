@@ -716,16 +716,25 @@ check_command() {
 # compose.networks: each project's default network and the ones its compose files declare),
 # tried for real before any install changes anything: `docker info` cannot say (Docker Desktop
 # reports no DefaultAddressPools), so it makes that many throwaway bridge networks,
-# bp-preflight-<pid>-<n>, labelled com.bulletproofsoftware.preflight=<pid>, and removes them all
-# again (pool_cleanup, also from the EXIT trap and on INT or TERM). When Docker has no address
-# pool left, the run stops there with how many networks it needs and how to free some. A dry
-# run says what it would check and makes none.
+# bp-preflight-<run>-<n>, labelled com.bulletproofsoftware.preflight=<run>, and removes them all
+# again (pool_cleanup, also from the EXIT trap and on HUP, INT, QUIT or TERM; a KILL cannot be
+# caught). <run> is this run's id, its pid and 4 random bytes: two runs in PID namespaces that
+# share one Docker never collide. When Docker has no address pool left, the run stops there
+# with how many networks it needs and how to free some. A dry run says what it would check and
+# makes none.
 POOL_NETS=
+POOL_ID=
 pool_cleanup() {
+    [ -n "$POOL_ID" ] || return 0
     for pc_n in $POOL_NETS; do
         docker network rm "$pc_n" >/dev/null 2>&1 || :
     done
+    # One whose create a signal cut short (made, but never recorded) is found by its label.
+    for pc_n in $(docker network ls -q --filter "label=com.bulletproofsoftware.preflight=$POOL_ID" 2>/dev/null || :); do
+        docker network rm "$pc_n" >/dev/null 2>&1 || :
+    done
     POOL_NETS=
+    POOL_ID=
 }
 pool_preflight() {
     pp_n=0
@@ -736,17 +745,20 @@ pool_preflight() {
     done
     [ "$pp_n" -gt 0 ] || return 0
     if [ "$DRY" = 1 ]; then
-        say "  would check that Docker can make the $pp_n network(s) this run's compose projects create (by making and removing $pp_n throwaway networks, bp-preflight-<pid>-<n>)"
+        say "  would check that Docker can make the $pp_n network(s) this run's compose projects create (by making and removing $pp_n throwaway networks, bp-preflight-<run>-<n>)"
         return 0
     fi
+    POOL_ID=$$-$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
+    trap 'pool_cleanup; exit 129' HUP
     trap 'pool_cleanup; exit 130' INT
+    trap 'pool_cleanup; exit 131' QUIT
     trap 'pool_cleanup; exit 143' TERM
     pp_i=1
     while [ "$pp_i" -le "$pp_n" ]; do
-        pp_name=bp-preflight-$$-$pp_i
-        if ! pp_out=$(docker network create --driver bridge --label "com.bulletproofsoftware.preflight=$$" "$pp_name" 2>&1); then
+        pp_name=bp-preflight-$POOL_ID-$pp_i
+        if ! pp_out=$(docker network create --driver bridge --label "com.bulletproofsoftware.preflight=$POOL_ID" "$pp_name" 2>&1); then
             pool_cleanup
-            trap - INT TERM
+            trap - HUP INT QUIT TERM
             case $pp_out in
                 *"all predefined address pools have been fully subnetted"* | *"could not find an available, non-overlapping IPv4 address pool"*)
                     die "Docker has no free address pool for the $pp_n network(s) this run's compose projects create (it could make $((pp_i - 1))); nothing was changed. Free some, then run this again: 'docker network ls' lists the networks, and 'docker network prune' removes the ones no container uses (or widen default-address-pools in Docker's daemon settings)" ;;
@@ -757,7 +769,7 @@ pool_preflight() {
         pp_i=$((pp_i + 1))
     done
     pool_cleanup
-    trap - INT TERM
+    trap - HUP INT QUIT TERM
     say "  Docker can make the $pp_n network(s) this run's compose projects create (checked by making and removing as many)"
 }
 

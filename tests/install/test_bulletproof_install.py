@@ -22,8 +22,10 @@ import hashlib
 import json
 import os
 import pty
+import re
 import select
 import shutil
+import signal
 import stat
 import subprocess
 import time
@@ -125,21 +127,37 @@ printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
-    # The address-pool preflight's throwaway networks: each one made is listed in
-    # $STUB_DIR/networks until it is removed. With STUB_POOLS=N, Docker has room for N networks
-    # and refuses the next one as a host whose default-address-pools are used up does.
+    # The address-pool preflight's throwaway networks: each one made is a "<name> <label>" line
+    # in $STUB_DIR/networks until it is removed. With STUB_POOLS=N, Docker has room for N networks
+    # and refuses the next one as a host whose default-address-pools are used up does; with
+    # STUB_NET_FAIL=N it refuses the next one for another reason. With STUB_NET_HANG=N, the Nth
+    # create makes its network, then hangs (touching $STUB_DIR/hanging) until a signal ends it.
     "network create "*)
         for a in "$@"; do n=$a; done
-        if [ -n "${STUB_POOLS-}" ] && [ "$(cat "$STUB_DIR/networks" 2>/dev/null | wc -l)" -ge "$STUB_POOLS" ]; then
+        l=$(printf '%s\n' "$*" | sed -n 's/.*--label \([^ ]*\).*/\1/p')
+        had=$(cat "$STUB_DIR/networks" 2>/dev/null | wc -l)
+        if [ -n "${STUB_POOLS-}" ] && [ "$had" -ge "$STUB_POOLS" ]; then
             echo "Error response from daemon: all predefined address pools have been fully subnetted" >&2
             exit 1
         fi
-        echo "$n" >>"$STUB_DIR/networks"
+        if [ -n "${STUB_NET_FAIL-}" ] && [ "$had" -ge "$STUB_NET_FAIL" ]; then
+            echo "Error response from daemon: failed to create network $n: stub refusal" >&2
+            exit 1
+        fi
+        echo "$n $l" >>"$STUB_DIR/networks"
+        if [ -n "${STUB_NET_HANG-}" ] && [ "$((had + 1))" -ge "$STUB_NET_HANG" ]; then
+            : >"$STUB_DIR/hanging"
+            sleep 30
+        fi
         echo "net-$n" ;;
+    "network ls -q --filter label="*)
+        [ ! -f "$STUB_DIR/networks" ] || awk -v l="${5#label=}" '$2 == l { print $1 }' "$STUB_DIR/networks" ;;
     "network rm "*)
-        for a in "$@"; do n=$a; done
-        { grep -vxF "$n" "$STUB_DIR/networks" 2>/dev/null || :; } >"$STUB_DIR/networks.new"
-        mv "$STUB_DIR/networks.new" "$STUB_DIR/networks" ;;
+        shift 2
+        for n in "$@"; do
+            { awk -v n="$n" '$1 != n' "$STUB_DIR/networks" 2>/dev/null || :; } >"$STUB_DIR/networks.new"
+            mv "$STUB_DIR/networks.new" "$STUB_DIR/networks"
+        done ;;
     # The broker's token create (aab token create, v0.4.0): the token alone on stdout, once; a
     # name it already has is refused. STUB_MINT_OUTPUT replaces what it prints.
     *" exec -T authz-broker aab-entrypoint token create "*)
@@ -317,6 +335,7 @@ class World:
                 and not (" | compose " in ln and ln.endswith((" config", " config --format json")))
                 and " ps -q --status running" not in ln
                 and "| network create " not in ln and "| network rm " not in ln
+                and "| network ls " not in ln
                 and "| ps -q --filter label=com.docker.compose.project=" not in ln]
 
     def pool_probes(self) -> list[str]:
@@ -359,7 +378,11 @@ def links_block(path: Path) -> list[str]:
 
 @pytest.fixture
 def world(tmp_path):
-    return World(tmp_path)
+    w = World(tmp_path)
+    yield w
+    # calls() leaves the address-pool preflight's networks out, so no test's "nothing was
+    # changed" could see one left behind: none may be, whatever the test.
+    assert live_networks(w) == [], "a bp-preflight network was left behind"
 
 
 def ok(proc: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
@@ -2959,7 +2982,7 @@ def test_removing_the_dashboard_joins_agentxdr_to_a_broker_of_its_own_again(worl
 
 def live_networks(world) -> list[str]:
     f = world.stub / "networks"
-    return f.read_text().split() if f.exists() else []
+    return [ln.split()[0] for ln in f.read_text().splitlines() if ln] if f.exists() else []
 
 
 def test_the_catalog_says_how_many_networks_each_compose_project_creates():
@@ -3003,6 +3026,52 @@ def test_a_dry_run_says_what_the_preflight_would_check_and_makes_no_network(worl
     assert ("would check that Docker can make the 8 network(s) this run's compose projects "
             "create") in proc.stdout
     assert world.pool_probes() == []
+
+
+def test_the_preflight_s_networks_carry_this_run_s_own_id(world):
+    # The pid alone could be another run's in another PID namespace on the same Docker.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    creates = [p for p in world.pool_probes() if p.startswith("network create ")]
+    ids = set()
+    for c in creates:
+        m = re.fullmatch(r"network create --driver bridge --label com\.bulletproofsoftware\.preflight=(\S+) "
+                         r"bp-preflight-(\d+-[0-9a-f]{8})-\d", c)
+        assert m and m.group(1) == m.group(2), c
+        ids.add(m.group(1))
+    assert len(creates) == 2 and len(ids) == 1
+
+
+def test_a_preflight_network_docker_refuses_midway_leaves_none_behind(world):
+    proc = world.run("--tools", "authz-broker,agentxdr", "--yes", STUB_NET_FAIL="1")
+    assert proc.returncode == 1
+    assert ("Docker could not make a throwaway network to check it can make the 2 network(s) this "
+            "run's compose projects create (Error response from daemon: failed to create network") in proc.stderr
+    assert live_networks(world) == [] and world.installed() == []
+    assert not any(c.startswith("install.sh ran") for c in world.calls())
+
+
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM],
+                         ids=lambda s: s.name)
+def test_a_signal_during_the_preflight_removes_its_networks(world, sig):
+    # The second create is cut short by the signal after Docker made the network: the script
+    # never recorded it, and finds it by its label.
+    proc = subprocess.Popen([SHELL, str(SCRIPT), "--tools", "authz-broker,agentxdr", "--yes"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env=world.env(STUB_NET_HANG="2"), start_new_session=True)
+    try:
+        for _ in range(300):
+            if (world.stub / "hanging").exists() or proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        assert (world.stub / "hanging").exists() and len(live_networks(world)) == 2
+        os.killpg(proc.pid, sig)
+        proc.wait(timeout=30)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    assert proc.returncode == 128 + sig, proc.returncode
+    assert live_networks(world) == [] and world.installed() == []
 
 
 def test_a_catalog_service_without_its_network_count_is_refused(world, tmp_path):
