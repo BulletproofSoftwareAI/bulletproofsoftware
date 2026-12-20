@@ -524,13 +524,13 @@
       "title": "Process knowledge",
       "description": "MCP server over a process-knowledge collection (stdio; no port).",
       "repo": "BulletproofSoftwareAI/bulletproof-process-knowledge-mcp",
-      "ref": "v1.0.8",
-      "commit": "6412086e1845925a0396b3983d64108073ed830d",
-      "version": "1.0.8",
+      "ref": "v1.0.9",
+      "commit": "1dc8b1d8f8e7bda8a7c110b4979341f856a7ed66",
+      "version": "1.0.9",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-process-knowledge-mcp:1.0.8",
-          "digest": "sha256:4f6bd3a4ef152f51f8ba6765df5391bd369dc754b0cf13188560e756a6af26fd"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-process-knowledge-mcp:1.0.9",
+          "digest": "sha256:774065acf8a6a5c5b96fd79377c30f6bcaceb5b53f6962804cc473d8c50c9db5"
         }
       ],
       "signer": {
