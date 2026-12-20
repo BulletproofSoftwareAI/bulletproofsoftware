@@ -28,7 +28,7 @@ pin.
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.2.17` | `9b04cf8` | python-services | 1 commit ahead (2026-12-09) |
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
-| authz-broker | bulletproof-authz-broker | `v0.2.2` | `9f2c655` | python-services | at the pin (2026-12-10) |
+| authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
 | compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.14` | `52e8d26` | workspace | at the pin (2026-12-10) |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.13` | `93f87d6` | workspace | at the pin (2026-12-10) |
@@ -58,11 +58,18 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   `build/components/memory-dashboard.sh`) and a service directory under
   `images/<image>/rootfs/opt/bp/services/`. The front door
   (`images/front/rootfs/etc/caddy/Caddyfile`) routes paths under `/api/<component>/` for
-  a2a-gateway (its keyed routes only; authz-broker has no route: docs/trust.md), event-router,
+  a2a-gateway (its keyed routes only), event-router,
   runtime-security, metrics-engine and
   compliance (`readyz` and `v1/summary` only), and, since the owner's ruling W12, three full
   views inside the frame: the memory dashboard at `/memory/*`, compliance's portal at
   `/compliance/*` and docs-portal at `/docs/*` (`/docs/`, `/docs/healthz` and `/docs/p/*`).
+  Since the owner's decision DEC-17 (2026-12-17), authz-broker's operator console, read-only:
+  its page and its API under `/authz/` (the console sends every call under the prefix with the
+  suite's cookie and the broker's read-only console token; docs/trust.md). That needs the
+  broker's `AAB_CONSOLE_BASE_PATH` and `AAB_CONSOLE_CREDENTIALS` (bulletproof-authz-broker
+  branch `feat/console-behind-front-door`, commits b7e8438 and 263748b, after v0.4.x): until
+  a broker release carries them and components.lock pins it, the pinned v0.2.2's console calls
+  the root paths, which the front door no longer routes, so its data views stay empty.
   Which of those routes need the admin's session is in [docs/trust.md](trust.md).
 - **Claude Code plugins in the workspace image.** conductor-kernel, conductor-dev,
   context-guard, governance, orchestrator, validation-gate and bulletproof-compliance are the
