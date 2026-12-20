@@ -528,14 +528,21 @@ status_of() {
 # here. Setting it up again would pull and start it a second way and name every tool it runs as
 # "Not installed", so a tool that needs it, or that it runs, counts it as installed instead.
 
-# stack_project: the stack's compose project: COMPOSE_PROJECT_NAME, else compose.yaml's name,
-# else the folder's name as compose makes it (lower case; a-z, 0-9, - and _ only).
+# stack_project: the stack's compose project: COMPOSE_PROJECT_NAME, else the last one the
+# stack's env files set ($STACK_ENV, then tools.env, as its compose commands name them), else
+# compose.yaml's name, else the folder's name as compose makes it (lower case; a-z, 0-9, - and
+# _ only).
 stack_project() {
     if [ -n "${COMPOSE_PROJECT_NAME:-}" ]; then
         printf '%s' "$COMPOSE_PROJECT_NAME"
         return 0
     fi
-    sp_name=$(sed -n 's/^name:[[:space:]]*["'"'"']\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p' "$STACK_DIR/compose.yaml" 2>/dev/null | head -n 1)
+    sp_name=
+    for sp_f in "$STACK_DIR/$STACK_ENV" "$TOOLS_ENV"; do
+        sp_v=$(env_value "$sp_f" COMPOSE_PROJECT_NAME)
+        [ -z "$sp_v" ] || sp_name=$sp_v
+    done
+    [ -n "$sp_name" ] || sp_name=$(sed -n 's/^name:[[:space:]]*["'"'"']\{0,1\}\([A-Za-z0-9_-]*\).*/\1/p' "$STACK_DIR/compose.yaml" 2>/dev/null | head -n 1)
     [ -n "$sp_name" ] || sp_name=$(basename "$STACK_DIR")
     printf '%s' "$sp_name" | LC_ALL=C tr '[:upper:]' '[:lower:]' | LC_ALL=C tr -cd 'a-z0-9_-'
 }
@@ -548,6 +555,63 @@ stack_running() {
     [ -n "$sr_proj" ] || return 1
     sr_ids=$(docker ps -q --filter "label=com.docker.compose.project=$sr_proj" 2>/dev/null) || return 1
     [ -n "$sr_ids" ]
+}
+
+# stack_xdr_net: the name of the stack's xdr network, which a tool with a stack overlay joins:
+# networks.xdr.name in the `docker compose config` of the dashboard's own compose command (with
+# its env files, so a COMPOSE_PROJECT_NAME or a network name they set counts), read for that
+# field alone and never shown or kept. When that fails, <stack project>_xdr. Asked once a run.
+stack_xdr_net() {
+    if [ ! -s "$TMP/xdr-net" ]; then
+        sx_net=
+        if CI_CAPTURE=1 compose_in dashboard config --format json >"$TMP/stack-config.json" 2>/dev/null </dev/null &&
+            json_flatten "$TMP/stack-config.json" >"$TMP/stack-config.flat" 2>/dev/null; then
+            sx_net=$(awk -F "$TAB" '$1 == "networks.xdr.name" { print $2; exit }' "$TMP/stack-config.flat")
+        fi
+        rm -f "$TMP/stack-config.json" "$TMP/stack-config.flat"
+        case $sx_net in
+            '' | *[!A-Za-z0-9_.-]*) sx_net="$(compose_project dashboard || stack_project)_xdr" ;;
+        esac
+        printf '%s\n' "$sx_net" >"$TMP/xdr-net"
+    fi
+    cat "$TMP/xdr-net"
+}
+
+# stack_joined ID: ID's compose files join it to the stack's xdr network (stack_xdr_net), or
+# will. With no override file of the user's in its compose folder, the one this script writes
+# (sync_overlay) does, given the release file beside the stack. Beside one of the user's, which
+# this script never writes next to, only when the effective `docker compose config` there (read
+# for its network names alone, never shown or kept) names that network: the user's file may
+# make the join itself.
+stack_joined() {
+    sj_id=$1
+    sj_to=$(overlay_target "$sj_id")
+    sj_dir=$(dirname "$sj_to")
+    sj_user=0
+    if [ -f "$sj_to" ] && [ "$(head -n 1 "$sj_to")" != "$OVERLAY_MARK" ]; then sj_user=1; fi
+    for sj_n in $OVERLAY_OTHERS; do
+        [ ! -f "$sj_dir/$sj_n" ] || sj_user=1
+    done
+    if [ "$sj_user" = 0 ]; then
+        if [ -f "$STACK_DIR/$(tf "$sj_id" stack_overlay.file)" ]; then return 0; fi
+        return 1
+    fi
+    sj_i=$(tool_idx "$sj_id")
+    set -- docker compose
+    while IFS= read -r sj_a; do
+        [ -z "$sj_a" ] || set -- "$@" "$(expand "$sj_a" "$sj_id")"
+    done <<EOF
+$(cat_list "tools.$sj_i.compose.args")
+EOF
+    sj_net=$(stack_xdr_net)
+    sj_ok=1
+    if (cd "$sj_dir" 2>/dev/null && own_project "$sj_id" && "$@" config --format json) >"$TMP/joined.json" 2>/dev/null </dev/null &&
+        json_flatten "$TMP/joined.json" >"$TMP/joined.flat" 2>/dev/null &&
+        N="$sj_net" awk -F "$TAB" '$1 ~ /^networks\.[^.]+\.name$/ && $2 == ENVIRON["N"] { f = 1 } END { exit f ? 0 : 1 }' "$TMP/joined.flat"; then
+        sj_ok=0
+    fi
+    rm -f "$TMP/joined.json" "$TMP/joined.flat"
+    return "$sj_ok"
 }
 
 # adopt_stack IDS: when IDS (with what they need) holds the dashboard, a tool it runs, or a tool
@@ -764,6 +828,20 @@ sync_overlay() {
             [ -n "$so_user" ] || [ ! -f "$(dirname "$so_to")/$so_n" ] || so_user=$(dirname "$so_to")/$so_n
         done
     fi
+    # The user's, under another name, came after the one this script wrote: Compose merges only
+    # one override file of a folder, so the written one would shadow it. That one goes, and the
+    # tool starts again (sync_overlays) with the user's file alone.
+    if [ -n "$so_user" ] && [ "$so_user" != "$so_to" ] && [ -f "$so_to" ]; then
+        OVERLAY_CHANGED=1
+        if [ "$DRY" = 1 ]; then
+            printf '  would remove %s, which this script wrote: %s, which it did not, came after it, and Compose merges only one override file of a folder\n' "$so_to" "$so_user"
+            return 0
+        fi
+        cp "$so_to" "$TMP/overlay.undo"
+        rm -f "$so_to"
+        warn "$1: removed $so_to, which this script wrote: $so_user, which it did not, came after it, and Compose merges only one override file of a folder, so $1 runs with $so_user alone (it reaches the stack or a linked tool's network only while that file joins it)"
+        return 0
+    fi
     if [ -n "$so_user" ]; then
         if [ -n "$so_f" ]; then
             warn "$1: $so_user was not written by bulletproof-install.sh; it is left as it is (the dashboard reaches $1 only while that folder's compose files join it to the stack as $so_f does)"
@@ -792,18 +870,20 @@ sync_overlay() {
     fi
     so_what=
     so_proj=
+    so_net=
     if [ "$so_stack" = 1 ]; then
         # The stack's project as its own compose commands resolve it (compose_project: docker
         # compose config with the same env files, so a COMPOSE_PROJECT_NAME in $STACK_ENV and a
-        # compose.override.yaml beside it count): its xdr network is <project>_xdr. When docker
-        # compose config fails there, stack_project stands in.
+        # compose.override.yaml beside it count; when that fails, stack_project), and the name
+        # of its xdr network as that config gives it (stack_xdr_net).
         so_proj=$(compose_project dashboard || stack_project)
+        so_net=$(stack_xdr_net)
     fi
     {
         printf '%s\n' "$OVERLAY_MARK"
         if [ "$so_stack" = 1 ]; then
-            P="$so_proj" awk 'function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }
-                { print rep($0, "${BP_PROJECT:-bulletproofsoftware}", ENVIRON["P"]) }' "$STACK_DIR/$so_f"
+            P="$so_proj" N="$so_net" awk 'function rep(t, a, b,   o, i) { o = ""; while ((i = index(t, a)) > 0) { o = o substr(t, 1, i - 1) b; t = substr(t, i + length(a)) } return o t }
+                { print rep(rep($0, "${BP_PROJECT:-bulletproofsoftware}_xdr", ENVIRON["N"]), "${BP_PROJECT:-bulletproofsoftware}", ENVIRON["P"]) }' "$STACK_DIR/$so_f"
             cat "$TMP/joins"
         else
             # The file's first document needs no "---" before it.
@@ -842,6 +922,21 @@ overlay_undo() {
     else
         rm -f "$ou_to"
     fi
+}
+
+# overlay_rollback ID: after ID's own install failed, the compose.override.yaml written for it
+# goes back to what was there (overlay_undo), and when a container was started from its compose
+# folder (docker ps -a by Compose's working_dir label), `docker compose up -d` there recreates
+# it without that file, off the network it joined. A failure there is a warning: the install
+# has failed already.
+overlay_rollback() {
+    overlay_undo "$1"
+    orb_dir=$(expand "$(tf "$1" compose.dir)" "$1")
+    say "  $1: its install failed, so $(overlay_target "$1") is put back as it was"
+    orb_ids=$(docker ps -a --filter "label=com.docker.compose.project.working_dir=$orb_dir" --format '{{.ID}}' 2>/dev/null) || orb_ids=
+    [ -n "$(printf '%s' "$orb_ids" | tr -d '[:space:]')" ] || return 0
+    compose_in "$1" up -d </dev/null ||
+        warn "$1: starting its container again without the overlay failed, so it may still be on the network that file joined; run 'docker compose up -d' in $orb_dir, or 'docker compose down' there if $1 is not coming back"
 }
 
 # sync_overlays WANT: sync_overlay every tool installed before this run (FRESH aside), and start
@@ -2089,8 +2184,14 @@ install_tools() {
             *)
                 # Its overlay is in place before its own install starts it.
                 sync_overlay "$it_id" "$(dash_on "$it_after")"
-                run_steps "$it_id" ||
+                it_ovc=$OVERLAY_CHANGED
+                if ! run_steps "$it_id"; then
+                    # It never counts as installed, so no later run (--remove dashboard) detaches
+                    # it: its new overlay goes back to what was there, and a container its install
+                    # started joined by it is started again without it (overlay_rollback).
+                    [ "$it_ovc" = 0 ] || [ "$DRY" = 1 ] || overlay_rollback "$it_id"
                     die "$it_id: its install failed. What installed before it is kept; run the same command again to go on"
+                fi
                 # The project its install started it in, for its later compose commands. A
                 # record kept from an earlier install (run_steps started it there) stays.
                 if [ "$DRY" = 0 ] && records_project "$it_id" && [ ! -f "$PROJECTS/$it_id" ]; then
@@ -2228,7 +2329,9 @@ not_installed_ids() {
 }
 
 # joined_ids [ASSUMED]: the tools beside the stack that the install joins to it (catalog
-# "stack_overlay"), comma-separated: each one installed (or in ASSUMED). The dashboard asks only
+# "stack_overlay"), comma-separated: each one installed (or in ASSUMED) whose compose files join
+# it to the stack's network (stack_joined: an override of the user's that skips the join is not
+# counted, and one that makes it is). The dashboard asks only
 # these (BP_TOOLS_JOINED, default none), so a list of tools left out that a stack kept from
 # before, which never named AgentXDR, does not turn its light on.
 joined_ids() {
@@ -2236,6 +2339,7 @@ joined_ids() {
     for jo_id in $ALL_IDS; do
         [ -n "$(tf "$jo_id" stack_overlay.file)" ] || continue
         is_present "$jo_id" || in_list "$jo_id" "${1-}" || continue
+        stack_joined "$jo_id" || continue
         jo_out="$jo_out,$jo_id"
     done
     printf '%s' "${jo_out#,}"

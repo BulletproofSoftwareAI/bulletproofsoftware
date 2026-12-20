@@ -53,7 +53,9 @@ DOWNLOAD = ('[ ! -f "${AGENTXDR_HOME-}/compose.override.yaml" ] || echo "overrid
             '"$COMPOSE_PROJECT_NAME" "$(pwd)" >>"$STUB_DIR/projects.log"\n'
             'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n'
             '[ -z "${AAB_PROJECT-}" ] || { mkdir -p "$AAB_HOME"; '
-            'echo "COMPOSE_PROJECT_NAME=$AAB_PROJECT" >>"$AAB_HOME/.env"; }\n')
+            'echo "COMPOSE_PROJECT_NAME=$AAB_PROJECT" >>"$AAB_HOME/.env"; }\n'
+            # STUB_INSTALL_FAIL: the release script fails (after it ran, as a health check would).
+            '[ -z "${STUB_INSTALL_FAIL-}" ] || { echo "install.sh failed" >>"$STUB_LOG"; exit 1; }\n')
 BUNDLED = set(TOOLS["dashboard"]["bundles"])
 SHELL = "/bin/dash" if Path("/bin/dash").is_file() else "/bin/sh"
 
@@ -191,7 +193,22 @@ case "$*" in
         for a in "$@"; do s=$a; done
         grep -qxF "$s" "$STUB_DIR/stopped" 2>/dev/null || echo c2 ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
-    *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
+    # Its networks: the stack's xdr network named by $STUB_DIR/xdr-name (for a call with the
+    # stack's --env-file args), and each external network an override file in the folder names.
+    *" config --format json")
+        nets=
+        case "$*" in
+            *"--env-file "*) [ ! -f "$STUB_DIR/xdr-name" ] || nets="\"xdr\": {\"name\": \"$(cat "$STUB_DIR/xdr-name")\"}" ;;
+        esac
+        i=0
+        for f in compose.override.yaml compose.override.yml docker-compose.override.yml docker-compose.override.yaml; do
+            [ -f "$f" ] || continue
+            for n in $(sed -n 's/^    name: *//p' "$f"); do
+                nets="${nets:+$nets, }\"n$i\": {\"name\": \"$n\"}"
+                i=$((i + 1))
+            done
+        done
+        printf '{"name": "proj", "networks": {%s}, "services": {"a": {"command": ["sh", "-c", "echo a\\\\nb"]}}}\n' "$nets" ;;
     "volume ls -q --filter label=com.docker.compose.project=proj")
         echo proj_data
         [ -z "${STUB_EXTRA_VOLUME-}" ] || echo "$STUB_EXTRA_VOLUME" ;;
@@ -2033,6 +2050,79 @@ def test_the_overlay_joins_the_network_of_the_project_the_stacks_env_file_names(
     ok(world.run("--add", "dashboard", "--yes", BP_STACK_ENV_FILE="stack.env",
                  COMPOSE_PROJECT_NAME="mine"))
     assert "name: mine_xdr" in overlay(world).read_text()
+
+
+# --- AgentXDR overlay follow-ups (#170) ---
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_a_failed_agentxdr_install_takes_back_its_new_overlay(world, started):
+    # AgentXDR's install fails after its overlay was written: it never counts as installed, so
+    # a later --remove dashboard would not detach it. The file goes back as it was (absent),
+    # and a container the install started is started again without it, off the stack's network.
+    if started:
+        (world.stub / "containers").write_text(f"{run_dir(world)}\tagentxdr\n")
+    proc = world.run("--tools", "dashboard,agentxdr", "--yes", STUB_INSTALL_FAIL="1")
+    assert proc.returncode == 1 and "agentxdr: its install failed" in proc.stderr
+    calls = world.calls()
+    assert "override present" in calls
+    assert not overlay(world).exists() and world.installed() == ["dashboard"]
+    assert f"agentxdr: its install failed, so {overlay(world)} is put back as it was" in proc.stdout
+    ups = [i for i, c in enumerate(calls)
+           if c.startswith(f"docker | {run_dir(world)} | compose") and c.endswith(" up -d")]
+    if started:
+        assert len(ups) == 1 and calls.index("install.sh failed") < ups[0]
+    else:
+        assert ups == []
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert not overlay(world).exists()
+
+
+def test_the_overlay_joins_the_xdr_network_the_stack_s_compose_config_names(world):
+    # The network's name comes from the stack's own `docker compose config` (its env files
+    # named), not from the project name alone.
+    (world.stub / "xdr-name").write_text("custom-xdr-net\n")
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    text = overlay(world).read_text()
+    assert "    name: custom-xdr-net" in text and "_xdr" not in text
+
+
+def test_a_stack_started_by_hand_under_its_env_file_s_project_is_counted_in(world):
+    (world.stack / "stack.env").write_text("BP_INIT_IMAGE=stub\nCOMPOSE_PROJECT_NAME=custom\n")
+    proc = ok(world.run("--add", "agentxdr", "--yes", BP_STACK_ENV_FILE="stack.env",
+                        STUB_RUNNING="custom"))
+    assert "The dashboard stack (custom) is already running" in proc.stdout
+    assert "dashboard" in world.installed() and "name: custom_xdr" in overlay(world).read_text()
+
+
+def test_a_join_a_user_override_skips_is_not_reported_as_joined(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    mine = overlay(world).parent / "compose.override.yml"
+    mine.write_text("services:\n  agentxdr:\n    mem_limit: 1g\n")
+    ok(world.run("--add", "dashboard", "--yes"))
+    # The installer writes no overlay beside the user's, and the user's does not join the stack.
+    assert not overlay(world).exists() and joined(world) == []
+    # A user override that makes the join itself counts.
+    mine.write_text("services:\n  agentxdr:\n    networks: [bp-xdr]\nnetworks:\n  bp-xdr:\n"
+                    "    external: true\n    name: stack_xdr\n")
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert joined(world) == ["agentxdr"]
+
+
+def test_a_user_override_added_after_the_written_one_takes_over(world):
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    mine = overlay(world).parent / "compose.override.yml"
+    mine.write_text("services:\n  agentxdr:\n    mem_limit: 1g\n")
+    ok(world.run("--add", "governance", "--dry-run"))
+    assert overlay(world).is_file()
+    world.log.write_text("")
+    proc = ok(world.run("--add", "governance", "--yes"))
+    # Compose merges one override file: the written one would shadow the user's, so it goes,
+    # and AgentXDR starts again with the user's alone.
+    assert not overlay(world).exists() and mine.read_text() == "services:\n  agentxdr:\n    mem_limit: 1g\n"
+    assert f"agentxdr: removed {overlay(world)}, which this script wrote: {mine}" in proc.stderr
+    assert f"docker | {run_dir(world)} | compose up -d" in world.calls()
+    assert joined(world) == []
 
 
 # --- AgentXDR and a broker installed on its own: minted tokens and a shared network (C5.2) ---
