@@ -212,7 +212,14 @@ MEMORY_UNREAD = "Not read by this page"
 # The Compliance panel (Task 2.3) shows bpcd's own check (the ledger, the summary gate,
 # timestamping off); the controls and gates come from bpcd's read-only summary, which this
 # app holds no token for in this build, so it says where they will appear.
-LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance"}
+# The Agent authorization panel (the owner's decision DEC-17, option (a), 2026-12-17) shows the
+# broker's own check (its node id, its token gate, the ledger verified); its Open link is the
+# broker's console behind the front door (the Caddyfile's /authz/console/), read-only, signed
+# into with the broker's own token, so this app holds no broker token and reads no feed.
+LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance", "authz": "authz-broker"}
+AUTHZ_GAP = ("Open shows the broker's console, read-only: sign in there with the broker's "
+             "read-only console token (auditor). Every change stays on authz-broker-admin in "
+             "the broker's container.")
 DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
             "portal can hand them to this page.")
 COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
@@ -235,6 +242,7 @@ PANELS = (
      "AgentXDR's version, mode and the state of each of its checks, from AgentXDR.", "c4"),
     ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
     ("docs", "Documentation", None, DOCS_GAP, "c4"),
+    ("authz", "Agent authorization", None, AUTHZ_GAP, "c4"),
     ("economics", "Economics", PREVIEW,
      "Will show the value figure for this month and its trend.", "c4"),
 )
@@ -242,10 +250,12 @@ PANELS = (
 # conductor writes, which a run started in the Terminal creates.
 BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project folder in "
               "the workspace holds its conductor-state.json.")
-# Where each overview panel's full view opens (a link, not an action).
+# Where each overview panel's full view opens (a link, not an action). The broker's console
+# is the one that is not this app's page: it is served by the broker through the front door
+# and refuses to be framed (frame-ancestors 'none'), so it opens on its own.
 OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codehardener",
          "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
-         "system": "/system", "activity": "/system#event-router"}
+         "system": "/system", "activity": "/system#event-router", "authz": "/authz/console/"}
 
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
