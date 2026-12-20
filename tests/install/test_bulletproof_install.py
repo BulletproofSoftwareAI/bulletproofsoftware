@@ -225,6 +225,9 @@ case "$*" in
     *" ps -q --status running "*)
         for a in "$@"; do s=$a; done
         grep -qxF "$s" "$STUB_DIR/stopped" 2>/dev/null || echo c2 ;;
+    # A tool's running containers (any service): one, unless $STUB_DIR/stopped names its folder.
+    *" ps -q --status running")
+        grep -qxF "$(pwd)" "$STUB_DIR/stopped" 2>/dev/null || echo c2 ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     # Its networks: the stack's xdr network named by $STUB_DIR/xdr-name (for a call with the
     # stack's --env-file args), and each external network an override file in the folder names.
@@ -2689,8 +2692,11 @@ def test_putting_kept_tokens_back_without_the_home_id_runs_nothing_in_the_broker
     world.log.write_text("")
     proc = world.run("--remove", "dashboard", "--yes")
     assert proc.returncode == 1, proc.stdout
-    assert (f"agentxdr: the token AGENTXDR_BROKER_TOKEN needs is named with this install home's id, "
-            f"but {world.bp}/home-id is missing; no token was made") in proc.stderr
+    # The removal asks for the broker, whose link it puts back, before any change
+    # (partners_running kept): the stack is not taken down.
+    assert (f"authz-broker: {world.bp}/home-id, the id its compose project is named with, is "
+            f"missing, so the project it runs in is unknown") in proc.stderr
+    assert "dashboard" in world.installed() and not any(c.endswith(" down") for c in world.calls())
     assert not any(str(broker_run(world)) in c for c in world.calls()), world.calls()
     assert kept_values(world) == tokens and links_block(world.env_file("agentxdr")) == []
 
@@ -2996,6 +3002,80 @@ def test_removing_the_dashboard_joins_agentxdr_to_a_broker_of_its_own_again(worl
     assert len(ups) == 2 and ups[0] < down < restart < ups[1]
     world.log.write_text("")
     assert "nothing to add" in ok(world.run("--add", "agentxdr", "--yes")).stdout
+
+
+# --- The picker never starts a tool someone stopped (review of e9dc50b1) ---
+
+
+def ups_in(world, folder) -> list[str]:
+    return [c for c in world.calls()
+            if c.startswith(f"docker | {folder} | compose") and c.endswith((" up -d", " restart authz-broker"))]
+
+
+@pytest.mark.parametrize("dry", [False, True], ids=["run", "dry-run"])
+def test_removing_the_dashboard_stops_at_a_stopped_broker_it_would_link_again(world, dry):
+    # The removal puts AgentXDR's link to the broker back: the broker restarts to load the kept
+    # tokens and AgentXDR starts on its network. With the broker stopped, the removal stops
+    # before its backup and the stack's down, with the command that starts it.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    (world.stub / "stopped").write_text("authz-broker\n")
+    world.log.write_text("")
+    proc = world.run("--remove", "dashboard", "--dry-run" if dry else "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert ("agentxdr: its link to authz-broker, which this removal puts back in place, needs "
+            "authz-broker running (it restarts to load the tokens kept for the link, put back, and "
+            "agentxdr starts on its compose network), but its service authz-broker is not running") in proc.stderr
+    assert f"Start it with 'docker compose -p {home_project(world.bp)} up -d authz-broker'" in proc.stderr
+    assert "dashboard" in world.installed() and not (world.bp / "backups").exists()
+    assert not any(c.endswith((" down", " restart authz-broker", " up -d")) for c in world.calls())
+
+
+def test_removing_the_dashboard_with_the_broker_running_still_links_it_again(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    world.log.write_text("")
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert links_block(world.env_file("agentxdr")) == wired_block(world)
+
+
+def test_a_stopped_agentxdr_is_not_started_when_its_overlay_changes(world):
+    # A user override makes the written one yield: the file goes, but AgentXDR, stopped by its
+    # user, is not started to pick that up.
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    (world.stub / "stopped").write_text(f"{run_dir(world)}\n")
+    (overlay(world).parent / "compose.override.yml").write_text("services:\n  agentxdr:\n    mem_limit: 1g\n")
+    world.log.write_text("")
+    proc = ok(world.run("--add", "governance", "--yes"))
+    assert not overlay(world).exists() and ups_in(world, run_dir(world)) == []
+    assert (f"agentxdr: its compose.override.yaml was removed, but it is not running (it was stopped, "
+            f"or taken down), so it is not started: it reads them when you start it with "
+            f"'docker compose up -d' in {run_dir(world)}") in proc.stderr
+
+
+def test_a_stopped_agentxdr_is_not_started_when_its_links_change(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    (world.stub / "stopped").write_text(f"{run_dir(world)}\n")
+    world.log.write_text("")
+    proc = ok(world.run("--add", "event-router", "--yes"))
+    assert ups_in(world, run_dir(world)) == []
+    assert "agentxdr: its links changed, but it is not running" in proc.stderr
+    # Running, it is started again with its new links, as before.
+    (world.stub / "stopped").write_text("")
+    ok(world.run("--remove", "event-router", "--yes"))
+    assert ups_in(world, run_dir(world)) != []
+
+
+def test_a_stopped_stack_is_not_started_to_read_tools_env_again(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    (world.stub / "stopped").write_text(f"{world.stack}\n")
+    world.log.write_text("")
+    proc = ok(world.run("--add", "governance", "--yes"))
+    assert "BP_TOOLS_NOT_INSTALLED=" in (world.stack / "tools.env").read_text()
+    assert not any(c.startswith(f"docker | {world.stack} |") and c.endswith(" up -d") for c in world.calls())
+    assert ("dashboard: tools.env changed, but it is not running (it was stopped, or taken down), so it "
+            f"is not started: it reads them when you start it with 'docker compose --env-file images.lock "
+            f"--env-file tools.env up -d' in {world.stack}") in proc.stderr
 
 
 # --- Docker address-pool preflight (#176 item 1) ---

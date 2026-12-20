@@ -1039,10 +1039,14 @@ sync_overlays() {
         [ "$sy_skip" = 0 ] || continue
         sync_overlay "$sy_id" "$1"
         if [ "$OVERLAY_CHANGED" = 1 ]; then
-            compose_in "$sy_id" up -d && continue
             # What the file had become (a join alone is written with WANT 0 too).
             sy_did=removed
             [ ! -f "$(overlay_target "$sy_id")" ] || sy_did=written
+            if tool_stopped "$sy_id"; then
+                left_stopped "$sy_id" "its compose.override.yaml was $sy_did"
+                continue
+            fi
+            compose_in "$sy_id" up -d && continue
             [ "$DRY" = 1 ] || overlay_undo "$sy_id"
             die "$sy_id: starting it again with its compose.override.yaml $sy_did failed, so that file is put back as it was. What was done before it is kept; run $([ "${SY_ADD:-0}" = 1 ] && echo "--add $sy_id" || echo "the same command") again to go on ('docker compose up -d' in $(expand "$(tf "$sy_id" compose.dir)" "$sy_id") shows why)"
         fi
@@ -1638,6 +1642,10 @@ rewire_installed() {
             # folder records (check_project): with home-id missing, or naming another id, the
             # restart is skipped with a warning instead of running under a wrong project.
             check_project "$rw_id" warn || continue
+            if tool_stopped "$rw_id"; then
+                left_stopped "$rw_id" "its links changed"
+                continue
+            fi
             compose_in "$rw_id" up -d || warn "$rw_id: restarting it with its new links failed; run 'docker compose up -d' in its folder"
         fi
     done
@@ -1938,7 +1946,9 @@ mint_links() {
     while IFS="$TAB" read -r ml_t ml_at; do
         if ! in_list "$ml_t" "$ml_done"; then
             ml_done="$ml_done $ml_t"
-            if in_list "$ml_t" "${FRESH:-}" || ! overlay_pending "$ml_t"; then
+            if ! in_list "$ml_t" "${FRESH:-}" && ! overlay_pending "$ml_t" && tool_stopped "$ml_t"; then
+                left_stopped "$ml_t" "its links block got its new token"
+            elif in_list "$ml_t" "${FRESH:-}" || ! overlay_pending "$ml_t"; then
                 compose_in "$ml_t" up -d </dev/null || {
                     warn "$ml_t: restarting it with its new token failed; run 'docker compose up -d' in $(expand "$(tf "$ml_t" compose.dir)" "$ml_t")"
                     EXIT_CODE=1
@@ -1977,7 +1987,28 @@ mint_notes() {
     done <"$TMP/links.mn"
 }
 
-# partners_running PLANNED: before any change, each partner installed before this run that a
+# tool_stopped ID: ID, installed before this run, has no running container: someone stopped it,
+# or took it down. Asked read-only (docker compose ps), so a dry run asks too; when Docker cannot
+# say, it counts as running (its start reports what is wrong). A tool this run installs (FRESH)
+# is started by its install.
+tool_stopped() {
+    in_list "$1" "${FRESH:-}" && return 1
+    ts_up=$(CI_CAPTURE=1 compose_in "$1" ps -q --status running </dev/null 2>/dev/null) || return 1
+    [ -z "$(printf '%s' "$ts_up" | tr -d '[:space:]')" ]
+}
+
+# left_stopped ID WHAT: ID's WHAT changed while it is not running (tool_stopped): its files are
+# up to date, but the picker never starts a tool someone stopped; say how to start it.
+left_stopped() {
+    if [ "$(tf "$1" kind)" = stack ]; then
+        ls_how="'docker compose --env-file $STACK_ENV --env-file tools.env up -d' in $STACK_DIR"
+    else
+        ls_how="'docker compose up -d' in $(expand "$(tf "$1" compose.dir)" "$1")"
+    fi
+    warn "$1: $2, but it is not running (it was stopped, or taken down), so it is not started: it reads them when you start it with $ls_how"
+}
+
+# partners_running PLANNED [kept]: before any change, each partner installed before this run that a
 # link in place makes a token in (mint: docker compose exec into its service) or joins (its
 # compose network, which `docker compose down` removes) is running, when this run works on that
 # link: its tool is in PLANNED, a token of the link is not in its tool's links block yet
@@ -1985,7 +2016,9 @@ mint_notes() {
 # partner that is not (stopped, or taken down) stops the run here, before anything is changed,
 # with the command that starts it: the picker never starts a tool someone stopped. A partner in
 # PLANNED is started by its own install. Asking is read-only (docker compose ps), so a dry run
-# shows the same stop.
+# shows the same stop. With "kept" (a removal that puts links back in place, run against the
+# installed set without the tool removed), a token counts only when its value was kept: only
+# those go back (mint_links kept), and their partner restarts to load them.
 partners_running() {
     all_links >"$TMP/links.pr"
     while IFS="$TAB" read -r pr_t pr_p pr_at; do
@@ -1993,6 +2026,16 @@ partners_running() {
         is_installed "$pr_t" || in_list "$pr_t" "$1" || continue
         pr_n=$(cat_get "$pr_at.mint.#" || echo 0)
         pr_j=$(cat_get "$pr_at.join.service" || :)
+        if [ -n "${2-}" ] && [ "$pr_n" != 0 ]; then
+            pending_mints "$pr_t" >"$TMP/mints.pr"
+            pr_n=0
+            while IFS="$TAB" read -r pr_mp pr_mat pr_mm; do
+                [ "$pr_mp" = "$pr_p" ] || continue
+                [ "$pr_mat" = "$pr_at" ] || continue
+                [ -f "$(kept_file "$pr_t" "$pr_p" "$(cat_get "$pr_at.mint.$pr_mm.key")")" ] || continue
+                pr_n=$(cat_get "$pr_at.mint.#")
+            done <"$TMP/mints.pr"
+        fi
         if [ "$pr_n" = 0 ] && [ -z "$pr_j" ]; then continue; fi
         if ! in_list "$pr_t" "$1"; then
             pending_mints "$pr_t" | cut -f 1 | grep -qxF "$pr_p" ||
@@ -2001,7 +2044,11 @@ partners_running() {
         # Its compose project is the one its folder records before any compose command names it.
         check_project "$pr_p"
         pr_why=
-        [ "$pr_n" = 0 ] || pr_why="a token the link needs is made inside it"
+        if [ -n "${2-}" ]; then
+            [ "$pr_n" = 0 ] || pr_why="it restarts to load the tokens kept for the link, put back"
+        else
+            [ "$pr_n" = 0 ] || pr_why="a token the link needs is made inside it"
+        fi
         [ -z "$pr_j" ] || pr_why="${pr_why:+$pr_why, and }$pr_t starts on its compose network"
         # The services its mints run in; a link that only joins needs any of its services.
         pr_ss='' pr_m=0
@@ -2017,7 +2064,7 @@ partners_running() {
             [ -z "$(printf '%s' "$pr_up" | tr -d '[:space:]')" ] || continue
             pr_what="its service $pr_x is not running"
             [ -n "$pr_x" ] || pr_what="none of its services is running"
-            die "$pr_t: its link to $pr_p needs $pr_p running ($pr_why), but $pr_what (it was stopped, or taken down with 'docker compose down'); nothing was changed. Start it with 'docker compose -p $(link_project "$pr_p") up -d${pr_x:+ $pr_x}' in $(expand "$(tf "$pr_p" compose.dir)" "$pr_p"), then run this again"
+            die "$pr_t: its link to $pr_p${2:+, which this removal puts back in place,} needs $pr_p running ($pr_why), but $pr_what (it was stopped, or taken down with 'docker compose down'); nothing was changed. Start it with 'docker compose -p $(link_project "$pr_p") up -d${pr_x:+ $pr_x}' in $(expand "$(tf "$pr_p" compose.dir)" "$pr_p"), then run this again"
         done
     done <"$TMP/links.pr"
 }
@@ -2478,6 +2525,10 @@ write_tools_env() {
 sync_tools_env() {
     is_installed dashboard || return 0
     write_tools_env || return 0
+    if tool_stopped dashboard; then
+        left_stopped dashboard "tools.env changed"
+        return 0
+    fi
     compose_in dashboard up -d && return 0
     warn "dashboard: tools.env is up to date, but starting the stack again failed, so its lights still show the old list: run 'docker compose --env-file $STACK_ENV --env-file tools.env up -d' in $STACK_DIR"
     EXIT_CODE=1
@@ -2635,6 +2686,17 @@ remove_tool() {
     check_project "$rm_id"
     # The project its backup and its `down` address, known before any change (resolve_project).
     ! records_project "$rm_id" || resolve_project "$rm_id" strict
+    # The links the removal puts back in place (the stack goes, so a broker installed on its own
+    # is AgentXDR's again): their partners restart to load the tokens kept for them, and their
+    # tools start on their networks, so each must be running; asked before any change, against
+    # the installed set without the stack (partners_running kept).
+    if [ "$rm_kind" = stack ]; then
+        rm_ws=$WSTATE
+        grep -vxF "$rm_id" "$rm_ws" >"$TMP/wstate.after" || :
+        WSTATE=$TMP/wstate.after
+        partners_running "" kept
+        WSTATE=$rm_ws
+    fi
     confirm "Remove $rm_id?"
     case $rm_kind in
         plugin)
