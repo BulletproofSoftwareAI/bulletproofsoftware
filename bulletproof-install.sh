@@ -1452,9 +1452,11 @@ rewire_installed() {
 # $MINTED/<tool>/<partner>/<KEY> (folders 0700, the file 0600, written whole). mint_one puts a
 # kept value back, through wire, before it would make that token again, so only a key with
 # neither a value in the block nor a kept one is minted. --purge of the partner deletes the
-# values kept for its tokens (its data, and so the tokens, are gone); --purge of the tool keeps
-# them, and first moves there the ones its links block still holds, for each partner still
-# installed (it still holds the tokens), and deletes the ones of a partner that is gone.
+# values kept for its tokens (its data, and so the tokens, are gone), and drops them from the
+# links block of a tool removed with its data kept, so its return mints new ones; --purge of
+# the tool keeps them, and first moves there the ones its links block still holds, for each
+# partner still installed (it still holds the tokens), and deletes the ones of a partner that
+# is gone.
 
 # kept_file ID PARTNER KEY: where the value of ID's KEY, which PARTNER made, is kept.
 kept_file() { printf '%s/%s/%s/%s' "$MINTED" "$1" "$2" "$3"; }
@@ -1479,7 +1481,8 @@ keep_minted() {
 }
 
 # purge_kept ID: on --purge of ID, the values kept for the tokens ID made (as a partner) are
-# deleted (a dry run says so). As the tool, for each partner still installed, which still holds
+# deleted, and so are those still in the links block of a tool removed with its data kept (a dry
+# run says so). As the tool, for each partner still installed, which still holds
 # the tokens and refuses their names again, ID's kept values stay, and the minted ones its links
 # block still holds are kept first, so installing ID beside it again puts them back and makes
 # none; the ones kept for a partner removed with its data kept stay too. It runs before ID's folder, and
@@ -1497,6 +1500,33 @@ purge_kept() {
             fi
         done
     fi
+    # A tool removed with its data kept (not installed now) still holds, in its links block, the
+    # tokens ID made for it, which die with ID's data: they are dropped (their names said, never
+    # their values), so installing that tool beside a new ID makes new ones instead of keeping
+    # tokens nothing accepts. An installed tool loses them when it is re-wired (wire: PURGED).
+    all_links >"$TMP/links.pkd"
+    while IFS="$TAB" read -r pk_t pk_p pk_at; do
+        [ "$pk_p" = "$1" ] || continue
+        is_installed "$pk_t" && continue
+        pk_n=$(cat_get "$pk_at.mint.#" || echo 0)
+        pk_tf=$(tf "$pk_t" env_file)
+        if [ "$pk_n" = 0 ] || [ -z "$pk_tf" ]; then continue; fi
+        pk_tf=$(expand "$pk_tf" "$pk_t")
+        pk_drop='' pk_m=0
+        while [ "$pk_m" -lt "$pk_n" ]; do
+            pk_k=$(cat_get "$pk_at.mint.$pk_m.key")
+            [ -z "$(block_value "$pk_tf" "$pk_k")" ] || pk_drop="${pk_drop:+$pk_drop, }$pk_k"
+            pk_m=$((pk_m + 1))
+        done
+        [ -n "$pk_drop" ] || continue
+        if [ "$DRY" = 1 ]; then
+            say "  would drop $pk_drop from the links block of $pk_tf ($pk_t, removed with its data kept; the values are never shown): the tokens $1 made for it die with its data, so installing $pk_t beside a new $1 makes new ones"
+            continue
+        fi
+        block_drop "$pk_tf" "$(printf '%s' "$pk_drop" | tr -d ',')" ||
+            die "$pk_t: taking $pk_drop out of the links block of $pk_tf failed; delete those lines from it before installing $pk_t beside a new $1"
+        say "  $pk_t: dropped $pk_drop from the links block of $pk_tf (removed with its data kept; the values are not shown): the tokens $1 made for it died with its data, so installing $pk_t beside a new $1 makes new ones"
+    done <"$TMP/links.pkd"
     pk_file=$(tf "$1" env_file)
     [ -z "$pk_file" ] || pk_file=$(expand "$pk_file" "$1")
     pk_keep=
@@ -1542,6 +1572,18 @@ block_value() {
     B="$LINK_BEGIN" E="$LINK_END" K="$2=" awk '$0 == ENVIRON["E"] { on = 0 }
         on && index($0, ENVIRON["K"]) == 1 { v = substr($0, length(ENVIRON["K"]) + 1) }
         $0 == ENVIRON["B"] { on = 1 } END { print v }' "$1"
+}
+
+# block_drop FILE KEYS: the lines of FILE's links block that set one of KEYS (space-separated)
+# taken out; the rest of the block and of the file stay as they were (mode 0600).
+block_drop() {
+    (
+        umask 077
+        B="$LINK_BEGIN" E="$LINK_END" K=" $2 " awk '$0 == ENVIRON["E"] { on = 0 }
+            on { k = $0; sub(/=.*/, "", k); if (index(ENVIRON["K"], " " k " ") > 0) next }
+            $0 == ENVIRON["B"] { on = 1 } { print }' "$1" >"$1.new" &&
+            mv "$1.new" "$1"
+    ) && chmod 600 "$1"
 }
 
 # minted_value ID KEY: the token made for ID's KEY in this run ("" when none).
@@ -1727,6 +1769,51 @@ mint_notes() {
     done <"$TMP/links.mn"
 }
 
+# partners_running PLANNED: before any change, each partner installed before this run that a
+# link in place makes a token in (mint: docker compose exec into its service) or joins (its
+# compose network, which `docker compose down` removes) is running, when this run works on that
+# link: its tool is in PLANNED, a token of the link is not in its tool's links block yet
+# (pending_mints), or its tool's compose.override.yaml is not up to date (overlay_pending). A
+# partner that is not (stopped, or taken down) stops the run here, before anything is changed,
+# with the command that starts it: the picker never starts a tool someone stopped. A partner in
+# PLANNED is started by its own install. Asking is read-only (docker compose ps), so a dry run
+# shows the same stop.
+partners_running() {
+    all_links >"$TMP/links.pr"
+    while IFS="$TAB" read -r pr_t pr_p pr_at; do
+        if in_list "$pr_p" "$1" || ! is_installed "$pr_p" || ! link_on "$pr_p" "$1"; then continue; fi
+        is_installed "$pr_t" || in_list "$pr_t" "$1" || continue
+        pr_n=$(cat_get "$pr_at.mint.#" || echo 0)
+        pr_j=$(cat_get "$pr_at.join.service" || :)
+        if [ "$pr_n" = 0 ] && [ -z "$pr_j" ]; then continue; fi
+        if ! in_list "$pr_t" "$1"; then
+            pending_mints "$pr_t" | cut -f 1 | grep -qxF "$pr_p" ||
+                { [ -n "$pr_j" ] && overlay_pending "$pr_t"; } || continue
+        fi
+        # Its compose project is the one its folder records before any compose command names it.
+        check_project "$pr_p"
+        pr_why=
+        [ "$pr_n" = 0 ] || pr_why="a token the link needs is made inside it"
+        [ -z "$pr_j" ] || pr_why="${pr_why:+$pr_why, and }$pr_t starts on its compose network"
+        # The services its mints run in; a link that only joins needs any of its services.
+        pr_ss='' pr_m=0
+        while [ "$pr_m" -lt "$pr_n" ]; do
+            pr_x=$(cat_get "$pr_at.mint.$pr_m.service")
+            in_list "$pr_x" "$pr_ss" || pr_ss="$pr_ss $pr_x"
+            pr_m=$((pr_m + 1))
+        done
+        [ -n "$pr_ss" ] || pr_ss=-
+        for pr_x in $pr_ss; do
+            [ "$pr_x" != - ] || pr_x=
+            pr_up=$(CI_CAPTURE=1 compose_in "$pr_p" ps -q --status running ${pr_x:+"$pr_x"} </dev/null 2>/dev/null) || pr_up=
+            [ -z "$(printf '%s' "$pr_up" | tr -d '[:space:]')" ] || continue
+            pr_what="its service $pr_x is not running"
+            [ -n "$pr_x" ] || pr_what="none of its services is running"
+            die "$pr_t: its link to $pr_p needs $pr_p running ($pr_why), but $pr_what (it was stopped, or taken down with 'docker compose down'); nothing was changed. Start it with 'docker compose -p $(link_project "$pr_p") up -d${pr_x:+ $pr_x}' in $(expand "$(tf "$pr_p" compose.dir)" "$pr_p"), then run this again"
+        done
+    done <"$TMP/links.pr"
+}
+
 # degraded SET: one line per soft link whose partner is not in SET (or runs inside the
 # dashboard stack, out of reach of a tool beside it).
 degraded() {
@@ -1840,6 +1927,7 @@ install_tools() {
             if [ -n "$it_ovp" ] || [ -n "$it_mip" ]; then
                 [ -z "$it_ovp" ] || say "Nothing to install, but a stack overlay is not up to date (a run before this one stopped there)."
                 [ -z "$it_mip" ] || say "Nothing to install, but a token a link makes is not made yet (a run before this one stopped there, or a tool lost it from its links block)."
+                partners_running ""
                 confirm "Bring it up to date and start its tool again?"
                 [ -z "$it_mip" ] || mint_links
                 [ -z "$it_ovp" ] || sync_overlays "$(dash_on)"
@@ -1915,6 +2003,7 @@ install_tools() {
         it_ovl=$it_after
     fi
     overlay_files "$it_ovl" "$it_after"
+    partners_running "$it_own"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     save_adopted
     ensure_home_id "$it_own"
@@ -2018,7 +2107,10 @@ repair_tool() {
     # A token a link makes that a run before this one did not make (it stopped there, or a
     # tool lost it from its links block) is made now: the same command goes on from there.
     rp_mint=$(DRY=1 mint_links 2>/dev/null)
-    if [ "$rp_dash" = 0 ] && [ -z "$rp_self" ] && [ -z "$rp_mint" ]; then
+    # So is a compose.override.yaml a run before this one put back when its tool did not start
+    # with it (sync_overlays: a join to a partner's network, say), as on the --tools path.
+    rp_ovp=$(DRY=1 sync_overlays "$(dash_on)" 2>/dev/null)
+    if [ "$rp_dash" = 0 ] && [ -z "$rp_self" ] && [ -z "$rp_mint" ] && [ -z "$rp_ovp" ]; then
         say "$rp_id is already installed; nothing to add."
         return 0
     fi
@@ -2026,12 +2118,15 @@ repair_tool() {
     # overlay may be in place while the tool is stopped, or after a start that failed.
     rp_ov=
     [ "$rp_dash" = 0 ] || [ -z "$(tf "$rp_id" stack_overlay.file)" ] || rp_ov=$rp_id
-    if [ "$rp_dash" = 0 ] && [ -z "$rp_self" ]; then
+    if [ "$rp_dash" = 0 ] && [ -z "$rp_self" ] && [ -n "$rp_mint" ]; then
         say "$rp_id is already installed; making the tokens links between installed tools need that are not made yet:"
+    elif [ "$rp_dash" = 0 ] && [ -z "$rp_self" ]; then
+        say "$rp_id is already installed; finishing the links between installed tools a run before this one left undone:"
     else
         say "$rp_id is already installed; setting it up again, so the dashboard sees it:"
     fi
     [ -z "$rp_mint" ] || say "  make each token a link needs that is not made yet (catalog \"mint\"), then restart the tools it concerns"
+    [ -z "$rp_ovp" ] || say "  bring each compose.override.yaml that is not up to date up to date (a run before this one stopped there), then start its tool again"
     [ "$rp_dash" = 0 ] || say "  dashboard: bring $TOOLS_ENV up to date and start the stack with it"
     [ -z "$rp_self" ] || say "  $rp_id: run its own install again ($(tf "$rp_id" install.command)), which keeps what works"
     [ -z "$rp_ov" ] || say "  $rp_id: start it with its compose.override.yaml (docker compose up -d in its folder)"
@@ -2050,6 +2145,7 @@ repair_tool() {
     # The project it is started in again is known before any change (resolve_project).
     [ -z "$rp_ov" ] || ! records_project "$rp_ov" || resolve_project "$rp_ov" ||
         die "$rp_id: nothing was changed"
+    partners_running ""
     confirm "Set $rp_id up again?"
     save_adopted
     [ -z "$rp_self" ] || ensure_home_id "$rp_id"

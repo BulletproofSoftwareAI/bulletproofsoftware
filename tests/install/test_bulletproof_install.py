@@ -185,6 +185,11 @@ case "$*" in
     # for each volume Docker has ($STUB_DIR/volumes).
     *" config --volumes") [ ! -f "$STUB_DIR/compose-volumes" ] || cat "$STUB_DIR/compose-volumes" ;;
     "volume ls --format "*) [ ! -f "$STUB_DIR/volumes" ] || cat "$STUB_DIR/volumes" ;;
+    # The running containers of a service (a link's partner, asked before any change): one,
+    # unless $STUB_DIR/stopped names the service (stopped, or taken down).
+    *" ps -q --status running "*)
+        for a in "$@"; do s=$a; done
+        grep -qxF "$s" "$STUB_DIR/stopped" 2>/dev/null || echo c2 ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
     "volume ls -q --filter label=com.docker.compose.project=proj")
@@ -269,12 +274,14 @@ class World:
 
     def calls(self) -> list[str]:
         # "docker compose version" is the preflight's probe, "docker ps" asks whether a stack
-        # started by hand runs (adopt_stack) and "docker compose config" which project a
-        # service's files, or the stack's with its env files, make (compose_project): none
-        # changes anything.
+        # started by hand runs (adopt_stack), "docker compose config" which project a
+        # service's files, or the stack's with its env files, make (compose_project), and
+        # "docker compose ps -q --status running" whether a link's partner runs
+        # (partners_running): none changes anything.
         return [ln for ln in self.log.read_text().splitlines()
                 if ln and not ln.endswith("| compose version")
                 and not (" | compose " in ln and ln.endswith(" config"))
+                and " ps -q --status running" not in ln
                 and "| ps -q --filter label=com.docker.compose.project=" not in ln]
 
     def probes(self) -> list[str]:
@@ -2599,3 +2606,110 @@ def test_a_hold_token_agentxdr_prints_wrong_is_refused_before_it_is_written(worl
     assert proc.returncode != 0
     assert "printed no single token line, so AAB_AGENTXDR_TOKEN is not written" in proc.stderr
     assert "AAB_AGENTXDR_TOKEN" not in world.env_file("authz-broker").read_text()
+
+
+# --- Follow-ups of the AgentXDR-broker link (#172) ---
+#
+# A purged partner's tokens are dropped from a kept tool's links block too, a repeated --add
+# retries a join that did not start, and a partner that is not running stops the run before
+# any change.
+
+
+def test_purging_the_broker_drops_its_tokens_from_a_kept_agentxdr_whose_return_mints_new_ones(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    env = world.env_file("agentxdr")
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    # Removed with its data kept, AgentXDR's settings still hold the broker's two tokens.
+    assert links_block(env) == wired_block(world)
+    dropped = f"AGENTXDR_BROKER_TOKEN, AGENTXDR_BROKER_CONTAIN_TOKEN from the links block of {env}"
+    proc = ok(world.run("--remove", "authz-broker", "--purge", "--dry-run"))
+    assert f"would drop {dropped}" in proc.stdout and links_block(env) == wired_block(world)
+    proc = ok(world.run("--remove", "authz-broker", "--purge", "--yes"))
+    assert f"agentxdr: dropped {dropped}" in proc.stdout
+    assert "the tokens authz-broker made for it died with its data" in proc.stdout
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+    assert links_block(env) == ["AGENTXDR_BROKER_URL=http://authz-broker:8440"]
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    # A new broker (the purged one's tokens went with its data), then AgentXDR again: the new
+    # broker makes both tokens, which the old ones would have hidden.
+    (world.stub / "broker-tokens").unlink()
+    ok(world.run("--add", "authz-broker", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    assert len(mints(world)) == 2 and links_block(env) == wired_block(world)
+    assert "already exists" not in proc.stderr
+    # The broker's own hold token, which the kept AgentXDR still holds, went back; none made.
+    assert hold_mints(world) == [] and links_block(world.env_file("authz-broker")) == hold_block(world)
+
+
+def test_purging_agentxdr_drops_its_hold_token_from_a_kept_broker_whose_return_mints_a_new_one(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    benv = world.env_file("authz-broker")
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    assert links_block(benv) == hold_block(world)
+    proc = ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    assert f"authz-broker: dropped AAB_AGENTXDR_TOKEN from the links block of {benv}" in proc.stdout
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+    assert links_block(benv) == ["AAB_AGENTXDR_URL=http://agentxdr:8701"]
+    # A new AgentXDR, then the broker back from its kept folder: the new AgentXDR makes the hold
+    # token; AgentXDR's two tokens, which the kept broker still holds, go back and none is made.
+    ok(world.run("--add", "agentxdr", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", "authz-broker", "--yes"))
+    assert len(hold_mints(world)) == 1 and links_block(benv) == hold_block(world)
+    assert mints(world) == [] and links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert "already exists" not in proc.stderr
+
+
+def test_a_repeated_add_retries_agentxdr_s_join_to_the_broker_s_network(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    up = f"docker | {run_dir(world)} | compose up -d"
+    # Both tokens are made, then AgentXDR does not start again joined to the broker's network:
+    # its compose.override.yaml is put back as it was (absent) and the run stops.
+    proc = world.run("--add", "authz-broker", "--yes", STUB_FAIL="compose up -d")
+    assert proc.returncode == 1
+    assert "agentxdr: starting it again with its compose.override.yaml" in proc.stderr
+    assert "failed, so that file is put back as it was" in proc.stderr
+    assert not overlay(world).exists() and links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert world.installed() == ["agentxdr", "authz-broker"]
+    # A broker that is stopped by then stops the retry before anything changes.
+    (world.stub / "stopped").write_text("authz-broker\n")
+    world.log.write_text("")
+    proc = world.run("--add", "authz-broker", "--yes")
+    assert proc.returncode == 1 and "its service authz-broker is not running" in proc.stderr
+    assert world.calls() == [] and not overlay(world).exists()
+    # Running again: the same command writes the file and starts AgentXDR joined; nothing is made.
+    (world.stub / "stopped").unlink()
+    world.log.write_text("")
+    proc = ok(world.run("--add", "authz-broker", "--yes"))
+    assert "nothing to add" not in proc.stdout
+    assert "bring each compose.override.yaml that is not up to date up to date" in proc.stdout
+    assert f"name: {home_project(world.bp)}_default" in overlay(world).read_text()
+    assert world.calls() == [up]
+    world.log.write_text("")
+    assert "nothing to add" in ok(world.run("--add", "authz-broker", "--yes")).stdout
+    assert world.calls() == []
+
+
+@pytest.mark.parametrize("installed,added", [("authz-broker", "agentxdr"), ("agentxdr", "authz-broker")])
+def test_a_partner_that_is_not_running_stops_the_add_before_any_change(world, installed, added):
+    # The broker makes AgentXDR's tokens and AgentXDR joins its network; AgentXDR makes the
+    # broker's hold token. Either one stopped, or taken down (its network gone with it), stops
+    # the run with the command that starts it; the picker never starts it itself.
+    ok(world.run("--tools", installed, "--yes"))
+    (world.stub / "stopped").write_text(installed + "\n")
+    folder = world.env_file(installed).parent
+    for flag in ("--dry-run", "--yes"):
+        world.log.write_text("")
+        proc = world.run("--add", added, flag)
+        assert proc.returncode == 1, proc.stdout
+        assert f"{added}: its link to {installed} needs {installed} running" in proc.stderr
+        assert (f"but its service {installed} is not running (it was stopped, or taken down with "
+                f"'docker compose down'); nothing was changed. Start it with 'docker compose -p ") in proc.stderr
+        assert f" up -d {installed}' in {folder}, then run this again" in proc.stderr
+        assert world.calls() == [] and world.installed() == [installed]
+        assert not world.tool_dir(added).exists()
+    (world.stub / "stopped").unlink()
+    ok(world.run("--add", added, "--yes"))
+    assert links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert links_block(world.env_file("authz-broker")) == hold_block(world)
