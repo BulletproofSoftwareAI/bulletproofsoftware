@@ -609,13 +609,13 @@
       "description": "Agent authorization and a signed decision ledger",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-authz-broker",
-      "ref": "v0.4.0",
-      "commit": "7e0c7f733b337e05048c1b7eb456e41b6bd16787",
-      "version": "0.4.0",
+      "ref": "v0.5.0",
+      "commit": "5ef4282d9b118ed2c399ed0c71e6ff716aa9910b",
+      "version": "0.5.0",
       "env_file": "{dir}/run/.env",
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.4.0/install.sh",
-        "sha256": "28794b112c36c81681a3d81a56df8e669813e0ab62bb239f7bd68e700a139e2f",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.5.0/install.sh",
+        "sha256": "19dc1611fc206fbf7967023074e977fa27d33bce71cc2c84168e7e65cdf518ce",
         "command": "sh install.sh --tokens-out {dir}/run/first-run-tokens",
         "cwd": "{dir}",
         "env": {
