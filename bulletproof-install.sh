@@ -329,7 +329,7 @@ expand() {
 load_catalog() {
     [ -f "$CATALOG" ] || die "no catalog at $CATALOG: download catalog.json from the same release as this script, or set BP_CATALOG"
     TMP=$(mktemp -d "${TMPDIR:-/tmp}/bulletproof-install.XXXXXX")
-    trap 'rm -f "$TMP"/*; rmdir "$TMP" 2>/dev/null || true' EXIT
+    trap 'pool_cleanup; rm -f "$TMP"/*; rmdir "$TMP" 2>/dev/null || true' EXIT
     FLAT=$TMP/catalog.flat
     if ! json_flatten "$CATALOG" >"$FLAT" 2>"$TMP/json.err"; then
         die "$CATALOG is not valid JSON: $(cat "$TMP/json.err")"
@@ -388,6 +388,9 @@ check_catalog() {
                 [ -n "$(tf "$c_id" install.steps.#)" ] || die "catalog: $c_id has no install steps"
                 [ -n "$(tf "$c_id" install.cwd)" ] || die "catalog: $c_id has no install.cwd"
                 [ -n "$(tf "$c_id" compose.dir)" ] || die "catalog: $c_id has no compose.dir"
+                case $(tf "$c_id" compose.networks) in
+                    '' | *[!0-9]*) die "catalog: $c_id has no compose.networks (how many networks its compose project creates, a whole number)" ;;
+                esac
                 if [ -n "$(tf "$c_id" repo)" ]; then
                     printf '%s' "$(tf "$c_id" commit)" | grep -Eq '^[0-9a-f]{40}$' ||
                         die "catalog: $c_id's commit is not a 40-character commit id"
@@ -707,6 +710,55 @@ check_command() {
         return 0
     fi
     die "$1 is not on PATH: $2"
+}
+
+# pool_preflight IDS: Docker can make the networks the compose projects of IDS create (catalog
+# compose.networks: each project's default network and the ones its compose files declare),
+# tried for real before any install changes anything: `docker info` cannot say (Docker Desktop
+# reports no DefaultAddressPools), so it makes that many throwaway bridge networks,
+# bp-preflight-<pid>-<n>, labelled com.bulletproofsoftware.preflight=<pid>, and removes them all
+# again (pool_cleanup, also from the EXIT trap and on INT or TERM). When Docker has no address
+# pool left, the run stops there with how many networks it needs and how to free some. A dry
+# run says what it would check and makes none.
+POOL_NETS=
+pool_cleanup() {
+    for pc_n in $POOL_NETS; do
+        docker network rm "$pc_n" >/dev/null 2>&1 || :
+    done
+    POOL_NETS=
+}
+pool_preflight() {
+    pp_n=0
+    for pp_id in $1; do
+        case $(tf "$pp_id" kind) in service | stack) ;; *) continue ;; esac
+        pp_c=$(tf "$pp_id" compose.networks)
+        pp_n=$((pp_n + ${pp_c:-0}))
+    done
+    [ "$pp_n" -gt 0 ] || return 0
+    if [ "$DRY" = 1 ]; then
+        say "  would check that Docker can make the $pp_n network(s) this run's compose projects create (by making and removing $pp_n throwaway networks, bp-preflight-<pid>-<n>)"
+        return 0
+    fi
+    trap 'pool_cleanup; exit 130' INT
+    trap 'pool_cleanup; exit 143' TERM
+    pp_i=1
+    while [ "$pp_i" -le "$pp_n" ]; do
+        pp_name=bp-preflight-$$-$pp_i
+        if ! pp_out=$(docker network create --driver bridge --label "com.bulletproofsoftware.preflight=$$" "$pp_name" 2>&1); then
+            pool_cleanup
+            trap - INT TERM
+            case $pp_out in
+                *"all predefined address pools have been fully subnetted"* | *"could not find an available, non-overlapping IPv4 address pool"*)
+                    die "Docker has no free address pool for the $pp_n network(s) this run's compose projects create (it could make $((pp_i - 1))); nothing was changed. Free some, then run this again: 'docker network ls' lists the networks, and 'docker network prune' removes the ones no container uses (or widen default-address-pools in Docker's daemon settings)" ;;
+            esac
+            die "Docker could not make a throwaway network to check it can make the $pp_n network(s) this run's compose projects create ($(printf '%s\n' "$pp_out" | head -n 1)); nothing was changed"
+        fi
+        POOL_NETS="$POOL_NETS $pp_name"
+        pp_i=$((pp_i + 1))
+    done
+    pool_cleanup
+    trap - INT TERM
+    say "  Docker can make the $pp_n network(s) this run's compose projects create (checked by making and removing as many)"
 }
 
 # release_files IDS: the release files each tool's install runs (catalog install.files) are in
@@ -2166,6 +2218,7 @@ install_tools() {
     overlay_files "$it_ovl" "$it_after"
     partners_running "$it_own"
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
+    pool_preflight "$it_own"
     save_adopted
     ensure_home_id "$it_own"
 

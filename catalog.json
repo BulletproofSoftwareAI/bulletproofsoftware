@@ -98,7 +98,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -131,7 +132,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -163,7 +165,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -215,7 +218,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -276,7 +280,8 @@
       },
       "compose": {
         "dir": "{dir}/run",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -380,7 +385,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -415,7 +421,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -462,7 +469,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -494,7 +502,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "note": "it lists the folders beside its own checkout until DOCS_HOST_ROOT in {dir}/.env names your projects folder; then run: cd {dir} && docker compose up -d"
     },
@@ -545,7 +554,8 @@
           "{stack_env}",
           "--env-file",
           "tools.env"
-        ]
+        ],
+        "networks": 7
       },
       "backup": "tools-profile",
       "note": "open http://localhost:8080 to set it up (docs/install.md, step 3)"
@@ -580,7 +590,8 @@
         "args": [
           "-p",
           "bulletproofsoftware-codehardener"
-        ]
+        ],
+        "networks": 2
       }
     },
     {
@@ -632,7 +643,8 @@
           "{dir}/run/compose.yaml",
           "-p",
           "bp-authz-broker-{home_id}"
-        ]
+        ],
+        "networks": 1
       },
       "note": "A new broker node writes its first-run tokens (pep, operator, approver) to {dir}/run/first-run-tokens (mode 0600), never to the screen: store them in your vault, then delete the file. A node kept from an earlier install writes none and keeps its earlier credentials.",
       "optional_links": [

@@ -125,6 +125,21 @@ printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
+    # The address-pool preflight's throwaway networks: each one made is listed in
+    # $STUB_DIR/networks until it is removed. With STUB_POOLS=N, Docker has room for N networks
+    # and refuses the next one as a host whose default-address-pools are used up does.
+    "network create "*)
+        for a in "$@"; do n=$a; done
+        if [ -n "${STUB_POOLS-}" ] && [ "$(cat "$STUB_DIR/networks" 2>/dev/null | wc -l)" -ge "$STUB_POOLS" ]; then
+            echo "Error response from daemon: all predefined address pools have been fully subnetted" >&2
+            exit 1
+        fi
+        echo "$n" >>"$STUB_DIR/networks"
+        echo "net-$n" ;;
+    "network rm "*)
+        for a in "$@"; do n=$a; done
+        { grep -vxF "$n" "$STUB_DIR/networks" 2>/dev/null || :; } >"$STUB_DIR/networks.new"
+        mv "$STUB_DIR/networks.new" "$STUB_DIR/networks" ;;
     # The broker's token create (aab token create, v0.4.0): the token alone on stdout, once; a
     # name it already has is refused. STUB_MINT_OUTPUT replaces what it prints.
     *" exec -T authz-broker aab-entrypoint token create "*)
@@ -295,12 +310,19 @@ class World:
         # service's files, or the stack's with its env files, make (compose_project) and, as
         # JSON, the stack's xdr network or a tool's networks (stack_xdr_net, stack_joined), and
         # "docker compose ps -q --status running" whether a link's partner runs
-        # (partners_running): none changes anything.
+        # (partners_running), and the address-pool preflight's throwaway networks, removed
+        # again (pool_probes): none changes anything.
         return [ln for ln in self.log.read_text().splitlines()
                 if ln and not ln.endswith("| compose version")
                 and not (" | compose " in ln and ln.endswith((" config", " config --format json")))
                 and " ps -q --status running" not in ln
+                and "| network create " not in ln and "| network rm " not in ln
                 and "| ps -q --filter label=com.docker.compose.project=" not in ln]
+
+    def pool_probes(self) -> list[str]:
+        # The address-pool preflight's throwaway networks (#176), made and removed again.
+        return [ln.split(" | ", 2)[2] for ln in self.log.read_text().splitlines()
+                if "| network create " in ln or "| network rm " in ln]
 
     def probes(self) -> list[str]:
         return [ln for ln in self.log.read_text().splitlines()
@@ -2930,3 +2952,63 @@ def test_removing_the_dashboard_joins_agentxdr_to_a_broker_of_its_own_again(worl
     assert len(ups) == 2 and ups[0] < down < restart < ups[1]
     world.log.write_text("")
     assert "nothing to add" in ok(world.run("--add", "agentxdr", "--yes")).stdout
+
+
+# --- Docker address-pool preflight (#176 item 1) ---
+
+
+def live_networks(world) -> list[str]:
+    f = world.stub / "networks"
+    return f.read_text().split() if f.exists() else []
+
+
+def test_the_catalog_says_how_many_networks_each_compose_project_creates():
+    for t in CATALOG["tools"]:
+        if t["kind"] in ("service", "stack") and t["status"] == "available":
+            assert isinstance(t["compose"]["networks"], int) and t["compose"]["networks"] >= 1, t["name"]
+    assert TOOLS["dashboard"]["compose"]["networks"] == 7
+
+
+def test_the_preflight_makes_and_removes_a_network_for_each_one_the_run_creates(world):
+    ok(world.run("--tools", "authz-broker,agentxdr,governance", "--yes"))
+    probes = world.pool_probes()
+    made = [p.split()[-1] for p in probes if p.startswith("network create ")]
+    assert len(made) == 2 and all(n.startswith("bp-preflight-") for n in made)
+    assert all("--label com.bulletproofsoftware.preflight=" in p for p in probes if p.startswith("network create "))
+    assert sorted(p.split()[-1] for p in probes if p.startswith("network rm ")) == sorted(made)
+    assert live_networks(world) == []
+    # Before any install ran.
+    log = world.log.read_text().splitlines()
+    first_install = next(i for i, ln in enumerate(log) if ln.startswith("install.sh ran"))
+    assert max(i for i, ln in enumerate(log) if "| network rm " in ln) < first_install
+    # Plugins alone create no network, and ask Docker nothing.
+    world.log.write_text("")
+    ok(world.run("--add", "context-guard", "--yes"))
+    assert world.pool_probes() == []
+
+
+def test_no_free_address_pool_stops_the_run_before_anything_is_installed(world):
+    proc = world.run("--tools", "authz-broker,agentxdr", "--yes", STUB_POOLS="1")
+    assert proc.returncode == 1, proc.stdout
+    assert ("Docker has no free address pool for the 2 network(s) this run's compose projects "
+            "create (it could make 1); nothing was changed") in proc.stderr
+    assert "'docker network ls'" in proc.stderr and "'docker network prune'" in proc.stderr
+    assert live_networks(world) == [] and world.installed() == []
+    assert not any(c.startswith("install.sh ran") for c in world.calls())
+    assert not (world.bp / "home-id").exists()
+
+
+def test_a_dry_run_says_what_the_preflight_would_check_and_makes_no_network(world):
+    proc = ok(world.run("--tools", "dashboard,agentxdr", "--dry-run"))
+    assert ("would check that Docker can make the 8 network(s) this run's compose projects "
+            "create") in proc.stdout
+    assert world.pool_probes() == []
+
+
+def test_a_catalog_service_without_its_network_count_is_refused(world, tmp_path):
+    cat = json.loads(world.catalog.read_text())
+    del next(t for t in cat["tools"] if t["name"] == "memory")["compose"]["networks"]
+    path = tmp_path / "nonets.json"
+    path.write_text(json.dumps(cat))
+    proc = world.run("--list", BP_CATALOG=str(path))
+    assert proc.returncode == 1 and "catalog: memory has no compose.networks" in proc.stderr
