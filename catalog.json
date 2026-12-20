@@ -249,14 +249,14 @@
       "description": "Detection and response for AI agents",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
-      "ref": "v0.4.8",
-      "commit": "580b7ef5c91a10cc5ad0eb1899d2c2bd2a241b13",
-      "version": "0.4.8",
+      "ref": "v0.4.9",
+      "commit": "08c607495360217e0aa597be7dc2d3e1532faefb",
+      "version": "0.4.9",
       "env_file": "{dir}/run/.env",
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.8/install.sh",
-        "sha256": "4912d546f37f9998459922f2b257e76928654347ec14312a47c7da3087b8b1af",
-        "command": "sh install.sh",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.9/install.sh",
+        "sha256": "67caa9474b5c170e454fc9d2b3ec3b83b22331e3c58321efd4cde99c2879dc54",
+        "command": "sh install.sh --tokens-out {dir}/run/first-run-tokens",
         "cwd": "{dir}",
         "env": {
           "AGENTXDR_HOME": "{dir}/run"
@@ -264,7 +264,9 @@
         "steps": [
           [
             "sh",
-            "install.sh"
+            "install.sh",
+            "--tokens-out",
+            "{dir}/run/first-run-tokens"
           ]
         ]
       },
@@ -339,7 +341,8 @@
       "stack_overlay": {
         "file": "agentxdr.bps.yaml",
         "why": "joins AgentXDR to the dashboard's internal xdr network as agentxdr, so the dashboard's AgentXDR light can read its /health"
-      }
+      },
+      "note": "A new AgentXDR node writes its first-run tokens (collector, operator) to {dir}/run/first-run-tokens (mode 0600), never to the screen: store them in your vault, then delete the file. A node kept from an earlier install writes none and keeps its earlier credentials."
     },
     {
       "name": "runtime-security",
