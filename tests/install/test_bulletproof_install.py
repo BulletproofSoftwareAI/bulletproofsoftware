@@ -22,8 +22,10 @@ import hashlib
 import json
 import os
 import pty
+import re
 import select
 import shutil
+import signal
 import stat
 import subprocess
 import time
@@ -53,7 +55,9 @@ DOWNLOAD = ('[ ! -f "${AGENTXDR_HOME-}/compose.override.yaml" ] || echo "overrid
             '"$COMPOSE_PROJECT_NAME" "$(pwd)" >>"$STUB_DIR/projects.log"\n'
             'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n'
             '[ -z "${AAB_PROJECT-}" ] || { mkdir -p "$AAB_HOME"; '
-            'echo "COMPOSE_PROJECT_NAME=$AAB_PROJECT" >>"$AAB_HOME/.env"; }\n')
+            'echo "COMPOSE_PROJECT_NAME=$AAB_PROJECT" >>"$AAB_HOME/.env"; }\n'
+            # STUB_INSTALL_FAIL: the release script fails (after it ran, as a health check would).
+            '[ -z "${STUB_INSTALL_FAIL-}" ] || { echo "install.sh failed" >>"$STUB_LOG"; exit 1; }\n')
 BUNDLED = set(TOOLS["dashboard"]["bundles"])
 SHELL = "/bin/dash" if Path("/bin/dash").is_file() else "/bin/sh"
 
@@ -123,6 +127,37 @@ printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
 case "$*" in
     "$STUB_FAIL") exit 1 ;;
     "compose version") echo "Docker Compose version v2.stub" ;;
+    # The address-pool preflight's throwaway networks: each one made is a "<name> <label>" line
+    # in $STUB_DIR/networks until it is removed. With STUB_POOLS=N, Docker has room for N networks
+    # and refuses the next one as a host whose default-address-pools are used up does; with
+    # STUB_NET_FAIL=N it refuses the next one for another reason. With STUB_NET_HANG=N, the Nth
+    # create makes its network, then hangs (touching $STUB_DIR/hanging) until a signal ends it.
+    "network create "*)
+        for a in "$@"; do n=$a; done
+        l=$(printf '%s\n' "$*" | sed -n 's/.*--label \([^ ]*\).*/\1/p')
+        had=$(cat "$STUB_DIR/networks" 2>/dev/null | wc -l)
+        if [ -n "${STUB_POOLS-}" ] && [ "$had" -ge "$STUB_POOLS" ]; then
+            echo "Error response from daemon: all predefined address pools have been fully subnetted" >&2
+            exit 1
+        fi
+        if [ -n "${STUB_NET_FAIL-}" ] && [ "$had" -ge "$STUB_NET_FAIL" ]; then
+            echo "Error response from daemon: failed to create network $n: stub refusal" >&2
+            exit 1
+        fi
+        echo "$n $l" >>"$STUB_DIR/networks"
+        if [ -n "${STUB_NET_HANG-}" ] && [ "$((had + 1))" -ge "$STUB_NET_HANG" ]; then
+            : >"$STUB_DIR/hanging"
+            sleep 30
+        fi
+        echo "net-$n" ;;
+    "network ls -q --filter label="*)
+        [ ! -f "$STUB_DIR/networks" ] || awk -v l="${5#label=}" '$2 == l { print $1 }' "$STUB_DIR/networks" ;;
+    "network rm "*)
+        shift 2
+        for n in "$@"; do
+            { awk -v n="$n" '$1 != n' "$STUB_DIR/networks" 2>/dev/null || :; } >"$STUB_DIR/networks.new"
+            mv "$STUB_DIR/networks.new" "$STUB_DIR/networks"
+        done ;;
     # The broker's token create (aab token create, v0.4.0): the token alone on stdout, once; a
     # name it already has is refused. STUB_MINT_OUTPUT replaces what it prints.
     *" exec -T authz-broker aab-entrypoint token create "*)
@@ -185,8 +220,40 @@ case "$*" in
     # for each volume Docker has ($STUB_DIR/volumes).
     *" config --volumes") [ ! -f "$STUB_DIR/compose-volumes" ] || cat "$STUB_DIR/compose-volumes" ;;
     "volume ls --format "*) [ ! -f "$STUB_DIR/volumes" ] || cat "$STUB_DIR/volumes" ;;
+    # The running containers of a service (a link's partner, asked before any change): one,
+    # unless $STUB_DIR/stopped names the service (stopped, or taken down).
+    *" ps -q --status running "*)
+        for a in "$@"; do s=$a; done
+        grep -qxF "$s" "$STUB_DIR/stopped" 2>/dev/null || echo c2 ;;
+    # A tool's running containers (any service): one, unless $STUB_DIR/stopped names its folder.
+    *" ps -q --status running")
+        grep -qxF "$(pwd)" "$STUB_DIR/stopped" 2>/dev/null || echo c2 ;;
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
-    *" config --format json") echo '{"name": "proj", "services": {"a": {"command": ["sh", "-c", "echo a\\nb"]}}}' ;;
+    # Its networks: the stack's xdr network named by $STUB_DIR/xdr-name (for a call with the
+    # stack's --env-file args), and each external network an override file in the folder names.
+    # As in Compose, an --env-file that is not there fails it.
+    *" config --format json")
+        p=
+        for a in "$@"; do
+            if [ "$p" = --env-file ] && [ ! -f "$a" ]; then
+                echo "couldn't find env file: $(pwd)/$a" >&2
+                exit 1
+            fi
+            p=$a
+        done
+        nets=
+        case "$*" in
+            *"--env-file "*) [ ! -f "$STUB_DIR/xdr-name" ] || nets="\"xdr\": {\"name\": \"$(cat "$STUB_DIR/xdr-name")\"}" ;;
+        esac
+        i=0
+        for f in compose.override.yaml compose.override.yml docker-compose.override.yml docker-compose.override.yaml; do
+            [ -f "$f" ] || continue
+            for n in $(sed -n 's/^    name: *//p' "$f"); do
+                nets="${nets:+$nets, }\"n$i\": {\"name\": \"$n\"}"
+                i=$((i + 1))
+            done
+        done
+        printf '{"name": "proj", "networks": {%s}, "services": {"a": {"command": ["sh", "-c", "echo a\\\\nb"]}}}\n' "$nets" ;;
     "volume ls -q --filter label=com.docker.compose.project=proj")
         echo proj_data
         [ -z "${STUB_EXTRA_VOLUME-}" ] || echo "$STUB_EXTRA_VOLUME" ;;
@@ -269,13 +336,24 @@ class World:
 
     def calls(self) -> list[str]:
         # "docker compose version" is the preflight's probe, "docker ps" asks whether a stack
-        # started by hand runs (adopt_stack) and "docker compose config" which project a
-        # service's files, or the stack's with its env files, make (compose_project): none
-        # changes anything.
+        # started by hand runs (adopt_stack), "docker compose config" which project a
+        # service's files, or the stack's with its env files, make (compose_project) and, as
+        # JSON, the stack's xdr network or a tool's networks (stack_xdr_net, stack_joined), and
+        # "docker compose ps -q --status running" whether a link's partner runs
+        # (partners_running), and the address-pool preflight's throwaway networks, removed
+        # again (pool_probes): none changes anything.
         return [ln for ln in self.log.read_text().splitlines()
                 if ln and not ln.endswith("| compose version")
-                and not (" | compose " in ln and ln.endswith(" config"))
+                and not (" | compose " in ln and ln.endswith((" config", " config --format json")))
+                and " ps -q --status running" not in ln
+                and "| network create " not in ln and "| network rm " not in ln
+                and "| network ls " not in ln
                 and "| ps -q --filter label=com.docker.compose.project=" not in ln]
+
+    def pool_probes(self) -> list[str]:
+        # The address-pool preflight's throwaway networks (#176), made and removed again.
+        return [ln.split(" | ", 2)[2] for ln in self.log.read_text().splitlines()
+                if "| network create " in ln or "| network rm " in ln]
 
     def probes(self) -> list[str]:
         return [ln for ln in self.log.read_text().splitlines()
@@ -312,7 +390,11 @@ def links_block(path: Path) -> list[str]:
 
 @pytest.fixture
 def world(tmp_path):
-    return World(tmp_path)
+    w = World(tmp_path)
+    yield w
+    # calls() leaves the address-pool preflight's networks out, so no test's "nothing was
+    # changed" could see one left behind: none may be, whatever the test.
+    assert live_networks(w) == [], "a bp-preflight network was left behind"
 
 
 def ok(proc: subprocess.CompletedProcess) -> subprocess.CompletedProcess:
@@ -820,11 +902,60 @@ def test_a_manual_link_is_reported_even_with_both_installed(world):
     # Both installed is not both connected: the gateway's broker link is set up by hand.
     proc = ok(world.run("--tools", "a2a-gateway,authz-broker", "--yes"))
     # It reads as a step to do by hand, not as a link known to be down: the picker cannot see
-    # whether it was done.
-    assert ("a2a-gateway and authz-broker are linked by hand (the picker cannot tell whether it is"
-            " done): point the gateway") in proc.stdout
+    # whether it was done. So it is listed under its own heading (#168).
+    line = ("a2a-gateway and authz-broker are linked by hand (the picker cannot tell whether it is"
+            " done): set AAB_URL")
+    out = proc.stdout
+    assert line in out
+    assert out.index("Soft links not in place") < out.index("Soft links to check (set up by hand):") < out.index(line)
+    # The hint names all three settings, where the node id is printed, and the recreate (#168).
+    gw = world.tool_dir("a2a-gateway")
+    for part in ("AAB_URL", "AAB_NODE_ID", "AAB_PEP_TOKEN", "prints on its Node id line",
+                 "/.well-known/aab-node.json", "run/first-run-tokens",
+                 f"in {gw}/.env, then recreate the gateway (docker compose up -d in {gw})"):
+        assert part in proc.stdout, part
     assert "is not wired to authz-broker" not in proc.stdout
     assert "authz-broker and agentxdr are linked by hand" not in proc.stdout  # AgentXDR is not installed
+
+
+@pytest.mark.parametrize("aab_url", [True, False])
+def test_removing_the_broker_tells_a_gateway_still_pointed_at_it_from_an_unconfigured_one(world, aab_url):
+    ok(world.run("--tools", "a2a-gateway,authz-broker", "--yes"))
+    env = world.env_file("a2a-gateway")
+    if aab_url:
+        with env.open("a") as f:
+            f.write("AAB_URL=http://EXAMPLE-broker:8440\n")
+    proc = ok(world.run("--remove", "authz-broker", "--yes"))
+    stale = f"a2a-gateway still names authz-broker (AAB_URL is set in {env}): the gateway keeps asking"
+    unset = "a2a-gateway without authz-broker: the gateway asks no broker for a decision"
+    if aab_url:
+        assert stale in proc.stdout and unset not in proc.stdout
+        gw = world.tool_dir("a2a-gateway")
+        assert ("add the broker back" in proc.stdout and
+                f"delete AAB_URL, AAB_NODE_ID and AAB_PEP_TOKEN from {gw}/.env" in proc.stdout and
+                f"recreate the gateway (docker compose up -d in {gw})" in proc.stdout)
+    else:
+        assert unset in proc.stdout and "still names authz-broker" not in proc.stdout
+    assert "linked by hand" not in proc.stdout
+
+
+def test_a_gateway_and_broker_the_dashboard_both_run_are_not_reported_apart(world):
+    # The broker the stack bundles is not in the pick list, but the stack's gateway uses it.
+    proc = ok(world.run("--tools", "dashboard,a2a-gateway", "--yes"))
+    assert "a2a-gateway without authz-broker" not in proc.stdout
+    assert "a2a-gateway without event-router" not in proc.stdout
+
+
+def test_a_catalog_link_with_a_broken_stale_entry_is_refused(world, tmp_path):
+    cat = json.loads(world.catalog.read_text())
+    link = next(lk for t in cat["tools"] if t["name"] == "a2a-gateway"
+                for lk in t["optional_links"] if lk["tool"] == "authz-broker")
+    link["stale"]["key"] = "AAB URL"
+    path = tmp_path / "stale.json"
+    path.write_text(json.dumps(cat))
+    proc = world.run("--list", BP_CATALOG=str(path))
+    assert proc.returncode == 1
+    assert "catalog: a2a-gateway's link to authz-broker has a stale key that is not a setting name" in proc.stderr
 
 
 def test_a_link_a_setup_script_pairs_is_not_called_manual(world):
@@ -884,6 +1015,21 @@ def test_a_lost_home_id_beside_a_kept_broker_stops_the_reinstall(world):
     assert proc.returncode == 1, proc.stdout
     assert f"still records the compose project {project}" in proc.stderr
     assert not (world.bp / "home-id").exists()
+    assert not any("install.sh ran" in c for c in world.calls())
+
+
+def test_a_dry_run_shows_the_kept_broker_s_project_blocker_the_real_run_stops_at(world):
+    # A dry run used to say it would make a new id and install, while the real run refused.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    project = home_project(world.bp)
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    for flag in ("--dry-run", "--yes"):
+        proc = world.run("--tools", "authz-broker", flag)
+        assert proc.returncode == 1, proc.stdout
+        assert f"still records the compose project {project}, but {world.bp}/home-id is gone" in proc.stderr
+        assert "would make" not in proc.stdout and not (world.bp / "home-id").exists()
     assert not any("install.sh ran" in c for c in world.calls())
 
 
@@ -2013,6 +2159,91 @@ def test_the_overlay_joins_the_network_of_the_project_the_stacks_env_file_names(
     assert "name: mine_xdr" in overlay(world).read_text()
 
 
+# --- AgentXDR overlay follow-ups (#170) ---
+
+
+@pytest.mark.parametrize("started", [True, False])
+def test_a_failed_agentxdr_install_takes_back_its_new_overlay(world, started):
+    # AgentXDR's install fails after its overlay was written: it never counts as installed, so
+    # a later --remove dashboard would not detach it. The file goes back as it was (absent),
+    # and a container the install started is started again without it, off the stack's network.
+    if started:
+        (world.stub / "containers").write_text(f"{run_dir(world)}\tagentxdr\n")
+    proc = world.run("--tools", "dashboard,agentxdr", "--yes", STUB_INSTALL_FAIL="1")
+    assert proc.returncode == 1 and "agentxdr: its install failed" in proc.stderr
+    calls = world.calls()
+    assert "override present" in calls
+    assert not overlay(world).exists() and world.installed() == ["dashboard"]
+    assert f"agentxdr: its install failed, so {overlay(world)} is put back as it was" in proc.stdout
+    ups = [i for i, c in enumerate(calls)
+           if c.startswith(f"docker | {run_dir(world)} | compose") and c.endswith(" up -d")]
+    if started:
+        assert len(ups) == 1 and calls.index("install.sh failed") < ups[0]
+    else:
+        assert ups == []
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert not overlay(world).exists()
+
+
+def test_the_overlay_joins_the_xdr_network_the_stack_s_compose_config_names(world):
+    # The network's name comes from the stack's own `docker compose config` (its env files
+    # named), not from the project name alone.
+    (world.stub / "xdr-name").write_text("custom-xdr-net\n")
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    text = overlay(world).read_text()
+    assert "    name: custom-xdr-net" in text and "_xdr" not in text
+
+
+def test_a_stack_started_by_hand_under_its_env_file_s_project_is_counted_in(world):
+    (world.stack / "stack.env").write_text("BP_INIT_IMAGE=stub\nCOMPOSE_PROJECT_NAME=custom\n")
+    proc = ok(world.run("--add", "agentxdr", "--yes", BP_STACK_ENV_FILE="stack.env",
+                        STUB_RUNNING="custom"))
+    assert "The dashboard stack (custom) is already running" in proc.stdout
+    assert "dashboard" in world.installed() and "name: custom_xdr" in overlay(world).read_text()
+
+
+def test_a_join_a_user_override_skips_is_not_reported_as_joined(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    mine = overlay(world).parent / "compose.override.yml"
+    mine.write_text("services:\n  agentxdr:\n    mem_limit: 1g\n")
+    ok(world.run("--add", "dashboard", "--yes"))
+    # The installer writes no overlay beside the user's, and the user's does not join the stack.
+    assert not overlay(world).exists() and joined(world) == []
+    # A user override that makes the join itself counts.
+    mine.write_text("services:\n  agentxdr:\n    networks: [bp-xdr]\nnetworks:\n  bp-xdr:\n"
+                    "    external: true\n    name: stack_xdr\n")
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert joined(world) == ["agentxdr"]
+
+
+def test_the_stack_s_xdr_network_is_asked_again_after_a_config_that_failed(world):
+    # Installing the dashboard, tools.env is first written before it exists, so the stack's
+    # config fails then; once it exists, the network the config names counts.
+    (world.stub / "xdr-name").write_text("custom-xdr-net\n")
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    mine = overlay(world).parent / "compose.override.yml"
+    mine.write_text("services:\n  agentxdr:\n    networks: [bp-xdr]\nnetworks:\n  bp-xdr:\n"
+                    "    external: true\n    name: custom-xdr-net\n")
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert joined(world) == ["agentxdr"]
+
+
+def test_a_user_override_added_after_the_written_one_takes_over(world):
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    mine = overlay(world).parent / "compose.override.yml"
+    mine.write_text("services:\n  agentxdr:\n    mem_limit: 1g\n")
+    ok(world.run("--add", "governance", "--dry-run"))
+    assert overlay(world).is_file()
+    world.log.write_text("")
+    proc = ok(world.run("--add", "governance", "--yes"))
+    # Compose merges one override file: the written one would shadow the user's, so it goes,
+    # and AgentXDR starts again with the user's alone.
+    assert not overlay(world).exists() and mine.read_text() == "services:\n  agentxdr:\n    mem_limit: 1g\n"
+    assert f"agentxdr: removed {overlay(world)}, which this script wrote: {mine}" in proc.stderr
+    assert f"docker | {run_dir(world)} | compose up -d" in world.calls()
+    assert joined(world) == []
+
+
 # --- AgentXDR and a broker installed on its own: minted tokens and a shared network (C5.2) ---
 #
 # The catalog link's "mint" entries make AgentXDR's two broker tokens with the broker's own
@@ -2461,8 +2692,11 @@ def test_putting_kept_tokens_back_without_the_home_id_runs_nothing_in_the_broker
     world.log.write_text("")
     proc = world.run("--remove", "dashboard", "--yes")
     assert proc.returncode == 1, proc.stdout
-    assert (f"agentxdr: the token AGENTXDR_BROKER_TOKEN needs is named with this install home's id, "
-            f"but {world.bp}/home-id is missing; no token was made") in proc.stderr
+    # The removal asks for the broker, whose link it puts back, before any change
+    # (partners_running kept): the stack is not taken down.
+    assert (f"authz-broker: {world.bp}/home-id, the id its compose project is named with, is "
+            f"missing, so the project it runs in is unknown") in proc.stderr
+    assert "dashboard" in world.installed() and not any(c.endswith(" down") for c in world.calls())
     assert not any(str(broker_run(world)) in c for c in world.calls()), world.calls()
     assert kept_values(world) == tokens and links_block(world.env_file("agentxdr")) == []
 
@@ -2599,3 +2833,368 @@ def test_a_hold_token_agentxdr_prints_wrong_is_refused_before_it_is_written(worl
     assert proc.returncode != 0
     assert "printed no single token line, so AAB_AGENTXDR_TOKEN is not written" in proc.stderr
     assert "AAB_AGENTXDR_TOKEN" not in world.env_file("authz-broker").read_text()
+
+
+def test_the_broker_s_rewire_restart_without_its_home_id_is_skipped_with_a_warning(world):
+    # Removing AgentXDR changes the broker's links (its hold check goes). With home-id gone, its
+    # restart would run in bp-authz-broker- with an empty id: it is skipped, and the warning says
+    # how to put it right; the links block is still brought up to date and its token kept.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    token = hold_block(world)[1].split("=", 1)[1]
+    benv = world.env_file("authz-broker")
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "agentxdr", "--yes"))
+    assert not any(str(broker_run(world)) in c for c in world.calls()), world.calls()
+    assert (f"authz-broker: {world.bp}/home-id, the id its compose project is named with, is "
+            f"missing, so the project it runs in is unknown: it is not started again with its new "
+            f"links") in proc.stderr
+    assert f"then start it with 'docker compose up -d' in {broker_run(world)}" in proc.stderr
+    assert links_block(benv) == [] and hold_kept(world).read_text().strip() == token
+    # AgentXDR's own overlay was not rewritten to join bp-authz-broker-_default before its down.
+    assert f"docker | {run_dir(world)} | compose up -d" not in world.calls()
+
+
+def test_an_overlay_joining_the_broker_is_left_as_it_is_without_the_home_id(world):
+    # Removing any other tool syncs every overlay: with home-id gone, AgentXDR's join to the
+    # broker's network would be rewritten to bp-authz-broker-_default and AgentXDR restarted
+    # off the broker. It is left as it is, with a warning.
+    ok(world.run("--tools", "authz-broker,agentxdr,governance", "--yes"))
+    before = overlay(world).read_text()
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "governance", "--yes"))
+    assert overlay(world).read_text() == before and "bp-authz-broker-_default" not in before
+    assert f"docker | {run_dir(world)} | compose up -d" not in world.calls()
+    assert (f"authz-broker: {world.bp}/home-id, the id its compose project is named with, is "
+            f"missing, so the project it runs in is unknown: agentxdr's compose.override.yaml, "
+            f"which joins authz-broker's network, is left as it is") in proc.stderr
+
+
+# --- Follow-ups of the AgentXDR-broker link (#172) ---
+#
+# A purged partner's tokens are dropped from a kept tool's links block too, a repeated --add
+# retries a join that did not start, and a partner that is not running stops the run before
+# any change.
+
+
+def test_purging_the_broker_drops_its_tokens_from_a_kept_agentxdr_whose_return_mints_new_ones(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    env = world.env_file("agentxdr")
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    # Removed with its data kept, AgentXDR's settings still hold the broker's two tokens.
+    assert links_block(env) == wired_block(world)
+    dropped = f"AGENTXDR_BROKER_TOKEN, AGENTXDR_BROKER_CONTAIN_TOKEN from the links block of {env}"
+    proc = ok(world.run("--remove", "authz-broker", "--purge", "--dry-run"))
+    assert f"would drop {dropped}" in proc.stdout and links_block(env) == wired_block(world)
+    proc = ok(world.run("--remove", "authz-broker", "--purge", "--yes"))
+    assert f"agentxdr: dropped {dropped}" in proc.stdout
+    assert "the tokens authz-broker made for it died with its data" in proc.stdout
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+    assert links_block(env) == ["AGENTXDR_BROKER_URL=http://authz-broker:8440"]
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    # A new broker (the purged one's tokens went with its data), then AgentXDR again: the new
+    # broker makes both tokens, which the old ones would have hidden.
+    (world.stub / "broker-tokens").unlink()
+    ok(world.run("--add", "authz-broker", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    assert len(mints(world)) == 2 and links_block(env) == wired_block(world)
+    assert "already exists" not in proc.stderr
+    # The broker's own hold token, which the kept AgentXDR still holds, went back; none made.
+    assert hold_mints(world) == [] and links_block(world.env_file("authz-broker")) == hold_block(world)
+
+
+def test_purging_agentxdr_drops_its_hold_token_from_a_kept_broker_whose_return_mints_a_new_one(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    benv = world.env_file("authz-broker")
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    assert links_block(benv) == hold_block(world)
+    proc = ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    assert f"authz-broker: dropped AAB_AGENTXDR_TOKEN from the links block of {benv}" in proc.stdout
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+    assert links_block(benv) == ["AAB_AGENTXDR_URL=http://agentxdr:8701"]
+    # A new AgentXDR, then the broker back from its kept folder: the new AgentXDR makes the hold
+    # token; AgentXDR's two tokens, which the kept broker still holds, go back and none is made.
+    ok(world.run("--add", "agentxdr", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", "authz-broker", "--yes"))
+    assert len(hold_mints(world)) == 1 and links_block(benv) == hold_block(world)
+    assert mints(world) == [] and links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert "already exists" not in proc.stderr
+
+
+def test_a_repeated_add_retries_agentxdr_s_join_to_the_broker_s_network(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    up = f"docker | {run_dir(world)} | compose up -d"
+    # Both tokens are made, then AgentXDR does not start again joined to the broker's network:
+    # its compose.override.yaml is put back as it was (absent) and the run stops.
+    proc = world.run("--add", "authz-broker", "--yes", STUB_FAIL="compose up -d")
+    assert proc.returncode == 1
+    # The file was written (a join alone, with no dashboard), and the message says so.
+    assert ("agentxdr: starting it again with its compose.override.yaml written failed, so that "
+            "file is put back as it was") in proc.stderr
+    assert not overlay(world).exists() and links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert world.installed() == ["agentxdr", "authz-broker"]
+    # A broker that is stopped by then stops the retry before anything changes.
+    (world.stub / "stopped").write_text("authz-broker\n")
+    world.log.write_text("")
+    proc = world.run("--add", "authz-broker", "--yes")
+    assert proc.returncode == 1 and "its service authz-broker is not running" in proc.stderr
+    assert world.calls() == [] and not overlay(world).exists()
+    # Running again: the same command writes the file and starts AgentXDR joined; nothing is made.
+    (world.stub / "stopped").unlink()
+    world.log.write_text("")
+    proc = ok(world.run("--add", "authz-broker", "--yes"))
+    assert "nothing to add" not in proc.stdout
+    assert "bring each compose.override.yaml that is not up to date up to date" in proc.stdout
+    assert f"name: {home_project(world.bp)}_default" in overlay(world).read_text()
+    assert world.calls() == [up]
+    world.log.write_text("")
+    assert "nothing to add" in ok(world.run("--add", "authz-broker", "--yes")).stdout
+    assert world.calls() == []
+
+
+@pytest.mark.parametrize("installed,added", [("authz-broker", "agentxdr"), ("agentxdr", "authz-broker")])
+def test_a_partner_that_is_not_running_stops_the_add_before_any_change(world, installed, added):
+    # The broker makes AgentXDR's tokens and AgentXDR joins its network; AgentXDR makes the
+    # broker's hold token. Either one stopped, or taken down (its network gone with it), stops
+    # the run with the command that starts it; the picker never starts it itself.
+    ok(world.run("--tools", installed, "--yes"))
+    (world.stub / "stopped").write_text(installed + "\n")
+    folder = world.env_file(installed).parent
+    for flag in ("--dry-run", "--yes"):
+        world.log.write_text("")
+        proc = world.run("--add", added, flag)
+        assert proc.returncode == 1, proc.stdout
+        assert f"{added}: its link to {installed} needs {installed} running" in proc.stderr
+        assert (f"but its service {installed} is not running (it was stopped, or taken down with "
+                f"'docker compose down'); nothing was changed. Start it with 'docker compose -p ") in proc.stderr
+        assert f" up -d {installed}' in {folder}, then run this again" in proc.stderr
+        assert world.calls() == [] and world.installed() == [installed]
+        assert not world.tool_dir(added).exists()
+    (world.stub / "stopped").unlink()
+    ok(world.run("--add", added, "--yes"))
+    assert links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert links_block(world.env_file("authz-broker")) == hold_block(world)
+
+
+def test_removing_the_dashboard_joins_agentxdr_to_a_broker_of_its_own_again(world):
+    # #172 item 4: with the dashboard gone, the broker installed on its own is AgentXDR's again.
+    # Its tokens come back (kept store) and its compose.override.yaml joins the broker's
+    # network again, so it reaches http://authz-broker:8440 without another --add.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert "bp-link-" not in overlay(world).read_text()
+    world.log.write_text("")
+    ok(world.run("--remove", "dashboard", "--yes"))
+    text = overlay(world).read_text()
+    assert f"name: {home_project(world.bp)}_default" in text and "_xdr" not in text
+    assert links_block(world.env_file("agentxdr")) == wired_block(world)
+    calls = world.calls()
+    up = f"docker | {run_dir(world)} | compose up -d"
+    down = next(i for i, c in enumerate(calls)
+                if c.startswith(f"docker | {world.stack} |") and c.endswith(" down"))
+    restart = calls.index(f"{broker_compose(world)} restart authz-broker")
+    ups = [i for i, c in enumerate(calls) if c == up]
+    # Off the stack before its down, then once more, joined and with its tokens, after the
+    # broker restarted to load them.
+    assert len(ups) == 2 and ups[0] < down < restart < ups[1]
+    world.log.write_text("")
+    assert "nothing to add" in ok(world.run("--add", "agentxdr", "--yes")).stdout
+
+
+# --- The picker never starts a tool someone stopped (review of e9dc50b1) ---
+
+
+def ups_in(world, folder) -> list[str]:
+    return [c for c in world.calls()
+            if c.startswith(f"docker | {folder} | compose") and c.endswith((" up -d", " restart authz-broker"))]
+
+
+@pytest.mark.parametrize("dry", [False, True], ids=["run", "dry-run"])
+def test_removing_the_dashboard_stops_at_a_stopped_broker_it_would_link_again(world, dry):
+    # The removal puts AgentXDR's link to the broker back: the broker restarts to load the kept
+    # tokens and AgentXDR starts on its network. With the broker stopped, the removal stops
+    # before its backup and the stack's down, with the command that starts it.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    (world.stub / "stopped").write_text("authz-broker\n")
+    world.log.write_text("")
+    proc = world.run("--remove", "dashboard", "--dry-run" if dry else "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert ("agentxdr: its link to authz-broker, which this removal puts back in place, needs "
+            "authz-broker running (it restarts to load the tokens kept for the link, put back, and "
+            "agentxdr starts on its compose network), but its service authz-broker is not running") in proc.stderr
+    assert f"Start it with 'docker compose -p {home_project(world.bp)} up -d authz-broker'" in proc.stderr
+    assert "dashboard" in world.installed() and not (world.bp / "backups").exists()
+    assert not any(c.endswith((" down", " restart authz-broker", " up -d")) for c in world.calls())
+
+
+def test_removing_the_dashboard_with_the_broker_running_still_links_it_again(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    world.log.write_text("")
+    ok(world.run("--remove", "dashboard", "--yes"))
+    assert links_block(world.env_file("agentxdr")) == wired_block(world)
+
+
+def test_a_stopped_agentxdr_is_not_started_when_its_overlay_changes(world):
+    # A user override makes the written one yield: the file goes, but AgentXDR, stopped by its
+    # user, is not started to pick that up.
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    (world.stub / "stopped").write_text(f"{run_dir(world)}\n")
+    (overlay(world).parent / "compose.override.yml").write_text("services:\n  agentxdr:\n    mem_limit: 1g\n")
+    world.log.write_text("")
+    proc = ok(world.run("--add", "governance", "--yes"))
+    assert not overlay(world).exists() and ups_in(world, run_dir(world)) == []
+    assert (f"agentxdr: its compose.override.yaml was removed, but it is not running (it was stopped, "
+            f"or taken down), so it is not started: it reads them when you start it with "
+            f"'docker compose up -d' in {run_dir(world)}") in proc.stderr
+
+
+def test_a_stopped_agentxdr_is_not_started_when_its_links_change(world):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    (world.stub / "stopped").write_text(f"{run_dir(world)}\n")
+    world.log.write_text("")
+    proc = ok(world.run("--add", "event-router", "--yes"))
+    assert ups_in(world, run_dir(world)) == []
+    assert "agentxdr: its links changed, but it is not running" in proc.stderr
+    # Running, it is started again with its new links, as before.
+    (world.stub / "stopped").write_text("")
+    ok(world.run("--remove", "event-router", "--yes"))
+    assert ups_in(world, run_dir(world)) != []
+
+
+def test_a_stopped_stack_is_not_started_to_read_tools_env_again(world):
+    ok(world.run("--tools", "dashboard", "--yes"))
+    (world.stub / "stopped").write_text(f"{world.stack}\n")
+    world.log.write_text("")
+    proc = ok(world.run("--add", "governance", "--yes"))
+    assert "BP_TOOLS_NOT_INSTALLED=" in (world.stack / "tools.env").read_text()
+    assert not any(c.startswith(f"docker | {world.stack} |") and c.endswith(" up -d") for c in world.calls())
+    assert ("dashboard: tools.env changed, but it is not running (it was stopped, or taken down), so it "
+            f"is not started: it reads them when you start it with 'docker compose --env-file images.lock "
+            f"--env-file tools.env up -d' in {world.stack}") in proc.stderr
+
+
+# --- Docker address-pool preflight (#176 item 1) ---
+
+
+def live_networks(world) -> list[str]:
+    f = world.stub / "networks"
+    return [ln.split()[0] for ln in f.read_text().splitlines() if ln] if f.exists() else []
+
+
+def test_the_catalog_says_how_many_networks_each_compose_project_creates():
+    for t in CATALOG["tools"]:
+        if t["kind"] in ("service", "stack") and t["status"] == "available":
+            assert isinstance(t["compose"]["networks"], int) and t["compose"]["networks"] >= 1, t["name"]
+    assert TOOLS["dashboard"]["compose"]["networks"] == 7
+
+
+def test_the_preflight_makes_and_removes_a_network_for_each_one_the_run_creates(world):
+    ok(world.run("--tools", "authz-broker,agentxdr,governance", "--yes"))
+    probes = world.pool_probes()
+    made = [p.split()[-1] for p in probes if p.startswith("network create ")]
+    assert len(made) == 2 and all(n.startswith("bp-preflight-") for n in made)
+    assert all("--label com.bulletproofsoftware.preflight=" in p for p in probes if p.startswith("network create "))
+    assert sorted(p.split()[-1] for p in probes if p.startswith("network rm ")) == sorted(made)
+    assert live_networks(world) == []
+    # Before any install ran.
+    log = world.log.read_text().splitlines()
+    first_install = next(i for i, ln in enumerate(log) if ln.startswith("install.sh ran"))
+    assert max(i for i, ln in enumerate(log) if "| network rm " in ln) < first_install
+    # Plugins alone create no network, and ask Docker nothing.
+    world.log.write_text("")
+    ok(world.run("--add", "context-guard", "--yes"))
+    assert world.pool_probes() == []
+
+
+def test_no_free_address_pool_stops_the_run_before_anything_is_installed(world):
+    proc = world.run("--tools", "authz-broker,agentxdr", "--yes", STUB_POOLS="1")
+    assert proc.returncode == 1, proc.stdout
+    assert ("Docker has no free address pool for the 2 network(s) this run's compose projects "
+            "create (it could make 1); nothing was changed") in proc.stderr
+    assert "'docker network ls'" in proc.stderr and "'docker network prune'" in proc.stderr
+    assert live_networks(world) == [] and world.installed() == []
+    assert not any(c.startswith("install.sh ran") for c in world.calls())
+    assert not (world.bp / "home-id").exists()
+
+
+def test_a_dry_run_says_what_the_preflight_would_check_and_makes_no_network(world):
+    proc = ok(world.run("--tools", "dashboard,agentxdr", "--dry-run"))
+    assert ("would check that Docker can make the 8 network(s) this run's compose projects "
+            "create") in proc.stdout
+    assert world.pool_probes() == []
+
+
+def test_the_preflight_s_networks_carry_this_run_s_own_id(world):
+    # The pid alone could be another run's in another PID namespace on the same Docker.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    creates = [p for p in world.pool_probes() if p.startswith("network create ")]
+    ids = set()
+    for c in creates:
+        m = re.fullmatch(r"network create --driver bridge --label com\.bulletproofsoftware\.preflight=(\S+) "
+                         r"bp-preflight-(\d+-[0-9a-f]{8})-\d", c)
+        assert m and m.group(1) == m.group(2), c
+        ids.add(m.group(1))
+    assert len(creates) == 2 and len(ids) == 1
+
+
+def test_no_random_bytes_for_the_run_id_stops_before_any_network(world):
+    # Without /dev/urandom, `od` fails and the id would fall back to the pid alone, which another
+    # run in another PID namespace on the same Docker can share (and its cleanup by label with it).
+    od = world.bin / "od"
+    # Only the preflight's 4-byte read fails; the home id's 32-byte read still works.
+    od.write_text('#!/bin/sh\ncase " $* " in *" -N4 "*)\n'
+                  "    echo 'od: /dev/urandom: No such file or directory' >&2; exit 1 ;;\nesac\n"
+                  'exec /usr/bin/od "$@"\n')
+    od.chmod(0o755)
+    proc = world.run("--tools", "authz-broker,agentxdr", "--yes")
+    assert proc.returncode == 1
+    assert "could not read 4 random bytes from /dev/urandom" in proc.stderr
+    assert [p for p in world.pool_probes() if p.startswith("network create ")] == []
+    assert live_networks(world) == [] and world.installed() == []
+
+
+def test_a_preflight_network_docker_refuses_midway_leaves_none_behind(world):
+    proc = world.run("--tools", "authz-broker,agentxdr", "--yes", STUB_NET_FAIL="1")
+    assert proc.returncode == 1
+    assert ("Docker could not make a throwaway network to check it can make the 2 network(s) this "
+            "run's compose projects create (Error response from daemon: failed to create network") in proc.stderr
+    assert live_networks(world) == [] and world.installed() == []
+    assert not any(c.startswith("install.sh ran") for c in world.calls())
+
+
+@pytest.mark.parametrize("sig", [signal.SIGHUP, signal.SIGINT, signal.SIGQUIT, signal.SIGTERM],
+                         ids=lambda s: s.name)
+def test_a_signal_during_the_preflight_removes_its_networks(world, sig):
+    # The second create is cut short by the signal after Docker made the network: the script
+    # never recorded it, and finds it by its label.
+    proc = subprocess.Popen([SHELL, str(SCRIPT), "--tools", "authz-broker,agentxdr", "--yes"],
+                            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            env=world.env(STUB_NET_HANG="2"), start_new_session=True)
+    try:
+        for _ in range(300):
+            if (world.stub / "hanging").exists() or proc.poll() is not None:
+                break
+            time.sleep(0.1)
+        assert (world.stub / "hanging").exists() and len(live_networks(world)) == 2
+        os.killpg(proc.pid, sig)
+        proc.wait(timeout=30)
+    finally:
+        if proc.poll() is None:
+            os.killpg(proc.pid, signal.SIGKILL)
+            proc.wait()
+    assert proc.returncode == 128 + sig, proc.returncode
+    assert live_networks(world) == [] and world.installed() == []
+
+
+def test_a_catalog_service_without_its_network_count_is_refused(world, tmp_path):
+    cat = json.loads(world.catalog.read_text())
+    del next(t for t in cat["tools"] if t["name"] == "memory")["compose"]["networks"]
+    path = tmp_path / "nonets.json"
+    path.write_text(json.dumps(cat))
+    proc = world.run("--list", BP_CATALOG=str(path))
+    assert proc.returncode == 1 and "catalog: memory has no compose.networks" in proc.stderr

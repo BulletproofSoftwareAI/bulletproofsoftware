@@ -98,7 +98,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -131,7 +132,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -163,7 +165,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -215,7 +218,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -238,7 +242,11 @@
         {
           "tool": "authz-broker",
           "without": "the gateway asks no broker for a decision before an invocation",
-          "manual": "point the gateway at the broker with a pep token (the broker's docs/OPERATIONS.md)"
+          "manual": "set AAB_URL (the broker's address as the gateway's container reaches it), AAB_NODE_ID (the node id the broker's install prints on its Node id line, also served at the broker's /.well-known/aab-node.json) and AAB_PEP_TOKEN (the pep token in the broker's first-run tokens: run/first-run-tokens in its folder, until you move it to your vault) in {dir}/.env, then recreate the gateway (docker compose up -d in {dir}). With AAB_URL set and either of the other two missing, the gateway refuses every invoke (503). The broker's docs/OPERATIONS.md has the rest",
+          "stale": {
+            "key": "AAB_URL",
+            "text": "the gateway keeps asking the broker that is gone and, failing closed, refuses every invoke it cannot get a decision for. To restore service, add the broker back (one removed with its data kept comes back with the same node id and pep token; after --purge, set the new ones), or delete AAB_URL, AAB_NODE_ID and AAB_PEP_TOKEN from {dir}/.env (and AAB_REQUIRED=1, which refuses every invoke without a broker), then recreate the gateway (docker compose up -d in {dir})"
+          }
         }
       ]
     },
@@ -272,7 +280,8 @@
       },
       "compose": {
         "dir": "{dir}/run",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -376,7 +385,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -411,7 +421,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -458,7 +469,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -490,7 +502,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "note": "it lists the folders beside its own checkout until DOCS_HOST_ROOT in {dir}/.env names your projects folder; then run: cd {dir} && docker compose up -d"
     },
@@ -541,7 +554,8 @@
           "{stack_env}",
           "--env-file",
           "tools.env"
-        ]
+        ],
+        "networks": 7
       },
       "backup": "tools-profile",
       "note": "open http://localhost:8080 to set it up (docs/install.md, step 3)"
@@ -576,7 +590,8 @@
         "args": [
           "-p",
           "bulletproofsoftware-codehardener"
-        ]
+        ],
+        "networks": 2
       }
     },
     {
@@ -628,7 +643,8 @@
           "{dir}/run/compose.yaml",
           "-p",
           "bp-authz-broker-{home_id}"
-        ]
+        ],
+        "networks": 1
       },
       "note": "A new broker node writes its first-run tokens (pep, operator, approver) to {dir}/run/first-run-tokens (mode 0600), never to the screen: store them in your vault, then delete the file. A node kept from an earlier install writes none and keeps its earlier credentials.",
       "optional_links": [
