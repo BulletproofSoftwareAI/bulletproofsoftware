@@ -1,7 +1,7 @@
 """The AAB release (2026-12-09, for v1.0.4): authz-broker in its own container, and
 a2a-gateway v1.2.17 enforcing its decisions.
 
-bulletproof-authz-broker v0.2.2 runs non-root on 127.0.0.1:8440 inside -authz-broker, a
+bulletproof-authz-broker v0.5.0 runs non-root on 127.0.0.1:8440 inside -authz-broker, a
 container of the -python-services image, as its own user 7111 (the image's services table).
 Its gateway, stack-gateway, is the entrypoint and the container's only listener (relay
 :8180, health :8099), accepting only the peers BP_GATEWAY_ALLOW names: a2a-gateway (its
@@ -124,10 +124,10 @@ def test_broker_healthy_and_its_check_is_green(stack):
         0, "healthcheck: ok: authz-broker stack-gateway"), last
     status, text = gateway_health(stack, "/healthz")
     assert status == 200, text
-    assert text.startswith("stack-gateway: ok: authz-broker: authz-broker: ok: version 0.2.2, "
+    assert text.startswith("stack-gateway: ok: authz-broker: authz-broker: ok: version 0.5.0, "
                            "policy bp-1, tokens enforced, ledger verifies ("), text
     assert text.endswith(RELAY_OK), text
-    reason = wait_light(stack, "green", "authz-broker: ok: version 0.2.2")
+    reason = wait_light(stack, "green", "authz-broker: ok: version 0.5.0")
     assert "tokens enforced, ledger verifies" in reason
 
 
