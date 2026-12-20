@@ -89,7 +89,9 @@ TWO = [agent("reviewer", ["code_review", "testing"]), agent("builder", ["refacto
 
 
 class FakeGateway(http.server.BaseHTTPRequestHandler):
-    """Answers like a2a-gateway 1.2.15; ``behaviour`` switches individual answers."""
+    """Answers like a2a-gateway 1.2.15; ``behaviour`` switches individual answers. With "v1"
+    its /health takes the health/v1 shape (contract, name, checks; status "ok" unless set)
+    beside the older fields, as a2a-gateway answers after 1.2.18."""
 
     behaviour: dict = {}
     seen_keys: list = []
@@ -109,10 +111,15 @@ class FakeGateway(http.server.BaseHTTPRequestHandler):
         b = self.behaviour
         agents = b.get("agents", [])
         if self.path == "/health":
-            self.reply(b.get("health_status", 200),
-                       {"status": b.get("status", "healthy"), "service": b.get("service", "a2a-gateway"),
-                        "version": "1.2.15", "agent_count": b.get("agent_count", len(agents)),
-                        "timestamp": "2026-11-15T00:00:00+00:00"})
+            status = b.get("status", "ok" if b.get("v1") else "healthy")
+            health = {"status": status, "service": b.get("service", "a2a-gateway"),
+                      "version": "1.2.15", "agent_count": b.get("agent_count", len(agents)),
+                      "timestamp": "2026-11-15T00:00:00+00:00"}
+            if b.get("v1"):
+                health.update({"contract": "health/v1", "name": "a2a-gateway",
+                               "checks": [{"name": "registry", "status": status,
+                                           "detail": f"{len(agents)} agents loaded"}]})
+            self.reply(b.get("health_status", 200), health)
         elif self.path == "/api/v1/agents":
             key = self.headers.get("X-API-Key")
             self.seen_keys.append(key)
@@ -236,6 +243,22 @@ def test_check_green_only_when_everything_works(gateway, secret_helper, run_chec
     assert wrong != KEY and len(wrong) >= 43
 
 
+@pytest.mark.parametrize("behaviour", [
+    {"v1": True},  # health/v1, status "ok", as a2a-gateway answers after 1.2.18
+    {"v1": True, "status": "healthy"},
+    {"status": "ok"},  # the older body: green only because "ok" is accepted too
+])
+def test_check_green_with_status_ok_or_healthy(gateway, secret_helper, run_check, behaviour):
+    """The accepted statuses are exactly "ok" (health/v1) and "healthy" (up to 1.2.18, the
+    test above); test_check_red_with_a_reason has the rest."""
+    port, b = gateway
+    b.update(behaviour)
+    proc = run_check(port, check_env(secret_helper()))
+    assert (proc.returncode, proc.stdout) == (
+        0, "a2a-gateway: ok: version 1.2.15, API key enforced, 0 agents registered\n")
+    assert KEY not in proc.stdout + proc.stderr
+
+
 def test_check_counts_agents_in_words(gateway, secret_helper, run_check):
     port, b = gateway
     b["agents"] = TWO[:1]
@@ -296,6 +319,12 @@ def test_check_red_when_discovery_lists_an_agent_twice(gateway, secret_helper, r
     ({"health_status": 500}, "GET /health answered 500"),
     ({"status": "starting"}, "GET /health reports status unknown"),
     ({"status": "degraded"}, "GET /health reports status 'degraded'"),
+    # health/v1: degraded answers 200, down 503; neither is healthy
+    ({"v1": True, "status": "degraded"}, "GET /health reports status 'degraded'"),
+    ({"v1": True, "status": "down", "health_status": 503}, "GET /health answered 503"),
+    ({"v1": True, "status": "down"}, "GET /health reports status 'down'"),
+    ({"v1": True, "status": "starting"}, "GET /health reports status unknown"),
+    ({"v1": True, "status": "healthy-ish"}, "GET /health reports status unknown"),
     ({"service": "metrics-engine"},
      "GET /health is not a2a-gateway's: service 'metrics-engine'"),
     ({"service": "event-router"}, "GET /health is not a2a-gateway's: service unknown"),

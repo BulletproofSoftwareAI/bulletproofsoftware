@@ -3,8 +3,8 @@
 
 The plan's health contract: exit 0 when the function works, 1 when it is
 broken, one line of reason on stdout. It exercises the service, not a port:
-  1. GET /health answers 200 with status "healthy" from the service
-     "a2a-gateway", and its agent count;
+  1. GET /health answers 200 with status "ok" (health/v1) or "healthy" (up to
+     1.2.18) from the service "a2a-gateway", and its agent count;
   2. GET /api/v1/agents without a key is refused with 401, and with a wrong key
      (random, of the stack key's shape) with 403: the key gate is on and a key is
      configured (the gateway answers 500 when it has none);
@@ -51,10 +51,12 @@ LIMIT = 10 ** 9
 VERSION = re.compile(r"[0-9]{1,4}(?:\.[0-9]{1,4}){0,3}(?:(?:\.dev|a|b|rc)[0-9]{1,3})?")
 VERSION_MAX = 16
 # GET /health's status values in the stack's components (.build/components/): "healthy"
-# a2a-gateway src/main.py:327; "ok" docs-portal app.py:754, event-router app/main.py:889,
-# runtime-security app/main.py:308, metrics-engine app/main.py:219; "ok" or "degraded"
-# memory's dashboard packages/dashboard/app/main.py:775.
-STATUSES = ("ok", "healthy", "degraded")
+# a2a-gateway src/main.py:327 up to 1.2.18, after it the health/v1 contract's "ok",
+# "degraded" or "down" (bulletproof-marketplace contracts/health-v1.md); "ok" docs-portal
+# app.py:754, event-router app/main.py:889, runtime-security app/main.py:308, metrics-engine
+# app/main.py:219, each health/v1's "ok", "degraded" or "down" on its main branch; "ok" or
+# "degraded" memory's dashboard packages/dashboard/app/main.py:775.
+STATUSES = ("ok", "healthy", "degraded", "down")
 # GET /health's service values: a2a-gateway src/main.py:328, runtime-security
 # app/main.py:309, metrics-engine app/main.py:220 (the others' /health has no service).
 SERVICES = ("a2a-gateway", "runtime-security", "metrics-engine")
@@ -147,7 +149,7 @@ def main() -> int:
     health = as_json(body)
     if not isinstance(health, dict):
         return fail("GET /health did not answer a JSON object")
-    if health.get("status") != "healthy":
+    if health.get("status") not in ("ok", "healthy"):
         return fail(f"GET /health reports status {shown(health.get('status'), STATUSES)}")
     if health.get("service") != "a2a-gateway":
         return fail(f"GET /health is not a2a-gateway's: service {shown(health.get('service'), SERVICES)}")

@@ -68,7 +68,9 @@ def threat(severity: str) -> dict:
 
 
 class FakeRuntimeSecurity(http.server.BaseHTTPRequestHandler):
-    """Answers like runtime-security v2.0.9; ``behaviour`` switches individual answers."""
+    """Answers like runtime-security v2.0.9; ``behaviour`` switches individual answers. With
+    "v1" its /health takes the health/v1 shape (contract, name, checks) beside the older
+    fields."""
 
     behaviour: dict = {}
     seen: list = []
@@ -88,10 +90,15 @@ class FakeRuntimeSecurity(http.server.BaseHTTPRequestHandler):
         b = self.behaviour
         self.seen.append((self.path, dict(self.headers)))
         if self.path == "/health":
-            self.reply(b.get("health_status", 200), {
-                "status": b.get("status", "ok"), "service": b.get("service", "runtime-security"),
-                "version": "2.0.9", "components": list(COMPONENTS), "autonomy": "advisory",
-                "audit_forwarder": {"enabled": b.get("forwarding", False)}})
+            health = {"status": b.get("status", "ok"),
+                      "service": b.get("service", "runtime-security"), "version": "2.0.9",
+                      "components": list(COMPONENTS), "autonomy": "advisory",
+                      "audit_forwarder": {"enabled": b.get("forwarding", False)}}
+            if b.get("v1"):
+                health.update({"contract": "health/v1", "name": "runtime-security",
+                               "checks": [{"name": "database", "status": health["status"],
+                                           "detail": "security tables readable"}]})
+            self.reply(b.get("health_status", 200), health)
         elif self.path == "/api/security/dashboard":
             if b.get("unset"):
                 self.reply(503, {"detail": "the admin token is not set"})
@@ -196,6 +203,16 @@ def test_check_green_only_when_everything_works(service, secret_helper, run_chec
                     ("/api/security/dashboard", ADMIN)]
 
 
+def test_check_green_with_a_health_v1_body(service, secret_helper, run_check):
+    port, b = service
+    b["v1"] = True
+    proc = run_check(port, check_env(secret_helper()))
+    assert (proc.returncode, proc.stdout) == (0, (
+        "runtime-security: ok: version 2.0.9, token enforced, autonomy advisory, audit "
+        "forwarding off; 0 active sessions, 0 threats in the last 24 h, 0 writes quarantined\n"))
+    assert ADMIN not in proc.stdout + proc.stderr
+
+
 @pytest.mark.parametrize("behaviour, figures", [
     ({"sessions": 1, "threats": [threat("high")], "quarantined": 1},
      "1 active session, 1 threat in the last 24 h, 1 write quarantined"),
@@ -221,6 +238,10 @@ def test_check_reports_the_dashboard_figures(service, secret_helper, run_check, 
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "GET /health answered 500"),
     ({"status": "degraded"}, "GET /health reports status 'degraded'"),
+    # health/v1: degraded answers 200, down 503; neither is healthy
+    ({"v1": True, "status": "degraded"}, "GET /health reports status 'degraded'"),
+    ({"v1": True, "status": "down", "health_status": 503}, "GET /health answered 503"),
+    ({"v1": True, "status": "down"}, "GET /health reports status 'down'"),
     # whole-branch review 2, finding 2: a service name prints only when it is one of the
     # stack's (event-router's /health has none)
     ({"service": "metrics-engine"}, "GET /health is not runtime-security's (service 'metrics-engine')"),
