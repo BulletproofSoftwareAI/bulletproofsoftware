@@ -47,6 +47,7 @@ CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
 STATE=$BP_HOME/installed
 PICKS=$BP_HOME/picked-in-dashboard
 PROJECTS=$BP_HOME/projects
+MINTED=$BP_HOME/minted
 TOOLS_ENV=$STACK_DIR/tools.env
 LINK_BEGIN='# >>> bulletproof-install links: written by bulletproof-install.sh, which replaces this block'
 LINK_END='# <<< bulletproof-install links'
@@ -1384,6 +1385,22 @@ wire() {
     fi
     [ "$w_old" = "$w_new" ] && return 0
     WIRE_CHANGED=1
+    # A minted token the block is about to lose is kept first (keep_minted), never dropped;
+    # not one a purged partner made (PURGED), which died with its data.
+    all_links >"$TMP/links.w"
+    while IFS="$TAB" read -r w_t w_p w_at; do
+        if [ "$w_t" != "$1" ] || [ "$w_p" = "${PURGED:-}" ]; then continue; fi
+        w_n=$(cat_get "$w_at.mint.#" || echo 0)
+        w_m=0
+        while [ "$w_m" -lt "$w_n" ]; do
+            w_k=$(cat_get "$w_at.mint.$w_m.key")
+            w_v=$(block_value "$w_file" "$w_k")
+            if [ -n "$w_v" ] && ! printf '%s\n' "$w_new" | grep -q "^$w_k="; then
+                keep_minted "$1" "$w_p" "$w_k" "$w_v"
+            fi
+            w_m=$((w_m + 1))
+        done
+    done <"$TMP/links.w"
     if [ "$DRY" = 1 ]; then
         printf '  would set the links in %s to: %s\n' "$w_file" "${w_keys:-nothing}"
         return 0
@@ -1428,6 +1445,60 @@ rewire_installed() {
 # (the partner refuses a token name it already has, after the block lost its value) stops the
 # run with the way back. $TMP/minted holds the tokens made in this run (tool<TAB>key<TAB>value)
 # for link_block.
+#
+# A token is never just dropped: the partner cannot revoke it and refuses its name again. When
+# one leaves the block while the partner keeps it (the dashboard comes and runs the partner, or
+# the partner is removed with its data kept), wire first moves its value to the kept store,
+# $MINTED/<tool>/<partner>/<KEY> (folders 0700, the file 0600, written whole). mint_one puts a
+# kept value back, through wire, before it would make that token again, so only a key with
+# neither a value in the block nor a kept one is minted. --purge of the partner deletes the
+# values kept for its tokens (its data, and so the tokens, are gone); --purge of the tool
+# deletes its own folder there.
+
+# kept_file ID PARTNER KEY: where the value of ID's KEY, which PARTNER made, is kept.
+kept_file() { printf '%s/%s/%s/%s' "$MINTED" "$1" "$2" "$3"; }
+
+# keep_minted ID PARTNER KEY VALUE: keep VALUE in kept_file, written whole (a dry run says so
+# and writes nothing). The value travels in the environment, never on a command line.
+keep_minted() {
+    km_f=$(kept_file "$1" "$2" "$3")
+    if [ "$DRY" = 1 ]; then
+        say "  would keep $3 of $1 in $km_f (mode 0600; the value is never shown), for when its link to $2 is in place again"
+        return 0
+    fi
+    (
+        umask 077
+        mkdir -p "$(dirname "$km_f")" &&
+            chmod 700 "$MINTED" "$MINTED/$1" "$(dirname "$km_f")" &&
+            rm -f "$km_f.new" &&
+            V="$4" awk 'BEGIN { print ENVIRON["V"] }' >"$km_f.new" &&
+            mv "$km_f.new" "$km_f"
+    ) || die "$1: keeping $3 in $km_f failed, so its links block is left as it was; nothing further was changed"
+    say "  $1: kept $3 in $km_f (mode 0600; the value is not shown): $2 still accepts it, and it goes back in the links block when the link to $2 is in place again"
+}
+
+# purge_kept ID: on --purge of ID, the values kept for the tokens ID made (as a partner), and
+# ID's own folder of kept values (as the tool), are deleted (a dry run says so).
+purge_kept() {
+    [ -d "$MINTED" ] || return 0
+    for pk_d in "$MINTED"/*/"$1"; do
+        [ -d "$pk_d" ] || continue
+        pk_t=$(basename "$(dirname "$pk_d")")
+        if [ "$DRY" = 1 ]; then
+            printf '  would delete %s: the tokens %s made for %s die with its data\n' "$pk_d" "$1" "$pk_t"
+        else
+            rm -rf "$pk_d"
+            say "  deleted $pk_d: the tokens $1 made for $pk_t, kept for its return, died with its data"
+        fi
+    done
+    [ -d "$MINTED/$1" ] || return 0
+    if [ "$DRY" = 1 ]; then
+        printf '  would delete %s (the tokens kept for its links)\n' "$MINTED/$1"
+    else
+        rm -rf "${MINTED:?}/$1"
+        say "  deleted $MINTED/$1 (the tokens kept for its links)"
+    fi
+}
 
 # block_value FILE KEY: KEY's value in FILE's links block ("" when none).
 block_value() {
@@ -1444,7 +1515,7 @@ minted_value() {
 }
 
 # pending_mints ID: one "partner<TAB>link path<TAB>entry" line per mint of ID's links in place
-# whose key ID's links block does not hold yet.
+# whose key ID's links block does not hold yet (mint_one puts a kept one back before it mints).
 pending_mints() {
     pm_file=$(tf "$1" env_file)
     [ -n "$pm_file" ] || return 0
@@ -1473,6 +1544,26 @@ mint_one() {
     mo_name=$(expand "$mo_raw" "$mo_p")
     mo_file=$(expand "$(tf "$mo_t" env_file)" "$mo_t")
     mo_dir=$(expand "$(tf "$mo_p" compose.dir)" "$mo_p")
+    # A value kept when the token left the block (keep_minted) goes back, through wire: the
+    # partner still has the token, so none is made. The partner and the tool restart as after
+    # a mint (mint_links).
+    mo_kept=$(kept_file "$mo_t" "$mo_p" "$mo_k")
+    if [ -f "$mo_kept" ]; then
+        if [ "$DRY" = 1 ]; then
+            say "  would put $mo_k back for $mo_t from $mo_kept, kept since its link to $mo_p left (the value is never shown); no token is made"
+        else
+            (umask 077 && T="$mo_t" K="$mo_k" awk '{ sub(/^[ \t\r]+/, ""); sub(/[ \t\r]+$/, "") }
+                $0 != "" { n++; v = $0 }
+                END { if (n != 1 || v ~ /[ \t]/) exit 1; print ENVIRON["T"] "\t" ENVIRON["K"] "\t" v }' "$mo_kept" >>"$TMP/minted") ||
+                die "$mo_t: $mo_kept, the value of $mo_k kept since its link to $mo_p left, holds no single token line, so it is not put back and nothing further was changed. Delete that file and remove the token named $mo_name from $mo_p's tokens file, then run this again"
+            wire "$mo_t" ""
+            rm -f "$mo_kept"
+            say "  $mo_t: put $mo_k back from $mo_kept (the value is not shown): $mo_p made the token $mo_name before, so none is made"
+        fi
+        printf '%s\t%s\n' "$mo_p" "$mo_s" >>"$TMP/mint.partners"
+        printf '%s\t%s\n' "$mo_t" "$mo_at" >>"$TMP/mint.tools"
+        return 0
+    fi
     case $mo_raw in
         *"{home_id}"*)
             [ "$DRY" = 1 ] || [ -s "$BP_HOME/home-id" ] ||
@@ -1523,11 +1614,14 @@ mint_stop_restart() {
     done <"$TMP/mint.restart"
 }
 
-# mint_links: make every token a link in place still needs (pending_mints), for every tool
+# mint_links [kept]: make every token a link in place still needs (pending_mints), for every tool
 # installed; then restart each partner that made one, then each tool that got one (unless its
 # compose.override.yaml is about to change: sync_overlays starts it then). A dry run prints
-# what it would run.
+# what it would run. With "kept" (a removal that puts a link back in place: the dashboard goes,
+# so AgentXDR's broker installed on its own is linked again) only kept values go back, none is
+# made, and each tool that got one starts again whatever its overlay.
 mint_links() {
+    ml_kept=${1-}
     : >"$TMP/mint.partners"
     : >"$TMP/mint.tools"
     # Tool ids hold no spaces, and the loop body must not read the state file as its stdin.
@@ -1535,6 +1629,7 @@ mint_links() {
     for ml_t in $(cat "$WSTATE"); do
         pending_mints "$ml_t" >"$TMP/mints"
         while IFS="$TAB" read -r ml_p ml_at ml_m; do
+            [ -z "$ml_kept" ] || [ -f "$(kept_file "$ml_t" "$ml_p" "$(cat_get "$ml_at.mint.$ml_m.key")")" ] || continue
             mint_one "$ml_t" "$ml_p" "$ml_at" "$ml_m" </dev/null
         done <"$TMP/mints"
     done
@@ -1551,7 +1646,7 @@ mint_links() {
     while IFS="$TAB" read -r ml_t ml_at; do
         if ! in_list "$ml_t" "$ml_done"; then
             ml_done="$ml_done $ml_t"
-            if in_list "$ml_t" "${FRESH:-}" || ! overlay_pending "$ml_t"; then
+            if [ -n "$ml_kept" ] || in_list "$ml_t" "${FRESH:-}" || ! overlay_pending "$ml_t"; then
                 compose_in "$ml_t" up -d </dev/null || {
                     warn "$ml_t: restarting it with its new token failed; run 'docker compose up -d' in $(expand "$(tf "$ml_t" compose.dir)" "$ml_t")"
                     EXIT_CODE=1
@@ -1566,7 +1661,7 @@ mint_links() {
 # mint_notes ID: before ID is removed, the tokens its links made that stay behind (the partner
 # that made one keeps it: the picker cannot take a token back). As the tool, its tokens stay on
 # the partner; as the partner, kept (not purged), it keeps the tokens the tool loses from its
-# links block, so adding it back stops at the first one until they are removed from it.
+# links block, whose values are kept (keep_minted) and go back when the partner is added back.
 mint_notes() {
     all_links >"$TMP/links.mn"
     while IFS="$TAB" read -r mn_t mn_p mn_at; do
@@ -1585,7 +1680,7 @@ mint_notes() {
                 say "  $mn_t leaves the tokens $mn_names on $mn_p, which still accepts them (its kept settings hold them): remove them from $mn_p's tokens file if $mn_t is not coming back"
             fi
         else
-            say "  $mn_p keeps the tokens $mn_names it made for $mn_t, which loses them from its links block: remove them from $mn_p's tokens file before adding $mn_p back, or that install stops when it asks for them"
+            say "  $mn_p keeps the tokens $mn_names it made for $mn_t, which loses them from its links block: their values are kept in $MINTED/$mn_t/$mn_p (mode 0600) and go back in that block when $mn_p is added back, so none is made again"
         fi
     done <"$TMP/links.mn"
 }
@@ -2247,7 +2342,13 @@ remove_tool() {
             say "  deleted $rm_dir"
         fi
     fi
+    [ "$PURGE" = 0 ] || purge_kept "$rm_id"
     FRESH=
+    # A link this removal puts back in place (the dashboard goes, so a broker installed on its
+    # own is AgentXDR's again) gets back the tokens kept when it left; a link it takes away
+    # keeps its tokens (wire), except the ones a purged partner made.
+    [ "$PURGE" = 0 ] || PURGED=$rm_id
+    mint_links kept
     rewire_installed
     [ "$rm_kind" = stack ] || sync_overlays "$(dash_on)"
     sync_tools_env

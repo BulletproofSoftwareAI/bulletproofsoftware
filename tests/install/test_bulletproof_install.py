@@ -2251,12 +2251,116 @@ def test_removing_either_names_the_tokens_left_and_agentxdr_leaves_the_network_f
     # The broker goes: AgentXDR leaves its network before the broker's `down` removes it.
     world.log.write_text("")
     proc = ok(world.run("--remove", "authz-broker", "--yes"))
-    assert f"authz-broker keeps the tokens {names} it made for agentxdr" in proc.stdout
+    assert (f"authz-broker keeps the tokens {names} it made for agentxdr, which loses them from "
+            f"its links block: their values are kept in {kept(world)} (mode 0600) and go back in "
+            f"that block when authz-broker is added back, so none is made again") in proc.stdout
+    assert "remove them from authz-broker's tokens file before adding" not in proc.stdout
     calls = world.calls()
     down = calls.index(f"{broker_compose(world)} down")
     assert calls.index(f"docker | {run_dir(world)} | compose up -d") < down
     assert not overlay(world).exists() and links_block(world.env_file("agentxdr")) == []
     assert world.installed() == ["agentxdr"]
+
+
+def kept(world) -> Path:
+    """The folder that keeps the values of the tokens the broker made for AgentXDR."""
+    return world.bp / "minted" / "agentxdr" / "authz-broker"
+
+
+def kept_values(world) -> dict:
+    d = kept(world)
+    return {f.name: f.read_text().strip() for f in d.iterdir()} if d.is_dir() else {}
+
+
+def wired_tokens(world) -> dict:
+    return {k: v for k, v in (ln.split("=", 1) for ln in wired_block(world)) if k != "AGENTXDR_BROKER_URL"}
+
+
+def test_tokens_the_dashboard_takes_over_are_kept_and_go_back_when_it_goes(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    env = world.env_file("agentxdr")
+    # A dry run of the dashboard keeps nothing on disk.
+    ok(world.run("--add", "dashboard", "--dry-run"))
+    assert not (world.bp / "minted").exists() and links_block(env) == wired_block(world)
+    proc = ok(world.run("--add", "dashboard", "--yes"))
+    assert links_block(env) == [] and kept_values(world) == wired_tokens(world)
+    assert f"agentxdr: kept AGENTXDR_BROKER_TOKEN in {kept(world)}/AGENTXDR_BROKER_TOKEN" in proc.stdout
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+    # The dashboard goes: the broker of its own is AgentXDR's again, and the kept tokens go
+    # back in its block; none is asked for again, so no duplicate name stops it.
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "dashboard", "--yes"))
+    assert mints(world) == [] and links_block(env) == wired_block(world)
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    assert kept_values(world) == {}
+    assert "put AGENTXDR_BROKER_TOKEN back" in proc.stdout
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+    # The broker restarts, then AgentXDR starts again to read them.
+    calls = world.calls()
+    restart = calls.index(f"{broker_compose(world)} restart authz-broker")
+    assert restart < len(calls) - 1 and calls[-1] == f"docker | {run_dir(world)} | compose up -d"
+    # And a later run asks for none.
+    world.log.write_text("")
+    ok(world.run("--add", "authz-broker", "--yes"))
+    assert mints(world) == []
+
+
+def test_a_broker_removed_with_its_data_kept_gets_the_same_tokens_back(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    env = world.env_file("agentxdr")
+    ok(world.run("--remove", "authz-broker", "--dry-run"))
+    assert not (world.bp / "minted").exists() and links_block(env) == wired_block(world)
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    assert links_block(env) == [] and kept_values(world) == wired_tokens(world)
+    world.log.write_text("")
+    proc = ok(world.run("--add", "authz-broker", "--yes"))
+    assert mints(world) == [] and links_block(env) == wired_block(world)
+    assert kept_values(world) == {} and "already exists" not in proc.stderr
+    calls = world.calls()
+    assert calls.index(f"{broker_compose(world)} restart authz-broker") < max(
+        i for i, c in enumerate(calls) if c == f"docker | {run_dir(world)} | compose up -d")
+
+
+def test_a_purge_deletes_the_tokens_kept_for_the_purged_broker_and_the_next_install_mints(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert kept_values(world) == wired_tokens(world)
+    proc = ok(world.run("--remove", "authz-broker", "--purge", "--dry-run"))
+    assert f"would delete {kept(world)}: the tokens authz-broker made for agentxdr die" in proc.stdout
+    assert kept_values(world) == wired_tokens(world)
+    proc = ok(world.run("--remove", "authz-broker", "--purge", "--yes"))
+    assert f"deleted {kept(world)}: the tokens authz-broker made for agentxdr" in proc.stdout
+    assert not kept(world).exists()
+    ok(world.run("--remove", "dashboard", "--yes"))
+    # The purged broker's data, its tokens' hashes with it, is gone.
+    (world.stub / "broker-tokens").unlink()
+    world.log.write_text("")
+    ok(world.run("--add", "authz-broker", "--yes"))
+    assert len(mints(world)) == 2 and links_block(world.env_file("agentxdr")) == wired_block(world)
+    # A purge straight from the block keeps none either.
+    ok(world.run("--remove", "authz-broker", "--purge", "--yes"))
+    assert not kept(world).exists() and links_block(world.env_file("agentxdr")) == []
+
+
+def test_purging_the_tool_deletes_its_kept_tokens(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    assert kept_values(world) == wired_tokens(world)
+    proc = ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    assert f"deleted {world.bp / 'minted' / 'agentxdr'} (the tokens kept for its links)" in proc.stdout
+    assert not (world.bp / "minted" / "agentxdr").exists()
+
+
+def test_kept_tokens_are_private(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    root = world.bp / "minted"
+    for d in (root, root / "agentxdr", kept(world)):
+        assert stat.S_IMODE(d.stat().st_mode) == 0o700, d
+    files = list(kept(world).iterdir())
+    assert sorted(f.name for f in files) == ["AGENTXDR_BROKER_CONTAIN_TOKEN", "AGENTXDR_BROKER_TOKEN"]
+    for f in files:
+        assert stat.S_IMODE(f.stat().st_mode) == 0o600, f
 
 
 @pytest.mark.parametrize("change,message", [
