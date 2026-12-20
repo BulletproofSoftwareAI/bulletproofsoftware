@@ -283,7 +283,7 @@ check_project() {
     cp_raw=$(cat_list "tools.$cp_i.compose.args" | awk 'p { print; exit } $0 == "-p" || $0 == "--project-name" { p = 1 }')
     case $cp_raw in *"{home_id}"*) ;; *) return 0 ;; esac
     cp_dir=$(expand "$(cat_get "tools.$cp_i.compose.dir")" "$1")
-    if [ ! -f "$BP_HOME/home-id" ] || [ ! -s "$BP_HOME/home-id" ]; then
+    if [ ! -f "$BP_HOME/home-id" ] || [ -z "$(tr -d '[:space:]' <"$BP_HOME/home-id")" ]; then
         die "$1: $BP_HOME/home-id, the id its compose project is named with, is missing, so the project it runs in is unknown; nothing was changed. Write that id back to the file (COMPOSE_PROJECT_NAME in $cp_dir/.env names the project) and run this again"
     fi
     cp_want=$(expand "$cp_raw" "$1")
@@ -1585,10 +1585,13 @@ mint_one() {
     # named with an empty id.
     case $mo_raw in
         *"{home_id}"*)
-            [ "$DRY" = 1 ] || [ -s "$BP_HOME/home-id" ] ||
+            [ "$DRY" = 1 ] || [ -n "$(tr -d '[:space:]' <"$BP_HOME/home-id" 2>/dev/null)" ] ||
                 die "$mo_t: the token $mo_k needs is named with this install home's id, but $BP_HOME/home-id is missing; no token was made and nothing further was changed. Write that id back to the file (COMPOSE_PROJECT_NAME in $mo_dir/.env ends with it) and run this again"
             ;;
     esac
+    # The partner's compose project must be the one its folder records (an id that is wrong,
+    # not only missing, names another project): checked before any compose command for it.
+    [ "$DRY" = 1 ] || check_project "$mo_p"
     # A value kept when the token left the block (keep_minted) goes back, through wire: the
     # partner still has the token, so none is made. The partner and the tool restart as after
     # a mint (mint_links).

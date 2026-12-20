@@ -2428,6 +2428,22 @@ def test_putting_kept_tokens_back_without_the_home_id_runs_nothing_in_the_broker
     assert kept_values(world) == tokens and links_block(world.env_file("agentxdr")) == []
 
 
+@pytest.mark.parametrize("home_id", ["\n", "0123456789abcdef0123456789abcdef\n"])
+def test_a_blank_or_wrong_home_id_runs_nothing_in_another_brokers_project(world, home_id):
+    # A home-id that is only a newline, or names another id, would make -p name the wrong
+    # project: the broker's own folder records the right one, and nothing runs until they agree.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    tokens = kept_values(world)
+    (world.bp / "home-id").write_text(home_id)
+    world.log.write_text("")
+    proc = world.run("--remove", "dashboard", "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert "home-id" in proc.stderr and "and run this again" in proc.stderr, proc.stderr
+    assert not any(str(broker_run(world)) in c for c in world.calls()), world.calls()
+    assert kept_values(world) == tokens and links_block(world.env_file("agentxdr")) == []
+
+
 @pytest.mark.parametrize("change,message", [
     (lambda link: link["mint"][0].update(command=["aab-entrypoint", "token", "create", "other"]),
      "mints AGENTXDR_BROKER_TOKEN without a service, a token name, or a command that names that token"),
