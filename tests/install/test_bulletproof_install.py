@@ -2639,6 +2639,24 @@ def test_the_broker_s_rewire_restart_without_its_home_id_is_skipped_with_a_warni
             f"links") in proc.stderr
     assert f"then start it with 'docker compose up -d' in {broker_run(world)}" in proc.stderr
     assert links_block(benv) == [] and hold_kept(world).read_text().strip() == token
+    # AgentXDR's own overlay was not rewritten to join bp-authz-broker-_default before its down.
+    assert f"docker | {run_dir(world)} | compose up -d" not in world.calls()
+
+
+def test_an_overlay_joining_the_broker_is_left_as_it_is_without_the_home_id(world):
+    # Removing any other tool syncs every overlay: with home-id gone, AgentXDR's join to the
+    # broker's network would be rewritten to bp-authz-broker-_default and AgentXDR restarted
+    # off the broker. It is left as it is, with a warning.
+    ok(world.run("--tools", "authz-broker,agentxdr,governance", "--yes"))
+    before = overlay(world).read_text()
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "governance", "--yes"))
+    assert overlay(world).read_text() == before and "bp-authz-broker-_default" not in before
+    assert f"docker | {run_dir(world)} | compose up -d" not in world.calls()
+    assert (f"authz-broker: {world.bp}/home-id, the id its compose project is named with, is "
+            f"missing, so the project it runs in is unknown: agentxdr's compose.override.yaml, "
+            f"which joins authz-broker's network, is left as it is") in proc.stderr
 
 
 # --- Follow-ups of the AgentXDR-broker link (#172) ---

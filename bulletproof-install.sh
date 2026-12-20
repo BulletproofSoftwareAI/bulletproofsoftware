@@ -280,7 +280,8 @@ ensure_home_id() {
 # home-id is gone (a new id would name an empty project: its down would succeed and leave the
 # tool running) or when the compose folder's .env records another COMPOSE_PROJECT_NAME. With
 # "warn" (its restart late in a run, after its links block changed), the problem is a warning
-# and it returns 1, so the caller runs no compose command for the tool.
+# and it returns 1, so the caller runs no compose command for the tool; with "warn NOTE" (the
+# caller acts on another tool that names its project) the warning says NOTE instead.
 check_project() {
     cp_i=$(tool_idx "$1")
     cp_raw=$(cat_list "tools.$cp_i.compose.args" | awk 'p { print; exit } $0 == "-p" || $0 == "--project-name" { p = 1 }')
@@ -305,7 +306,11 @@ check_project() {
         fi
     fi
     [ "${2-}" = warn ] || die "$1: $cp_why; nothing was changed. $cp_fix$cp_and run this again"
-    warn "$1: $cp_why: it is not started again with its new links. $cp_fix, then start it with 'docker compose up -d' in $cp_dir"
+    if [ -n "${3-}" ]; then
+        warn "$1: $cp_why: $3. $cp_fix"
+    else
+        warn "$1: $cp_why: it is not started again with its new links. $cp_fix, then start it with 'docker compose up -d' in $cp_dir"
+    fi
     return 1
 }
 
@@ -849,6 +854,15 @@ sync_overlays() {
     # shellcheck disable=SC2013
     for sy_id in $(cat "$WSTATE"); do
         in_list "$sy_id" "${FRESH:-}" && continue
+        # A partner whose network a link of it joins, whose compose project names {home_id}:
+        # with home-id missing or naming another id, that network's name is unknown, so its
+        # file is left as it is (never rewritten to join a project of an empty or wrong id).
+        sy_skip=0
+        for sy_p in $(join_partners "$sy_id"); do
+            link_on "$sy_p" || continue
+            check_project "$sy_p" warn "$sy_id's compose.override.yaml, which joins $sy_p's network, is left as it is and $sy_id is not started again" || sy_skip=1
+        done
+        [ "$sy_skip" = 0 ] || continue
         sync_overlay "$sy_id" "$1"
         if [ "$OVERLAY_CHANGED" = 1 ]; then
             compose_in "$sy_id" up -d && continue
