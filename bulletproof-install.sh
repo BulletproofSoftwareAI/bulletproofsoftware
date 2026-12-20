@@ -852,8 +852,11 @@ sync_overlays() {
         sync_overlay "$sy_id" "$1"
         if [ "$OVERLAY_CHANGED" = 1 ]; then
             compose_in "$sy_id" up -d && continue
+            # What the file had become (a join alone is written with WANT 0 too).
+            sy_did=removed
+            [ ! -f "$(overlay_target "$sy_id")" ] || sy_did=written
             [ "$DRY" = 1 ] || overlay_undo "$sy_id"
-            die "$sy_id: starting it again with its compose.override.yaml $([ "$1" = 1 ] && echo written || echo removed) failed, so that file is put back as it was. What was done before it is kept; run the same command again to go on ('docker compose up -d' in $(expand "$(tf "$sy_id" compose.dir)" "$sy_id") shows why)"
+            die "$sy_id: starting it again with its compose.override.yaml $sy_did failed, so that file is put back as it was. What was done before it is kept; run $([ "${SY_ADD:-0}" = 1 ] && echo "--add $sy_id" || echo "the same command") again to go on ('docker compose up -d' in $(expand "$(tf "$sy_id" compose.dir)" "$sy_id") shows why)"
         fi
     done
 }
@@ -1719,8 +1722,8 @@ mint_stop_restart() {
 # installed; then restart each partner that made one, then each tool that got one (unless its
 # compose.override.yaml is about to change: sync_overlays starts it then). A dry run prints
 # what it would run. With "kept" (a removal that puts a link back in place: the dashboard goes,
-# so AgentXDR's broker installed on its own is linked again) only kept values go back, none is
-# made, and each tool that got one starts again whatever its overlay.
+# so AgentXDR's broker installed on its own is linked again) only kept values go back and none
+# is made; the removal's sync_overlays then starts a tool whose overlay changes.
 mint_links() {
     ml_kept=${1-}
     : >"$TMP/mint.partners"
@@ -1747,7 +1750,7 @@ mint_links() {
     while IFS="$TAB" read -r ml_t ml_at; do
         if ! in_list "$ml_t" "$ml_done"; then
             ml_done="$ml_done $ml_t"
-            if [ -n "$ml_kept" ] || in_list "$ml_t" "${FRESH:-}" || ! overlay_pending "$ml_t"; then
+            if in_list "$ml_t" "${FRESH:-}" || ! overlay_pending "$ml_t"; then
                 compose_in "$ml_t" up -d </dev/null || {
                     warn "$ml_t: restarting it with its new token failed; run 'docker compose up -d' in $(expand "$(tf "$ml_t" compose.dir)" "$ml_t")"
                     EXIT_CODE=1
@@ -2507,7 +2510,10 @@ remove_tool() {
     [ "$PURGE" = 0 ] || PURGED=$rm_id
     mint_links kept
     rewire_installed
-    [ "$rm_kind" = stack ] || sync_overlays "$(dash_on)"
+    # Every tool's overlay again, the stack's removal too: a link it put back in place (AgentXDR
+    # to a broker installed on its own) joins that partner's network again. Its tool is no
+    # longer installed, so a failed start is retried with --add of the tool that did not start.
+    SY_ADD=1 sync_overlays "$(dash_on)"
     sync_tools_env
     rm_deg=$(degraded "$(tr '\n' ' ' <"$WSTATE")")
     if [ -n "$rm_deg" ]; then

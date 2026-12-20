@@ -2701,8 +2701,9 @@ def test_a_repeated_add_retries_agentxdr_s_join_to_the_broker_s_network(world):
     # its compose.override.yaml is put back as it was (absent) and the run stops.
     proc = world.run("--add", "authz-broker", "--yes", STUB_FAIL="compose up -d")
     assert proc.returncode == 1
-    assert "agentxdr: starting it again with its compose.override.yaml" in proc.stderr
-    assert "failed, so that file is put back as it was" in proc.stderr
+    # The file was written (a join alone, with no dashboard), and the message says so.
+    assert ("agentxdr: starting it again with its compose.override.yaml written failed, so that "
+            "file is put back as it was") in proc.stderr
     assert not overlay(world).exists() and links_block(world.env_file("agentxdr")) == wired_block(world)
     assert world.installed() == ["agentxdr", "authz-broker"]
     # A broker that is stopped by then stops the retry before anything changes.
@@ -2746,3 +2747,28 @@ def test_a_partner_that_is_not_running_stops_the_add_before_any_change(world, in
     ok(world.run("--add", added, "--yes"))
     assert links_block(world.env_file("agentxdr")) == wired_block(world)
     assert links_block(world.env_file("authz-broker")) == hold_block(world)
+
+
+def test_removing_the_dashboard_joins_agentxdr_to_a_broker_of_its_own_again(world):
+    # #172 item 4: with the dashboard gone, the broker installed on its own is AgentXDR's again.
+    # Its tokens come back (kept store) and its compose.override.yaml joins the broker's
+    # network again, so it reaches http://authz-broker:8440 without another --add.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert "bp-link-" not in overlay(world).read_text()
+    world.log.write_text("")
+    ok(world.run("--remove", "dashboard", "--yes"))
+    text = overlay(world).read_text()
+    assert f"name: {home_project(world.bp)}_default" in text and "_xdr" not in text
+    assert links_block(world.env_file("agentxdr")) == wired_block(world)
+    calls = world.calls()
+    up = f"docker | {run_dir(world)} | compose up -d"
+    down = next(i for i, c in enumerate(calls)
+                if c.startswith(f"docker | {world.stack} |") and c.endswith(" down"))
+    restart = calls.index(f"{broker_compose(world)} restart authz-broker")
+    ups = [i for i, c in enumerate(calls) if c == up]
+    # Off the stack before its down, then once more, joined and with its tokens, after the
+    # broker restarted to load them.
+    assert len(ups) == 2 and ups[0] < down < restart < ups[1]
+    world.log.write_text("")
+    assert "nothing to add" in ok(world.run("--add", "agentxdr", "--yes")).stdout
