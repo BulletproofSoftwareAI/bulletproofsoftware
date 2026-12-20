@@ -134,6 +134,20 @@ case "$*" in
         echo "$name" >>"$STUB_DIR/broker-tokens"
         if [ -n "${STUB_MINT_OUTPUT+set}" ]; then printf "$STUB_MINT_OUTPUT"; else echo "EXAMPLE-minted-$name"; fi
         echo "(shown once; only its hash is stored in /var/lib/aab/node/tokens.yaml)" >&2 ;;
+    # AgentXDR's token create, through the catalog's sh -c wrapper (the token name is its last
+    # argument): the wrapper prints the token alone; a name AgentXDR already has exits 2 with
+    # nothing on stdout. STUB_XDR_MINT_OUTPUT replaces what it prints.
+    *" exec -T agentxdr sh -c "*)
+        for a in "$@"; do name=$a; done
+        if grep -qxF "$name" "$STUB_DIR/agentxdr-tokens" 2>/dev/null; then
+            echo "error: a token named '$name' already exists" >&2
+            exit 2
+        fi
+        echo "$name" >>"$STUB_DIR/agentxdr-tokens"
+        if [ -n "${STUB_XDR_MINT_OUTPUT+set}" ]; then printf "$STUB_XDR_MINT_OUTPUT"; else echo "EXAMPLE-minted-$name"; fi ;;
+    # AgentXDR's down -v (--remove agentxdr --purge) deletes its volume, and with it its tokens file.
+    *"compose down -v")
+        case $(pwd) in */bp-agentxdr | */bp-agentxdr/run) rm -f "$STUB_DIR/agentxdr-tokens" ;; esac ;;
     "ps -q --filter label=com.docker.compose.project=$STUB_RUNNING") echo c0 ;;
     # The project Compose resolves in a folder: COMPOSE_PROJECT_NAME, else a "<folder><TAB><name>"
     # line in $STUB_DIR/compose-names (what a user's compose.override.yaml names, say), else
@@ -2047,9 +2061,34 @@ def test_the_catalog_wires_agentxdr_to_a_broker_of_its_own_with_two_minted_token
         assert m["name"] in m["command"]
     assert XDR_BROKER["join"] == {"service": "agentxdr", "network": "default"}
     assert "AGENTXDR_MODE=enforce" in XDR_BROKER["wired"]
-    # The broker's reverse link stays a step by hand (ruling D5).
+    # The broker's reverse link, its hold check, is wired too (#175; replaces ruling D5's step by
+    # hand): AgentXDR mints an ingest token for it, and the broker reaches AgentXDR by name on
+    # its own project network, which AgentXDR's link joins.
     back = next(link for link in TOOLS["authz-broker"]["optional_links"] if link["tool"] == "agentxdr")
-    assert back["manual"] and back["without"] and "mint" not in back and "set" not in back
+    assert "manual" not in back and "join" not in back
+    assert back["set"] == {"AAB_AGENTXDR_URL": "http://agentxdr:8701"}
+    [m] = back["mint"]
+    assert (m["key"], m["service"], m["name"]) == (
+        "AAB_AGENTXDR_TOKEN", "agentxdr", "authz-broker-hold-{home_id}")
+    assert m["command"][:2] == ["sh", "-c"] and m["command"][3:] == ["sh", m["name"]]
+    assert 'agentxdr token create --name "$1" --role ingest' in m["command"][2]
+    # Whenever AgentXDR cannot answer, the broker holds riskier calls: the install says so.
+    assert "whenever AgentXDR cannot answer" in back["wired"]
+
+
+def test_agentxdr_s_mint_wrapper_prints_the_token_line_alone():
+    """The wrapper keeps only the line after AgentXDR's "(shown once):" header (agentxdr cli.py
+    _token_create prints a header, the token, and a restart hint), and passes a refusal on."""
+    [m] = next(link for link in TOOLS["authz-broker"]["optional_links"] if link["tool"] == "agentxdr")["mint"]
+    fake = ("agentxdr() { [ \"$4\" = taken ] && { echo \"error: a token named 'taken' already exists\" >&2; return 2; }\n"
+            "  echo \"token $4 ['ingest'] added to /data/tokens.yaml (shown once):\"; echo adr_EXAMPLE; "
+            "echo 'restart `agentxdr serve` to load it'; }\n")
+    run = lambda name: subprocess.run(["sh", "-c", fake + m["command"][2], "sh", name],
+                                      capture_output=True, text=True)
+    good = run("authz-broker-hold-x")
+    assert (good.returncode, good.stdout) == (0, "adr_EXAMPLE\n")
+    taken = run("taken")
+    assert taken.returncode == 2 and taken.stdout == ""
 
 
 @pytest.mark.parametrize("first,second", [("agentxdr", "authz-broker"), ("authz-broker", "agentxdr")])
@@ -2471,3 +2510,92 @@ def test_a_join_to_a_partner_with_no_compose_project_is_refused(world, tmp_path)
     assert proc.returncode == 1
     assert ("catalog: agentxdr joins authz-broker's compose network, but authz-broker's "
             "compose.args name no project (-p)") in proc.stderr
+
+
+# --- The broker's hold check to AgentXDR, wired by the picker (#175) ---
+#
+# The broker's link to AgentXDR mints an ingest token with AgentXDR's own command line, in
+# AgentXDR's compose project, into the broker's links block with AAB_AGENTXDR_URL; the broker
+# reaches AgentXDR by name on its own project network, which AgentXDR's link joins.
+
+HOLD_MINT = " | compose exec -T agentxdr sh -c "
+
+
+def hold_mints(world) -> list[str]:
+    return [c for c in world.calls() if HOLD_MINT in c]
+
+
+def hold_block(world) -> list[str]:
+    return ["AAB_AGENTXDR_URL=http://agentxdr:8701",
+            f"AAB_AGENTXDR_TOKEN=EXAMPLE-minted-authz-broker-hold-{hid(world)}"]
+
+
+def hold_kept(world) -> Path:
+    return world.bp / "minted" / "authz-broker" / "agentxdr" / "AAB_AGENTXDR_TOKEN"
+
+
+@pytest.mark.parametrize("tools", ["agentxdr,authz-broker", "authz-broker,agentxdr"])
+def test_both_installed_wire_the_broker_s_hold_check_with_an_agentxdr_ingest_token(world, tools):
+    proc = ok(world.run("--tools", tools, "--yes"))
+    h = hid(world)
+    [m] = hold_mints(world)
+    assert m.startswith(f"docker | {run_dir(world)} | compose exec -T agentxdr sh -c ")
+    assert m.endswith(f" sh authz-broker-hold-{h}") and "--role ingest" in m
+    env = world.env_file("authz-broker")
+    assert links_block(env) == hold_block(world)
+    assert stat.S_IMODE(env.stat().st_mode) == 0o600
+    assert links_block(world.env_file("agentxdr")) == wired_block(world)
+    calls = world.calls()
+    # AgentXDR restarts to load the token before the broker is recreated to read it.
+    restart = calls.index(f"docker | {run_dir(world)} | compose restart agentxdr")
+    ups = [i for i, c in enumerate(calls) if c == f"{broker_compose(world)} up -d"]
+    assert len(ups) == 1 and calls.index(m) < restart < ups[0]
+    out = proc.stdout + proc.stderr
+    assert "EXAMPLE-minted" not in out
+    assert f"authz-broker: minting AAB_AGENTXDR_TOKEN: agentxdr makes the token authz-broker-hold-{h}" in proc.stdout
+    assert "the broker asks AgentXDR to check each call before it answers" in proc.stdout
+    assert "whenever AgentXDR cannot answer" in proc.stdout
+    assert "authz-broker without agentxdr" not in proc.stdout
+    # A second run asks AgentXDR for no token.
+    world.log.write_text("")
+    ok(world.run("--tools", tools, "--yes"))
+    assert hold_mints(world) == [] and links_block(env) == hold_block(world)
+
+
+def test_removing_agentxdr_unwires_the_hold_check_and_keeps_its_token_for_the_way_back(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    token = hold_block(world)[1].split("=", 1)[1]
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "agentxdr", "--yes"))
+    # The broker stops asking AgentXDR, which is gone, and is recreated to drop the setting.
+    assert links_block(world.env_file("authz-broker")) == []
+    assert f"{broker_compose(world)} up -d" in world.calls()
+    assert hold_kept(world).read_text().strip() == token
+    assert stat.S_IMODE(hold_kept(world).stat().st_mode) == 0o600
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+    # AgentXDR's data was kept, so it still holds the token: adding it back asks for none.
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    assert hold_mints(world) == [] and "already exists" not in proc.stderr
+    assert links_block(world.env_file("authz-broker")) == hold_block(world)
+    assert not hold_kept(world).exists()
+
+
+def test_purging_agentxdr_drops_the_hold_token_and_a_new_agentxdr_mints_a_new_one(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    # The token died with AgentXDR's data: none is kept, and the broker no longer asks.
+    assert not hold_kept(world).exists()
+    assert links_block(world.env_file("authz-broker")) == []
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    assert len(hold_mints(world)) == 1 and "already exists" not in proc.stderr
+    assert links_block(world.env_file("authz-broker")) == hold_block(world)
+
+
+def test_a_hold_token_agentxdr_prints_wrong_is_refused_before_it_is_written(world):
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    proc = world.run("--add", "agentxdr", "--yes", STUB_XDR_MINT_OUTPUT="adr_one\\nadr_two\\n")
+    assert proc.returncode != 0
+    assert "printed no single token line, so AAB_AGENTXDR_TOKEN is not written" in proc.stderr
+    assert "AAB_AGENTXDR_TOKEN" not in world.env_file("authz-broker").read_text()

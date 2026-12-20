@@ -631,8 +631,29 @@
       "optional_links": [
         {
           "tool": "agentxdr",
-          "without": "the broker neither asks AgentXDR to check a call before it answers (so AgentXDR cannot hold a call policy allows) nor sends it decision events; if AAB_AGENTXDR_URL is still set in its run/.env from a manual setup, it keeps checking and holds riskier calls while AgentXDR is unreachable: unset AAB_AGENTXDR_URL and AAB_AGENTXDR_TOKEN there and recreate the broker container",
-          "manual": "set AAB_AGENTXDR_URL and AAB_AGENTXDR_TOKEN in the broker's run/.env (its docs/OPERATIONS.md)"
+          "env": [
+            "AAB_AGENTXDR_URL",
+            "AAB_AGENTXDR_TOKEN"
+          ],
+          "set": {
+            "AAB_AGENTXDR_URL": "http://agentxdr:8701"
+          },
+          "mint": [
+            {
+              "key": "AAB_AGENTXDR_TOKEN",
+              "service": "agentxdr",
+              "name": "authz-broker-hold-{home_id}",
+              "command": [
+                "sh",
+                "-c",
+                "out=$(agentxdr token create --name \"$1\" --role ingest) || exit; printf '%s\\n' \"$out\" | awk 'p { print; exit } /\\(shown once\\):$/ { p = 1 }'",
+                "sh",
+                "authz-broker-hold-{home_id}"
+              ]
+            }
+          ],
+          "wired": "the broker asks AgentXDR to check each call before it answers (POST /v1/check): with AGENTXDR_MODE=enforce, AgentXDR holds unlabeled, irreversible and financial calls and exfiltration for a verdict, and can then contain the agent; whenever AgentXDR cannot answer (stopped, restarting or upgrading), in either mode, the broker holds unlabeled, irreversible and financial calls and lets read_only and reversible calls through",
+          "without": "the broker does not ask AgentXDR to check a call before it answers, so AgentXDR cannot hold a call policy allows, and AgentXDR learns no sink trust from the broker, so its exfiltration rule and the contain-exfiltration playbook never fire"
         }
       ]
     },
