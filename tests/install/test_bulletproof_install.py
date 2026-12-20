@@ -894,6 +894,21 @@ def test_a_lost_home_id_beside_a_kept_broker_stops_the_reinstall(world):
     assert not any("install.sh ran" in c for c in world.calls())
 
 
+def test_a_dry_run_shows_the_kept_broker_s_project_blocker_the_real_run_stops_at(world):
+    # A dry run used to say it would make a new id and install, while the real run refused.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    project = home_project(world.bp)
+    ok(world.run("--remove", "authz-broker", "--yes"))
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    for flag in ("--dry-run", "--yes"):
+        proc = world.run("--tools", "authz-broker", flag)
+        assert proc.returncode == 1, proc.stdout
+        assert f"still records the compose project {project}, but {world.bp}/home-id is gone" in proc.stderr
+        assert "would make" not in proc.stdout and not (world.bp / "home-id").exists()
+    assert not any("install.sh ran" in c for c in world.calls())
+
+
 def test_the_home_id_is_made_before_the_install_or_the_install_stops(world):
     # Made in the installer's own shell: a home-id it cannot write stops the run before the
     # broker's install.sh runs, instead of starting it under an empty project name.
@@ -2606,6 +2621,24 @@ def test_a_hold_token_agentxdr_prints_wrong_is_refused_before_it_is_written(worl
     assert proc.returncode != 0
     assert "printed no single token line, so AAB_AGENTXDR_TOKEN is not written" in proc.stderr
     assert "AAB_AGENTXDR_TOKEN" not in world.env_file("authz-broker").read_text()
+
+
+def test_the_broker_s_rewire_restart_without_its_home_id_is_skipped_with_a_warning(world):
+    # Removing AgentXDR changes the broker's links (its hold check goes). With home-id gone, its
+    # restart would run in bp-authz-broker- with an empty id: it is skipped, and the warning says
+    # how to put it right; the links block is still brought up to date and its token kept.
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    token = hold_block(world)[1].split("=", 1)[1]
+    benv = world.env_file("authz-broker")
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    proc = ok(world.run("--remove", "agentxdr", "--yes"))
+    assert not any(str(broker_run(world)) in c for c in world.calls()), world.calls()
+    assert (f"authz-broker: {world.bp}/home-id, the id its compose project is named with, is "
+            f"missing, so the project it runs in is unknown: it is not started again with its new "
+            f"links") in proc.stderr
+    assert f"then start it with 'docker compose up -d' in {broker_run(world)}" in proc.stderr
+    assert links_block(benv) == [] and hold_kept(world).read_text().strip() == token
 
 
 # --- Follow-ups of the AgentXDR-broker link (#172) ---

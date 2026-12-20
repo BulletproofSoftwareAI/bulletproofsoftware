@@ -242,12 +242,9 @@ ensure_home_id() {
         die "$eh_file is not a file, so this install home has no id; nothing was changed"
     fi
     if [ ! -e "$eh_file" ]; then
-        if [ "$DRY" = 1 ]; then
-            printf '  would make %s, a random id of this install home (mode 0600)\n' "$eh_file"
-            return 0
-        fi
         # A kept tool folder may still record the project of an id this home lost: a new id
-        # would name an empty project beside it. Stop with the way back instead.
+        # would name an empty project beside it. Stop with the way back instead (a dry run
+        # too, so it shows the same stop).
         for eh_t in $1; do
             uses_home_id "$eh_t" || continue
             eh_dir=$(expand "$(cat_get "tools.$(tool_idx "$eh_t").compose.dir")" "$eh_t")
@@ -255,6 +252,10 @@ ensure_home_id() {
             [ -z "$eh_old" ] ||
                 die "$eh_t: $eh_dir/.env still records the compose project $eh_old, but $eh_file is gone; nothing was changed. Write that project's id (the part after its last '-') to $eh_file and run this again"
         done
+        if [ "$DRY" = 1 ]; then
+            printf '  would make %s, a random id of this install home (mode 0600)\n' "$eh_file"
+            return 0
+        fi
         # 128 random bits: homes on one Docker daemon never meet by chance.
         eh_new=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
         [ -n "$eh_new" ] || die "could not make a random id for $eh_file; nothing was changed"
@@ -277,23 +278,35 @@ ensure_home_id() {
 # check_project ID: before a backup or removal of a tool whose compose project (compose.args
 # "-p") names {home_id}, the project is the one it runs in. Refused, before any change, when
 # home-id is gone (a new id would name an empty project: its down would succeed and leave the
-# tool running) or when the compose folder's .env records another COMPOSE_PROJECT_NAME.
+# tool running) or when the compose folder's .env records another COMPOSE_PROJECT_NAME. With
+# "warn" (its restart late in a run, after its links block changed), the problem is a warning
+# and it returns 1, so the caller runs no compose command for the tool.
 check_project() {
     cp_i=$(tool_idx "$1")
     cp_raw=$(cat_list "tools.$cp_i.compose.args" | awk 'p { print; exit } $0 == "-p" || $0 == "--project-name" { p = 1 }')
     case $cp_raw in *"{home_id}"*) ;; *) return 0 ;; esac
     cp_dir=$(expand "$(cat_get "tools.$cp_i.compose.dir")" "$1")
+    cp_and=' and'
     if [ ! -f "$BP_HOME/home-id" ] || [ -z "$(tr -d '[:space:]' <"$BP_HOME/home-id")" ]; then
-        die "$1: $BP_HOME/home-id, the id its compose project is named with, is missing, so the project it runs in is unknown; nothing was changed. Write that id back to the file (COMPOSE_PROJECT_NAME in $cp_dir/.env names the project) and run this again"
+        cp_why="$BP_HOME/home-id, the id its compose project is named with, is missing, so the project it runs in is unknown"
+        cp_fix="Write that id back to the file (COMPOSE_PROJECT_NAME in $cp_dir/.env names the project)"
+    else
+        cp_want=$(expand "$cp_raw" "$1")
+        cp_have=$(env_value "$cp_dir/.env" COMPOSE_PROJECT_NAME)
+        if [ -z "$cp_have" ]; then
+            cp_why="$cp_dir/.env does not record its compose project (COMPOSE_PROJECT_NAME), so the project it runs in is unknown"
+            cp_fix="Add COMPOSE_PROJECT_NAME=$cp_want there if that is its project"
+            cp_and=', and'
+        elif [ "$cp_have" != "$cp_want" ]; then
+            cp_why="$cp_dir/.env records the compose project $cp_have, but $BP_HOME/home-id names $cp_want"
+            cp_fix="Put back the home-id that names $cp_have"
+        else
+            return 0
+        fi
     fi
-    cp_want=$(expand "$cp_raw" "$1")
-    cp_have=$(env_value "$cp_dir/.env" COMPOSE_PROJECT_NAME)
-    if [ -z "$cp_have" ]; then
-        die "$1: $cp_dir/.env does not record its compose project (COMPOSE_PROJECT_NAME), so the project it runs in is unknown; nothing was changed. Add COMPOSE_PROJECT_NAME=$cp_want there if that is its project, and run this again"
-    fi
-    if [ "$cp_have" != "$cp_want" ]; then
-        die "$1: $cp_dir/.env records the compose project $cp_have, but $BP_HOME/home-id names $cp_want; nothing was changed. Put back the home-id that names $cp_have and run this again"
-    fi
+    [ "${2-}" = warn ] || die "$1: $cp_why; nothing was changed. $cp_fix$cp_and run this again"
+    warn "$1: $cp_why: it is not started again with its new links. $cp_fix, then start it with 'docker compose up -d' in $cp_dir"
+    return 1
 }
 
 # expand TEXT ID: TEXT with {dir}, {stack}, {stack_env} and {home_id} filled in for tool ID.
@@ -1430,6 +1443,10 @@ rewire_installed() {
         in_list "$rw_id" "${FRESH:-}" && continue
         wire "$rw_id" ""
         if [ "$WIRE_CHANGED" = 1 ]; then
+            # A tool whose compose project names {home_id} restarts only in the project its
+            # folder records (check_project): with home-id missing, or naming another id, the
+            # restart is skipped with a warning instead of running under a wrong project.
+            check_project "$rw_id" warn || continue
             compose_in "$rw_id" up -d || warn "$rw_id: restarting it with its new links failed; run 'docker compose up -d' in its folder"
         fi
     done
