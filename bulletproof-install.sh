@@ -422,6 +422,14 @@ check_catalog() {
             fi
             c_m=$((c_m + 1))
         done
+        if cat_get "$c_path.stale.key" >/dev/null || cat_get "$c_path.stale.text" >/dev/null; then
+            case $(cat_get "$c_path.stale.key" || :) in
+                '' | [0-9]* | *[!A-Za-z0-9_]*) die "catalog: $c_t's link to $c_p has a stale key that is not a setting name" ;;
+            esac
+            if [ -z "$(cat_get "$c_path.stale.text" || :)" ] || [ -z "$(tf "$c_t" env_file)" ]; then
+                die "catalog: $c_t's link to $c_p has a stale key with no text, or $c_t has no env_file to read it in"
+            fi
+        fi
         if cat_get "$c_path.join.service" >/dev/null || cat_get "$c_path.join.network" >/dev/null; then
             case $(cat_get "$c_path.join.service" || :) in
                 '' | *[!A-Za-z0-9_.-]*) die "catalog: $c_t's link to $c_p joins no service of $c_t (join.service)" ;;
@@ -1943,23 +1951,39 @@ partners_running() {
     done <"$TMP/links.pr"
 }
 
-# degraded SET: one line per soft link whose partner is not in SET (or runs inside the
-# dashboard stack, out of reach of a tool beside it).
+# degraded SET [check]: one line per soft link whose partner is not in SET (or runs inside the
+# dashboard stack, out of reach of a tool beside it). A tool and a partner the dashboard stack
+# both run are linked by the stack itself, whether the partner was picked or not: its container
+# runs. With "check", instead, one line per link set up by hand (catalog "manual") with both in
+# place: a step to check, not a link known to be down. A partner that is gone while the tool's
+# own settings still name it (catalog "stale": its key set in the tool's env_file) gets that
+# link's "stale" text instead of "without": the tool still calls it.
 degraded() {
     all_links >"$TMP/links.dg"
     while IFS="$TAB" read -r dg_t dg_p dg_at; do
         if in_list "$dg_t" "$1"; then
             dg_w=$(cat_get "$dg_at.without")
-            if ! in_list "$dg_p" "$1"; then
-                printf '  %s without %s: %s\n' "$dg_t" "$dg_p" "$dg_w"
+            if ! in_list "$dg_p" "$1" && ! { in_dashboard "$dg_t" "$1" && in_dashboard "$dg_p" "$1"; }; then
+                [ "${2-}" != check ] || continue
+                dg_sk=$(cat_get "$dg_at.stale.key" || :)
+                dg_tf=$(tf "$dg_t" env_file)
+                if [ -n "$dg_sk" ] && [ -n "$dg_tf" ] && ! in_dashboard "$dg_t" "$1" &&
+                    [ -n "$(env_value "$(expand "$dg_tf" "$dg_t")" "$dg_sk")" ]; then
+                    printf '  %s still names %s (%s is set in %s): %s\n' "$dg_t" "$dg_p" "$dg_sk" "$(expand "$dg_tf" "$dg_t")" "$(expand "$(cat_get "$dg_at.stale.text")" "$dg_t")"
+                else
+                    printf '  %s without %s: %s\n' "$dg_t" "$dg_p" "$dg_w"
+                fi
+            elif ! in_list "$dg_p" "$1"; then
+                :
             elif in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" && has_env_links "$dg_t"; then
+                [ "${2-}" != check ] || continue
                 printf '  %s is not wired to %s, which runs inside the dashboard stack: %s\n' "$dg_t" "$dg_p" "$dg_w"
-            elif ! in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" &&
+            elif [ "${2-}" = check ] && ! in_dashboard "$dg_p" "$1" && ! in_dashboard "$dg_t" "$1" &&
                 [ -n "$(cat_get "$dg_at.manual")" ]; then
                 # Both installed is not both connected: a link marked manual is set up by hand
                 # (catalog "manual" says how) until a release wires it, and whether it was is
                 # not something the picker can see.
-                printf '  %s and %s are linked by hand (the picker cannot tell whether it is done): %s\n' "$dg_t" "$dg_p" "$(cat_get "$dg_at.manual")"
+                printf '  %s and %s are linked by hand (the picker cannot tell whether it is done): %s\n' "$dg_t" "$dg_p" "$(expand "$(cat_get "$dg_at.manual")" "$dg_t")"
             fi
         fi
     done <"$TMP/links.dg"
@@ -2120,6 +2144,11 @@ install_tools() {
     if [ -n "$it_deg" ]; then
         say "Soft links not in place (the install still succeeds):"
         say "$it_deg"
+    fi
+    it_chk=$(degraded "$it_after" check)
+    if [ -n "$it_chk" ]; then
+        say "Soft links to check (set up by hand):"
+        say "$it_chk"
     fi
     preflight "$it_own"
     install_needs "$it_own"
@@ -2637,6 +2666,11 @@ remove_tool() {
     if [ -n "$rm_deg" ]; then
         say "Soft links not in place:"
         say "$rm_deg"
+    fi
+    rm_chk=$(degraded "$(tr '\n' ' ' <"$WSTATE")" check)
+    if [ -n "$rm_chk" ]; then
+        say "Soft links to check (set up by hand):"
+        say "$rm_chk"
     fi
     if [ "$DRY" = 1 ]; then
         say "Dry run: nothing was changed."

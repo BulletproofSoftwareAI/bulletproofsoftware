@@ -844,11 +844,60 @@ def test_a_manual_link_is_reported_even_with_both_installed(world):
     # Both installed is not both connected: the gateway's broker link is set up by hand.
     proc = ok(world.run("--tools", "a2a-gateway,authz-broker", "--yes"))
     # It reads as a step to do by hand, not as a link known to be down: the picker cannot see
-    # whether it was done.
-    assert ("a2a-gateway and authz-broker are linked by hand (the picker cannot tell whether it is"
-            " done): point the gateway") in proc.stdout
+    # whether it was done. So it is listed under its own heading (#168).
+    line = ("a2a-gateway and authz-broker are linked by hand (the picker cannot tell whether it is"
+            " done): set AAB_URL")
+    out = proc.stdout
+    assert line in out
+    assert out.index("Soft links not in place") < out.index("Soft links to check (set up by hand):") < out.index(line)
+    # The hint names all three settings, where the node id is printed, and the recreate (#168).
+    gw = world.tool_dir("a2a-gateway")
+    for part in ("AAB_URL", "AAB_NODE_ID", "AAB_PEP_TOKEN", "prints on its Node id line",
+                 "/.well-known/aab-node.json", "run/first-run-tokens",
+                 f"in {gw}/.env, then recreate the gateway (docker compose up -d in {gw})"):
+        assert part in proc.stdout, part
     assert "is not wired to authz-broker" not in proc.stdout
     assert "authz-broker and agentxdr are linked by hand" not in proc.stdout  # AgentXDR is not installed
+
+
+@pytest.mark.parametrize("aab_url", [True, False])
+def test_removing_the_broker_tells_a_gateway_still_pointed_at_it_from_an_unconfigured_one(world, aab_url):
+    ok(world.run("--tools", "a2a-gateway,authz-broker", "--yes"))
+    env = world.env_file("a2a-gateway")
+    if aab_url:
+        with env.open("a") as f:
+            f.write("AAB_URL=http://EXAMPLE-broker:8440\n")
+    proc = ok(world.run("--remove", "authz-broker", "--yes"))
+    stale = f"a2a-gateway still names authz-broker (AAB_URL is set in {env}): the gateway keeps asking"
+    unset = "a2a-gateway without authz-broker: the gateway asks no broker for a decision"
+    if aab_url:
+        assert stale in proc.stdout and unset not in proc.stdout
+        gw = world.tool_dir("a2a-gateway")
+        assert ("add the broker back" in proc.stdout and
+                f"delete AAB_URL, AAB_NODE_ID and AAB_PEP_TOKEN from {gw}/.env" in proc.stdout and
+                f"recreate the gateway (docker compose up -d in {gw})" in proc.stdout)
+    else:
+        assert unset in proc.stdout and "still names authz-broker" not in proc.stdout
+    assert "linked by hand" not in proc.stdout
+
+
+def test_a_gateway_and_broker_the_dashboard_both_run_are_not_reported_apart(world):
+    # The broker the stack bundles is not in the pick list, but the stack's gateway uses it.
+    proc = ok(world.run("--tools", "dashboard,a2a-gateway", "--yes"))
+    assert "a2a-gateway without authz-broker" not in proc.stdout
+    assert "a2a-gateway without event-router" not in proc.stdout
+
+
+def test_a_catalog_link_with_a_broken_stale_entry_is_refused(world, tmp_path):
+    cat = json.loads(world.catalog.read_text())
+    link = next(lk for t in cat["tools"] if t["name"] == "a2a-gateway"
+                for lk in t["optional_links"] if lk["tool"] == "authz-broker")
+    link["stale"]["key"] = "AAB URL"
+    path = tmp_path / "stale.json"
+    path.write_text(json.dumps(cat))
+    proc = world.run("--list", BP_CATALOG=str(path))
+    assert proc.returncode == 1
+    assert "catalog: a2a-gateway's link to authz-broker has a stale key that is not a setting name" in proc.stderr
 
 
 def test_a_link_a_setup_script_pairs_is_not_called_manual(world):
