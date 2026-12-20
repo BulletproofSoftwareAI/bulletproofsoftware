@@ -1452,8 +1452,9 @@ rewire_installed() {
 # $MINTED/<tool>/<partner>/<KEY> (folders 0700, the file 0600, written whole). mint_one puts a
 # kept value back, through wire, before it would make that token again, so only a key with
 # neither a value in the block nor a kept one is minted. --purge of the partner deletes the
-# values kept for its tokens (its data, and so the tokens, are gone); --purge of the tool
-# deletes its own folder there.
+# values kept for its tokens (its data, and so the tokens, are gone); --purge of the tool keeps
+# them, and first moves there the ones its links block still holds, for each partner still
+# installed (it still holds the tokens), and deletes the ones of a partner that is gone.
 
 # kept_file ID PARTNER KEY: where the value of ID's KEY, which PARTNER made, is kept.
 kept_file() { printf '%s/%s/%s/%s' "$MINTED" "$1" "$2" "$3"; }
@@ -1477,27 +1478,62 @@ keep_minted() {
     say "  $1: kept $3 in $km_f (mode 0600; the value is not shown): $2 still accepts it, and it goes back in the links block when the link to $2 is in place again"
 }
 
-# purge_kept ID: on --purge of ID, the values kept for the tokens ID made (as a partner), and
-# ID's own folder of kept values (as the tool), are deleted (a dry run says so).
+# purge_kept ID: on --purge of ID, the values kept for the tokens ID made (as a partner) are
+# deleted (a dry run says so). As the tool, for each partner still installed, which still holds
+# the tokens and refuses their names again, ID's kept values stay, and the minted ones its links
+# block still holds are kept first, so installing ID beside it again puts them back and makes
+# none; the ones kept for a partner removed with its data kept stay too. It runs before ID's folder, and
+# so its links block, is deleted.
 purge_kept() {
-    [ -d "$MINTED" ] || return 0
-    for pk_d in "$MINTED"/*/"$1"; do
-        [ -d "$pk_d" ] || continue
-        pk_t=$(basename "$(dirname "$pk_d")")
-        if [ "$DRY" = 1 ]; then
-            printf '  would delete %s: the tokens %s made for %s die with its data\n' "$pk_d" "$1" "$pk_t"
-        else
-            rm -rf "$pk_d"
-            say "  deleted $pk_d: the tokens $1 made for $pk_t, kept for its return, died with its data"
-        fi
-    done
-    [ -d "$MINTED/$1" ] || return 0
-    if [ "$DRY" = 1 ]; then
-        printf '  would delete %s (the tokens kept for its links)\n' "$MINTED/$1"
-    else
-        rm -rf "${MINTED:?}/$1"
-        say "  deleted $MINTED/$1 (the tokens kept for its links)"
+    if [ -d "$MINTED" ]; then
+        for pk_d in "$MINTED"/*/"$1"; do
+            [ -d "$pk_d" ] || continue
+            pk_t=$(basename "$(dirname "$pk_d")")
+            if [ "$DRY" = 1 ]; then
+                printf '  would delete %s: the tokens %s made for %s die with its data\n' "$pk_d" "$1" "$pk_t"
+            else
+                rm -rf "$pk_d"
+                say "  deleted $pk_d: the tokens $1 made for $pk_t, kept for its return, died with its data"
+            fi
+        done
     fi
+    pk_file=$(tf "$1" env_file)
+    [ -z "$pk_file" ] || pk_file=$(expand "$pk_file" "$1")
+    pk_keep=
+    all_links >"$TMP/links.pk"
+    while IFS="$TAB" read -r pk_t pk_p pk_at; do
+        [ "$pk_t" = "$1" ] || continue
+        pk_n=$(cat_get "$pk_at.mint.#" || echo 0)
+        if [ "$pk_n" = 0 ] || ! is_installed "$pk_p"; then continue; fi
+        pk_any=0
+        [ ! -d "$MINTED/$1/$pk_p" ] || pk_any=1
+        pk_m=0
+        while [ "$pk_m" -lt "$pk_n" ]; do
+            pk_k=$(cat_get "$pk_at.mint.$pk_m.key")
+            pk_v=$(block_value "$pk_file" "$pk_k")
+            if [ -n "$pk_v" ]; then
+                keep_minted "$1" "$pk_p" "$pk_k" "$pk_v"
+                pk_any=1
+            fi
+            pk_m=$((pk_m + 1))
+        done
+        [ "$pk_any" = 1 ] || continue
+        pk_keep="$pk_keep $pk_p"
+        if [ "$DRY" = 1 ]; then
+            say "  would keep $MINTED/$1/$pk_p: the tokens $pk_p made for $1 stay kept because $pk_p still holds them; installing $1 beside it again puts them back and makes none, and --remove $pk_p --purge discards them"
+        else
+            say "  kept $MINTED/$1/$pk_p: the tokens $pk_p made for $1 stay kept because $pk_p still holds them; installing $1 beside it again puts them back and makes none, and --remove $pk_p --purge discards them"
+        fi
+    done <"$TMP/links.pk"
+    # A partner that is no longer installed was removed with its data kept (its purge deletes
+    # the values kept for it, above), so its data still holds these tokens: they stay too.
+    [ -d "$MINTED/$1" ] || return 0
+    for pk_d in "$MINTED/$1"/*; do
+        [ -e "$pk_d" ] || continue
+        pk_p=$(basename "$pk_d")
+        in_list "$pk_p" "$pk_keep" && continue
+        say "  $([ "$DRY" = 1 ] && echo 'would keep' || echo kept) $pk_d: $pk_p was removed with its data kept, which still holds these tokens; installing $1 beside it again puts them back and makes none (delete this folder only once $pk_p's data is gone)"
+    done
 }
 
 # block_value FILE KEY: KEY's value in FILE's links block ("" when none).
@@ -1544,6 +1580,15 @@ mint_one() {
     mo_name=$(expand "$mo_raw" "$mo_p")
     mo_file=$(expand "$(tf "$mo_t" env_file)" "$mo_t")
     mo_dir=$(expand "$(tf "$mo_p" compose.dir)" "$mo_p")
+    # The home's id names the token and the partner's compose project: without it, no compose
+    # command for the partner runs (put back, made, or restarted), so none runs in a project
+    # named with an empty id.
+    case $mo_raw in
+        *"{home_id}"*)
+            [ "$DRY" = 1 ] || [ -s "$BP_HOME/home-id" ] ||
+                die "$mo_t: the token $mo_k needs is named with this install home's id, but $BP_HOME/home-id is missing; no token was made and nothing further was changed. Write that id back to the file (COMPOSE_PROJECT_NAME in $mo_dir/.env ends with it) and run this again"
+            ;;
+    esac
     # A value kept when the token left the block (keep_minted) goes back, through wire: the
     # partner still has the token, so none is made. The partner and the tool restart as after
     # a mint (mint_links).
@@ -1564,12 +1609,6 @@ mint_one() {
         printf '%s\t%s\n' "$mo_t" "$mo_at" >>"$TMP/mint.tools"
         return 0
     fi
-    case $mo_raw in
-        *"{home_id}"*)
-            [ "$DRY" = 1 ] || [ -s "$BP_HOME/home-id" ] ||
-                die "$mo_t: the token $mo_k needs is named with this install home's id, but $BP_HOME/home-id is missing; no token was made and nothing further was changed. Write that id back to the file (COMPOSE_PROJECT_NAME in $mo_dir/.env ends with it) and run this again"
-            ;;
-    esac
     set -- exec -T "$mo_s"
     while IFS= read -r mo_a; do
         set -- "$@" "$(expand "$mo_a" "$mo_p")"
@@ -1675,7 +1714,7 @@ mint_notes() {
         done
         if [ "$mn_t" = "$1" ]; then
             if [ "$PURGE" = 1 ]; then
-                say "  $mn_t leaves the tokens $mn_names on $mn_p, which still accepts them: remove them from $mn_p's tokens file, or installing $mn_t again stops when it asks $mn_p for them"
+                say "  $mn_t leaves the tokens $mn_names on $mn_p, which still accepts them: their values are kept in $MINTED/$mn_t/$mn_p (mode 0600) because $mn_p still holds them, and go back when $mn_t is installed beside it again, so none is made again; --remove $mn_p --purge discards them"
             else
                 say "  $mn_t leaves the tokens $mn_names on $mn_p, which still accepts them (its kept settings hold them): remove them from $mn_p's tokens file if $mn_t is not coming back"
             fi
@@ -2331,6 +2370,9 @@ remove_tool() {
             pick_del "$rm_b"
         done
     fi
+    # Before its folder goes: a minted token its links block still holds is kept for a partner
+    # still installed (purge_kept).
+    [ "$PURGE" = 0 ] || purge_kept "$rm_id"
     if [ -n "$(tf "$rm_id" repo)$(tf "$rm_id" install.script)" ]; then
         rm_dir=$(tool_dir "$rm_id")
         if [ "$PURGE" = 0 ]; then
@@ -2342,7 +2384,6 @@ remove_tool() {
             say "  deleted $rm_dir"
         fi
     fi
-    [ "$PURGE" = 0 ] || purge_kept "$rm_id"
     FRESH=
     # A link this removal puts back in place (the dashboard goes, so a broker installed on its
     # own is AgentXDR's again) gets back the tokens kept when it left; a link it takes away

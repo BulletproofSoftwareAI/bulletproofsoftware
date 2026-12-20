@@ -2342,13 +2342,20 @@ def test_a_purge_deletes_the_tokens_kept_for_the_purged_broker_and_the_next_inst
     assert not kept(world).exists() and links_block(world.env_file("agentxdr")) == []
 
 
-def test_purging_the_tool_deletes_its_kept_tokens(world):
+def test_purging_the_tool_keeps_the_tokens_a_broker_removed_with_its_data_still_holds(world):
+    # The broker was removed with its data kept, so its data still holds the tokens and refuses
+    # their names again: purging AgentXDR must not delete the only copies.
     ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    tokens = wired_tokens(world)
     ok(world.run("--remove", "authz-broker", "--yes"))
-    assert kept_values(world) == wired_tokens(world)
+    assert kept_values(world) == tokens
     proc = ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
-    assert f"deleted {world.bp / 'minted' / 'agentxdr'} (the tokens kept for its links)" in proc.stdout
-    assert not (world.bp / "minted" / "agentxdr").exists()
+    assert "authz-broker was removed with its data kept, which still holds these tokens" in proc.stdout
+    assert kept_values(world) == tokens
+    # Both back: the same tokens, none made.
+    world.log.write_text("")
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    assert mints(world) == [] and wired_tokens(world) == tokens
 
 
 def test_kept_tokens_are_private(world):
@@ -2361,6 +2368,64 @@ def test_kept_tokens_are_private(world):
     assert sorted(f.name for f in files) == ["AGENTXDR_BROKER_CONTAIN_TOKEN", "AGENTXDR_BROKER_TOKEN"]
     for f in files:
         assert stat.S_IMODE(f.stat().st_mode) == 0o600, f
+
+
+def kept_line(world, verb: str = "kept") -> str:
+    return (f"{verb} {kept(world)}: the tokens authz-broker made for agentxdr stay kept because "
+            f"authz-broker still holds them; installing agentxdr beside it again puts them back and "
+            f"makes none, and --remove authz-broker --purge discards them")
+
+
+def test_purging_agentxdr_keeps_the_tokens_its_block_holds_while_the_broker_holds_them(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    h = hid(world)
+    proc = ok(world.run("--remove", "agentxdr", "--purge", "--dry-run"))
+    assert kept_line(world, "would keep") in proc.stdout and not (world.bp / "minted").exists()
+    proc = ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    # Its folder, and the links block in it, is gone; the broker still holds both tokens.
+    assert not world.tool_dir("agentxdr").exists() and kept_values(world) == wired_tokens(world)
+    assert kept_line(world) in proc.stdout
+    assert (f"agentxdr leaves the tokens agentxdr-feed-{h}, agentxdr-contain-{h} on authz-broker, "
+            f"which still accepts them: their values are kept in {kept(world)} (mode 0600)") in proc.stdout
+    assert "installing agentxdr again stops" not in proc.stdout
+    assert "EXAMPLE-minted" not in proc.stdout + proc.stderr
+    # Installed again beside that broker, it gets the same tokens back; none is asked for.
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    assert mints(world) == [] and links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert kept_values(world) == {} and "already exists" not in proc.stderr
+
+
+def test_purging_agentxdr_beside_the_dashboard_keeps_the_tokens_the_broker_holds(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert kept_values(world) == wired_tokens(world)
+    proc = ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    assert kept_values(world) == wired_tokens(world) and kept_line(world) in proc.stdout
+    assert f"deleted {world.bp / 'minted' / 'agentxdr'}" not in proc.stdout
+    ok(world.run("--remove", "dashboard", "--yes"))
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    assert mints(world) == [] and links_block(world.env_file("agentxdr")) == wired_block(world)
+    assert "already exists" not in proc.stderr
+    # The broker's purge discards them.
+    ok(world.run("--add", "dashboard", "--yes"))
+    ok(world.run("--remove", "authz-broker", "--purge", "--yes"))
+    assert not kept(world).exists()
+
+
+def test_putting_kept_tokens_back_without_the_home_id_runs_nothing_in_the_brokers_project(world):
+    ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
+    ok(world.run("--add", "dashboard", "--yes"))
+    tokens = kept_values(world)
+    (world.bp / "home-id").unlink()
+    world.log.write_text("")
+    proc = world.run("--remove", "dashboard", "--yes")
+    assert proc.returncode == 1, proc.stdout
+    assert (f"agentxdr: the token AGENTXDR_BROKER_TOKEN needs is named with this install home's id, "
+            f"but {world.bp}/home-id is missing; no token was made") in proc.stderr
+    assert not any(str(broker_run(world)) in c for c in world.calls()), world.calls()
+    assert kept_values(world) == tokens and links_block(world.env_file("agentxdr")) == []
 
 
 @pytest.mark.parametrize("change,message", [
