@@ -2440,8 +2440,8 @@ def test_a_lost_token_stops_with_the_way_back_and_changes_nothing(world):
     ok(world.run("--tools", "authz-broker,agentxdr", "--yes"))
     h = hid(world)
     env = world.env_file("agentxdr")
-    # The block loses its feed token; the broker still has a token of that name, and v0.4.0
-    # cannot revoke one.
+    # The block loses its feed token; the broker still has a token of that name, and the script
+    # never revokes one (0.5.0's aab token revoke is an operator action with a step-up).
     env.write_text("".join(ln + "\n" for ln in env.read_text().splitlines()
                            if not ln.startswith("AGENTXDR_BROKER_TOKEN=")))
     before = env.read_text()
