@@ -249,13 +249,13 @@
       "description": "Detection and response for AI agents",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
-      "ref": "v0.4.5",
-      "commit": "dedd153eeda91fa01667465a9c7ceb7d8e8d3340",
-      "version": "0.4.5",
+      "ref": "v0.4.6",
+      "commit": "b360c0dd33450d19c813555c6368e78cc76e383d",
+      "version": "0.4.6",
       "env_file": "{dir}/run/.env",
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.5/install.sh",
-        "sha256": "34c2db1973c91cd192fafdbbec31bb44bd0e1edafa9bac19dcc876da596c4ff0",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.6/install.sh",
+        "sha256": "4ccc39f0cc28077921a9065c4a87461e34b7f6c2de2ec4a5df82a4b91165f0b5",
         "command": "sh install.sh",
         "cwd": "{dir}",
         "env": {
