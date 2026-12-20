@@ -571,7 +571,9 @@ stack_running() {
 # stack_xdr_net: the name of the stack's xdr network, which a tool with a stack overlay joins:
 # networks.xdr.name in the `docker compose config` of the dashboard's own compose command (with
 # its env files, so a COMPOSE_PROJECT_NAME or a network name they set counts), read for that
-# field alone and never shown or kept. When that fails, <stack project>_xdr. Asked once a run.
+# field alone and never shown or kept. When that fails, <stack project>_xdr. A name read from the
+# config is asked once a run; the fallback is not kept, since the config can fail only until a
+# file it names exists (tools.env, before write_tools_env first writes it).
 stack_xdr_net() {
     if [ ! -s "$TMP/xdr-net" ]; then
         sx_net=
@@ -581,7 +583,9 @@ stack_xdr_net() {
         fi
         rm -f "$TMP/stack-config.json" "$TMP/stack-config.flat"
         case $sx_net in
-            '' | *[!A-Za-z0-9_.-]*) sx_net="$(compose_project dashboard || stack_project)_xdr" ;;
+            '' | *[!A-Za-z0-9_.-]*)
+                printf '%s_xdr\n' "$(compose_project dashboard || stack_project)"
+                return 0 ;;
         esac
         printf '%s\n' "$sx_net" >"$TMP/xdr-net"
     fi

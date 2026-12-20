@@ -228,7 +228,16 @@ case "$*" in
     *" ps -a -q") [ -n "${STUB_NO_CONTAINERS-}" ] || echo c1 ;;
     # Its networks: the stack's xdr network named by $STUB_DIR/xdr-name (for a call with the
     # stack's --env-file args), and each external network an override file in the folder names.
+    # As in Compose, an --env-file that is not there fails it.
     *" config --format json")
+        p=
+        for a in "$@"; do
+            if [ "$p" = --env-file ] && [ ! -f "$a" ]; then
+                echo "couldn't find env file: $(pwd)/$a" >&2
+                exit 1
+            fi
+            p=$a
+        done
         nets=
         case "$*" in
             *"--env-file "*) [ ! -f "$STUB_DIR/xdr-name" ] || nets="\"xdr\": {\"name\": \"$(cat "$STUB_DIR/xdr-name")\"}" ;;
@@ -2200,6 +2209,18 @@ def test_a_join_a_user_override_skips_is_not_reported_as_joined(world):
     # A user override that makes the join itself counts.
     mine.write_text("services:\n  agentxdr:\n    networks: [bp-xdr]\nnetworks:\n  bp-xdr:\n"
                     "    external: true\n    name: stack_xdr\n")
+    ok(world.run("--add", "dashboard", "--yes"))
+    assert joined(world) == ["agentxdr"]
+
+
+def test_the_stack_s_xdr_network_is_asked_again_after_a_config_that_failed(world):
+    # Installing the dashboard, tools.env is first written before it exists, so the stack's
+    # config fails then; once it exists, the network the config names counts.
+    (world.stub / "xdr-name").write_text("custom-xdr-net\n")
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    mine = overlay(world).parent / "compose.override.yml"
+    mine.write_text("services:\n  agentxdr:\n    networks: [bp-xdr]\nnetworks:\n  bp-xdr:\n"
+                    "    external: true\n    name: custom-xdr-net\n")
     ok(world.run("--add", "dashboard", "--yes"))
     assert joined(world) == ["agentxdr"]
 
