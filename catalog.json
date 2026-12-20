@@ -292,8 +292,48 @@
         },
         {
           "tool": "authz-broker",
-          "without": "AgentXDR alerts only: it pulls no broker decisions",
-          "manual": "set AGENTXDR_BROKER_URL and AGENTXDR_BROKER_TOKEN (an auditor token) in AgentXDR's run/.env"
+          "env": [
+            "AGENTXDR_BROKER_URL",
+            "AGENTXDR_BROKER_TOKEN",
+            "AGENTXDR_BROKER_CONTAIN_TOKEN"
+          ],
+          "set": {
+            "AGENTXDR_BROKER_URL": "http://authz-broker:8440"
+          },
+          "mint": [
+            {
+              "key": "AGENTXDR_BROKER_TOKEN",
+              "service": "authz-broker",
+              "name": "agentxdr-feed-{home_id}",
+              "command": [
+                "aab-entrypoint",
+                "token",
+                "create",
+                "agentxdr-feed-{home_id}",
+                "--roles",
+                "auditor"
+              ]
+            },
+            {
+              "key": "AGENTXDR_BROKER_CONTAIN_TOKEN",
+              "service": "authz-broker",
+              "name": "agentxdr-contain-{home_id}",
+              "command": [
+                "aab-entrypoint",
+                "token",
+                "create",
+                "agentxdr-contain-{home_id}",
+                "--roles",
+                "responder"
+              ]
+            }
+          ],
+          "join": {
+            "service": "agentxdr",
+            "network": "default"
+          },
+          "wired": "AgentXDR reads the broker's decision feed and can contain agents through it, but it stays in shadow mode, so containment records not_acted: to act, set AGENTXDR_MODE=enforce in {dir}/run/.env (outside the links block) and recreate AgentXDR (docker compose up -d in {dir}/run)",
+          "without": "AgentXDR alerts only: it pulls no broker decisions and contains no agent through the broker"
         }
       ],
       "stack_overlay": {
