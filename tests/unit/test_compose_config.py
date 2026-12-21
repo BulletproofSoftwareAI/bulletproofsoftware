@@ -92,10 +92,10 @@ VENDOR_IMAGES = {
               "8c215051dc7bc15221b5f89c100a84a4b04d0dd8497fb73e6fa86fc948d1a41d",
     "valkey": "valkey/valkey:8.1.10-alpine3.24@sha256:"
               "081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
-    # G6: markdown-for-agents' own signed release image (components.lock v1.2.0; its digest
+    # G6: markdown-for-agents' own signed release image (components.lock v1.2.1; its digest
     # is catalog/marketplace-services.json's), not one the stack builds.
-    "markdown-for-agents": "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0"
-                           "@sha256:129a76f2ef53072231bbaa347f4bdb24ed183444ca920e2170662d7e9fb10727",
+    "markdown-for-agents": "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1"
+                           "@sha256:eb7e83bf16a784daa7d59bffec19b47caaa7774bdc3330cf649d537bfb8ee363",
 }
 # Vendor users, verified against the pulled images (compose.yaml "verified:" lines).
 VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000",
@@ -3963,8 +3963,8 @@ MUTANTS = [
     ("markdown-for-agents-documents-on", '      DOC_CONVERSION: "off"\n',
      '      DOC_CONVERSION: "on"\n', "web"),
     ("markdown-for-agents-other-image",
-     "    image: ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0@sha256:",
      "    image: ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1@sha256:",
+     "    image: ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.2@sha256:",
      "web"),
     ("markdown-for-agents-health-skips-envelope", '          and h.get("envelope") == "on" and ',
      '          and ', "web"),

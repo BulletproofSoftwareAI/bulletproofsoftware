@@ -9,7 +9,7 @@ answer that is not inside one intact, nonced <untrusted-web-content> envelope, a
 hands the page back: the envelope alone (since 1.4.1 the converter's frontmatter, the page's
 own title and description, is dropped). Since 1.4.1 the route also refuses a URL with
 credentials before the broker is asked, and tells the broker the URL with its query as
-?[redacted]. markdown-for-agents v1.2.0 runs from its own release
+?[redacted]. markdown-for-agents v1.2.1 runs from its own release
 image, pinned by digest, on the internal network web, which only it and a2a-gateway join;
 a2a-gateway-serve sets AAB_WEB_CONVERTER_URL to it (the starter policy's web.converter_url).
 
@@ -381,7 +381,7 @@ def test_markdown_for_agents_runs_hardened_with_the_envelope_on(stack):
     assert (host["ReadonlyRootfs"], host["CapDrop"], host["SecurityOpt"], host["Init"]) == (
         True, ["ALL"], ["no-new-privileges:true"], True), host
     assert inspect(stack, service, "{{.Config.Image}}").endswith(
-        "@sha256:129a76f2ef53072231bbaa347f4bdb24ed183444ca920e2170662d7e9fb10727")
+        "@sha256:eb7e83bf16a784daa7d59bffec19b47caaa7774bdc3330cf649d537bfb8ee363")
     ids = stack.exec(service, [MFA_PY, "-I", "-c", "import os; print(os.getuid(), os.getgid())"])
     assert (ids.returncode, ids.stdout.split()) == (0, ["1002", "1002"]), ids
     write = stack.exec(service, ["sh", "-c", ": > /app/bp-test-write"])
@@ -392,7 +392,7 @@ def test_markdown_for_agents_runs_hardened_with_the_envelope_on(stack):
     assert (body["injection"], body["envelope"], body["trusted_hosts"], body["documents"],
             body["playwright"], body["classifier"]) == ("on", "on", [], "off", "disabled",
                                                        "off"), body
-    assert body["version"] == "1.2.0", body
+    assert body["version"] == "1.2.1", body
     networks = json.loads(inspect(stack, service, "{{json .NetworkSettings.Networks}}"))
     assert sorted(networks) == [f"{stack.project}_web", f"{stack.project}_web-health"], \
         sorted(networks)
@@ -556,10 +556,12 @@ def test_web_read_url_secrets_reach_neither_the_ledger_nor_the_logs(stack_factor
     """a2a-gateway 1.4.1, through the running gateway. A URL with credentials (and a query
     token) is refused 403 refused: address before the broker is asked: no decision id, nothing
     fetched. A granted page with a query token is read, and the broker's ledger records it as
-    the page URL with ?[redacted]. Neither the password nor either token is in the gateway's or
-    the broker's container log, or in any file of the broker's data directory; the page host
-    did get the readable URL's token (it was fetched), so the search is not vacuous, and the
-    decision id is found in the broker's data (so is the search)."""
+    the page URL with ?[redacted]. Neither the password nor either token is in the gateway's,
+    the broker's or the converter's container log, or in any file of the broker's data
+    directory; the page host did get the readable URL's token (it was fetched, through the
+    converter), so the search is not vacuous, and the decision id is found in the broker's
+    data (so is the search). Of the three, only the readable URL's token reaches the converter
+    (the gateway refuses the other URL), so that is the converter-log check that counts."""
     stack = fixture_stack(stack_factory)
     agent = Agent("web-reader")
     grant(stack, agent, GRANTED)
@@ -588,7 +590,9 @@ def test_web_read_url_secrets_reach_neither_the_ledger_nor_the_logs(stack_factor
 
     # The gateway logged its converter request for this read, with the query redacted.
     assert f'HTTP Request: GET {REAL_CONVERTER}/md?[redacted] "HTTP/1.1 200"' in stack.logs("a2a-gateway")
-    for service in ("a2a-gateway", "authz-broker"):
+    # markdown-for-agents 1.2.1 logged the converter request too, with the query redacted.
+    assert '"GET /md?[redacted] HTTP/1.1" 200' in stack.logs("markdown-for-agents")
+    for service in ("a2a-gateway", "authz-broker", "markdown-for-agents"):
         log = stack.logs(service)
         assert log.strip(), service
         for secret in (password, refused_token, read_token):

@@ -1574,7 +1574,7 @@ pre-creates each mount point per `volume-owners`.
 
 ## markdown-for-agents' release image (G6, 2026-12-21)
 
-The stack runs `ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0`, pinned by
+The stack runs `ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1`, pinned by
 digest in `compose.yaml` (an OCI index for linux/amd64 and linux/arm64), as it is released: the
 lock's `browser` role, with no image built here. Checked against that digest;
 `test_markdown_for_agents_runs_hardened_with_the_envelope_on` keeps the facts pinned on the stack.

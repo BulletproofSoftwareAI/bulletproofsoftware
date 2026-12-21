@@ -48,6 +48,8 @@
 # v1.2.0, both lightweight tags on their main (git ls-remote).
 # One ref again on 2026-12-21: a2a-gateway v1.4.1 (page-read security fixes), a lightweight
 # tag on its main (git ls-remote).
+# One ref again on 2026-12-21: markdown-for-agents v1.2.1 (no URL secrets in its logs), a
+# lightweight tag on its main (git ls-remote).
 
 [components.a2a-gateway]
 # 2026-12-21: v1.4.1: POST /api/v1/web/read returns the envelope alone (the converter's
@@ -221,6 +223,11 @@ containers = ["workspace"]
 build = "build/components/governance.sh"
 
 [components.markdown-for-agents]
+# 2026-12-21: v1.2.1: the converter never logs a page URL's query string or credentials (its
+# access line and every log line show scheme://host[:port]/path and ?[redacted]) and refuses a
+# target URL with credentials with 400 before fetching. No dependency or setting changes; the
+# image digest in compose.yaml moves to the v1.2.1 release image. main is at the tag commit
+# (git ls-remote).
 # 2026-12-21: v1.2.0 (G6), the first release with a signed image on ghcr.io; the stack runs that
 # image as its own container, pinned by digest in compose.yaml (the browser role is the
 # component's own released image: no images/browser and no build script). Envelope on and
@@ -229,8 +236,8 @@ build = "build/components/governance.sh"
 # 2026-11-28: v1.1.6 (json-file logging by default, soupsieve 4.1 for CVE-2026-126190); main
 # ca01e3e39ffd is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-markdown-for-agents"
-tag = "v1.2.0"
-commit = "6b74d2f7bdbbe9e5e59a5180449ec524f86b73cf"
+tag = "v1.2.1"
+commit = "384e4abdaed714610d282f28a46157e91a2b6112"
 containers = ["browser"]
 
 [components.marketplace]
