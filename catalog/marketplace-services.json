@@ -330,13 +330,13 @@
       "title": "Markdown for agents",
       "description": "Turns web pages and documents into clean Markdown.",
       "repo": "BulletproofSoftwareAI/bulletproof-markdown-for-agents",
-      "ref": "v1.2.0",
-      "commit": "6b74d2f7bdbbe9e5e59a5180449ec524f86b73cf",
-      "version": "1.2.0",
+      "ref": "v1.2.1",
+      "commit": "384e4abdaed714610d282f28a46157e91a2b6112",
+      "version": "1.2.1",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0",
-          "digest": "sha256:129a76f2ef53072231bbaa347f4bdb24ed183444ca920e2170662d7e9fb10727"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1",
+          "digest": "sha256:eb7e83bf16a784daa7d59bffec19b47caaa7774bdc3330cf649d537bfb8ee363"
         }
       ],
       "signer": {

@@ -521,7 +521,7 @@ services:
   # pinned by test_markdown_for_agents_runs_hardened_with_the_envelope_on.
   markdown-for-agents:
     <<: *hardening
-    image: ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0@sha256:129a76f2ef53072231bbaa347f4bdb24ed183444ca920e2170662d7e9fb10727
+    image: ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1@sha256:eb7e83bf16a784daa7d59bffec19b47caaa7774bdc3330cf649d537bfb8ee363
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-markdown-for-agents
     user: "1002:1002"
     init: true

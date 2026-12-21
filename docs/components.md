@@ -36,7 +36,7 @@ pin.
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
 | governance | bulletproof-governance-plugin | `governance--v0.4.1` | `1dcc445` | workspace | at the pin (2026-12-10) |
-| markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.0` | `6b74d2f` | browser (its own release image) | at the pin (2026-12-21) |
+| markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |
 | marketplace | bulletproof-marketplace | no tag; `main` | `468e199` | workspace | at the pin (2026-12-10) |
 | memory | bulletproof-memory | `v1.1.31` | `5fe4471` | workspace, node-services, python-services | diverged: the pin is on release/1.1.x (v1.1.30 plus the AAB signer); main carries unreleased work (2026-12-09) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
@@ -73,7 +73,7 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   Which of those routes need the admin's session is in [docs/trust.md](trust.md).
 - **markdown-for-agents (G6).** A compose service of its own, `markdown-for-agents`, that is
   not built here: the lock's `browser` role is the component's own released image,
-  `ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0`, pinned by digest in
+  `ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1`, pinned by digest in
   `compose.yaml`; there is no `images/browser/` directory and no build script. It runs as the
   image's user (1002:1002) with the injection envelope on, no trusted host, and document
   conversion, the browser (Playwright) and the classifier off. It is the converter of
