@@ -38,13 +38,15 @@ fixture's class at the broker with the containment token.
   denied.
 
 Tokens are read only into this process's memory and into the tools' .env files in a temporary
-folder (mode 0600, removed at teardown), and are handed to a container on stdin; no assertion
-or error message carries one. live: it downloads the two install scripts from GitHub and
+folder (mode 0600, removed at teardown; a killed run leaves it), and are handed to a container
+on stdin; no assertion or error message carries one, and a failure is reported without
+pytest's traceback, which would print the helpers' arguments (``sanitized``). live: it downloads the two install scripts from GitHub and
 pulls the two release images from ghcr.io.
 """
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import http.client
 import json
@@ -54,6 +56,7 @@ import shutil
 import subprocess
 import tempfile
 import time
+import traceback
 import urllib.request
 from pathlib import Path
 
@@ -140,6 +143,26 @@ def step_span(row_text: str):
     body = json.loads(row["body"]) if isinstance(row.get("body"), str) else row.get("body") or {}
     payload = body.get("payload") or {}
     return payload.get("span_id")
+
+
+def sanitized(test):
+    """A test whose failure is reported without a traceback: pytest's long traceback prints
+    every frame's arguments, and the helpers below take tokens as arguments (a bearer token,
+    a mint's CompletedProcess, the .env values). The failure keeps its type, message (cut of
+    anything shaped like a token) and the lines of this file it passed through."""
+    @functools.wraps(test)
+    def run(*args, **kwargs):
+        try:
+            return test(*args, **kwargs)
+        except (pytest.fail.Exception, pytest.skip.Exception):
+            raise
+        except Exception as exc:  # noqa: BLE001 - every failure, reported without values
+            where = " < ".join(f"{f.name}:{f.lineno}"
+                               for f in reversed(traceback.extract_tb(exc.__traceback__))
+                               if f.filename == __file__)
+            message = TOKENISH.sub("<cut>", str(exc))[:4000]
+            pytest.fail(f"{type(exc).__name__} at {where}: {message}", pytrace=False)
+    return run
 
 
 def freeze_statuses(log: str) -> list[str]:
@@ -568,6 +591,7 @@ def pair_factory():
         pytest.fail("teardown: " + "; ".join(errors))
 
 
+@sanitized
 def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
     pair = pair_factory("responder")
     first = held_exfiltration(pair)
@@ -592,6 +616,7 @@ def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
           f"next call: {after['decision']} ({after['reason']})")
 
 
+@sanitized
 def test_without_the_responder_grant_the_broker_answers_403(pair_factory):
     pair = pair_factory("auditor")
     before = len(freeze_statuses(pair.aab.logs(BROKER)))
