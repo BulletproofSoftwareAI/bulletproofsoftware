@@ -151,16 +151,30 @@ print(json.dumps({"status": r.status_code, "body": r.json()}))
 FIND_IN_BROKER_DATA = r"""
 import os, sys
 needles = [n.encode() for n in sys.stdin.read().split()]
-hits = 0
-for root, _, files in os.walk("/data/authz-broker"):
+hits = files_read = 0
+def fail(err):
+    raise err
+for root, _, files in os.walk("/data/authz-broker", onerror=fail):
     for name in files:
-        try:
-            with open(os.path.join(root, name), "rb") as fh:
-                data = fh.read()
-        except OSError:
-            continue
+        with open(os.path.join(root, name), "rb") as fh:
+            data = fh.read()
+        files_read += 1
         hits += any(n in data for n in needles)
+assert files_read, "no file under /data/authz-broker"
 print(hits)
+"""
+
+# In the broker's container: the ledger, read only. Prints how many decisions it holds for
+# the agent class and the observations that name the decision id (their bodies).
+LEDGER = r"""
+import json, sqlite3, sys
+q = json.loads(sys.stdin.read())
+db = sqlite3.connect("file:/data/authz-broker/ledger.db?mode=ro", uri=True)
+decisions = db.execute("SELECT count(*) FROM records WHERE kind = 'decision' AND agent_class = ?",
+                       (q["agent_class"],)).fetchone()[0]
+observations = [json.loads(b) for (b,) in db.execute("SELECT body FROM records WHERE kind = 'observation'")]
+observations = [o for o in observations if (o.get("target") or {}).get("decision_id") == q["decision_id"]]
+print(json.dumps({"decisions": decisions, "observations": observations}))
 """
 
 # In the broker's container: one ledger record by its id (GET /v1/records/<id>, the auditor
@@ -405,6 +419,7 @@ def test_web_read_a_framed_page_from_a_granted_host_is_read(stack_factory):
     fetched = page_log(stack)[len(before):]
     assert fetched == [f"web-page: GET /article host={GRANTED}"], fetched
     assert_recorded(stack, agent, got["body"]["decision_id"], "allow", PAGE)
+    assert_read_observed(stack, agent, got["body"])
     verify = stack.exec("authz-broker", [ADMIN, "verify-ledger"])
     assert verify.returncode == 0 and json.loads(verify.stdout)["ok"] is True, verify.stdout[-500:]
 
@@ -462,6 +477,7 @@ def test_web_read_a_page_from_an_ungranted_host_is_refused(stack_factory):
     fetched = page_log(stack)[len(before):]
     assert fetched == [f"web-page: GET /article host={GRANTED}"], fetched
     assert_recorded(stack, agent, got["body"]["decision_id"], "allow", PAGE)
+    assert_read_observed(stack, agent, got["body"])
     assert not [line for line in page_log(stack) if f"host={UNGRANTED}" in line]
 
 
@@ -480,6 +496,25 @@ def test_the_fixture_override_is_test_only_and_names_no_shipped_change():
         assert lines[:2] == ["networks:", "web-fixture:"] and lines[2].startswith("ipv4_address: 11.0.1."), (name, lines)
         assert len(lines) == 3, (name, lines)
     assert Path(REPO_ROOT / "compose.yaml").read_text().count("web-fixture") == 0
+
+
+def ledger(stack, agent: Agent, decision_id: str = "") -> dict:
+    return last_json(stack.exec("authz-broker", [BROKER_PY, "-I", "-c", LEDGER], stdin=json.dumps(
+        {"agent_class": agent.agent_class, "decision_id": decision_id})))
+
+
+def assert_read_observed(stack, agent: Agent, body: dict) -> None:
+    """The broker's web.read observation of this read carries the route's content_id and
+    content_sha256, and counts more bytes than the returned content: the converter's whole
+    answer, frontmatter included, is what was hashed and recorded; the route returned the
+    envelope alone."""
+    obs = [o for o in ledger(stack, agent, body["decision_id"])["observations"]
+           if o["action"]["verb"] == "web.read"]
+    assert len(obs) == 1, obs
+    detail = obs[0]["detail"]
+    assert detail["content_sha256"] == body["content_sha256"], (detail, body["content_sha256"])
+    assert detail["content_id"] == body["content_id"], detail
+    assert detail["bytes"] > len(body["content"].encode()), (detail, len(body["content"].encode()))
 
 
 def broker_files_holding(stack, *needles: str) -> int:
@@ -502,20 +537,26 @@ def test_web_read_url_secrets_reach_neither_the_ledger_nor_the_logs(stack_factor
     grant(stack, agent, GRANTED)
     password, refused_token, read_token = (secrets.token_hex(12) for _ in range(3))
     before = page_log(stack)
+    decisions = ledger(stack, agent)["decisions"]
 
     got = read_through_gateway(stack, agent, f"http://bp-user:{password}@{GRANTED}/article?token={refused_token}")
     assert got["status"] == 403, got
     assert got["body"]["detail"] == {"refused": "address", "reason": "URLs with credentials are refused"}, got
     assert page_log(stack)[len(before):] == []
+    assert ledger(stack, agent)["decisions"] == decisions, "the broker was asked about a refused URL"
 
     url = f"{PAGE}?token={read_token}"
     got = read_through_gateway(stack, agent, url)
     assert got["status"] == 200, got
     assert_framed(got["body"], url)
     assert page_log(stack)[len(before):] == [f"web-page: GET /article?token={read_token} host={GRANTED}"]
+    assert ledger(stack, agent)["decisions"] == decisions + 1
     decision_id = got["body"]["decision_id"]
     assert_recorded(stack, agent, decision_id, "allow", url, resource=f"{PAGE}?[redacted]")
+    assert_read_observed(stack, agent, got["body"])
 
+    # The gateway logged its converter request for this read, with the query redacted.
+    assert f'HTTP Request: GET {REAL_CONVERTER}/md?[redacted] "HTTP/1.1 200"' in stack.logs("a2a-gateway")
     for service in ("a2a-gateway", "authz-broker"):
         log = stack.logs(service)
         assert log.strip(), service

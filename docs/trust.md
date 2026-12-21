@@ -311,11 +311,14 @@ envelope, outside it, and 1.4.0 returned it with the content; 1.4.1 drops it, so
 page chose reaches the agent outside the envelope (`flagged` still carries `untrusted: true`).
 Fixed in 1.4.1: 1.4.0 sent the whole URL, query and any credentials included, to the broker as
 the decision's resource, and refused a URL with credentials only after that decision was
-recorded; 1.4.1 refuses a URL with credentials (or one that is not http(s), has no host or has
-a bad port) before the broker is asked (403 `refused: address`, no decision id), and the broker
-records `scheme://host[:port]/path` with the query as `?[redacted]` (the path as sent). The
-container test finds neither a password nor a query token in the ledger record, any file of the
-broker's data, or the gateway's or the broker's log. The converter still receives the whole URL
+recorded; 1.4.1 refuses a URL with credentials (or one that is not http(s), has no host, or has
+a malformed or out-of-range port) before the broker is asked (403 `refused: address`, no
+decision id; the converter's port allowlist is still checked after the decision), and the
+broker records `scheme://host[:port]/path` with the query as `?[redacted]` and no fragment (the
+path as sent). A request-bound principal proof binds that recorded form too, so it does not
+tell apart two queries on one path. The container test counts no broker decision for the
+refused URL and finds neither a password nor a query token in the ledger record, any file of
+the broker's data, or the gateway's or the broker's log. The converter still receives the whole URL
 and its own logs record it, so callers should still keep secrets out of URLs.
 
 ### The operator console behind the front door, read-only (the owner's decision DEC-17, option (a), 2026-12-17; reworked after the G4 security review)
