@@ -152,7 +152,7 @@ def test_every_component_the_images_build_from_is_staged():
 
 
 def test_stages_builds_measures_and_reports_in_order():
-    order = ["stage_component.py event-router", "pull postgres qdrant valkey",
+    order = ["stage_component.py event-router", "pull postgres qdrant valkey markdown-for-agents",
              "docker compose --env-file dev.env build", MEASURE_CALL,
              "GITHUB_STEP_SUMMARY"]
     joined = "\n".join(steps(text()))

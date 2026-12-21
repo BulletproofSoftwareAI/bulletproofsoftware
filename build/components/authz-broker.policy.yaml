@@ -16,4 +16,14 @@ decisions:
 identity:
   audience: aab
   proof_max_age_s: 300
+# G6: the web adapter's converter, markdown-for-agents' own container on the internal network
+# web (compose.yaml). a2a-gateway's page-read route (POST /api/v1/web/read) uses the same URL,
+# set as a constant by its launcher (a2a-gateway-serve WEB_CONVERTER; a unit test keeps the
+# two equal); the broker only validates this key. allowed_ports, max_bytes and timeout_s keep
+# the broker's defaults (80 and 443, 5000000 bytes, 30 s). A live policy written before this
+# key existed has no web section; page reads still use the launcher's constant. A host grant
+# (web.read:get with reach web:<host>) is enforced only for a class in mode: enforce; an
+# observe-mode class's reads are allowed and recorded as would-be decisions (docs/trust.md).
+web:
+  converter_url: "http://markdown-for-agents:8090"
 agents: {}

@@ -3090,7 +3090,7 @@ def test_the_catalog_says_how_many_networks_each_compose_project_creates():
     for t in CATALOG["tools"]:
         if t["kind"] in ("service", "stack") and t["status"] == "available":
             assert isinstance(t["compose"]["networks"], int) and t["compose"]["networks"] >= 1, t["name"]
-    assert TOOLS["dashboard"]["compose"]["networks"] == 7
+    assert TOOLS["dashboard"]["compose"]["networks"] == 9
 
 
 def test_the_preflight_makes_and_removes_a_network_for_each_one_the_run_creates(world):
@@ -3124,7 +3124,7 @@ def test_no_free_address_pool_stops_the_run_before_anything_is_installed(world):
 
 def test_a_dry_run_says_what_the_preflight_would_check_and_makes_no_network(world):
     proc = ok(world.run("--tools", "dashboard,agentxdr", "--dry-run"))
-    assert ("would check that Docker can make the 8 network(s) this run's compose projects "
+    assert ("would check that Docker can make the 10 network(s) this run's compose projects "
             "create") in proc.stdout
     assert world.pool_probes() == []
 

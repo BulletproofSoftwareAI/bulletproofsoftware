@@ -1572,6 +1572,19 @@ image mount point's owner and mode on its first mount, through a **read-only** m
 image with `/mnt/v` at `999:999 0700`: the volume root became `999 999 700`). That is why `-init`
 pre-creates each mount point per `volume-owners`.
 
+## markdown-for-agents' release image (G6, 2026-12-21)
+
+The stack runs `ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0`, pinned by
+digest in `compose.yaml` (an OCI index for linux/amd64 and linux/arm64), as it is released: the
+lock's `browser` role, with no image built here. Checked against that digest;
+`test_markdown_for_agents_runs_hardened_with_the_envelope_on` keeps the facts pinned on the stack.
+
+| # | Fact | Command | Result |
+|---|---|---|---|
+| 12 | it runs as its own user, 1002:1002, and its Python is `/opt/venv/bin/python` (the health check uses that Python's standard library, as the stack's own checks do, rather than the image's curl) | `docker run --rm --entrypoint sh IMAGE -c 'id; grep ^mfa: /etc/passwd /etc/group; ls -l /opt/venv/bin/python'` | `uid=1002(mfa) gid=1002(mfa)`, `mfa:x:1002:1002::/home/mfa:/bin/bash`. **True.** |
+| 13 | with the stack's settings it starts on a read-only root with no capability and a tmpfs `/tmp` owned by 1002, and `/health` reports the envelope on and no trusted host | `docker run --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 1002:1002 --tmpfs /tmp -e INJECTION_ENVELOPE=on -e INJECTION_TRUSTED_HOSTS= -e DOC_CONVERSION=off -e PLAYWRIGHT_ENABLED=false IMAGE`, then `GET /health` on :8090 | 200, `"status": "ok"`, `"envelope": "on"`, `"trusted_hosts": []`, `"documents": "off"`, `"playwright": "disabled"`. **True.** |
+| 14 | the compose health check fails on a converter that reports the envelope off (or injection detection off, a trusted host, or a status other than ok) | the health check's command in that container, then again with `INJECTION_ENVELOPE=off` | exit 0 `markdown-for-agents: ok: envelope on, no trusted host`; with the envelope off, exit 1 `markdown-for-agents: not ok, or detection or the envelope off, or a trusted host`. **True.** |
+
 ## Probe-only credentials (Task 1.7, 2026-11-14)
 
 Plan Revision 6, call 1. Each fact was checked against the same pinned images, first by hand

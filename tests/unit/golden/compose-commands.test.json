@@ -25,6 +25,16 @@
       "ipam": {},
       "name": "bulletproofsoftware_internal"
     },
+    "web": {
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_web"
+    },
+    "web-health": {
+      "internal": true,
+      "ipam": {},
+      "name": "bulletproofsoftware_web-health"
+    },
     "work": {
       "internal": true,
       "ipam": {},
@@ -96,7 +106,8 @@
         "volumes"
       ],
       "networks": {
-        "internal": null
+        "internal": null,
+        "web": null
       },
       "pull_policy": "never",
       "read_only": true,
@@ -1255,6 +1266,7 @@
         "agent": null,
         "edge": null,
         "internal": null,
+        "web-health": null,
         "work": null,
         "xdr": null
       },
@@ -2372,6 +2384,73 @@
           "type": "volume"
         }
       ]
+    },
+    "markdown-for-agents": {
+      "cap_drop": [
+        "ALL"
+      ],
+      "command": null,
+      "container_name": "bulletproofsoftware-markdown-for-agents",
+      "depends_on": {
+        "init": {
+          "condition": "service_completed_successfully",
+          "required": true
+        }
+      },
+      "entrypoint": null,
+      "environment": {
+        "DOC_CONVERSION": "off",
+        "INJECTION_CLASSIFIER": "off",
+        "INJECTION_DETECTION": "on",
+        "INJECTION_ENVELOPE": "on",
+        "INJECTION_TRUSTED_HOSTS": "",
+        "PLAYWRIGHT_ENABLED": "false"
+      },
+      "healthcheck": {
+        "interval": "10s",
+        "retries": 6,
+        "start_period": "30s",
+        "test": [
+          "CMD",
+          "/opt/venv/bin/python",
+          "-I",
+          "-c",
+          "import http.client, json, sys; c = http.client.HTTPConnection(\"127.0.0.1\", 8090, timeout=4); c.request(\"GET\", \"/health\"); r = c.getresponse(); h = json.loads(r.read(65536)); ok = (r.status == 200 and h.get(\"status\") == \"ok\" and h.get(\"injection\") == \"on\" and h.get(\"envelope\") == \"on\" and h.get(\"trusted_hosts\") == []); print(\"markdown-for-agents: ok: envelope on, no trusted host\" if ok else \"markdown-for-agents: not ok, or detection or the envelope off, or a trusted host\"); sys.exit(0 if ok else 1)"
+        ],
+        "timeout": "5s"
+      },
+      "image": "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0@sha256:129a76f2ef53072231bbaa347f4bdb24ed183444ca920e2170662d7e9fb10727",
+      "init": true,
+      "keys": [
+        "cap_drop",
+        "command",
+        "container_name",
+        "depends_on",
+        "entrypoint",
+        "environment",
+        "healthcheck",
+        "image",
+        "init",
+        "networks",
+        "read_only",
+        "restart",
+        "security_opt",
+        "tmpfs",
+        "user"
+      ],
+      "networks": {
+        "web": null,
+        "web-health": null
+      },
+      "read_only": true,
+      "restart": "unless-stopped",
+      "security_opt": [
+        "no-new-privileges:true"
+      ],
+      "tmpfs": [
+        "/tmp:uid=1002,gid=1002,mode=0700"
+      ],
+      "user": "1002:1002"
     },
     "memory": {
       "build": {

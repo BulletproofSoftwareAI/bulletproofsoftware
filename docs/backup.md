@@ -63,6 +63,7 @@ The manifest also records the format (`bp-backup/1`), the version of the data (`
 | `pre-init` | `init`'s twin (Task 8.1): it writes the same secrets, which the `init` row saves. |
 | `ollama-relay` | It holds no secret and keeps no state. The Ollama address is in the file you give to `--env-file`. |
 | `egress` | It keeps nothing on disk. Its allow-list is in the image. |
+| `markdown-for-agents` | It keeps nothing on disk: no volume, its cache is in memory and its settings are in `compose.yaml`. |
 | `claude-code` (the installed Claude Code) | `claude-install` downloads the pinned release again, from the image's lock, when it finds the volume empty. |
 | `claude-config` (Claude Code's own directory, `/data/claude`, row `workspace-claude`) | The terminal writes its settings and plugins again on every start (`bp-claude-seed`, `bp-claude-plugins`), and you sign in again after a restore. Lost by a restore: Claude Code's sign-in, its history and its per-project memory. Whether an archive should carry the sign-in and Claude Code's history is not settled. Needs Marc. |
 | `workspace-home` (bp's home, `/home/bp`, row `workspace-home`) | What the shell and its tools make there. Your projects are in `work`, which the `workspace` row saves. Lost by a restore: `~/.gitconfig`, SSH keys made in the terminal, git credential helpers and the shell's history. After a restore, sign in to Claude Code again and make your git and SSH settings in `/home/bp` again. |

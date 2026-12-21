@@ -943,7 +943,8 @@ step_licences() {
     pass_check licences
 }
 
-# fetch_vendor_images ARCH: compose.yaml's vendor images (pgvector, qdrant, valkey), each by its
+# fetch_vendor_images ARCH: compose.yaml's vendor images (pgvector, qdrant, valkey and, since G6,
+# markdown-for-agents' release image), each by its
 # digest, for linux/ARCH. The suite never pulls (tests/container/compose_harness.py), and with
 # the containerd image store an image held for one platform is "found but does not provide" the
 # other: the 1.0.0 dry run of 2026-11-27 failed its amd64 smoke test on qdrant that way. A pull

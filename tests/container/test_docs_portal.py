@@ -54,7 +54,8 @@ GROUPS = {"7015", "7300"}
 # (compose_harness.healthz_answer), so /healthz names it.
 # The user's Ollama light is not a stack light.
 # The AAB release (2026-12-09) added authz-broker's (Agent authorization): 20.
-LIGHTS = 20
+# G6 added markdown-for-agents' (Page converter): 21.
+LIGHTS = 21
 README = b"# Demo project\n\nHello from **the work folder**.\n"
 GUIDE = b"# Guide\n\n<script>alert(1)</script>\n\n[click](javascript:alert(1))\n"
 SEED = "set -eu; mkdir -p /work/demo-project/docs; cat > /work/demo-project/{name}"

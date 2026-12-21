@@ -693,10 +693,13 @@ def test_a_vendor_image_that_cannot_be_fetched_stops_the_tests(world, which):
     assert not (world.work / "passed" / "tests").exists() and published(world) == []
 
 
-def test_the_vendor_images_are_compose_yamls_three_stores_each_by_digest():
+def test_the_vendor_images_are_compose_yamls_stores_and_converter_each_by_digest():
+    """The three stores, and (G6) markdown-for-agents' own release image, the converter of
+    a2a-gateway's page-read route."""
     refs = vendor_refs()
-    assert [r.split(":", 1)[0] for r in refs] == ["pgvector/pgvector", "qdrant/qdrant",
-                                                  "valkey/valkey"]
+    assert [r.split(":", 1)[0] for r in refs] == [
+        "pgvector/pgvector", "qdrant/qdrant", "valkey/valkey",
+        "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents"]
     assert all(re.fullmatch(r"[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}", r) for r in refs)
 
 

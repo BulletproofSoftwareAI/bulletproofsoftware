@@ -9,3 +9,14 @@
 # override of 2026-11-21 (1.45.1 -> 1.45.2) went on 2026-11-28 with the lock bump. v1.2.17's three
 # new pins (cryptography 50.0.2, cffi 2.1.1, pycparser 3.12) are cooled as they stand (lock
 # re-made 2026-12-09, cutoff 2026-11-25), so the file still changes nothing.
+#
+# 2026-12-21 (G6): v1.4.0 adds one source pin, bulletproof-authz-broker at the commit of its
+# v0.5.0 release, as a hash-checked GitHub archive (its page-read route imports aab.pep.web).
+# The venv installs wheels only, so the stack leaves it out of the pip install and
+# a2a-gateway.sh copies the aab package from the staged authz-broker source instead, refusing
+# unless that staging's COMMIT is the commit in this URL (components.lock pins authz-broker
+# at the same commit; the archive's sha256 is not used, the commit check stands in for it:
+# stage_component.py exports that commit from git). Its other 26 pins are v1.2.17's,
+# unchanged, and its dependencies (fastapi, uvicorn, pydantic, httpx, pyyaml, cryptography)
+# are among them.
+bulletproof-authz-broker 5ef4282d9b118ed2c399ed0c71e6ff716aa9910b - source pin; the aab package is copied from the staged authz-broker at the same commit (a2a-gateway.sh)

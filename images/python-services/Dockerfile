@@ -56,12 +56,15 @@ RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/e
       "$EVENT_ROUTER_COMMIT" /tmp/bp-build
 
 # a2a-gateway at the components.lock commit (tests/build/test_a2a_gateway_build.py ties
-# this pin to the lock; a2a-gateway.sh refuses any other staged commit).
-ARG A2A_GATEWAY_COMMIT=9b04cf85fbce094a44594ffd84b5ddd48671bdb0
+# this pin to the lock; a2a-gateway.sh refuses any other staged commit). Since v1.4.0 (G6)
+# it imports the authz broker's web adapter: a2a-gateway.sh copies the aab package from the
+# staged authz-broker source, and refuses unless that staging is the commit the gateway pins.
+ARG A2A_GATEWAY_COMMIT=41a16081d525e4c06b7028a33f5e20f7dfe894fb
 RUN --mount=type=bind,from=bpcomponents,source=a2a-gateway,target=/tmp/bp-src/a2a-gateway \
+    --mount=type=bind,from=bpcomponents,source=authz-broker,target=/tmp/bp-src/authz-broker \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/a2a-gateway.sh /tmp/bp-src/a2a-gateway /opt/bp/a2a-gateway \
-      "$A2A_GATEWAY_COMMIT" /tmp/bp-build
+      "$A2A_GATEWAY_COMMIT" /tmp/bp-build /tmp/bp-src/authz-broker
 
 # runtime-security at the components.lock commit (tests/build/test_runtime_security_build.py
 # ties this pin to the lock; runtime-security.sh refuses any other staged commit).

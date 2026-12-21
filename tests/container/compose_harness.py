@@ -236,9 +236,12 @@ SERVICE_SIGNALS = ("STOP", "CONT", "KILL", "TERM")
 # 10.213.79.16/28 to .48/28 in 10/8) and its VPN route (10.5.0.0/16). A network created later
 # in it is found at `up` time (stack_block's unavailable, then Docker's "Pool overlaps").
 TEST_SUBNET_RANGE = ipaddress.IPv4Network("10.231.0.0/16")
-# One block per stack, one subnet per network: 256 blocks of 8 subnets of 30 addresses (a
-# stack declares six networks at most today, egress fixtures included).
-STACK_BLOCK_PREFIX = 24
+# One block per stack, one subnet per network: 128 blocks of 16 subnets of 30 addresses. A
+# stack addresses nine networks at most today, with every profile (eight without the
+# host-stores profile), since G6 added web and web-health; 8 slots, the /24 blocks before G6,
+# no longer held them. A fixture network that sets its own subnet, such as egress-fixture or
+# web-fixture, takes no slot.
+STACK_BLOCK_PREFIX = 23
 NETWORK_PREFIX = 27
 # `up` attempts on Docker's "Pool overlaps" before the harness gives up.
 ADDRESS_ATTEMPTS = 5
@@ -247,11 +250,12 @@ DOCKER_DEFAULT_POOLS: tuple[ipaddress.IPv4Network, ...] = (
     *(ipaddress.IPv4Network(f"172.{n}.0.0/16") for n in range(17, 32)),
     ipaddress.IPv4Network("192.168.0.0/16"))
 # Never inside a test stack: the pools; compose.egress-fixtures.yaml's public-unicast network;
-# and 10.0.0.1, its "private" destination (claude.ai), which must stay a private address that
-# is not a stack service's, as it is on a shipped stack.
+# compose.web-fixtures.yaml's (G6), the page host's network; and 10.0.0.1, the egress
+# fixtures' "private" destination (claude.ai), which must stay a private address that is not a
+# stack service's, as it is on a shipped stack.
 FORBIDDEN_RANGES: tuple[ipaddress.IPv4Network, ...] = (
     *DOCKER_DEFAULT_POOLS, ipaddress.IPv4Network("11.0.0.0/24"),
-    ipaddress.IPv4Network("10.0.0.1/32"))
+    ipaddress.IPv4Network("11.0.1.0/24"), ipaddress.IPv4Network("10.0.0.1/32"))
 # Docker's answer when an explicit subnet overlaps an existing network.
 POOL_OVERLAP = "Pool overlaps"
 # The compose commands that create the project's networks when they are missing.
