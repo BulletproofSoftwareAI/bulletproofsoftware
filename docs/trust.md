@@ -295,7 +295,8 @@ web adapter (aab.pep.web), which asks for `web.read:get` with reach `web:<host>`
 `refused: policy`, with the decision id), refuses a URL whose host is not a public address,
 fetches the page through markdown-for-agents and refuses a body that is not inside one intact,
 nonced `<untrusted-web-content>` envelope (502 `refused: content`); it returns the envelope
-alone (below). The starter policy's
+alone (below), and its `content_sha256` is the hash of the converter's whole answer (the value
+the broker's `web.read` observation records), not of the returned `content`. The starter policy's
 `web.converter_url` names the same converter as the launcher's constant
 (`tests/unit/test_a2a_gateway_runtime.py` keeps the two equal); it grants no agent `web.read`.
 `tests/container/test_web_read.py` proves the three answers through the stack, finds each

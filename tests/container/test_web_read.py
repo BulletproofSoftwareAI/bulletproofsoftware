@@ -314,14 +314,14 @@ def read_in_process(stack, agent: Agent, url: str, converter: str) -> dict:
                                                   "converter": converter})))
 
 
-def converter_answers(content: str):
+def converter_answers(content: str, flagged: bool):
     """The converter's whole answer for the fixture page, rebuilt from the returned envelope:
-    its frontmatter block (an optional ``untrusted: true``, then the labelled page-claimed
-    title and description as YAML double-quoted scalars, the description cut), a blank line,
-    then the envelope. Yields each spelling the converter may use (with or without the
-    untrusted line; the ellipsis raw or escaped)."""
+    its frontmatter block (``untrusted: true`` exactly when the route says ``flagged``, then
+    the labelled page-claimed title and description as YAML double-quoted scalars, the
+    description cut), a blank line, then the envelope. Yields both spellings of the cut's
+    ellipsis (raw or escaped)."""
     description = PAGE_DESCRIPTION[:FRONTMATTER_LIMIT].rstrip() + "\u2026"
-    for untrusted in ("", "untrusted: true\n"):
+    for untrusted in ("untrusted: true\n" if flagged else "",):
         for ascii_only in (True, False):
             quoted = [json.dumps(v, ensure_ascii=ascii_only) for v in (PAGE_TITLE, description)]
             yield ("---\n" + untrusted + 'frontmatter_source: "page-claimed"\n'
@@ -350,7 +350,7 @@ def assert_framed(body: dict, url: str) -> None:
     assert re.fullmatch(r"[0-9a-f]{64}", body["content_sha256"]), body
     assert body["content_sha256"] != hashlib.sha256(content.encode()).hexdigest(), body
     # Exactly: the hash of the converter's whole answer, frontmatter and this envelope.
-    matches = [a for a in converter_answers(content)
+    matches = [a for a in converter_answers(content, body["flagged"])
                if hashlib.sha256(a.encode()).hexdigest() == body["content_sha256"]]
     assert len(matches) == 1, (body["content_sha256"], content[:200])
     assert body["content_id"] == "web_" + body["content_sha256"][:24], body
@@ -541,6 +541,7 @@ def assert_read_observed(stack, agent: Agent, body: dict) -> None:
     detail = obs[0]["detail"]
     assert detail["content_sha256"] == body["content_sha256"], (detail, body["content_sha256"])
     assert detail["content_id"] == body["content_id"], detail
+    assert detail["flagged"] == body["flagged"], (detail, body["flagged"])
     assert detail["bytes"] > len(body["content"].encode()), (detail, len(body["content"].encode()))
 
 
