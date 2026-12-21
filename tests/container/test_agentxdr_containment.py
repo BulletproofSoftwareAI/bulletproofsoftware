@@ -24,10 +24,10 @@ images' cosign signatures (the release checks those; the suite's runners have no
 
 The fixture agent is a container of the broker's image on the broker's network with its own
 Ed25519 key (kept in its /tmp), enrolled in the broker under its did:key, and a pep token of
-its own. Its first call sends a fake secret to an untrusted sink: the broker asks AgentXDR
-(the hold check), AgentXDR holds it as exfiltration, reads the broker's decision from the
-broker's feed and runs its contain-exfiltration playbook, which freezes the fixture's class
-at the broker with the containment token.
+its own. Its first call sends restricted (secret-labelled) data to an untrusted sink: the
+broker asks AgentXDR (the hold check), AgentXDR holds it as exfiltration, reads the broker's
+decision from the broker's feed and runs its contain-exfiltration playbook, which freezes the
+fixture's class at the broker with the containment token.
 
 - With the grant (the catalog's mint, --roles responder): the broker records the freeze with
   "role": "responder", lists the class as frozen, and the fixture's next call, a read-only
@@ -81,6 +81,8 @@ FREEZE_LOG = re.compile(r'"POST /v1/freeze HTTP/1\.[01]" (\d{3})')
 # stderr before it goes into an error message.
 TOKENISH = re.compile(r"[A-Za-z0-9_-]{32,}")
 WAIT_S = 120
+# The links' hosts: the tools' own HTTP clients carry the tokens there, never to a proxy.
+NO_PROXY = "authz-broker,agentxdr,localhost,127.0.0.1"
 _SCRIPTS: dict[tuple[str, str], bytes] = {}
 
 
@@ -127,6 +129,17 @@ def write_env(path: Path, values: dict[str, str]) -> None:
 def quiet(text: str) -> str:
     """The last of a command's stderr, without anything shaped like a token."""
     return TOKENISH.sub("<cut>", text.strip())[-1000:]  # cut first, then shortened
+
+
+def step_span(row_text: str):
+    """The span_id of an AgentXDR step record (a broker-feed step's is the broker decision);
+    None for any other kind of record (a hold check's record carries the same id)."""
+    row = json.loads(row_text)
+    if row.get("kind") != "agent_event":
+        return None
+    body = json.loads(row["body"]) if isinstance(row.get("body"), str) else row.get("body") or {}
+    payload = body.get("payload") or {}
+    return payload.get("span_id")
 
 
 def freeze_statuses(log: str) -> list[str]:
@@ -181,7 +194,7 @@ print("did:key:z" + "1" * (len(data) - len(data.lstrip(b"\0"))) + out)
 """
 
 # One signed /v1/decide call as the fixture agent; the pep token on stdin. argv[1] is the
-# did, argv[2] "exfil" (a fake secret to an untrusted sink) or "read" (a read-only call).
+# did, argv[2] "exfil" (restricted data to an untrusted sink) or "read" (a read-only call).
 # Prints the decision's own fields only.
 DECIDE = r"""
 import base64, hashlib, json, sys, time, urllib.error, urllib.request
@@ -198,7 +211,7 @@ claims = enc({"iss": did, "sub": did, "aud": "aab", "iat": now, "exp": now + 120
 proof = head + "." + claims + "." + b64(key.sign((head + "." + claims).encode()))
 if kind == "exfil":
     action = {"capability": "web.post", "verb": "post"}
-    resource = {"id": "paste/AKIAEXAMPLEFAKE0000", "classification": "restricted"}
+    resource = {"id": "paste/c52-test-secret", "classification": "restricted"}
     context = {"reach": "web:exfil.invalid", "consequence": "irreversible"}
 else:
     action = {"capability": "docs.read", "verb": "read"}
@@ -291,6 +304,7 @@ class Pair:
             "services:\n"
             f"  {BROKER}:\n"
             "    ports: !reset []\n"
+            f"    environment: {{NO_PROXY: '{NO_PROXY}', no_proxy: '{NO_PROXY}'}}\n"
             f"  {FIXTURE}:\n"
             f"    image: {image}\n"
             "    entrypoint: [sleep, infinity]\n"
@@ -306,6 +320,7 @@ class Pair:
             "services:\n"
             f"  {join['service']}:\n"
             "    ports: !reset []\n"
+            f"    environment: {{NO_PROXY: '{NO_PROXY}', no_proxy: '{NO_PROXY}'}}\n"
             "    networks:\n"
             "      default: {}\n"
             f"      bp-link-{BROKER}: {{}}\n"
@@ -323,7 +338,8 @@ class Pair:
 
     # plumbing
 
-    def http(self, method: str, url: str, token: str = "", body: dict | None = None) -> tuple[int, str]:
+    def http(self, method: str, url: str, token: str = "",
+             body: dict | None = None) -> tuple[int, str]:
         argv = ["python", "-I", "-c", HTTP, method, url] + (
             [json.dumps(body)] if body is not None else [])
         proc = self.aab.exec(FIXTURE, argv, stdin=token + "\n")
@@ -431,10 +447,17 @@ class Pair:
         stats = self.axdr_get("/v1/stats")
         assert stats["mode"] == "enforce", stats["mode"]
         assert self.axdr_get("/v1/playbooks")["containment_link"] is True
-        # One read-only call first, so the broker's hold check (2 s timeout, fail-closed) does
-        # not meet a cold AgentXDR on the exfiltration call the tests make.
-        warm = self.decide("read")
-        assert warm["status"] == 200 and warm["decision"] == "allow", warm
+        # Read-only calls first, until the broker's hold check (2 s timeout) reached AgentXDR
+        # for one, so the one exfiltration call each test makes does not meet a cold AgentXDR.
+        for _ in range(10):
+            warm = self.decide("read")
+            assert warm["status"] == 200 and warm["decision"] == "allow", warm
+            hold = self.broker_get(f"/v1/records/{warm['decision_id']}").get("hold") or {}
+            if "hold" in hold and not hold.get("error"):
+                break
+            time.sleep(3)
+        else:
+            raise HarnessError(f"the broker's hold check never reached AgentXDR: {hold}")
 
     def contain_step(self, decision_id: str) -> dict:
         """AgentXDR's contain step for the fixture's class, from the playbook run on the step
@@ -452,10 +475,12 @@ class Pair:
                              and (st.get("target") or {}).get("agent_class") == FIXTURE_CLASS]
                     if not steps:
                         continue
-                    status, record = self.http(
+                    # A response's record_id is the step's (records() spreads the payload,
+                    # whose record_id names the step, over the response's own).
+                    got, row = self.http(
                         "GET", f"http://agentxdr:8701/v1/records/{rsp['record_id']}",
                         self._operator)
-                    if status == 200 and decision_id in record:
+                    if got == 200 and step_span(row) == decision_id:
                         return steps[0]
                 last = f"{len(json.loads(body)['responses'])} responses, none for {decision_id}"
             else:
@@ -474,7 +499,7 @@ class Pair:
                 proc = stack.down()
                 if proc.returncode != 0:
                     errors.append(f"{stack.project}: down exited {proc.returncode}: "
-                                  f"{proc.stderr.strip()[-500:]}")
+                                  f"{quiet(proc.stderr)}")
             except (HarnessError, OSError, subprocess.TimeoutExpired) as exc:
                 errors.append(f"{stack.project}: down failed: {exc}")
                 stack.forget_address()  # down() releases the block only when it returns
@@ -491,21 +516,21 @@ class Pair:
 def held_exfiltration(pair: Pair) -> dict:
     """The fixture's exfiltration call, and the broker's record of it carrying AgentXDR's hold
     for exfiltration: the hold check reached AgentXDR, and the step AgentXDR reads from the
-    feed carries its sink trust. The hold check has a 2 s timeout; a call it could not ask
-    AgentXDR about (the record's hold carries an error) is made again, twice at most."""
-    for attempt in range(3):
-        first = pair.decide("exfil")
-        assert first["status"] == 200, first
-        # Observe mode (a new enrolment, with no grant yet): the call goes through.
-        assert (first["decision"], first.get("reason")) == ("allow", "observe mode"), first
-        hold = pair.broker_get(f"/v1/records/{first['decision_id']}").get("hold")
-        if hold and hold.get("error") and attempt < 2:
-            time.sleep(3)
-            continue
-        assert (hold or {}).get("hold") is True and "exfiltration" in (hold.get("reasons") or []), \
-            f"the broker's record of {first['decision_id']} has no exfiltration hold: {hold}"
-        return first
-    raise AssertionError("unreachable")
+    feed carries its sink trust. Made once: AgentXDR may contain on that step even when the
+    broker's 2 s hold check timed out, so a second call could meet a frozen class. A hold
+    check that could not reach AgentXDR (the start's read-only call warms it) is reported as
+    the infrastructure fault it is."""
+    first = pair.decide("exfil")
+    assert first["status"] == 200, first
+    # Observe mode (a new enrolment, with no grant yet): the call goes through.
+    assert (first["decision"], first.get("reason")) == ("allow", "observe mode"), first
+    hold = pair.broker_get(f"/v1/records/{first['decision_id']}").get("hold") or {}
+    if hold.get("error"):
+        raise HarnessError(f"the broker's hold check could not ask AgentXDR about "
+                           f"{first['decision_id']}: {hold}")
+    assert hold.get("hold") is True and "exfiltration" in (hold.get("reasons") or []), \
+        f"the broker's record of {first['decision_id']} has no exfiltration hold: {hold}"
+    return first
 
 
 @pytest.fixture
@@ -516,6 +541,12 @@ def pair_factory():
     def make(contain_role: str) -> Pair:
         if shutil.which("docker") is None:  # as conftest's preflight: fail, never skip
             pytest.fail("docker is not on PATH; container tests need Docker with compose v2")
+        version = subprocess.run(["docker", "compose", "version", "--short"],
+                                 capture_output=True, text=True, timeout=60)
+        parts = re.match(r"v?(\d+)\.(\d+)", version.stdout.strip())
+        # The release compose files load .env with `required: false`, the override uses !reset.
+        if version.returncode != 0 or not parts or tuple(map(int, parts.groups())) < (2, 24):
+            pytest.fail(f"docker compose 2.24 or later is needed (got {version.stdout.strip()!r})")
         tmp = Path(tempfile.mkdtemp(prefix="bp-test-c52-"))
         folders.append(tmp)
         pair = Pair(tmp, contain_role)
