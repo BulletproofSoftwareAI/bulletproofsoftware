@@ -16,9 +16,11 @@ with no host port published (the links use the projects' networks only, as the i
 do). Then it wires them as the installer does, from the catalog's own link entries: AgentXDR
 joins the broker's project network (catalog "join", the document join_docs writes); each
 token the catalog says to mint is made with the command the catalog names, in the partner's
-project, and written into the tool's .env with the link's "set" values; the broker restarts,
-then AgentXDR. AgentXDR runs in enforce mode, the operator's step the link's "wired" line
-names.
+project, and written into the tool's .env with the link's "set" values; then the broker and
+AgentXDR are recreated, in that order, to load them (the installer restarts the partner that
+minted and then runs `up -d`: the same end state). AgentXDR runs in enforce mode, the
+operator's step the link's "wired" line names. Unlike install.sh, the test does not check the
+images' cosign signatures (the release checks those; the suite's runners have no cosign).
 
 The fixture agent is a container of the broker's image on the broker's network with its own
 Ed25519 key (kept in its /tmp), enrolled in the broker under its did:key, and a pep token of
@@ -30,12 +32,14 @@ at the broker with the containment token.
 - With the grant (the catalog's mint, --roles responder): the broker records the freeze with
   "role": "responder", lists the class as frozen, and the fixture's next call, a read-only
   one, is denied "frozen".
-- Without it (the same mint with --roles auditor instead): the broker answers AgentXDR's
-  POST /v1/freeze with 403, AgentXDR records the contain step as failed, nothing is frozen,
-  and the fixture's next call is not denied.
+- Without it (the same mint with --roles auditor instead): AgentXDR records the contain step
+  as failed (an HTTP error status from the broker), the same POST /v1/freeze with AgentXDR's
+  own containment token answers 403, nothing is frozen, and the fixture's next call is not
+  denied.
 
-Tokens are read only into this process's memory and handed to a container on stdin; no
-assertion message carries one. live: it downloads the two install scripts from GitHub and
+Tokens are read only into this process's memory and into the tools' .env files in a temporary
+folder (mode 0600, removed at teardown), and are handed to a container on stdin; no assertion
+or error message carries one. live: it downloads the two install scripts from GitHub and
 pulls the two release images from ghcr.io.
 """
 
@@ -45,6 +49,8 @@ import hashlib
 import json
 import os
 import re
+import shutil
+import subprocess
 import tempfile
 import time
 import urllib.request
@@ -63,9 +69,15 @@ COMPOSE_HEREDOC = re.compile(r"^cat > compose\.yaml <<'COMPOSE'\n(.*?)^COMPOSE\n
 CONTAIN_KEY = "AGENTXDR_BROKER_CONTAIN_TOKEN"
 FIXTURE_CLASS = "bp-test-c52-fixture"
 FIXTURE_INSTANCE = "bp-test-c52-fixture-1"
-# Settings of the caller's own that would change what the two compose files run.
-TOOL_OVERRIDES = ("AAB_IMAGE", "AAB_PORT", "AAB_BIND", "AGENTXDR_VERSION", "AGENTXDR_PORT")
+# The caller's own settings of the two tools: the shell's value wins over .env in compose's
+# interpolation, so any of them would change what the two compose files run.
+TOOL_ENV_PREFIXES = ("AAB_", "AGENTXDR_", "AGENTDR_")
+# Compose's own switches that would load other env files, or none, in place of each .env.
+COMPOSE_ENV_SWITCHES = ("COMPOSE_ENV_FILES", "COMPOSE_DISABLE_ENV_FILE")
+# The broker's access log line for AgentXDR's refused freeze.
+FREEZE_403 = re.compile(r'"POST /v1/freeze HTTP/1\.[01]" 403')
 WAIT_S = 120
+_SCRIPTS: dict[str, bytes] = {}
 
 
 def catalog_tool(catalog: dict, name: str) -> dict:
@@ -81,8 +93,18 @@ def catalog_link(tool: dict, partner: str) -> dict:
 def release_compose(tool: dict) -> str:
     """The compose.yaml the tool's pinned install.sh writes, from that install.sh."""
     url, want = tool["install"]["script"], tool["install"]["sha256"]
-    with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 - the catalog's https URL
-        script = resp.read()
+    assert url.startswith("https://"), url
+    if url not in _SCRIPTS:
+        for attempt in range(2):
+            try:
+                with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 - catalog URL
+                    _SCRIPTS[url] = resp.read()
+                break
+            except OSError:
+                if attempt:
+                    raise
+                time.sleep(5)
+    script = _SCRIPTS[url]
     got = hashlib.sha256(script).hexdigest()
     assert got == want, f"{url}: sha256 {got}, the catalog pins {want}"
     m = COMPOSE_HEREDOC.search(script.decode("utf-8"))
@@ -98,11 +120,21 @@ def write_env(path: Path, values: dict[str, str]) -> None:
 
 
 def one_line(proc, what: str) -> str:
-    """A minted token: the command's one line of stdout. Never echoed."""
-    assert proc.returncode == 0, f"{what}: exit {proc.returncode}: {proc.stderr.strip()[-500:]}"
+    """A minted token: the command's one line of stdout. Never echoed: the checks raise with
+    counts only, so pytest's assertion rewriting has no token to show."""
+    if proc.returncode != 0:
+        raise HarnessError(f"{what}: exit {proc.returncode}: {proc.stderr.strip()[-500:]}")
     lines = proc.stdout.split()
-    assert len(lines) == 1 and len(lines[0]) >= 20, f"{what}: not one token line ({len(lines)} lines)"
+    if len(lines) != 1 or len(lines[0]) < 20:
+        raise HarnessError(f"{what}: not one token line ({len(lines)} words)")
     return lines[0]
+
+
+def same_keys(values: dict[str, str], want: list[str], what: str) -> None:
+    """The link's keys are the ones the catalog names; only names in the message."""
+    got = sorted(values)
+    if got != sorted(want):
+        raise HarnessError(f"{what}: keys {got}, the catalog's env names {sorted(want)}")
 
 
 # In the fixture container (the broker's image: Python with cryptography), as its own user.
@@ -154,12 +186,13 @@ body = {"principal": {"agent_class": "CLASS", "agent_instance": "INSTANCE",
                       "agent_version": "sha256:" + hashlib.sha256(b"c52 fixture").hexdigest(),
                       "identity": {"scheme": "did", "subject": did, "proof": proof}},
         "action": action, "resource": resource, "context": context, "surface": "a2a"}
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 req = urllib.request.Request("http://authz-broker:8440/v1/decide", json.dumps(body).encode(),
                              {"Authorization": "Bearer " + pep,
                               "Content-Type": "application/json"}, method="POST")
 pep = ""
 try:
-    with urllib.request.urlopen(req, timeout=30) as r:
+    with opener.open(req, timeout=30) as r:
         status, out = r.status, json.load(r)
 except urllib.error.HTTPError as e:
     status, out = e.code, {"error": e.read().decode()[:500]}
@@ -170,7 +203,7 @@ print(json.dumps({"status": status, **{k: out.get(k) for k in keep if k in out}}
 # An HTTP call from a container of the two projects' shared network: argv method, url and an
 # optional JSON body; the bearer token on stdin (an empty line: none). Prints status and body.
 HTTP = r"""
-import json, sys, urllib.error, urllib.request
+import http.client, json, sys, urllib.error, urllib.request
 method, url = sys.argv[1], sys.argv[2]
 data = sys.argv[3].encode() if len(sys.argv) > 3 else None
 token = sys.stdin.readline().strip()
@@ -179,24 +212,24 @@ if token:
     headers["Authorization"] = "Bearer " + token
 token = ""
 try:
-    with urllib.request.urlopen(urllib.request.Request(url, data, headers, method=method),
-                                timeout=15) as r:
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    with opener.open(urllib.request.Request(url, data, headers, method=method), timeout=15) as r:
         status, body = r.status, r.read().decode()
 except urllib.error.HTTPError as e:
     status, body = e.code, e.read().decode()
-except OSError as e:
+except (OSError, http.client.HTTPException) as e:
     status, body = 0, type(e).__name__
-print(json.dumps({"status": status, "body": body[:20000]}))
+print(json.dumps({"status": status, "body": body if 200 <= status < 300 else body[:2000]}))
 """
 
 # In AgentXDR's container: its own containment token, from its environment, on the broker's
-# freeze endpoint (the call its Responder makes). Prints the status only.
+# freeze endpoint (the call its Responder makes). Prints the status and the refusal.
 FREEZE_WITH_OWN_TOKEN = r"""
 import json, os, httpx
-r = httpx.post("http://authz-broker:8440/v1/freeze",
+with httpx.Client(trust_env=False, timeout=15) as c:
+    r = c.post(os.environ["AGENTXDR_BROKER_URL"].rstrip("/") + "/v1/freeze",
                json={"agent_class": "CLASS", "reason": "c52 test: freeze without the grant"},
-               headers={"Authorization": "Bearer " + os.environ["AGENTXDR_BROKER_CONTAIN_TOKEN"]},
-               timeout=15)
+               headers={"Authorization": "Bearer " + os.environ["AGENTXDR_BROKER_CONTAIN_TOKEN"]})
 print(json.dumps({"status": r.status_code, "body": r.text[:300]}))
 """.replace("CLASS", FIXTURE_CLASS)
 
@@ -210,7 +243,8 @@ class Pair:
         self.aab_tool, self.axdr_tool = (catalog_tool(catalog, BROKER),
                                          catalog_tool(catalog, AGENTXDR))
         self.contain_role = contain_role
-        env = {k: v for k, v in os.environ.items() if k not in TOOL_OVERRIDES}
+        env = {k: v for k, v in os.environ.items()
+               if not k.startswith(TOOL_ENV_PREFIXES) and k not in COMPOSE_ENV_SWITCHES}
         self.aab_dir, self.axdr_dir = tmp / "authz-broker", tmp / "agentxdr"
         self.aab_dir.mkdir()
         self.axdr_dir.mkdir()
@@ -218,7 +252,9 @@ class Pair:
         (self.aab_dir / "compose.yaml").write_text(aab_compose, encoding="utf-8")
         (self.axdr_dir / "compose.yaml").write_text(release_compose(self.axdr_tool),
                                                      encoding="utf-8")
-        image = re.search(r"^    image: (\S+)$", aab_compose, re.M).group(1)
+        found = re.search(r"^    image: (\S+)$", aab_compose, re.M)
+        assert found, "the broker's compose.yaml names no image"
+        image = found.group(1)
         self.aab = Stack(new_project_name(), root=self.aab_dir, env=env)
         self.axdr = Stack(new_project_name(), root=self.axdr_dir, env=env)
         self.home_id = self.aab.project.removeprefix("bp-test-")
@@ -258,7 +294,8 @@ class Pair:
     # plumbing
 
     def http(self, method: str, url: str, token: str = "", body: dict | None = None) -> tuple[int, str]:
-        argv = ["python", "-I", "-c", HTTP, method, url] + ([json.dumps(body)] if body else [])
+        argv = ["python", "-I", "-c", HTTP, method, url] + (
+            [json.dumps(body)] if body is not None else [])
         proc = self.aab.exec(FIXTURE, argv, stdin=token + "\n")
         assert proc.returncode == 0, proc.stderr[-1000:]
         out = json.loads(proc.stdout)
@@ -302,9 +339,11 @@ class Pair:
         self.aab.up()                      # the broker's first start creates its node
         self.wait_health("http://authz-broker:8440/health")
         init = self.axdr.run(AGENTXDR, ["init", "node"])  # install.sh's init_node
-        assert init.returncode == 0, init.stderr[-1000:]
+        if init.returncode != 0:
+            raise HarnessError(f"agentxdr init node: exit {init.returncode}: {init.stderr[-1000:]}")
         m = re.search(r"^\s+operator\s+\[operator\]\s+(\S+)$", init.stdout, re.M)
-        assert m, "agentxdr init node printed no operator token"
+        if not m:
+            raise HarnessError("agentxdr init node printed no operator token")
         self._operator = m.group(1)
         self.axdr.up()
         self.wait_health("http://agentxdr:8701/health")
@@ -314,13 +353,14 @@ class Pair:
         # role: the same command with --roles auditor.
         link = catalog_link(self.axdr_tool, BROKER)
         axdr_env = dict(link["set"])
+        assert CONTAIN_KEY in [m["key"] for m in link["mint"]], link["mint"]
         for m in link["mint"]:
             command = [a.replace("{home_id}", self.home_id) for a in m["command"]]
             if m["key"] == CONTAIN_KEY:
                 assert command[-2:] == ["--roles", "responder"], command
                 command[-1] = self.contain_role
             axdr_env[m["key"]] = self.mint(self.aab, m["service"], command, m["key"])
-        assert sorted(axdr_env) == sorted(link["env"]), (sorted(axdr_env), link["env"])
+        same_keys(axdr_env, link["env"], "AgentXDR's link to the broker")
         axdr_env["AGENTXDR_MODE"] = "enforce"   # the operator's step (the link's "wired")
         write_env(self.axdr_dir / ".env", axdr_env)
 
@@ -330,7 +370,7 @@ class Pair:
         for m in link["mint"]:
             command = [a.replace("{home_id}", self.home_id) for a in m["command"]]
             aab_env[m["key"]] = self.mint(self.axdr, m["service"], command, m["key"])
-        assert sorted(aab_env) == sorted(link["env"]), (sorted(aab_env), link["env"])
+        same_keys(aab_env, link["env"], "the broker's link to AgentXDR")
         write_env(self.aab_dir / ".env", aab_env)
 
         # The fixture agent: its key, its enrolment, a pep token; and a reader for the test.
@@ -358,6 +398,10 @@ class Pair:
         stats = self.axdr_get("/v1/stats")
         assert stats["mode"] == "enforce", stats["mode"]
         assert self.axdr_get("/v1/playbooks")["containment_link"] is True
+        # One read-only call first, so the broker's hold check (2 s timeout, fail-closed) does
+        # not meet a cold AgentXDR on the exfiltration call the tests make.
+        warm = self.decide("read")
+        assert warm["status"] == 200 and warm["decision"] == "allow", warm
 
     def contain_step(self) -> dict:
         """AgentXDR's contain step for the fixture's class, once its playbook has run."""
@@ -376,13 +420,22 @@ class Pair:
             time.sleep(2)
 
     def down(self) -> list[str]:
+        """Both projects removed (each tried whatever the other did) and checked for
+        leftovers; the errors, never raised."""
         errors = []
         for stack in (self.axdr, self.aab):  # AgentXDR first: it is on the broker's network
-            proc = stack.down()
-            if proc.returncode != 0:
-                errors.append(f"{stack.project}: down exited {proc.returncode}: "
-                              f"{proc.stderr.strip()[-500:]}")
-            left = stack.leftovers()
+            try:
+                proc = stack.down()
+                if proc.returncode != 0:
+                    errors.append(f"{stack.project}: down exited {proc.returncode}: "
+                                  f"{proc.stderr.strip()[-500:]}")
+            except (HarnessError, OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(f"{stack.project}: down failed: {exc}")
+            try:
+                left = stack.leftovers()
+            except (HarnessError, OSError, subprocess.TimeoutExpired) as exc:
+                errors.append(f"{stack.project}: leftover check failed: {exc}")
+                continue
             if left:
                 errors.append(f"{stack.project}: left behind {', '.join(left)}")
         return errors
@@ -398,16 +451,22 @@ def assert_held(pair: Pair, decision: dict) -> None:
 @pytest.fixture
 def pair_factory():
     made: list[Pair] = []
+    folders: list[Path] = []
 
     def make(contain_role: str) -> Pair:
         tmp = Path(tempfile.mkdtemp(prefix="bp-test-c52-"))
+        folders.append(tmp)
         pair = Pair(tmp, contain_role)
         made.append(pair)
         pair.start()
         return pair
 
     yield make
-    errors = [e for pair in made for e in pair.down()]
+    try:
+        errors = [e for pair in made for e in pair.down()]
+    finally:
+        for tmp in folders:  # the tools' .env files hold the minted tokens
+            shutil.rmtree(tmp, ignore_errors=True)
     if errors:
         pytest.fail("teardown: " + "; ".join(errors))
 
@@ -418,7 +477,7 @@ def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
     assert first["status"] == 200, first
     # Observe mode (a new enrolment, with no grant yet): the call goes through and AgentXDR's
     # hold is on the record.
-    assert (first["decision"], first["reason"]) == ("allow", "observe mode"), first
+    assert (first["decision"], first.get("reason")) == ("allow", "observe mode"), first
     assert_held(pair, first)
 
     step = pair.contain_step()
@@ -433,7 +492,7 @@ def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
 
     after = pair.decide("read")
     assert after["status"] == 200, after
-    assert (after["decision"], after["reason"]) == ("deny", "frozen"), after
+    assert (after["decision"], after.get("reason")) == ("deny", "frozen"), after
     print(f"contained through the broker: {FIXTURE_CLASS} frozen by "
           f"{record['human_actor']} (role {record['role']}, record {record['decision_id']}); "
           f"next call: {after['decision']} ({after['reason']})")
@@ -443,20 +502,28 @@ def test_without_the_responder_grant_the_broker_answers_403(pair_factory):
     pair = pair_factory("auditor")
     first = pair.decide("exfil")
     assert first["status"] == 200, first
+    assert (first["decision"], first.get("reason")) == ("allow", "observe mode"), first
     assert_held(pair, first)
 
     step = pair.contain_step()
-    assert (step["outcome"], step["error"]) == ("failed", "HTTPStatusError"), step
+    assert (step.get("outcome"), step.get("error")) == ("failed", "HTTPStatusError"), step
+    assert pair.axdr_get("/v1/stats")["counters"]["contain_failed"] >= 1
+    # The broker refused AgentXDR's own freeze call with 403: its access log, read before the
+    # test makes any freeze call of its own.
+    refusals = FREEZE_403.findall(pair.aab.logs(BROKER))
+    assert refusals, "no 403 on POST /v1/freeze in the broker's log"
     # The call AgentXDR's Responder made, with AgentXDR's own containment token: 403.
     proc = pair.axdr.exec(AGENTXDR, ["python", "-I", "-c", FREEZE_WITH_OWN_TOKEN])
     assert proc.returncode == 0, proc.stderr[-1000:]
     refused = json.loads(proc.stdout)
     assert refused["status"] == 403, refused
-    assert pair.broker_get("/v1/freezes")["classes"] == []
+    freezes = pair.broker_get("/v1/freezes")
+    assert (freezes["classes"], freezes["instances"]) == ([], []), freezes
 
     after = pair.decide("read")
     assert after["status"] == 200, after
     assert after["decision"] == "allow" and after.get("reason") != "frozen", after
-    print(f"without the grant: POST /v1/freeze with AgentXDR's containment token answered "
+    print(f"without the grant: the broker answered AgentXDR's freeze 403 ({len(refusals)} in "
+          f"its log); POST /v1/freeze with AgentXDR's containment token answered "
           f"{refused['status']} ({refused['body'][:80]}); contain step {step['outcome']} "
           f"({step['error']}); nothing frozen; next call: {after['decision']}")
