@@ -81,7 +81,7 @@ FREEZE_LOG = re.compile(r'"POST /v1/freeze HTTP/1\.[01]" (\d{3})')
 # stderr before it goes into an error message.
 TOKENISH = re.compile(r"[A-Za-z0-9_-]{32,}")
 WAIT_S = 120
-_SCRIPTS: dict[str, bytes] = {}
+_SCRIPTS: dict[tuple[str, str], bytes] = {}
 
 
 def catalog_tool(catalog: dict, name: str) -> dict:
@@ -98,7 +98,7 @@ def release_compose(tool: dict) -> str:
     """The compose.yaml the tool's pinned install.sh writes, from that install.sh."""
     url, want = tool["install"]["script"], tool["install"]["sha256"]
     assert url.startswith("https://"), url
-    if url not in _SCRIPTS:
+    if (url, want) not in _SCRIPTS:
         for attempt in range(2):
             try:
                 with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 - catalog URL
@@ -110,8 +110,8 @@ def release_compose(tool: dict) -> str:
                 time.sleep(5)
         got = hashlib.sha256(raw).hexdigest()
         assert got == want, f"{url}: sha256 {got}, the catalog pins {want}"
-        _SCRIPTS[url] = raw  # kept only once it matched the catalog
-    script = _SCRIPTS[url]
+        _SCRIPTS[url, want] = raw  # kept only once it matched the catalog's pin
+    script = _SCRIPTS[url, want]
     m = COMPOSE_HEREDOC.search(script.decode("utf-8"))
     assert m, f"{url}: no compose.yaml heredoc"
     return m.group(1)
@@ -126,7 +126,7 @@ def write_env(path: Path, values: dict[str, str]) -> None:
 
 def quiet(text: str) -> str:
     """The last of a command's stderr, without anything shaped like a token."""
-    return TOKENISH.sub("<cut>", text.strip()[-1000:])
+    return TOKENISH.sub("<cut>", text.strip())[-1000:]  # cut first, then shortened
 
 
 def freeze_statuses(log: str) -> list[str]:
@@ -370,7 +370,7 @@ class Pair:
         self.wait_health("http://authz-broker:8440/health")
         init = self.axdr.run(AGENTXDR, ["init", "node"])  # install.sh's init_node
         if init.returncode != 0:
-            raise HarnessError(f"agentxdr init node: exit {init.returncode}: {init.stderr[-1000:]}")
+            raise HarnessError(f"agentxdr init node: exit {init.returncode}: {quiet(init.stderr)}")
         m = re.search(r"^\s+operator\s+\[operator\]\s+(\S+)$", init.stdout, re.M)
         if not m:
             raise HarnessError("agentxdr init node printed no operator token")
@@ -436,20 +436,33 @@ class Pair:
         warm = self.decide("read")
         assert warm["status"] == 200 and warm["decision"] == "allow", warm
 
-    def contain_step(self) -> dict:
-        """AgentXDR's contain step for the fixture's class, once its playbook has run."""
+    def contain_step(self, decision_id: str) -> dict:
+        """AgentXDR's contain step for the fixture's class, from the playbook run on the step
+        AgentXDR read from the broker's feed for ``decision_id`` (the step's own record names
+        the broker's decision), once it has run. A busy AgentXDR's error answer is a retry."""
         deadline = time.monotonic() + WAIT_S
+        last = "no answer yet"
         while True:
-            for rsp in self.axdr_get("/v1/responses")["responses"]:
-                if rsp.get("playbook") != "contain-exfiltration":
-                    continue
-                for step in rsp.get("steps", []):
-                    if (step.get("action") == "contain"
-                            and (step.get("target") or {}).get("agent_class") == FIXTURE_CLASS):
-                        return step
+            status, body = self.http("GET", "http://agentxdr:8701/v1/responses", self._operator)
+            if status == 200:
+                for rsp in json.loads(body)["responses"]:
+                    if rsp.get("playbook") != "contain-exfiltration":
+                        continue
+                    steps = [st for st in rsp.get("steps", []) if st.get("action") == "contain"
+                             and (st.get("target") or {}).get("agent_class") == FIXTURE_CLASS]
+                    if not steps:
+                        continue
+                    status, record = self.http(
+                        "GET", f"http://agentxdr:8701/v1/records/{rsp['record_id']}",
+                        self._operator)
+                    if status == 200 and decision_id in record:
+                        return steps[0]
+                last = f"{len(json.loads(body)['responses'])} responses, none for {decision_id}"
+            else:
+                last = f"GET /v1/responses: {status}"
             if time.monotonic() >= deadline:
-                raise HarnessError(f"no contain step for {FIXTURE_CLASS} in {WAIT_S} s; "
-                                   f"AgentXDR stats: {self.axdr_get('/v1/stats')}")
+                raise HarnessError(f"no contain step for {FIXTURE_CLASS} on {decision_id} in "
+                                   f"{WAIT_S} s ({last})")
             time.sleep(2)
 
     def down(self) -> list[str]:
@@ -489,7 +502,8 @@ def held_exfiltration(pair: Pair) -> dict:
         if hold and hold.get("error") and attempt < 2:
             time.sleep(3)
             continue
-        assert hold and hold["hold"] is True and "exfiltration" in hold["reasons"], hold
+        assert (hold or {}).get("hold") is True and "exfiltration" in (hold.get("reasons") or []), \
+            f"the broker's record of {first['decision_id']} has no exfiltration hold: {hold}"
         return first
     raise AssertionError("unreachable")
 
@@ -500,6 +514,8 @@ def pair_factory():
     folders: list[Path] = []
 
     def make(contain_role: str) -> Pair:
+        if shutil.which("docker") is None:  # as conftest's preflight: fail, never skip
+            pytest.fail("docker is not on PATH; container tests need Docker with compose v2")
         tmp = Path(tempfile.mkdtemp(prefix="bp-test-c52-"))
         folders.append(tmp)
         pair = Pair(tmp, contain_role)
@@ -523,9 +539,9 @@ def pair_factory():
 
 def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
     pair = pair_factory("responder")
-    held_exfiltration(pair)
+    first = held_exfiltration(pair)
 
-    step = pair.contain_step()
+    step = pair.contain_step(first["decision_id"])
     assert step["outcome"] == "contained", step
     record = pair.broker_get(f"/v1/records/{step['broker_record_id']}")
     assert record["action"]["capability"] == "aab.freeze", record["action"]
@@ -548,9 +564,9 @@ def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
 def test_without_the_responder_grant_the_broker_answers_403(pair_factory):
     pair = pair_factory("auditor")
     before = len(freeze_statuses(pair.aab.logs(BROKER)))
-    held_exfiltration(pair)
+    first = held_exfiltration(pair)
 
-    step = pair.contain_step()
+    step = pair.contain_step(first["decision_id"])
     assert (step.get("outcome"), step.get("error")) == ("failed", "HTTPStatusError"), step
     assert pair.axdr_get("/v1/stats")["counters"]["contain_failed"] >= 1
     # The broker refused AgentXDR's own freeze calls with 403: the freeze lines its access log
