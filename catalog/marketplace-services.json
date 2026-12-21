@@ -272,13 +272,13 @@
       "title": "A2A gateway",
       "description": "Authenticated, audited agent-to-agent calls.",
       "repo": "BulletproofSoftwareAI/bulletproof-a2a-gateway",
-      "ref": "v1.4.0",
-      "commit": "41a16081d525e4c06b7028a33f5e20f7dfe894fb",
-      "version": "1.4.0",
+      "ref": "v1.4.1",
+      "commit": "58fa32d2333ae75027e5acd10fe280e4863b378b",
+      "version": "1.4.1",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-a2a-gateway:1.4.0",
-          "digest": "sha256:9a598e67d9478645585f027a4163ce0fbaf15bf3a3b6513e09b81e797de26dbd"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-a2a-gateway:1.4.1",
+          "digest": "sha256:2bac793cbc9a1c13ccddbf83465bd943567f56ecd22597a921251590a068f766"
         }
       ],
       "signer": {

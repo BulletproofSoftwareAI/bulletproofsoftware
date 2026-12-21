@@ -70,7 +70,7 @@ def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG A2A_GATEWAY_COMMIT=([0-9a-f]{40})$", text, re.M)
     assert pins == [comp.commit]
-    assert comp.tag == "v1.4.0"
+    assert comp.tag == "v1.4.1"
     assert comp.build == "build/components/a2a-gateway.sh"
     assert comp.containers == ("python-services",)
     assert "sh /tmp/bp-build/components/a2a-gateway.sh" in text

@@ -1,12 +1,15 @@
 """G6: page reads through a2a-gateway's route, the authz broker's web adapter and
 markdown-for-agents.
 
-a2a-gateway v1.4.0's POST /api/v1/web/read hands a URL to the broker's web adapter
+a2a-gateway v1.4.1's POST /api/v1/web/read hands a URL to the broker's web adapter
 (aab.pep.web, bulletproof-authz-broker v0.5.0): the broker decides web.read:get for the
 calling agent with reach web:<host>; the adapter refuses a non-public address, fetches the
 page through markdown-for-agents (GET /md), refuses a page the converter blocked and any
 answer that is not inside one intact, nonced <untrusted-web-content> envelope, and only then
-hands the page back, still framed. markdown-for-agents v1.2.0 runs from its own release
+hands the page back: the envelope alone (since 1.4.1 the converter's frontmatter, the page's
+own title and description, is dropped). Since 1.4.1 the route also refuses a URL with
+credentials before the broker is asked, and tells the broker the URL with its query as
+?[redacted]. markdown-for-agents v1.2.0 runs from its own release
 image, pinned by digest, on the internal network web, which only it and a2a-gateway join;
 a2a-gateway-serve sets AAB_WEB_CONVERTER_URL to it (the starter policy's web.converter_url).
 
@@ -55,13 +58,14 @@ STUB_CONVERTER = "http://stub-converter.web-fixture.test:8090"
 REAL_CONVERTER = "http://markdown-for-agents:8090"
 TITLE = "Field notes on reading a page"
 # The fixture page's own <title> and meta description (compose.web-fixtures.yaml): the
-# converter puts them in its frontmatter, outside the envelope, the description cut to 120
-# characters and an ellipsis (markdown-for-agents 1.2.0, _FRONTMATTER_VALUE_LIMIT).
+# converter puts them in its frontmatter, outside the envelope; a2a-gateway 1.4.1 drops that
+# frontmatter, so neither reaches the agent.
 PAGE_TITLE = "Fixture page title, as the page itself claims it"
 PAGE_DESCRIPTION = ("A plain description of the fixture article, written long on purpose so that "
                     "the converter has to cut it short before it reaches the agent that reads it.")
-FRONTMATTER_LIMIT = 120
 OPEN = re.compile(r'<untrusted-web-content id="([0-9a-f]{16})">\n')
+# The converter cuts page-claimed frontmatter values to this many characters and an ellipsis.
+FRONTMATTER_LIMIT = 120
 HEALTHY = "markdown-for-agents: ok: envelope on, no trusted host"
 
 # In a2a-gateway's container, with the broker's own code (aab, in the gateway's venv since
@@ -142,6 +146,37 @@ client = TestClient(app)
 r = client.post("/api/v1/web/read", json={"url": spec["url"], "caller_id": "bp-test"},
                 headers={"X-API-Key": os.environ["API_KEYS"], "X-AAB-Principal": spec["principal"]})
 print(json.dumps({"status": r.status_code, "body": r.json()}))
+"""
+
+# In the broker's container, as its user: how many files under the broker's data directory
+# (policy, ledger, keys) hold any of the strings on stdin. Prints only the count.
+FIND_IN_BROKER_DATA = r"""
+import os, sys
+needles = [n.encode() for n in sys.stdin.read().split()]
+hits = files_read = 0
+def fail(err):
+    raise err
+for root, _, files in os.walk("/data/authz-broker", onerror=fail):
+    for name in files:
+        with open(os.path.join(root, name), "rb") as fh:
+            data = fh.read()
+        files_read += 1
+        hits += any(n in data for n in needles)
+assert files_read, "no file under /data/authz-broker"
+print(hits)
+"""
+
+# In the broker's container: the ledger, read only. Prints how many decisions it holds for
+# the agent class and the observations that name the decision id (their bodies).
+LEDGER = r"""
+import json, sqlite3, sys
+q = json.loads(sys.stdin.read())
+db = sqlite3.connect("file:/data/authz-broker/ledger.db?mode=ro", uri=True)
+decisions = db.execute("SELECT count(*) FROM records WHERE kind = 'decision' AND agent_class = ?",
+                       (q["agent_class"],)).fetchone()[0]
+observations = [json.loads(b) for (b,) in db.execute("SELECT body FROM records WHERE kind = 'observation'")]
+observations = [o for o in observations if (o.get("target") or {}).get("decision_id") == q["decision_id"]]
+print(json.dumps({"decisions": decisions, "observations": observations}))
 """
 
 # In the broker's container: one ledger record by its id (GET /v1/records/<id>, the auditor
@@ -239,10 +274,12 @@ def grant(stack, agent: Agent, host: str) -> None:
     assert reload.returncode == 0, (reload.stdout[-1000:], reload.stderr[-1000:])
 
 
-def assert_recorded(stack, agent: Agent, decision_id: str, decision: str, url: str) -> None:
+def assert_recorded(stack, agent: Agent, decision_id: str, decision: str, url: str,
+                    resource: str | None = None) -> None:
     """The broker's ledger holds ``decision_id`` as the decision the route acted on: ``decision``
-    on web.read:get of ``url``, reach web:<its host>, for this agent's class and verified
-    did:key, under the class's enforce mode."""
+    on web.read:get of ``url`` (recorded as ``resource``, the URL itself when it has no query),
+    reach web:<its host>, for this agent's class and verified did:key, under the class's
+    enforce mode."""
     got = last_json(stack.exec("authz-broker", [BROKER_PY, "-I", "-c", RECORD], stdin=decision_id))
     assert got["status"] == 200, got
     rec = got["body"]
@@ -250,7 +287,7 @@ def assert_recorded(stack, agent: Agent, decision_id: str, decision: str, url: s
     assert (rec["kind"], rec["decision_id"], rec["decision"], rec["mode"]) == \
         ("decision", decision_id, decision, "enforce"), rec
     assert rec["action"] == {"capability": "web.read", "verb": "get"}, rec
-    assert rec["resource"] == {"id": url, "classification": "public"}, rec
+    assert rec["resource"] == {"id": resource or url, "classification": "public"}, rec
     assert rec["context"]["reach"] == f"web:{host}" and rec["surface"] == "web", rec
     assert rec["principal"]["agent_class"] == agent.agent_class, rec
     assert rec["principal"]["identity"]["subject"] == agent.did, rec
@@ -277,45 +314,45 @@ def read_in_process(stack, agent: Agent, url: str, converter: str) -> dict:
                                                   "converter": converter})))
 
 
-def split_frontmatter(content: str) -> tuple[list[tuple[str, object]], str]:
-    """The converter's frontmatter block, as (key, value) pairs in order, and what follows it.
-    Its values are YAML double-quoted scalars (JSON-compatible for this page's ASCII) or the
-    bare ``true`` of ``untrusted``; anything else fails."""
-    assert content.startswith("---\n"), content[:400]
-    end = content.index("\n---\n", 4)
-    pairs = []
-    for line in content[4:end].split("\n"):
-        key, sep, value = line.partition(": ")
-        assert sep, line
-        pairs.append((key, True if (key, value) == ("untrusted", "true") else json.loads(value)))
-    return pairs, content[end + 5:]
+def converter_answers(content: str, flagged: bool):
+    """The converter's whole answer for the fixture page, rebuilt from the returned envelope:
+    its frontmatter block (``untrusted: true`` exactly when the route says ``flagged``, then
+    the labelled page-claimed title and description as YAML double-quoted scalars, the
+    description cut), a blank line, then the envelope. Yields both spellings of the cut's
+    ellipsis (raw or escaped)."""
+    description = PAGE_DESCRIPTION[:FRONTMATTER_LIMIT].rstrip() + "\u2026"
+    for untrusted in ("untrusted: true\n" if flagged else "",):
+        for ascii_only in (True, False):
+            quoted = [json.dumps(v, ensure_ascii=ascii_only) for v in (PAGE_TITLE, description)]
+            yield ("---\n" + untrusted + 'frontmatter_source: "page-claimed"\n'
+                   + f"title: {quoted[0]}\ndescription: {quoted[1]}\n---\n\n" + content)
 
 
 def assert_framed(body: dict, url: str) -> None:
-    """The page as the route returns it, exactly: the converter's frontmatter block (only the
-    page-claimed title and description, labelled, and an optional ``untrusted``), one blank
-    line, then one intact, nonced envelope holding the article, and nothing after it."""
+    """The page as the route returns it (a2a-gateway 1.4.1), exactly: one intact, nonced
+    envelope holding the article, with nothing before or after it. The page-claimed title and
+    description, which the converter puts in frontmatter before the envelope, appear nowhere
+    in the answer. content_sha256 is the converter's whole answer (frontmatter included), the
+    value the broker's web.read observation records, so it is not the hash of content: the
+    converter did send frontmatter, and the route dropped it."""
     content = body["content"]
-    pairs, rest = split_frontmatter(content)
-    keys = [k for k, _ in pairs]
-    assert keys in (["frontmatter_source", "title", "description"],
-                    ["untrusted", "frontmatter_source", "title", "description"]), pairs
-    got = dict(pairs)
-    assert got.get("untrusted", True) is True, pairs
-    assert got["frontmatter_source"] == "page-claimed", pairs
-    assert got["title"] == PAGE_TITLE, pairs
-    assert got["description"] == PAGE_DESCRIPTION[:FRONTMATTER_LIMIT].rstrip() + "\u2026", pairs
-    assert all(len(v) <= FRONTMATTER_LIMIT + 1 for k, v in pairs if k != "untrusted"), pairs
-    assert rest.startswith("\n"), rest[:200]
-    rest = rest[1:]
-    m = OPEN.match(rest)
+    m = OPEN.match(content)
     assert m, content[:400]
     assert m.group(1) == body["nonce"], (m.group(1), body["nonce"])
     close = f'</untrusted-web-content id="{body["nonce"]}">\n'
-    assert rest.endswith(close) and rest.count("</untrusted-web-content") == 1, content[-200:]
-    assert TITLE in rest and PAGE_DESCRIPTION[:40] not in rest, content[:600]
+    assert content.endswith(close) and content.count("</untrusted-web-content") == 1, content[-200:]
+    assert content.count("<untrusted-web-content") == 1, content[:400]
+    assert TITLE in content, content[:600]
+    answer = json.dumps(body)
+    for page_claimed in (PAGE_TITLE, PAGE_DESCRIPTION[:40], "frontmatter_source", "page-claimed"):
+        assert page_claimed not in answer, (page_claimed, content[:400])
     assert body["url"] == url and body["decision_id"], body
-    assert body["content_sha256"] == hashlib.sha256(content.encode()).hexdigest(), body
+    assert re.fullmatch(r"[0-9a-f]{64}", body["content_sha256"]), body
+    assert body["content_sha256"] != hashlib.sha256(content.encode()).hexdigest(), body
+    # Exactly: the hash of the converter's whole answer, frontmatter and this envelope.
+    matches = [a for a in converter_answers(content, body["flagged"])
+               if hashlib.sha256(a.encode()).hexdigest() == body["content_sha256"]]
+    assert len(matches) == 1, (body["content_sha256"], content[:200])
     assert body["content_id"] == "web_" + body["content_sha256"][:24], body
 
 
@@ -402,6 +439,7 @@ def test_web_read_a_framed_page_from_a_granted_host_is_read(stack_factory):
     fetched = page_log(stack)[len(before):]
     assert fetched == [f"web-page: GET /article host={GRANTED}"], fetched
     assert_recorded(stack, agent, got["body"]["decision_id"], "allow", PAGE)
+    assert_read_observed(stack, agent, got["body"])
     verify = stack.exec("authz-broker", [ADMIN, "verify-ledger"])
     assert verify.returncode == 0 and json.loads(verify.stdout)["ok"] is True, verify.stdout[-500:]
 
@@ -459,6 +497,7 @@ def test_web_read_a_page_from_an_ungranted_host_is_refused(stack_factory):
     fetched = page_log(stack)[len(before):]
     assert fetched == [f"web-page: GET /article host={GRANTED}"], fetched
     assert_recorded(stack, agent, got["body"]["decision_id"], "allow", PAGE)
+    assert_read_observed(stack, agent, got["body"])
     assert not [line for line in page_log(stack) if f"host={UNGRANTED}" in line]
 
 
@@ -477,3 +516,82 @@ def test_the_fixture_override_is_test_only_and_names_no_shipped_change():
         assert lines[:2] == ["networks:", "web-fixture:"] and lines[2].startswith("ipv4_address: 11.0.1."), (name, lines)
         assert len(lines) == 3, (name, lines)
     assert Path(REPO_ROOT / "compose.yaml").read_text().count("web-fixture") == 0
+
+
+def broker_calls(stack) -> int:
+    """The gateway's own request log lines for POST /v1/decide (httpx, INFO): one per call to
+    the broker's decision endpoint, whatever the broker then answers."""
+    return sum(1 for line in stack.logs("a2a-gateway").splitlines()
+               if "HTTP Request: POST " in line and "/v1/decide " in line)
+
+
+def ledger(stack, agent: Agent, decision_id: str = "") -> dict:
+    return last_json(stack.exec("authz-broker", [BROKER_PY, "-I", "-c", LEDGER], stdin=json.dumps(
+        {"agent_class": agent.agent_class, "decision_id": decision_id})))
+
+
+def assert_read_observed(stack, agent: Agent, body: dict) -> None:
+    """The broker's web.read observation of this read carries the route's content_id and
+    content_sha256, and counts more bytes than the returned content: the converter's whole
+    answer, frontmatter included, is what was hashed and recorded; the route returned the
+    envelope alone."""
+    obs = [o for o in ledger(stack, agent, body["decision_id"])["observations"]
+           if o["action"]["verb"] == "web.read"]
+    assert len(obs) == 1, obs
+    detail = obs[0]["detail"]
+    assert detail["content_sha256"] == body["content_sha256"], (detail, body["content_sha256"])
+    assert detail["content_id"] == body["content_id"], detail
+    assert detail["flagged"] == body["flagged"], (detail, body["flagged"])
+    assert detail["bytes"] > len(body["content"].encode()), (detail, len(body["content"].encode()))
+
+
+def broker_files_holding(stack, *needles: str) -> int:
+    proc = stack.exec("authz-broker", [BROKER_PY, "-I", "-c", FIND_IN_BROKER_DATA],
+                      stdin=" ".join(needles))
+    assert proc.returncode == 0, proc.stderr[-1000:]
+    return int(proc.stdout.strip().splitlines()[-1])
+
+
+def test_web_read_url_secrets_reach_neither_the_ledger_nor_the_logs(stack_factory):
+    """a2a-gateway 1.4.1, through the running gateway. A URL with credentials (and a query
+    token) is refused 403 refused: address before the broker is asked: no decision id, nothing
+    fetched. A granted page with a query token is read, and the broker's ledger records it as
+    the page URL with ?[redacted]. Neither the password nor either token is in the gateway's or
+    the broker's container log, or in any file of the broker's data directory; the page host
+    did get the readable URL's token (it was fetched), so the search is not vacuous, and the
+    decision id is found in the broker's data (so is the search)."""
+    stack = fixture_stack(stack_factory)
+    agent = Agent("web-reader")
+    grant(stack, agent, GRANTED)
+    password, refused_token, read_token = (secrets.token_hex(12) for _ in range(3))
+    before = page_log(stack)
+    decisions = ledger(stack, agent)["decisions"]
+    calls = broker_calls(stack)
+
+    got = read_through_gateway(stack, agent, f"http://bp-user:{password}@{GRANTED}/article?token={refused_token}")
+    assert got["status"] == 403, got
+    assert got["body"]["detail"] == {"refused": "address", "reason": "URLs with credentials are refused"}, got
+    assert page_log(stack)[len(before):] == []
+    assert ledger(stack, agent)["decisions"] == decisions, "the broker recorded a refused URL"
+    assert broker_calls(stack) == calls, "the gateway asked the broker about a refused URL"
+
+    url = f"{PAGE}?token={read_token}"
+    got = read_through_gateway(stack, agent, url)
+    assert got["status"] == 200, got
+    assert_framed(got["body"], url)
+    assert page_log(stack)[len(before):] == [f"web-page: GET /article?token={read_token} host={GRANTED}"]
+    assert ledger(stack, agent)["decisions"] == decisions + 1
+    assert broker_calls(stack) == calls + 1
+    decision_id = got["body"]["decision_id"]
+    assert_recorded(stack, agent, decision_id, "allow", url, resource=f"{PAGE}?[redacted]")
+    assert_read_observed(stack, agent, got["body"])
+
+    # The gateway logged its converter request for this read, with the query redacted.
+    assert f'HTTP Request: GET {REAL_CONVERTER}/md?[redacted] "HTTP/1.1 200"' in stack.logs("a2a-gateway")
+    for service in ("a2a-gateway", "authz-broker"):
+        log = stack.logs(service)
+        assert log.strip(), service
+        for secret in (password, refused_token, read_token):
+            assert secret not in log, f"{service} logged a URL secret"
+    assert broker_files_holding(stack, decision_id) >= 1
+    assert broker_files_holding(stack, password, refused_token, read_token) == 0

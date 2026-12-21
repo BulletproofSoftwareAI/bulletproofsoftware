@@ -26,7 +26,7 @@ pin.
 
 | Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-28 |
 |---|---|---|---|---|---|
-| a2a-gateway | bulletproof-a2a-gateway | `v1.4.0` | `41a1608` | python-services | at the pin (2026-12-21) |
+| a2a-gateway | bulletproof-a2a-gateway | `v1.4.1` | `58fa32d` | python-services | at the pin (2026-12-21) |
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
 | compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
@@ -77,7 +77,7 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   `compose.yaml`; there is no `images/browser/` directory and no build script. It runs as the
   image's user (1002:1002) with the injection envelope on, no trusted host, and document
   conversion, the browser (Playwright) and the classifier off. It is the converter of
-  a2a-gateway's page-read route (v1.4.0, `POST /api/v1/web/read`): a2a-gateway hands each read
+  a2a-gateway's page-read route (since v1.4.0, `POST /api/v1/web/read`; pinned at v1.4.1): a2a-gateway hands each read
   to the authz broker's web adapter (aab.pep.web, from authz-broker at the pinned commit,
   copied into a2a-gateway's environment by `build/components/a2a-gateway.sh`), which asks the
   broker for `web.read:get` on the page's host and fetches the page through the converter.
