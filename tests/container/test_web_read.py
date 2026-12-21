@@ -64,6 +64,8 @@ PAGE_TITLE = "Fixture page title, as the page itself claims it"
 PAGE_DESCRIPTION = ("A plain description of the fixture article, written long on purpose so that "
                     "the converter has to cut it short before it reaches the agent that reads it.")
 OPEN = re.compile(r'<untrusted-web-content id="([0-9a-f]{16})">\n')
+# The converter cuts page-claimed frontmatter values to this many characters and an ellipsis.
+FRONTMATTER_LIMIT = 120
 HEALTHY = "markdown-for-agents: ok: envelope on, no trusted host"
 
 # In a2a-gateway's container, with the broker's own code (aab, in the gateway's venv since
@@ -312,6 +314,20 @@ def read_in_process(stack, agent: Agent, url: str, converter: str) -> dict:
                                                   "converter": converter})))
 
 
+def converter_answers(content: str):
+    """The converter's whole answer for the fixture page, rebuilt from the returned envelope:
+    its frontmatter block (an optional ``untrusted: true``, then the labelled page-claimed
+    title and description as YAML double-quoted scalars, the description cut), a blank line,
+    then the envelope. Yields each spelling the converter may use (with or without the
+    untrusted line; the ellipsis raw or escaped)."""
+    description = PAGE_DESCRIPTION[:FRONTMATTER_LIMIT].rstrip() + "\u2026"
+    for untrusted in ("", "untrusted: true\n"):
+        for ascii_only in (True, False):
+            quoted = [json.dumps(v, ensure_ascii=ascii_only) for v in (PAGE_TITLE, description)]
+            yield ("---\n" + untrusted + 'frontmatter_source: "page-claimed"\n'
+                   + f"title: {quoted[0]}\ndescription: {quoted[1]}\n---\n\n" + content)
+
+
 def assert_framed(body: dict, url: str) -> None:
     """The page as the route returns it (a2a-gateway 1.4.1), exactly: one intact, nonced
     envelope holding the article, with nothing before or after it. The page-claimed title and
@@ -333,6 +349,10 @@ def assert_framed(body: dict, url: str) -> None:
     assert body["url"] == url and body["decision_id"], body
     assert re.fullmatch(r"[0-9a-f]{64}", body["content_sha256"]), body
     assert body["content_sha256"] != hashlib.sha256(content.encode()).hexdigest(), body
+    # Exactly: the hash of the converter's whole answer, frontmatter and this envelope.
+    matches = [a for a in converter_answers(content)
+               if hashlib.sha256(a.encode()).hexdigest() == body["content_sha256"]]
+    assert len(matches) == 1, (body["content_sha256"], content[:200])
     assert body["content_id"] == "web_" + body["content_sha256"][:24], body
 
 
@@ -498,6 +518,13 @@ def test_the_fixture_override_is_test_only_and_names_no_shipped_change():
     assert Path(REPO_ROOT / "compose.yaml").read_text().count("web-fixture") == 0
 
 
+def broker_calls(stack) -> int:
+    """The gateway's own request log lines for POST /v1/decide (httpx, INFO): one per call to
+    the broker's decision endpoint, whatever the broker then answers."""
+    return sum(1 for line in stack.logs("a2a-gateway").splitlines()
+               if "HTTP Request: POST " in line and "/v1/decide " in line)
+
+
 def ledger(stack, agent: Agent, decision_id: str = "") -> dict:
     return last_json(stack.exec("authz-broker", [BROKER_PY, "-I", "-c", LEDGER], stdin=json.dumps(
         {"agent_class": agent.agent_class, "decision_id": decision_id})))
@@ -538,12 +565,14 @@ def test_web_read_url_secrets_reach_neither_the_ledger_nor_the_logs(stack_factor
     password, refused_token, read_token = (secrets.token_hex(12) for _ in range(3))
     before = page_log(stack)
     decisions = ledger(stack, agent)["decisions"]
+    calls = broker_calls(stack)
 
     got = read_through_gateway(stack, agent, f"http://bp-user:{password}@{GRANTED}/article?token={refused_token}")
     assert got["status"] == 403, got
     assert got["body"]["detail"] == {"refused": "address", "reason": "URLs with credentials are refused"}, got
     assert page_log(stack)[len(before):] == []
-    assert ledger(stack, agent)["decisions"] == decisions, "the broker was asked about a refused URL"
+    assert ledger(stack, agent)["decisions"] == decisions, "the broker recorded a refused URL"
+    assert broker_calls(stack) == calls, "the gateway asked the broker about a refused URL"
 
     url = f"{PAGE}?token={read_token}"
     got = read_through_gateway(stack, agent, url)
@@ -551,6 +580,7 @@ def test_web_read_url_secrets_reach_neither_the_ledger_nor_the_logs(stack_factor
     assert_framed(got["body"], url)
     assert page_log(stack)[len(before):] == [f"web-page: GET /article?token={read_token} host={GRANTED}"]
     assert ledger(stack, agent)["decisions"] == decisions + 1
+    assert broker_calls(stack) == calls + 1
     decision_id = got["body"]["decision_id"]
     assert_recorded(stack, agent, decision_id, "allow", url, resource=f"{PAGE}?[redacted]")
     assert_read_observed(stack, agent, got["body"])

@@ -53,7 +53,7 @@
 # 2026-12-21: v1.4.1: POST /api/v1/web/read returns the envelope alone (the converter's
 # frontmatter, the page's own title and description, is dropped), refuses a URL with
 # credentials before the broker is asked, and tells the broker the URL with its query as
-# ?[redacted]; only src/web_read.py changes. requirements.txt is v1.4.0's, so the venv lock,
+# ?[redacted]. requirements.txt is unchanged from v1.4.0, so the venv lock,
 # the wheel record and the authz-broker source pin stand.
 # 2026-12-21: v1.4.0 (G6): POST /api/v1/web/read, page reads through the authz broker's web
 # adapter (aab.pep.web), consumed in the stack with markdown-for-agents as its converter; and
