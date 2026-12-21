@@ -6,7 +6,8 @@ The one-shots init, firststart, memory-setup, claude-install and judge-dir have 
 (tests/unit/test_bphome.py states that rule).
 markdown-for-agents (G6) is the one service container without a gateway: it runs the
 component's own release image, so its light is its own probe of GET /health
-(probes.markdown_for_agents_source), green only while the converter frames every page.
+(probes.markdown_for_agents_source), green only while it reports the envelope on and no
+trusted host (the broker's adapter checks each page's envelope itself).
 One light is not a container: first-start, green only when every store step the init
 image ships has its marker on the state volume (plan Revision 8, step A), so the stack is
 never reported healthy while first start is unfinished.
@@ -82,8 +83,8 @@ LIGHTS: tuple[LightSpec, ...] = (
               "Run docker compose logs authz-broker to see why, then docker compose up -d "
               "authz-broker"),
     # G6: a2a-gateway's page-read converter, the component's own release image (no gateway):
-    # its own GET /health, green only while it frames every page (the envelope on, no trusted
-    # host). Part of the a2a-gateway tool, as memory's other containers are memory's: it
+    # its own GET /health, green only while it reports the envelope on and no trusted host
+    # (each read's envelope is checked by the broker's adapter). Part of the a2a-gateway tool, as memory's other containers are memory's: it
     # serves that tool's page-read route alone.
     LightSpec("markdown-for-agents", "Page converter", "markdown-for-agents",
               "Run docker compose logs markdown-for-agents to see why, then docker compose up -d "

@@ -539,7 +539,7 @@ services:
     networks: [web, web-health]
     healthcheck:
       <<: *health
-      # Its own /health must say the converter is up AND frames every page: status ok,
+      # Its own /health must say the converter is up AND set to frame every page: status ok,
       # injection detection on, the envelope on and no trusted host. A converter started with
       # the envelope off, or with a trusted host, is unhealthy, so a2a-gateway's reads would
       # be refused anyway (the adapter verifies the envelope of every page). The image's own
