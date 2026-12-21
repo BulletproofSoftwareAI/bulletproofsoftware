@@ -558,7 +558,7 @@ services:
           ok = (r.status == 200 and h.get("status") == "ok" and h.get("injection") == "on"
           and h.get("envelope") == "on" and h.get("trusted_hosts") == []);
           print("markdown-for-agents: ok: envelope on, no trusted host" if ok else
-          "markdown-for-agents: not framing every page, or not ok");
+          "markdown-for-agents: not ok, or detection or the envelope off, or a trusted host");
           sys.exit(0 if ok else 1)
 
   # egress (Task 4.10; spec M4, open call 7, option a): the workspace's one way out, in its own

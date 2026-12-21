@@ -84,8 +84,9 @@ LIGHTS: tuple[LightSpec, ...] = (
               "authz-broker"),
     # G6: a2a-gateway's page-read converter, the component's own release image (no gateway):
     # its own GET /health, green only while it reports the envelope on and no trusted host
-    # (each read's envelope is checked by the broker's adapter). Part of the a2a-gateway tool, as memory's other containers are memory's: it
-    # serves that tool's page-read route alone.
+    # (each read's envelope is checked by the broker's adapter). Part of the a2a-gateway
+    # tool, as memory's other containers are memory's: it serves that tool's page-read route
+    # alone.
     LightSpec("markdown-for-agents", "Page converter", "markdown-for-agents",
               "Run docker compose logs markdown-for-agents to see why, then docker compose up -d "
               "markdown-for-agents", tool="a2a-gateway"),

@@ -62,7 +62,7 @@ COMPONENT_PINS = {
 AAB_COMMIT = "5ef4282d9b118ed2c399ed0c71e6ff716aa9910b"
 AAB_URL = ("https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/archive/"
            f"{AAB_COMMIT}.tar.gz")
-AAB_PIN = {"bulletproof-authz-broker": AAB_COMMIT}
+AAB_PIN = {"bulletproof-authz-broker": ccp.SourcePin(AAB_COMMIT)}
 
 
 def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
@@ -108,9 +108,10 @@ def test_the_lock_is_the_component_pins_with_the_source_pin_left_out():
     assert ccp.locked_pins(REQS) == COMPONENT_PINS
     component = dict(COMPONENT_PINS, **AAB_PIN)
     assert ccp.problems(component, ccp.locked_pins(REQS), ccp.overrides(OVERRIDES)) == []
-    # Without the override the source pin is a pin the lock does not have.
+    # Without the override the source pin is refused: the lock installs wheels only.
     assert ccp.problems(component, ccp.locked_pins(REQS), {}) == [
-        f"bulletproof-authz-broker: the component pins {AAB_COMMIT}, the lock has None"]
+        f"bulletproof-authz-broker: the component pins source commit {AAB_COMMIT}, which the lock "
+        "cannot install; only a reviewed override that leaves it out ('-') passes"]
     # A move of the broker commit makes the override stale: a review, never a silent pass.
     moved = dict(COMPONENT_PINS, **{"bulletproof-authz-broker": "1" * 40})
     assert ccp.problems(moved, ccp.locked_pins(REQS), ccp.overrides(OVERRIDES)) == [
@@ -390,21 +391,41 @@ def test_pin_check_reads_a_github_archive_at_one_commit(tmp_path):
     GitHub archive of one full commit, hash-checked. Its version is the commit, so the lock
     (wheels only) never has it and only a reviewed override leaving it out ("-") passes."""
     component = HASH_FORMAT + ARCHIVE_PIN + "    # via -r requirements.in\n"
-    assert ccp.component_pins(_write(tmp_path / "c.txt", component)) == {
+    pins = ccp.component_pins(_write(tmp_path / "c.txt", component))
+    assert pins == {
         "fastapi": "0.162.0", "uvicorn": "0.54.0", "uvloop": "0.23.0",
         "bulletproof-authz-broker": AAB_COMMIT}
+    # The commit keeps its kind; a wheel pin does not have it.
+    assert isinstance(pins["bulletproof-authz-broker"], ccp.SourcePin)
+    assert not isinstance(pins["uvicorn"], ccp.SourcePin)
     proc = run_check(tmp_path, component, LOCKED, "")
     assert proc.returncode == 1
-    assert f"bulletproof-authz-broker: the component pins {AAB_COMMIT}, the lock has None" in \
-        proc.stderr
+    assert (f"bulletproof-authz-broker: the component pins source commit {AAB_COMMIT}, which "
+            "the lock cannot install; only a reviewed override that leaves it out ('-') "
+            "passes") in proc.stderr
     over = f"bulletproof-authz-broker {AAB_COMMIT} - copied from the staged source\n"
     proc = run_check(tmp_path, component, LOCKED, over)
     assert proc.returncode == 0, proc.stderr
     assert "4 component pins match the lock (1 reviewed overrides, 3 locked packages)" in proc.stdout
-    # An override that installs it is refused: the lock has no such pin.
-    proc = run_check(tmp_path, component, LOCKED, f"bulletproof-authz-broker {AAB_COMMIT} 0.5.0 x\n")
-    assert proc.returncode == 1
-    assert "bulletproof-authz-broker: the override says 0.5.0, the lock has None" in proc.stderr
+    # An override that installs it is refused, even when the lock has that wheel version: a
+    # source pin can only be left out.
+    wheel = f"bulletproof-authz-broker==0.5.0 \\\n    --hash=sha256:{'4' * 64}\n"
+    for locked in (LOCKED, LOCKED + wheel):
+        proc = run_check(tmp_path, component, locked,
+                         f"bulletproof-authz-broker {AAB_COMMIT} 0.5.0 x\n")
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert (f"bulletproof-authz-broker: the component pins source commit {AAB_COMMIT}, "
+                "which the lock cannot install; its override must leave it out ('-'), not say "
+                "0.5.0") in proc.stderr
+    # Nor does a lock that seems to hold the commit itself pass it without the override.
+    as_wheel = f"bulletproof-authz-broker=={AAB_COMMIT} \\\n    --hash=sha256:{'4' * 64}\n"
+    proc = run_check(tmp_path, component, LOCKED + as_wheel, "")
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "only a reviewed override that leaves it out ('-') passes" in proc.stderr
+    # Negative control: the same lock line, as a wheel pin of the component, passes.
+    proc = run_check(tmp_path, HASH_FORMAT + "bulletproof-authz-broker==0.5.0 \\\n"
+                     f"    --hash=sha256:{'4' * 64}\n", LOCKED + wheel, "")
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
 
 
 GH = "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker"

@@ -2415,7 +2415,7 @@
           "/opt/venv/bin/python",
           "-I",
           "-c",
-          "import http.client, json, sys; c = http.client.HTTPConnection(\"127.0.0.1\", 8090, timeout=4); c.request(\"GET\", \"/health\"); r = c.getresponse(); h = json.loads(r.read(65536)); ok = (r.status == 200 and h.get(\"status\") == \"ok\" and h.get(\"injection\") == \"on\" and h.get(\"envelope\") == \"on\" and h.get(\"trusted_hosts\") == []); print(\"markdown-for-agents: ok: envelope on, no trusted host\" if ok else \"markdown-for-agents: not framing every page, or not ok\"); sys.exit(0 if ok else 1)"
+          "import http.client, json, sys; c = http.client.HTTPConnection(\"127.0.0.1\", 8090, timeout=4); c.request(\"GET\", \"/health\"); r = c.getresponse(); h = json.loads(r.read(65536)); ok = (r.status == 200 and h.get(\"status\") == \"ok\" and h.get(\"injection\") == \"on\" and h.get(\"envelope\") == \"on\" and h.get(\"trusted_hosts\") == []); print(\"markdown-for-agents: ok: envelope on, no trusted host\" if ok else \"markdown-for-agents: not ok, or detection or the envelope off, or a trusted host\"); sys.exit(0 if ok else 1)"
         ],
         "timeout": "5s"
       },

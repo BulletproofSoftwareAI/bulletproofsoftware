@@ -31,7 +31,8 @@ AgentXDR panel's cache. The markdown-for-agents light (G6) is a service containe
 gateway (the component's own release image): GET /health on markdown-for-agents:8090, over
 web-health, which holds this app and the converter alone; green only when the answer is 200
 with "status": "ok", "envelope": "on" and "trusted_hosts": [], the same test as the
-container's Docker health check, so a converter that would hand a page over unframed is red.
+container's Docker health check, so a converter reporting the envelope off or a trusted host
+is red.
 Three sources fill no light: the band's (above), metrics-engine's outcomes for the System
 view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
 
@@ -437,7 +438,7 @@ def mfa_result(status: int, body: bytes) -> Result:
     if health.get("envelope") != "on":
         wrong.append("the untrusted-web-content envelope is not on")
     if health.get("trusted_hosts") != []:
-        wrong.append("it trusts a host, whose pages it would not frame")
+        wrong.append("it names a trusted host")
     if wrong:
         return Result("red", f"{MFA_LIGHT}: GET /health: " + "; ".join(wrong))
     return Result("green", f"{MFA_LIGHT}: ok: envelope on, no trusted host")

@@ -555,7 +555,7 @@
           "--env-file",
           "tools.env"
         ],
-        "networks": 7
+        "networks": 9
       },
       "backup": "tools-profile",
       "note": "open http://localhost:8080 to set it up (docs/install.md, step 3)"

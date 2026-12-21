@@ -137,6 +137,20 @@ r = client.post("/api/v1/web/read", json={"url": spec["url"], "caller_id": "bp-t
 print(json.dumps({"status": r.status_code, "body": r.json()}))
 """
 
+# In the broker's container: one ledger record by its id (GET /v1/records/<id>, the auditor
+# and operator read), with the operator token from the secret helper into this process only.
+# Prints the status and the record.
+RECORD = r"""
+import http.client, json, subprocess, sys
+token = subprocess.run(["/opt/bp/lib/secret", "authz-broker", "operator-token"],
+                       capture_output=True, text=True, check=True).stdout.strip()
+c = http.client.HTTPConnection("127.0.0.1", 8440, timeout=10)
+c.request("GET", "/v1/records/" + sys.stdin.read().strip(),
+          headers={"Authorization": "Bearer " + token})
+r = c.getresponse()
+print(json.dumps({"status": r.status, "body": json.loads(r.read() or b"null")}))
+"""
+
 HEALTH_PROBE = r"""
 import http.client, json
 c = http.client.HTTPConnection("127.0.0.1", 8090, timeout=10)
@@ -216,6 +230,24 @@ def grant(stack, agent: Agent, host: str) -> None:
     assert agent.agent_class in out["classes"], out
     reload = stack.exec("authz-broker", [ADMIN, "reload"])
     assert reload.returncode == 0, (reload.stdout[-1000:], reload.stderr[-1000:])
+
+
+def assert_recorded(stack, agent: Agent, decision_id: str, decision: str, url: str) -> None:
+    """The broker's ledger holds ``decision_id`` as the decision the route acted on: ``decision``
+    on web.read:get of ``url``, reach web:<its host>, for this agent's class and verified
+    did:key, under the class's enforce mode."""
+    got = last_json(stack.exec("authz-broker", [BROKER_PY, "-I", "-c", RECORD], stdin=decision_id))
+    assert got["status"] == 200, got
+    rec = got["body"]
+    host = url.split("/")[2]
+    assert (rec["kind"], rec["decision_id"], rec["decision"], rec["mode"]) == \
+        ("decision", decision_id, decision, "enforce"), rec
+    assert rec["action"] == {"capability": "web.read", "verb": "get"}, rec
+    assert rec["resource"] == {"id": url, "classification": "public"}, rec
+    assert rec["context"]["reach"] == f"web:{host}" and rec["surface"] == "web", rec
+    assert rec["principal"]["agent_class"] == agent.agent_class, rec
+    assert rec["principal"]["identity"]["subject"] == agent.did, rec
+    assert rec["principal"]["identity"]["verified"] is True, rec
 
 
 def page_log(stack) -> list[str]:
@@ -326,7 +358,8 @@ def test_web_read_a_framed_page_from_a_granted_host_is_read(stack_factory):
     """Through the running gateway (its relay, from front, with the stack's key and the agent's
     principal): the broker allows web.read:get on the granted host, the converter fetches the
     page once and frames it, and the route hands it back inside its envelope, with the
-    broker's decision id; the decision is in the broker's ledger, which still verifies."""
+    broker's decision id; that id is the broker's recorded allow for this agent, this page and
+    the granted host, and the ledger still verifies."""
     stack = fixture_stack(stack_factory)
     agent = Agent("web-reader")
     grant(stack, agent, GRANTED)
@@ -336,6 +369,7 @@ def test_web_read_a_framed_page_from_a_granted_host_is_read(stack_factory):
     assert_framed(got["body"], PAGE)
     fetched = page_log(stack)[len(before):]
     assert fetched == [f"web-page: GET /article host={GRANTED}"], fetched
+    assert_recorded(stack, agent, got["body"]["decision_id"], "allow", PAGE)
     verify = stack.exec("authz-broker", [ADMIN, "verify-ledger"])
     assert verify.returncode == 0 and json.loads(verify.stdout)["ok"] is True, verify.stdout[-500:]
 
@@ -372,9 +406,9 @@ def test_web_read_an_unframed_page_is_refused(stack_factory):
 def test_web_read_a_page_from_an_ungranted_host_is_refused(stack_factory):
     """Through the running gateway: the agent is granted the page host's other name only, so
     the broker denies web.read:get on other.web-fixture.test, the route answers 403 refused:
-    policy with the broker's decision id, and nothing is fetched (the page host logs no
-    request, for either name). The granted name, read next by the same agent, is the
-    positive control."""
+    policy with the broker's decision id, which the broker recorded as that deny, and nothing
+    is fetched (the page host logs no request, for either name). The granted name, read next
+    by the same agent, is the positive control (a recorded allow)."""
     stack = fixture_stack(stack_factory)
     agent = Agent("web-reader")
     grant(stack, agent, GRANTED)
@@ -385,12 +419,14 @@ def test_web_read_a_page_from_an_ungranted_host_is_refused(stack_factory):
     assert detail["refused"] == "policy" and detail["decision_id"], got
     assert "content" not in got["body"], got
     assert page_log(stack)[len(before):] == [], page_log(stack)[len(before):]
+    assert_recorded(stack, agent, detail["decision_id"], "deny", OTHER_PAGE)
 
     got = read_through_gateway(stack, agent, PAGE)
     assert got["status"] == 200, got
     assert_framed(got["body"], PAGE)
     fetched = page_log(stack)[len(before):]
     assert fetched == [f"web-page: GET /article host={GRANTED}"], fetched
+    assert_recorded(stack, agent, got["body"]["decision_id"], "allow", PAGE)
     assert not [line for line in page_log(stack) if f"host={UNGRANTED}" in line]
 
 
