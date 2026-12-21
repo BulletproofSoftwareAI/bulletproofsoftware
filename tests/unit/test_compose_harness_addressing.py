@@ -27,6 +27,9 @@ import compose_harness as ch  # noqa: E402
 import regen  # noqa: E402
 
 FIXTURES = REPO_ROOT / "compose.egress-fixtures.yaml"
+# G6: the page-read fixtures (tests/container/test_web_read.py), on a public-unicast network of
+# their own, beside the egress fixtures' and never overlapping it.
+WEB_FIXTURES = REPO_ROOT / "compose.web-fixtures.yaml"
 TEN = ipaddress.ip_network("10.0.0.0/8")
 OVERLAP = ("failed to create network bp-test-x_edge: Error response from daemon: invalid pool "
            "request: Pool overlaps with other one on this address space")
@@ -55,8 +58,8 @@ def no_claims():
 # --- the reserved range -------------------------------------------------------------------
 
 
-def fixture_subnets() -> list[ipaddress.IPv4Network]:
-    return [net(s) for s in re.findall(r"subnet:\s*([0-9./]+)", FIXTURES.read_text())]
+def fixture_subnets(path: Path = FIXTURES) -> list[ipaddress.IPv4Network]:
+    return [net(s) for s in re.findall(r"subnet:\s*([0-9./]+)", path.read_text())]
 
 
 def fixture_private_addresses() -> list[ipaddress.IPv4Address]:
@@ -82,10 +85,12 @@ def test_docker_default_pools_are_the_engines_defaults():
 
 def test_reserved_range_overlaps_no_default_pool_and_no_fixture_address():
     assert fixture_subnets() == [net("11.0.0.0/24")]
+    assert fixture_subnets(WEB_FIXTURES) == [net("11.0.1.0/24")]
+    assert not net("11.0.0.0/24").overlaps(net("11.0.1.0/24"))
     assert [str(a) for a in fixture_private_addresses()] == ["10.0.0.1"]
     for pool in ch.DOCKER_DEFAULT_POOLS:
         assert not ch.TEST_SUBNET_RANGE.overlaps(pool), pool
-    for subnet in fixture_subnets():
+    for subnet in fixture_subnets() + fixture_subnets(WEB_FIXTURES):
         assert not ch.TEST_SUBNET_RANGE.overlaps(subnet), subnet
         assert any(subnet.subnet_of(f) for f in ch.FORBIDDEN_RANGES), subnet
     for address in fixture_private_addresses():
@@ -102,16 +107,25 @@ def test_every_block_of_many_projects_lies_in_the_range_and_outside_the_forbidde
         assert not any(block.overlaps(f) for f in ch.FORBIDDEN_RANGES), block
 
 
-def test_a_block_holds_every_network_the_test_stacks_declare():
-    """compose.yaml, compose.test.yaml and the egress fixtures, rendered: every network a
-    stack must address fits in one block."""
-    config = regen.compose_model(("compose.yaml", "compose.test.yaml", FIXTURES.name))
+@pytest.mark.parametrize("fixtures, own", [(FIXTURES, "egress-fixture"),
+                                           (WEB_FIXTURES, "web-fixture")])
+def test_a_block_holds_every_network_the_test_stacks_declare(fixtures, own):
+    """compose.yaml, compose.test.yaml and each fixture file, rendered: every network a
+    stack must address fits in one block. A fixture network that sets its own subnet is not
+    addressed (addressable_networks) and takes no slot of the block (assign_subnets skips
+    only slots that overlap it, and FORBIDDEN_RANGES keeps every block clear of it)."""
+    config = regen.compose_model(("compose.yaml", "compose.test.yaml", fixtures.name))
     names = ch.addressable_networks(config)
     # host-stores: the opt-in profile's network (gap 7a), rendered with every profile.
     # xdr: the bphome-only network over which the dashboard reads AgentXDR (C5.3).
-    assert names == ["agent", "edge", "host-stores", "install", "internal", "work", "xdr"]
+    # web: a2a-gateway's network to markdown-for-agents, its page-read converter (G6);
+    # web-health: the home app's network to it, for its light (G6).
+    assert names == ["agent", "edge", "host-stores", "install", "internal", "web", "web-health",
+                     "work", "xdr"]
+    assert set(config["networks"]) == {*names, own}
+    assert ch.own_subnets(config) == fixture_subnets(fixtures)
     slots = 2 ** (ch.NETWORK_PREFIX - ch.STACK_BLOCK_PREFIX)
-    assert len(config["networks"]) <= slots
+    assert len(names) <= slots
 
 
 # --- the allocator --------------------------------------------------------------------------
@@ -205,7 +219,7 @@ def test_override_keeps_every_shipped_network_attribute_when_rendered(tmp_path):
     files = ["compose.yaml", "compose.test.yaml", FIXTURES.name]
     base = regen.compose_model(files)
     names = ch.addressable_networks(base)
-    subnets = ch.assign_subnets(net("10.231.9.0/24"), names)
+    subnets = ch.assign_subnets(ch.stack_blocks()[4], names)
     override = tmp_path / "addressing.json"
     override.write_text(json.dumps(ch.addressing_override(subnets)))
     got = regen.compose_model([*files, str(override)])

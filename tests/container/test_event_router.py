@@ -385,9 +385,10 @@ QUIET_WINDOW_S = 65
 # and project-state's (M4 slice S8: the exporter's own container; slice S9 made workspace the
 # terminal's light), and since F3 memory-mcp's (memory's MCP server for the terminal). The
 # page's twentieth, ollama, is not a stack light and /healthz does not count it. The AAB
-# release (2026-12-09) adds authz-broker's ("Agent authorization"): 20 stack lights.
+# release (2026-12-09) adds authz-broker's ("Agent authorization"): 20 stack lights. G6 adds
+# markdown-for-agents' ("Page converter"): 21.
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-                  "authz-broker", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
+                  "authz-broker", "markdown-for-agents", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
                   "docs-portal", "memory", "memory-dashboard", "memory-mcp", "ollama-relay",
                   "workspace", "bphome", "front"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')

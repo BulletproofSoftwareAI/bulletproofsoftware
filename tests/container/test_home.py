@@ -42,8 +42,9 @@ SECRET = "/opt/bp/lib/secret"
 # ("Terminal"), after front. A test stack has no Claude Code (claude-install is scaled to 0), so
 # that light is amber by design with the reason EXPECTED_AMBER names (compose_harness.py);
 # HEALTHY_LIGHTS are the ones that must read Healthy in a whole stack.
+# G6: markdown-for-agents ("Page converter"), after authz-broker.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-               "authz-broker", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
+               "authz-broker", "markdown-for-agents", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
                "docs-portal", "memory", "memory-mcp", "memory-dashboard", "ollama-relay", "bphome",
                "front", "workspace"]
 TERMINAL_LIGHT = "workspace"
@@ -467,6 +468,7 @@ def test_panel_isolated_when_source_down(stack):
     covers = {"postgres": ["postgres"], "qdrant": ["qdrant"], "valkey": ["valkey"],
               "event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
               "authz-broker": ["authz-broker"],
+              "markdown-for-agents": ["markdown-for-agents"],
               "egress": ["egress"],
               "project-state": ["project-state"],
               "runtime-security": ["runtime-security"],

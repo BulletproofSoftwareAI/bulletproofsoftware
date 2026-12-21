@@ -36,6 +36,19 @@ agent and nothing in it invokes one, so this changes no answer the stack gives t
 (an invoke of an unknown agent is refused before authorization; SECURITY.md); it binds
 every agent anyone adds later.
 
+Page reads (v1.4.0, src/web_read.py; G6): POST /api/v1/web/read hands a URL to the authz
+broker's web adapter (aab.pep.web), which asks the broker for web.read:get with reach
+web:<host> as the calling agent, refuses a non-public address, and fetches the page through
+the converter, markdown-for-agents' own container. The launcher sets AAB_WEB_CONVERTER_URL to
+WEB_CONVERTER, a constant equal to the starter policy's web.converter_url
+(build/components/authz-broker.policy.yaml; tests/unit/test_a2a_gateway_runtime.py keeps the
+two equal), over whatever the start environment held, and clears the adapter's other
+settings (AAB_WEB_ALLOWED_PORTS, AAB_WEB_MAX_BYTES, AAB_WEB_TIMEOUT_S: the component's
+defaults, 80,443, 5000000 and 30, which are the broker policy's) and AAB_OUTAGE_JOURNAL (an
+outage is journaled in memory only: the container has no volume of its own). The converter
+is reached on the internal network web, which only it and this container join; the URL it
+is handed goes there and nowhere else.
+
 The launcher also pins what the stack does not offer: no elevated key
 (ELEVATED_API_KEYS is cleared, so no key may invoke an elevated agent), the
 subprocess executor (never "echo", which reports success without running
@@ -75,13 +88,16 @@ APP_ROOT = "/opt/bp/a2a-gateway"
 ENDPOINT = ("127.0.0.1", 8100)
 AUDIT_SINK = "http://event-router:8180/events"
 AUTHZ_BROKER = "http://authz-broker:8180"
+# The page-read route's converter (G6): markdown-for-agents' own container on the network web.
+WEB_CONVERTER = "http://markdown-for-agents:8090"
 NODE_ID_FILE = "/aab/node-id"
 DID_KEY = re.compile(r"did:key:z[1-9A-HJ-NP-Za-km-z]{40,60}")
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 # Gateway variables the stack never sets; whatever the start environment holds is dropped.
 CLEARED = ("API_KEYS", "ELEVATED_API_KEYS", "A2A_AUDIT_EVENT_ROUTER_TOKEN", "A2A_INVOKER_TEMPLATE",
            "A2A_INVOKER_CWD", "A2A_GATEWAY_ENV_FILE", "AAB_URL", "AAB_NODE_ID", "AAB_PEP_TOKEN",
-           "AAB_REQUIRED", "AAB_DELEGATION_CHAIN")
+           "AAB_REQUIRED", "AAB_DELEGATION_CHAIN", "AAB_WEB_CONVERTER_URL", "AAB_WEB_ALLOWED_PORTS",
+           "AAB_WEB_MAX_BYTES", "AAB_WEB_TIMEOUT_S", "AAB_OUTAGE_JOURNAL")
 # Variables that would choose where the audit POST goes other than by its URL: the C
 # resolver's (glibc) search domain, options, host aliases and host.conf. Every *_proxy is
 # dropped too.
@@ -144,6 +160,7 @@ def main() -> int:
     os.environ["AAB_NODE_ID"] = node_id
     os.environ["AAB_PEP_TOKEN"] = pep
     os.environ["AAB_REQUIRED"] = "1"
+    os.environ["AAB_WEB_CONVERTER_URL"] = WEB_CONVERTER
     key = token = pep = ""
     sys.path.insert(0, APP_ROOT)
     import uvicorn  # noqa: E402  (after the environment, which src reads at import)

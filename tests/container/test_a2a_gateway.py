@@ -1,6 +1,6 @@
 """Task 2.7, plan Revision 8: a2a-gateway in its own container, behind -front.
 
-a2a-gateway v1.2.17 runs non-root (uid 7101, the services table's row) on 127.0.0.1:8100
+a2a-gateway v1.4.0 (G6; v1.2.17 before) runs non-root (uid 7101, the services table's row) on 127.0.0.1:8100
 inside -a2a-gateway, a container of the -python-services image. Its gateway,
 stack-gateway, is the entrypoint: it starts a2a-gateway as its one child (Docker's own
 init is PID 1), restarts it with backoff, and is the container's only listener (relay
@@ -54,7 +54,7 @@ LIGHT = re.compile(r'<li class="light" data-light="a2a-gateway" data-state="([a-
 # Caddy's own answers (images/front/rootfs/etc/caddy/Caddyfile): no gateway data in them.
 CADDY_404 = (404, "Not found")
 CADDY_401 = (401, "missing X-API-Key")
-OK = "a2a-gateway: ok: version 1.2.17, API key enforced, 0 agents registered"
+OK = "a2a-gateway: ok: version 1.4.0, API key enforced, 0 agents registered"
 
 
 def read_secret(stack, service: str, name: str) -> str:

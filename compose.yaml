@@ -482,6 +482,11 @@ services:
   # (public/node-id: the did:key, no secret), mounted read-only at /aab, so it verifies each
   # decision without holding the broker's key; it starts once the broker is healthy, which
   # is after the broker wrote that file (a subpath must exist when the volume is mounted).
+  # G6 (2026-12-21): since v1.4.0 it is also the policy enforcement point of page reads,
+  # POST /api/v1/web/read, which hands a URL to the authz broker's web adapter: the broker
+  # decides web.read:get for the calling agent, and the page is fetched through
+  # markdown-for-agents (below), which it reaches on the network web, the one other network it
+  # joins. Caddy routes nothing to the page-read route.
   a2a-gateway:
     <<: *python-service
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway
@@ -491,7 +496,70 @@ services:
     volumes:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
       - {type: volume, source: authz-broker-data, target: /aab, read_only: true, volume: {subpath: public}}
+    networks: [internal, web]
     depends_on: {<<: *after-init, authz-broker: {condition: service_healthy}}
+
+  # markdown-for-agents (G6, 2026-12-21): the converter of a2a-gateway's page-read route. The
+  # component's own released image, pinned by digest (the lock's browser role: the stack builds
+  # no image for it), run as the image's user. It turns a page into markdown, scans it for
+  # prompt injection, blocks a hostile page (403, X-Injection-Blocked) and wraps the rest in a
+  # nonced <untrusted-web-content> envelope, which the broker's web adapter verifies (an
+  # unframed answer is refused). So the envelope is on, the trusted-host list is empty (a
+  # trusted host would be served unframed: every read of it refused), and the settings the
+  # stack does not use are off: documents, the Playwright browser and the embedding
+  # classifier (it would call an Ollama this container cannot reach). It holds no credential,
+  # mounts no volume, publishes no port and keeps its cache in memory.
+  # On web, internal, so it has no route out in this release and can fetch only what is on
+  # that network, and a2a-gateway is its one other member; and on web-health, internal too,
+  # whose one other member is bphome, for its light (GET /health). Nothing else in the stack
+  # reaches it (tests/container/test_web_read.py).
+  # verified (2026-12-21): the image's user is mfa, 1002:1002, HOME /home/mfa (docker run
+  # --entrypoint sh IMAGE -c 'id; grep ^mfa: /etc/passwd /etc/group'), and with these
+  # settings, a read-only root, no capability and a tmpfs /tmp owned by 1002 it starts and
+  # answers GET /health on :8090 with "status": "ok", "envelope": "on", "trusted_hosts": []
+  # and "documents": "off" (docker run --read-only --cap-drop ALL --user 1002:1002 IMAGE) -
+  # pinned by test_markdown_for_agents_runs_hardened_with_the_envelope_on.
+  markdown-for-agents:
+    <<: *hardening
+    image: ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.0@sha256:129a76f2ef53072231bbaa347f4bdb24ed183444ca920e2170662d7e9fb10727
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-markdown-for-agents
+    user: "1002:1002"
+    init: true
+    depends_on:
+      <<: *after-init
+    environment:
+      INJECTION_DETECTION: "on"
+      INJECTION_ENVELOPE: "on"
+      INJECTION_TRUSTED_HOSTS: ""
+      INJECTION_CLASSIFIER: "off"
+      DOC_CONVERSION: "off"
+      PLAYWRIGHT_ENABLED: "false"
+    tmpfs:
+      - /tmp:uid=1002,gid=1002,mode=0700
+    networks: [web, web-health]
+    healthcheck:
+      <<: *health
+      # Its own /health must say the converter is up AND frames every page: status ok,
+      # injection detection on, the envelope on and no trusted host. A converter started with
+      # the envelope off, or with a trusted host, is unhealthy, so a2a-gateway's reads would
+      # be refused anyway (the adapter verifies the envelope of every page). The image's own
+      # Python, standard library only (http.client honours no proxy variable).
+      test:
+        - CMD
+        - /opt/venv/bin/python
+        - -I
+        - -c
+        - >-
+          import http.client, json, sys;
+          c = http.client.HTTPConnection("127.0.0.1", 8090, timeout=4);
+          c.request("GET", "/health");
+          r = c.getresponse();
+          h = json.loads(r.read(65536));
+          ok = (r.status == 200 and h.get("status") == "ok" and h.get("injection") == "on"
+          and h.get("envelope") == "on" and h.get("trusted_hosts") == []);
+          print("markdown-for-agents: ok: envelope on, no trusted host" if ok else
+          "markdown-for-agents: not framing every page, or not ok");
+          sys.exit(0 if ok else 1)
 
   # egress (Task 4.10; spec M4, open call 7, option a): the workspace's one way out, in its own
   # container. Its gateway relays :8180 to the proxy on 127.0.0.1:3128 inside it, for bphome
@@ -863,8 +931,10 @@ services:
     # xdr (C5.3): AgentXDR's way in, for the AgentXDR light and panel, which read
     # agentxdr:8701/health; AgentXDR, its own compose project, joins it only by the overlay the
     # installer writes beside it (agentxdr/agentxdr.bps.yaml). The gateway lets in front alone
-    # here too, so AgentXDR reaches nothing of the home app.
-    networks: [edge, internal, work, agent, xdr]
+    # here too, so AgentXDR reaches nothing of the home app. web-health (G6): the light
+    # "Page converter", which reads markdown-for-agents:8090/health; never web, so the home app
+    # gains no path to a2a-gateway past its relay.
+    networks: [edge, internal, work, agent, xdr, web-health]
     # The address the setup form suggests, http://host.docker.internal:11434: Docker
     # Desktop knows the name by itself; on Linux this line gives it the host's gateway
     # address (spec F6).
@@ -2032,6 +2102,15 @@ networks:
   # out through it. bphome is the one service of this stack on it; never the terminal, which
   # is untrusted and on `agent` (tests/unit/test_agentxdr_beside.py).
   xdr:
+    internal: true
+  # G6: the page-read route's network: a2a-gateway and markdown-for-agents, its converter, and
+  # nothing else. Internal: the converter has no route out in this release.
+  web:
+    internal: true
+  # G6: the dashboard's network to markdown-for-agents, for the light "Page converter", and
+  # nothing else: bphome and markdown-for-agents. Internal: no way out. A network of its own,
+  # so the home app is never on web, beside a2a-gateway past its relay.
+  web-health:
     internal: true
   # The host-stores profile's (opt-in, gap 7a): the network the relay's two published
   # ports go through, on 127.0.0.1 only. Not internal, because a published port needs a

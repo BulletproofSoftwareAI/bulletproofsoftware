@@ -62,6 +62,9 @@ PEP_TOKEN = "p" * 43
 # publishes (aab/crypto.py did_key); a fixture, not the stack's.
 NODE_ID = "did:key:z6MkhaXgBZDvotDkL5257faiztiGiC2QtKLGpbnnEGta2doK"
 AAB_URL = "http://authz-broker:8180"
+# The page-read route's converter (v1.4.0, G6): markdown-for-agents' own container.
+WEB_CONVERTER = "http://markdown-for-agents:8090"
+POLICY = ROOTFS.parents[2] / "build" / "components" / "authz-broker.policy.yaml"
 
 
 def free_port() -> int:
@@ -195,6 +198,7 @@ SHIPPED_APP_ROOT = 'APP_ROOT = "/opt/bp/a2a-gateway"\n'
 SHIPPED_AUDIT_SINK = f'AUDIT_SINK = "{AUDIT_URL}"\n'
 SHIPPED_AUTHZ_BROKER = f'AUTHZ_BROKER = "{AAB_URL}"\n'
 SHIPPED_NODE_ID_FILE = 'NODE_ID_FILE = "/aab/node-id"\n'
+SHIPPED_WEB_CONVERTER = f'WEB_CONVERTER = "{WEB_CONVERTER}"\n'
 
 
 def copy_at(script: Path, dest: Path, port: int, app_root: Path | None = None,
@@ -413,6 +417,29 @@ def env_writes(text: str) -> list[str]:
     return sorted(set(re.findall(r"os\.environ\[\s*[\"']([A-Z0-9_]+)[\"']\]\s*=[^=]", text)))
 
 
+def test_the_launcher_s_converter_is_the_starter_policy_s():
+    """G6: the gateway cannot read the broker's policy (GET /v1/policy needs the operator or
+    auditor role), so the launcher sets AAB_WEB_CONVERTER_URL to a constant that must equal
+    the starter policy's web.converter_url, which authz-broker-serve copies to the live
+    policy on first start: both name markdown-for-agents' own container on the network web.
+    The policy's other web keys stay at the broker's defaults, and the launcher leaves the
+    component at its own, the same values, by clearing them (80,443, 5000000 bytes, 30 s).
+    (The starter policy is read line by line: the offline suite has no YAML parser, and the
+    broker's own loader checks the file at build time, authz-broker.sh.)"""
+    lines = [ln for ln in POLICY.read_text().splitlines()
+             if ln.strip() and not ln.lstrip().startswith("#")]
+    at = lines.index("web:")
+    section = []
+    for line in lines[at + 1:]:
+        if not line.startswith(" "):
+            break
+        section.append(line)
+    assert section == [f'  converter_url: "{WEB_CONVERTER}"'], section
+    serve = SERVE.read_text()
+    assert serve.count(SHIPPED_WEB_CONVERTER) == 1
+    assert re.search(r'^WEB_CONVERTER = "([^"]+)"$', serve, re.M).group(1) == WEB_CONVERTER
+
+
 def test_check_and_launcher_have_one_fixed_endpoint():
     """Finding 1, by construction: the check's destination is one constant line, the
     launcher binds the same constant, and neither reads a variable that could move either.
@@ -420,8 +447,9 @@ def test_check_and_launcher_have_one_fixed_endpoint():
     the launcher only BP_SECRET. The launcher's app root and the audit sink, where the
     event-router token goes, are constants too: the launcher WRITES the sink's URL for the
     app (and the two secrets and the executor); it reads no variable that could choose it.
-    So is the authz broker's address, where the pep token goes (v1.2.17, AAB_URL), and the
-    file its node id is read from."""
+    So is the authz broker's address, where the pep token goes (v1.2.17, AAB_URL), the
+    file its node id is read from, and the converter page reads go through (v1.4.0,
+    AAB_WEB_CONVERTER_URL; G6)."""
     check = CHECK.read_text()
     assert check.count(SHIPPED_ENDPOINT) == 1
     assert env_reads(check) == ["BP_CHECK_REQUEST_TIMEOUT", "BP_SECRET"], env_reads(check)
@@ -432,11 +460,14 @@ def test_check_and_launcher_have_one_fixed_endpoint():
     assert env_reads(serve) == ["BP_SECRET"], env_reads(serve)
     assert env_writes(serve) == ["A2A_AUDIT_EVENT_ROUTER_TOKEN", "A2A_AUDIT_EVENT_ROUTER_URL",
                                  "A2A_INVOKER_EXECUTOR", "AAB_NODE_ID", "AAB_PEP_TOKEN",
-                                 "AAB_REQUIRED", "AAB_URL", "API_KEYS"], env_writes(serve)
+                                 "AAB_REQUIRED", "AAB_URL", "AAB_WEB_CONVERTER_URL",
+                                 "API_KEYS"], env_writes(serve)
     assert 'os.environ["A2A_AUDIT_EVENT_ROUTER_URL"] = AUDIT_SINK' in serve
     assert 'os.environ["AAB_URL"] = AUTHZ_BROKER' in serve
     assert 'os.environ["AAB_REQUIRED"] = "1"' in serve
     assert serve.count(SHIPPED_AUTHZ_BROKER) == 1 and serve.count(SHIPPED_NODE_ID_FILE) == 1
+    assert 'os.environ["AAB_WEB_CONVERTER_URL"] = WEB_CONVERTER' in serve
+    assert serve.count(SHIPPED_WEB_CONVERTER) == 1
     assert "sys.path.insert(0, APP_ROOT)" in serve
     assert "uvicorn.run(app, host=ENDPOINT[0], port=ENDPOINT[1]," in serve
     for text in (check, serve):
@@ -477,7 +508,8 @@ async def app(scope, receive, send):
     names = ("API_KEYS", "ELEVATED_API_KEYS", "A2A_AUDIT_EVENT_ROUTER_TOKEN",
              "A2A_INVOKER_TEMPLATE", "A2A_INVOKER_EXECUTOR", "A2A_GATEWAY_ENV_FILE",
              "A2A_REGISTRY_PATH", "AAB_URL", "AAB_NODE_ID", "AAB_PEP_TOKEN", "AAB_REQUIRED",
-             "AAB_DELEGATION_CHAIN")
+             "AAB_DELEGATION_CHAIN", "AAB_WEB_CONVERTER_URL", "AAB_WEB_ALLOWED_PORTS",
+             "AAB_WEB_MAX_BYTES", "AAB_WEB_TIMEOUT_S", "AAB_OUTAGE_JOURNAL")
     sent = await audit() if scope["path"] == "/audit" else None
     body = json.dumps({"env": {n: os.environ.get(n) for n in names},
                        "audit_url_at_import": AUDIT_URL_AT_IMPORT,
@@ -542,7 +574,9 @@ def test_launcher_hands_the_secrets_to_the_app_in_process_only(fake_app, secret_
         "A2A_INVOKER_EXECUTOR": "echo", "A2A_GATEWAY_ENV_FILE": "/tmp/.env",
         "A2A_AUDIT_EVENT_ROUTER_TOKEN": "changeme", "AAB_URL": "http://127.0.0.1:1",
         "AAB_NODE_ID": "did:key:zEXAMPLE", "AAB_PEP_TOKEN": "changeme", "AAB_REQUIRED": "0",
-        "AAB_DELEGATION_CHAIN": "[]"})
+        "AAB_DELEGATION_CHAIN": "[]", "AAB_WEB_CONVERTER_URL": "http://127.0.0.1:1",
+        "AAB_WEB_ALLOWED_PORTS": "1,22,65535", "AAB_WEB_MAX_BYTES": "100000000",
+        "AAB_WEB_TIMEOUT_S": "300", "AAB_OUTAGE_JOURNAL": "/tmp/journal"})
     try:
         seen = wait_get(port, proc)
     finally:
@@ -556,7 +590,12 @@ def test_launcher_hands_the_secrets_to_the_app_in_process_only(fake_app, secret_
         # v1.2.17's authorization: the broker's container, its pinned public id, the pep
         # token, and required (fail closed), whatever the start environment held.
         "AAB_URL": AAB_URL, "AAB_NODE_ID": NODE_ID, "AAB_PEP_TOKEN": PEP_TOKEN,
-        "AAB_REQUIRED": "1", "AAB_DELEGATION_CHAIN": None}
+        "AAB_REQUIRED": "1", "AAB_DELEGATION_CHAIN": None,
+        # v1.4.0's page reads (G6): the converter is the launcher's constant, and the
+        # adapter's other settings and the outage journal file are cleared (the component's
+        # defaults, which are the broker policy's; an outage is journaled in memory).
+        "AAB_WEB_CONVERTER_URL": WEB_CONVERTER, "AAB_WEB_ALLOWED_PORTS": None,
+        "AAB_WEB_MAX_BYTES": None, "AAB_WEB_TIMEOUT_S": None, "AAB_OUTAGE_JOURNAL": None}
     # The audit sink's URL is read at import, so it must be set before the app loads.
     assert seen["audit_url_at_import"] == AUDIT_URL
     assert KEY not in " ".join(seen["argv"]) and ROUTER_TOKEN not in " ".join(seen["argv"])

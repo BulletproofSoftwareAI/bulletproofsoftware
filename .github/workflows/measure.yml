@@ -68,9 +68,9 @@ jobs:
           docker version
           docker compose version
           docker buildx version
-      - name: Pull the vendor store images (pinned by digest in compose.yaml)
+      - name: Pull the vendor images (the stores and markdown-for-agents, pinned by digest in compose.yaml)
         run: |
-          docker compose --env-file dev.env pull postgres qdrant valkey
+          docker compose --env-file dev.env pull postgres qdrant valkey markdown-for-agents
       - name: Build the stack once
         run: |
           docker compose --env-file dev.env build

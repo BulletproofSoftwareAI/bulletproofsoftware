@@ -27,7 +27,11 @@ The ollama light (Task 3.5) is not part of the stack: health.py runs the setup f
 address check on the address setup stored, under a cap of its own. Nor is the codehardener
 light: codehardener.py asks Code Hardener's own API, and fills the Code hardener view's cache.
 Nor is the agentxdr light (C5.3): agentxdr.py asks AgentXDR's own GET /health, and fills the
-AgentXDR panel's cache.
+AgentXDR panel's cache. The markdown-for-agents light (G6) is a service container without a
+gateway (the component's own release image): GET /health on markdown-for-agents:8090, over
+web-health, which holds this app and the converter alone; green only when the answer is 200
+with "status": "ok", "envelope": "on" and "trusted_hosts": [], the same test as the
+container's Docker health check, so a converter that would hand a page over unframed is red.
 Three sources fill no light: the band's (above), metrics-engine's outcomes for the System
 view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
 
@@ -61,11 +65,11 @@ import pg8000.exceptions
 import pg8000.native
 
 from .collector import ProbeError, Result, Source
-from .lights import ABSENT, LIGHTS
+from .lights import ABSENT, BY_NAME, LIGHTS
 
-__all__ = ["FRONT_HEALTH", "ProbeError", "SELF", "absent_source", "default_sources",
-           "firststart_source", "front_source",
-           "gateway_source", "gateway_target", "postgres_source",
+__all__ = ["FRONT_HEALTH", "MFA_HEALTH", "ProbeError", "SELF", "absent_source",
+           "default_sources", "firststart_source", "front_source",
+           "gateway_source", "gateway_target", "markdown_for_agents_source", "postgres_source",
            "not_installed", "qdrant_source", "valkey_source"]
 
 TIMEOUT_S = 3.5
@@ -237,7 +241,7 @@ def qdrant_source(store, host: str = "qdrant", port: int = 6333) -> Source:
 # The lights whose probe is their own code above or in health.py; every other light is a
 # service container read through its gateway.
 OWN_PROBES = ("first-start", "postgres", "qdrant", "valkey", "front", "ollama", "codehardener",
-              "agentxdr")
+              "agentxdr", "markdown-for-agents")
 GATEWAY_HEALTH_PORT = 8099
 # How the gateway's last exit begins when the kernel killed the service for memory (Task 2.11).
 OUT_OF_MEMORY = "out of memory"
@@ -409,6 +413,48 @@ def front_source(store, host: str = FRONT_HEALTH[0], port: int = FRONT_HEALTH[1]
     return Source("front", ("front",), probe)
 
 
+# markdown-for-agents (G6), by its compose name on web-health: its own /health, no gateway.
+MFA_HEALTH = ("markdown-for-agents", 8090)
+MFA_LIGHT = "markdown-for-agents"
+
+
+def mfa_result(status: int, body: bytes) -> Result:
+    """The Page converter light from one GET /health answer: green only for 200 with status
+    ok, the envelope on and no trusted host; otherwise red, naming what failed. The answer's
+    own text is never shown."""
+    try:
+        health = json.loads(body)
+        if not isinstance(health, dict):
+            raise TypeError
+    except (ValueError, TypeError):
+        return Result("red", f"{MFA_LIGHT}: GET /health did not answer its health document "
+                             f"(HTTP {status})")
+    wrong = []
+    if status != 200:
+        wrong.append(f"HTTP {status}")
+    if health.get("status") != "ok":
+        wrong.append("its status is not ok")
+    if health.get("envelope") != "on":
+        wrong.append("the untrusted-web-content envelope is not on")
+    if health.get("trusted_hosts") != []:
+        wrong.append("it trusts a host, whose pages it would not frame")
+    if wrong:
+        return Result("red", f"{MFA_LIGHT}: GET /health: " + "; ".join(wrong))
+    return Result("green", f"{MFA_LIGHT}: ok: envelope on, no trusted host")
+
+
+def markdown_for_agents_source(store, host: str = MFA_HEALTH[0],
+                               port: int = MFA_HEALTH[1]) -> Source:
+    """The Page converter light (G6): GET /health on markdown-for-agents:8090 (mfa_result).
+    No answer is the collector's red "not reachable"."""
+
+    async def probe() -> dict[str, Result]:
+        status, body = await http_get(host, port, "/health")
+        return {MFA_LIGHT: mfa_result(status, body)}
+
+    return Source(MFA_LIGHT, (MFA_LIGHT,), probe)
+
+
 def default_sources(store, project, outcomes=None, memory=None,
                     codehardener=None, environ: Mapping[str, str] | None = None,
                     agentxdr=None) -> list[Source]:
@@ -435,14 +481,19 @@ def default_sources(store, project, outcomes=None, memory=None,
     outcomes = outcomes if outcomes is not None else OutcomesCache()
     codehardener = codehardener if codehardener is not None else CodeHardenerCache()
     agentxdr = agentxdr if agentxdr is not None else AgentXDRCache()
+    tools_absent = not_installed(env)
+    # The Page converter is a2a-gateway's (its tool): grey with it, nothing asked.
+    mfa_tool = BY_NAME[MFA_LIGHT].tool
+    mfa = (absent_source(MFA_LIGHT, not_installed_reason(MFA_LIGHT, mfa_tool))
+           if mfa_tool in tools_absent else markdown_for_agents_source(store))
     own = {"first-start": firststart_source(),
            "postgres": postgres_source(store), "qdrant": qdrant_source(store),
            "valkey": valkey_source(store),
            "front": front_source(store), "ollama": health.ollama_source(),
            "codehardener": codehardener_source(store, codehardener),
-           "agentxdr": agentxdr_source(store, agentxdr, environ=env)}
+           "agentxdr": agentxdr_source(store, agentxdr, environ=env),
+           MFA_LIGHT: mfa}
     assert set(own) == set(OWN_PROBES)
-    tools_absent = not_installed(env)
     absent: set[str] = set()
     sources = []
     for spec in LIGHTS:

@@ -117,7 +117,7 @@ def faults(html: str) -> list[str]:
 def test_the_tools_are_the_optional_services_and_code_hardener():
     """Pinned once, so a light that moves in or out of a tool is a visible change. A light
     with no tool is the dashboard's own: its stores, front door, terminal and first start."""
-    assert TOOLS == {"event-router": ["event-router"], "a2a-gateway": ["a2a-gateway"],
+    assert TOOLS == {"event-router": ["event-router"], "a2a-gateway": ["a2a-gateway", "markdown-for-agents"],
                      "runtime-security": ["runtime-security"],
                      "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
                      "docs-portal": ["docs-portal"],

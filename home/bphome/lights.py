@@ -4,6 +4,9 @@ Every long-running compose service has a light, and since plan Revision 8 every 
 runs in its own container, so there is no s6 bundle to expand and no light covers another.
 The one-shots init, firststart, memory-setup, claude-install and judge-dir have none
 (tests/unit/test_bphome.py states that rule).
+markdown-for-agents (G6) is the one service container without a gateway: it runs the
+component's own release image, so its light is its own probe of GET /health
+(probes.markdown_for_agents_source), green only while the converter frames every page.
 One light is not a container: first-start, green only when every store step the init
 image ships has its marker on the state volume (plan Revision 8, step A), so the stack is
 never reported healthy while first start is unfinished.
@@ -78,6 +81,13 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("authz-broker", "Agent authorization", "authz-broker",
               "Run docker compose logs authz-broker to see why, then docker compose up -d "
               "authz-broker"),
+    # G6: a2a-gateway's page-read converter, the component's own release image (no gateway):
+    # its own GET /health, green only while it frames every page (the envelope on, no trusted
+    # host). Part of the a2a-gateway tool, as memory's other containers are memory's: it
+    # serves that tool's page-read route alone.
+    LightSpec("markdown-for-agents", "Page converter", "markdown-for-agents",
+              "Run docker compose logs markdown-for-agents to see why, then docker compose up -d "
+              "markdown-for-agents", tool="a2a-gateway"),
     # egress: the workspace's one way out (Task 4.10), its own container's gateway.
     LightSpec("egress", "Outbound proxy", "egress",
               "Run docker compose logs egress to see why, then docker compose up -d egress"),

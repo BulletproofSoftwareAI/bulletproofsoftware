@@ -19,7 +19,7 @@ images dev.env names, run from the repo root. In order:
    .build/components is at its components.lock commit with every path its
    build/components/NAME.files lists; the vendor store images are already
    present (this script never pulls: docker compose --env-file dev.env pull
-   postgres qdrant valkey); no image already carries this run's tag.
+   postgres qdrant valkey markdown-for-agents); no image already carries this run's tag.
 2. Cold build of each own role image (init, python-services, workspace, front), one at a
    time, through its builder service (python-services through event-router):
    `docker compose build --no-cache SERVICE`, timed, tagged measure-<12 hex>,

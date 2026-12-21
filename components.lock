@@ -44,16 +44,25 @@
 # authz-broker's again on 2026-12-10 (v0.2.0, for v1.0.4): the operator console.
 # Five refs again on 2026-12-10 (the suite v1.0.4 pins): authz-broker v0.2.2,
 # conductor-kernel--v0.2.13, conductor-dev--v1.2.14, governance--v0.4.1, and marketplace main.
+# Two refs on 2026-12-21 (G6, the page-read route): a2a-gateway v1.4.0 and markdown-for-agents
+# v1.2.0, both lightweight tags on their main (git ls-remote).
 
 [components.a2a-gateway]
+# 2026-12-21: v1.4.0 (G6): POST /api/v1/web/read, page reads through the authz broker's web
+# adapter (aab.pep.web), consumed in the stack with markdown-for-agents as its converter; and
+# v1.3.0's health/v1 /health ("status": "ok"; the service check accepts it since installer
+# #186). requirements.txt adds one source pin, bulletproof-authz-broker at 5ef4282d (the
+# commit authz-broker is locked at), which the venv leaves out and a2a-gateway.sh copies from
+# the staged broker source (a2a-gateway.overrides); its other pins are v1.2.17's, so the venv
+# lock and wheel record stand. main is at the tag commit (git ls-remote).
 # 2026-12-09: v1.2.17 (every invoke authorized by authz-broker when AAB_URL is set, fail
 # closed; off without it); adds cryptography 50.0.2 with cffi and pycparser (re-locked,
 # a2a-gateway.requirements.txt). main 381a0ff1b4e5 is ahead of the tag (git ls-remote).
 # 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
 # main 99d1b60dd4a0 is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-a2a-gateway"
-tag = "v1.2.17"
-commit = "9b04cf85fbce094a44594ffd84b5ddd48671bdb0"
+tag = "v1.4.0"
+commit = "41a16081d525e4c06b7028a33f5e20f7dfe894fb"
 containers = ["python-services"]
 build = "build/components/a2a-gateway.sh"
 
@@ -205,11 +214,16 @@ containers = ["workspace"]
 build = "build/components/governance.sh"
 
 [components.markdown-for-agents]
+# 2026-12-21: v1.2.0 (G6), the first release with a signed image on ghcr.io; the stack runs that
+# image as its own container, pinned by digest in compose.yaml (the browser role is the
+# component's own released image: no images/browser and no build script). Envelope on and
+# trusted hosts empty, on the internal network web only (docs/components.md). main is at the
+# tag commit (git ls-remote).
 # 2026-11-28: v1.1.6 (json-file logging by default, soupsieve 4.1 for CVE-2026-126190); main
 # ca01e3e39ffd is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-markdown-for-agents"
-tag = "v1.1.6"
-commit = "9781142159095a960563aaae0429ecb613a5e316"
+tag = "v1.2.0"
+commit = "6b74d2f7bdbbe9e5e59a5180449ec524f86b73cf"
 containers = ["browser"]
 
 [components.marketplace]

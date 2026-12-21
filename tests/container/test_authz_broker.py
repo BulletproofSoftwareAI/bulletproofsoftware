@@ -1,5 +1,5 @@
 """The AAB release (2026-12-09, for v1.0.4): authz-broker in its own container, and
-a2a-gateway v1.2.17 enforcing its decisions.
+a2a-gateway enforcing its decisions (v1.2.17 then, v1.4.0 since G6).
 
 bulletproof-authz-broker v0.5.0 runs non-root on 127.0.0.1:8440 inside -authz-broker, a
 container of the -python-services image, as its own user 7111 (the image's services table).
@@ -222,7 +222,7 @@ except authz.AuthzDenied as exc:
 
 
 def test_the_gateway_s_own_authorization_verifies_a_broker_decision(stack):
-    """The end to end of the AAB release: a2a-gateway v1.2.17's own src/authz.py, in its own
+    """The end to end of the AAB release: a2a-gateway's own src/authz.py (v1.4.0), in its own
     container, with the settings its launcher sets (pep token from its copy, node id from
     /aab), asks the broker through its relay. An unenrolled class is denied, and the denial
     is the broker's verified decision (a decision that failed verification, or an unreachable
