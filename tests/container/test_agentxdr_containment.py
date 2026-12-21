@@ -46,6 +46,7 @@ pulls the two release images from ghcr.io.
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -75,7 +76,10 @@ TOOL_ENV_PREFIXES = ("AAB_", "AGENTXDR_", "AGENTDR_")
 # Compose's own switches that would load other env files, or none, in place of each .env.
 COMPOSE_ENV_SWITCHES = ("COMPOSE_ENV_FILES", "COMPOSE_DISABLE_ENV_FILE")
 # The broker's access log line for AgentXDR's refused freeze.
-FREEZE_403 = re.compile(r'"POST /v1/freeze HTTP/1\.[01]" 403')
+FREEZE_LOG = re.compile(r'"POST /v1/freeze HTTP/1\.[01]" (\d{3})')
+# Anything shaped like a token (the tools' are 32+ URL-safe characters), cut from a command's
+# stderr before it goes into an error message.
+TOKENISH = re.compile(r"[A-Za-z0-9_-]{32,}")
 WAIT_S = 120
 _SCRIPTS: dict[str, bytes] = {}
 
@@ -98,15 +102,16 @@ def release_compose(tool: dict) -> str:
         for attempt in range(2):
             try:
                 with urllib.request.urlopen(url, timeout=120) as resp:  # noqa: S310 - catalog URL
-                    _SCRIPTS[url] = resp.read()
+                    raw = resp.read()
                 break
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 if attempt:
                     raise
                 time.sleep(5)
+        got = hashlib.sha256(raw).hexdigest()
+        assert got == want, f"{url}: sha256 {got}, the catalog pins {want}"
+        _SCRIPTS[url] = raw  # kept only once it matched the catalog
     script = _SCRIPTS[url]
-    got = hashlib.sha256(script).hexdigest()
-    assert got == want, f"{url}: sha256 {got}, the catalog pins {want}"
     m = COMPOSE_HEREDOC.search(script.decode("utf-8"))
     assert m, f"{url}: no compose.yaml heredoc"
     return m.group(1)
@@ -119,20 +124,37 @@ def write_env(path: Path, values: dict[str, str]) -> None:
         fh.write("".join(f"{k}={v}\n" for k, v in values.items()))
 
 
+def quiet(text: str) -> str:
+    """The last of a command's stderr, without anything shaped like a token."""
+    return TOKENISH.sub("<cut>", text.strip()[-1000:])
+
+
+def freeze_statuses(log: str) -> list[str]:
+    """The status of each POST /v1/freeze in the broker's access log, in order."""
+    return FREEZE_LOG.findall(log)
+
+
 def one_line(proc, what: str) -> str:
     """A minted token: the command's one line of stdout. Never echoed: the checks raise with
     counts only, so pytest's assertion rewriting has no token to show."""
     if proc.returncode != 0:
-        raise HarnessError(f"{what}: exit {proc.returncode}: {proc.stderr.strip()[-500:]}")
+        raise HarnessError(f"{what}: exit {proc.returncode}: {quiet(proc.stderr)}")
     lines = proc.stdout.split()
     if len(lines) != 1 or len(lines[0]) < 20:
         raise HarnessError(f"{what}: not one token line ({len(lines)} words)")
     return lines[0]
 
 
-def same_keys(values: dict[str, str], want: list[str], what: str) -> None:
-    """The link's keys are the ones the catalog names; only names in the message."""
-    got = sorted(values)
+def ran(proc, what: str) -> None:
+    """A command that must succeed; raised, never asserted, so pytest's assertion rewriting
+    never prints the process (argv, stdout) on a failure."""
+    if proc.returncode != 0:
+        raise HarnessError(f"{what}: exit {proc.returncode}: {quiet(proc.stderr)}")
+
+
+def same_keys(names, want: list[str], what: str) -> None:
+    """The link's keys are the ones the catalog names (names only, never the values)."""
+    got = sorted(names)
     if got != sorted(want):
         raise HarnessError(f"{what}: keys {got}, the catalog's env names {sorted(want)}")
 
@@ -186,7 +208,10 @@ body = {"principal": {"agent_class": "CLASS", "agent_instance": "INSTANCE",
                       "agent_version": "sha256:" + hashlib.sha256(b"c52 fixture").hexdigest(),
                       "identity": {"scheme": "did", "subject": did, "proof": proof}},
         "action": action, "resource": resource, "context": context, "surface": "a2a"}
-opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
 req = urllib.request.Request("http://authz-broker:8440/v1/decide", json.dumps(body).encode(),
                              {"Authorization": "Bearer " + pep,
                               "Content-Type": "application/json"}, method="POST")
@@ -212,7 +237,10 @@ if token:
     headers["Authorization"] = "Bearer " + token
 token = ""
 try:
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    class NoRedirect(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}), NoRedirect)
     with opener.open(urllib.request.Request(url, data, headers, method=method), timeout=15) as r:
         status, body = r.status, r.read().decode()
 except urllib.error.HTTPError as e:
@@ -266,6 +294,8 @@ class Pair:
             f"  {FIXTURE}:\n"
             f"    image: {image}\n"
             "    entrypoint: [sleep, infinity]\n"
+            "    init: true\n"                 # sleep as PID 1 ignores SIGTERM
+            "    healthcheck: {disable: true}\n"  # the image's check is the broker's
             "    read_only: true\n"
             "    tmpfs: [/tmp]\n"
             "    cap_drop: [ALL]\n"
@@ -297,7 +327,7 @@ class Pair:
         argv = ["python", "-I", "-c", HTTP, method, url] + (
             [json.dumps(body)] if body is not None else [])
         proc = self.aab.exec(FIXTURE, argv, stdin=token + "\n")
-        assert proc.returncode == 0, proc.stderr[-1000:]
+        ran(proc, f"{method} {url} from the fixture")
         out = json.loads(proc.stdout)
         return out["status"], out["body"]
 
@@ -318,7 +348,7 @@ class Pair:
     def decide(self, kind: str) -> dict:
         proc = self.aab.exec(FIXTURE, ["python", "-I", "-c", DECIDE, self.did, kind],
                              stdin=self._pep + "\n")
-        assert proc.returncode == 0, proc.stderr[-1000:]
+        ran(proc, f"the fixture's {kind} decide call")
         return json.loads(proc.stdout)
 
     def axdr_get(self, path: str) -> dict:
@@ -345,6 +375,7 @@ class Pair:
         if not m:
             raise HarnessError("agentxdr init node printed no operator token")
         self._operator = m.group(1)
+        del init, m  # init's output holds AgentXDR's first tokens
         self.axdr.up()
         self.wait_health("http://agentxdr:8701/health")
 
@@ -360,9 +391,10 @@ class Pair:
                 assert command[-2:] == ["--roles", "responder"], command
                 command[-1] = self.contain_role
             axdr_env[m["key"]] = self.mint(self.aab, m["service"], command, m["key"])
-        same_keys(axdr_env, link["env"], "AgentXDR's link to the broker")
+        same_keys(list(axdr_env), link["env"], "AgentXDR's link to the broker")
         axdr_env["AGENTXDR_MODE"] = "enforce"   # the operator's step (the link's "wired")
         write_env(self.axdr_dir / ".env", axdr_env)
+        axdr_env.clear()
 
         # The broker's link to AgentXDR: the hold check, its token minted in AgentXDR's project.
         link = catalog_link(self.aab_tool, AGENTXDR)
@@ -370,17 +402,18 @@ class Pair:
         for m in link["mint"]:
             command = [a.replace("{home_id}", self.home_id) for a in m["command"]]
             aab_env[m["key"]] = self.mint(self.axdr, m["service"], command, m["key"])
-        same_keys(aab_env, link["env"], "the broker's link to AgentXDR")
+        same_keys(list(aab_env), link["env"], "the broker's link to AgentXDR")
         write_env(self.aab_dir / ".env", aab_env)
+        aab_env.clear()
 
         # The fixture agent: its key, its enrolment, a pep token; and a reader for the test.
         keygen = self.aab.exec(FIXTURE, ["python", "-I", "-c", KEYGEN])
-        assert keygen.returncode == 0, keygen.stderr[-1000:]
+        ran(keygen, "the fixture's key")
         self.did = keygen.stdout.strip()
         assert re.fullmatch(r"did:key:z6Mk[1-9A-HJ-NP-Za-km-z]{44}", self.did), self.did
         enroll = self.aab.exec(BROKER, ["aab-entrypoint", "enroll", FIXTURE_CLASS,
                                         "--identity", self.did])
-        assert enroll.returncode == 0, enroll.stderr[-1000:]
+        ran(enroll, "aab enroll of the fixture")
         self._pep = self.mint(self.aab, BROKER, ["aab-entrypoint", "token", "create",
                                                  f"c52-fixture-pep-{self.home_id}", "--roles",
                                                  "pep"], "fixture pep token")
@@ -431,6 +464,7 @@ class Pair:
                                   f"{proc.stderr.strip()[-500:]}")
             except (HarnessError, OSError, subprocess.TimeoutExpired) as exc:
                 errors.append(f"{stack.project}: down failed: {exc}")
+                stack.forget_address()  # down() releases the block only when it returns
             try:
                 left = stack.leftovers()
             except (HarnessError, OSError, subprocess.TimeoutExpired) as exc:
@@ -441,11 +475,23 @@ class Pair:
         return errors
 
 
-def assert_held(pair: Pair, decision: dict) -> None:
-    """The broker's record of the decision carries AgentXDR's hold for exfiltration: the hold
-    check reached AgentXDR, and the step AgentXDR reads from the feed carries its sink trust."""
-    hold = pair.broker_get(f"/v1/records/{decision['decision_id']}").get("hold")
-    assert hold and hold["hold"] is True and "exfiltration" in hold["reasons"], hold
+def held_exfiltration(pair: Pair) -> dict:
+    """The fixture's exfiltration call, and the broker's record of it carrying AgentXDR's hold
+    for exfiltration: the hold check reached AgentXDR, and the step AgentXDR reads from the
+    feed carries its sink trust. The hold check has a 2 s timeout; a call it could not ask
+    AgentXDR about (the record's hold carries an error) is made again, twice at most."""
+    for attempt in range(3):
+        first = pair.decide("exfil")
+        assert first["status"] == 200, first
+        # Observe mode (a new enrolment, with no grant yet): the call goes through.
+        assert (first["decision"], first.get("reason")) == ("allow", "observe mode"), first
+        hold = pair.broker_get(f"/v1/records/{first['decision_id']}").get("hold")
+        if hold and hold.get("error") and attempt < 2:
+            time.sleep(3)
+            continue
+        assert hold and hold["hold"] is True and "exfiltration" in hold["reasons"], hold
+        return first
+    raise AssertionError("unreachable")
 
 
 @pytest.fixture
@@ -462,23 +508,22 @@ def pair_factory():
         return pair
 
     yield make
+    errors: list[str] = []
     try:
-        errors = [e for pair in made for e in pair.down()]
+        errors += [e for pair in reversed(made) for e in pair.down()]
     finally:
         for tmp in folders:  # the tools' .env files hold the minted tokens
-            shutil.rmtree(tmp, ignore_errors=True)
+            try:
+                shutil.rmtree(tmp)
+            except OSError as exc:
+                errors.append(f"{tmp}: not removed ({type(exc).__name__}); it holds .env files")
     if errors:
         pytest.fail("teardown: " + "; ".join(errors))
 
 
 def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
     pair = pair_factory("responder")
-    first = pair.decide("exfil")
-    assert first["status"] == 200, first
-    # Observe mode (a new enrolment, with no grant yet): the call goes through and AgentXDR's
-    # hold is on the record.
-    assert (first["decision"], first.get("reason")) == ("allow", "observe mode"), first
-    assert_held(pair, first)
+    held_exfiltration(pair)
 
     step = pair.contain_step()
     assert step["outcome"] == "contained", step
@@ -487,8 +532,10 @@ def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
     assert record["target"] == {"agent_class": FIXTURE_CLASS}, record["target"]
     assert record["role"] == "responder", record.get("role")
     assert record["human_actor"] == f"agentxdr-contain-{pair.home_id}", record["human_actor"]
-    frozen = [row["agent_class"] for row in pair.broker_get("/v1/freezes")["classes"]]
-    assert frozen == [FIXTURE_CLASS], frozen
+    freezes = pair.broker_get("/v1/freezes")
+    frozen = [row["agent_class"] for row in freezes["classes"]]
+    # The class, by AgentXDR's freeze; no instance freeze that could stand in for it.
+    assert (frozen, freezes["instances"]) == ([FIXTURE_CLASS], []), freezes
 
     after = pair.decide("read")
     assert after["status"] == 200, after
@@ -500,23 +547,24 @@ def test_agentxdr_contains_a_fixture_agent_through_the_broker(pair_factory):
 
 def test_without_the_responder_grant_the_broker_answers_403(pair_factory):
     pair = pair_factory("auditor")
-    first = pair.decide("exfil")
-    assert first["status"] == 200, first
-    assert (first["decision"], first.get("reason")) == ("allow", "observe mode"), first
-    assert_held(pair, first)
+    before = len(freeze_statuses(pair.aab.logs(BROKER)))
+    held_exfiltration(pair)
 
     step = pair.contain_step()
     assert (step.get("outcome"), step.get("error")) == ("failed", "HTTPStatusError"), step
     assert pair.axdr_get("/v1/stats")["counters"]["contain_failed"] >= 1
-    # The broker refused AgentXDR's own freeze call with 403: its access log, read before the
-    # test makes any freeze call of its own.
-    refusals = FREEZE_403.findall(pair.aab.logs(BROKER))
-    assert refusals, "no 403 on POST /v1/freeze in the broker's log"
+    # The broker refused AgentXDR's own freeze calls with 403: the freeze lines its access log
+    # gained since just before the exfiltration call, read before the test makes any freeze
+    # call of its own.
+    statuses = freeze_statuses(pair.aab.logs(BROKER))[before:]
+    assert statuses and set(statuses) == {"403"}, statuses
+    refusals = statuses
     # The call AgentXDR's Responder made, with AgentXDR's own containment token: 403.
     proc = pair.axdr.exec(AGENTXDR, ["python", "-I", "-c", FREEZE_WITH_OWN_TOKEN])
-    assert proc.returncode == 0, proc.stderr[-1000:]
+    ran(proc, "the freeze call with AgentXDR's own token")
     refused = json.loads(proc.stdout)
     assert refused["status"] == 403, refused
+    assert json.loads(refused["body"]).get("detail") == "token lacks the required role", refused
     freezes = pair.broker_get("/v1/freezes")
     assert (freezes["classes"], freezes["instances"]) == ([], []), freezes
 
