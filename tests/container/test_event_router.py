@@ -48,7 +48,8 @@ UID = "7100"
 # 18; slice S9 moved the light "Workspace" to the terminal ("Terminal"), the same count. The
 # user's Ollama light is not one of the stack's, and /healthz does not count it.
 # The AAB release (2026-12-09) added authz-broker's (Agent authorization): 20.
-LIGHTS = 20
+# G6 added markdown-for-agents' (Page converter): 21.
+LIGHTS = 21
 
 
 def router_token(stack) -> str:
