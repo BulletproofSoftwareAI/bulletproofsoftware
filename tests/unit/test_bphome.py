@@ -1367,7 +1367,7 @@ def test_front_probe(secrets_dir):
 
 
 # G6: the Page converter light, markdown-for-agents' own GET /health (no gateway).
-MFA_OK = {"status": "ok", "version": "1.2.0", "injection": "on", "envelope": "on",
+MFA_OK = {"status": "ok", "version": "1.2.1", "injection": "on", "envelope": "on",
           "trusted_hosts": [], "documents": "off", "playwright": "disabled"}
 
 

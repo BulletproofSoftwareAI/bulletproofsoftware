@@ -323,8 +323,9 @@ the broker's data, or the gateway's or the broker's log. The converter still rec
 (it fetches it, query included), but since markdown-for-agents 1.2.1 its logs never record the
 query string or credentials: every line, its access line included, shows
 `scheme://host[:port]/path` with the query as `?[redacted]`, and it refuses a URL with
-credentials itself (400) before fetching. The same container test finds none of the three
-secrets in the converter's log either, and finds its access line with `?[redacted]`.
+credentials itself (400) before fetching. The same container test finds the query token of
+the page it read (which the converter fetched) nowhere in the converter's log, and finds its
+access line with `?[redacted]`.
 
 ### The operator console behind the front door, read-only (the owner's decision DEC-17, option (a), 2026-12-17; reworked after the G4 security review)
 

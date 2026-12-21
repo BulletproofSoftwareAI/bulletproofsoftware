@@ -392,7 +392,7 @@ def test_markdown_for_agents_runs_hardened_with_the_envelope_on(stack):
     assert (body["injection"], body["envelope"], body["trusted_hosts"], body["documents"],
             body["playwright"], body["classifier"]) == ("on", "on", [], "off", "disabled",
                                                        "off"), body
-    assert body["version"] == "1.2.0", body
+    assert body["version"] == "1.2.1", body
     networks = json.loads(inspect(stack, service, "{{json .NetworkSettings.Networks}}"))
     assert sorted(networks) == [f"{stack.project}_web", f"{stack.project}_web-health"], \
         sorted(networks)
@@ -557,9 +557,11 @@ def test_web_read_url_secrets_reach_neither_the_ledger_nor_the_logs(stack_factor
     token) is refused 403 refused: address before the broker is asked: no decision id, nothing
     fetched. A granted page with a query token is read, and the broker's ledger records it as
     the page URL with ?[redacted]. Neither the password nor either token is in the gateway's,
-    the broker's or the converter's container log, or in any file of the broker's data directory; the page host
-    did get the readable URL's token (it was fetched), so the search is not vacuous, and the
-    decision id is found in the broker's data (so is the search)."""
+    the broker's or the converter's container log, or in any file of the broker's data
+    directory; the page host did get the readable URL's token (it was fetched, through the
+    converter), so the search is not vacuous, and the decision id is found in the broker's
+    data (so is the search). Of the three, only the readable URL's token reaches the converter
+    (the gateway refuses the other URL), so that is the converter-log check that counts."""
     stack = fixture_stack(stack_factory)
     agent = Agent("web-reader")
     grant(stack, agent, GRANTED)
