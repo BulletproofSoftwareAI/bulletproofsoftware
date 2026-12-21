@@ -279,7 +279,7 @@ a2a-gateway (v1.2.17 at the release, v1.4.0 since G6) its policy enforcement poi
 | `authz-broker console-token` | Role auditor alone: the read-only token for the console behind the front door (DEC-17). Copied nowhere. | The owner prints it (`docker compose exec -T authz-broker /opt/bp/lib/secret authz-broker console-token`) and types it into `/authz/console/`, which keeps it in that tab's memory and sends it, under the suite's sign-in, to the broker alone: Caddy removes it from its question to the home app and keeps no access log. The broker refuses it on every write. |
 | The node id | The node key's public did:key, written by the launcher to `public/node-id` on `authz-broker-data` at every start. | a2a-gateway mounts only that directory, read-only, and pins it as `AAB_NODE_ID`, so it verifies each decision's Ed25519 signature without holding the seed (a gateway holding the seed could forge decisions and the ledger would no longer prove who decided). |
 | a2a-gateway | v1.4.0 with `AAB_URL=http://authz-broker:8180`, `AAB_NODE_ID`, `AAB_PEP_TOKEN`, `AAB_REQUIRED=1` and `AAB_WEB_CONVERTER_URL=http://markdown-for-agents:8090`, all set by `a2a-gateway-serve` over whatever the start environment held (it clears `AAB_WEB_ALLOWED_PORTS`, `AAB_WEB_MAX_BYTES`, `AAB_WEB_TIMEOUT_S` and `AAB_OUTAGE_JOURNAL`, so their defaults hold). | Every invoke, REST and MCP, blocks on `POST /v1/decide`; a deny, an escalation, an unreachable broker or a decision that fails verification refuses it (fail closed). `AAB_REQUIRED=1` refuses every invoke if `AAB_URL` were ever empty. Each page read (`POST /api/v1/web/read`, below) is decided the same way. |
-| `markdown-for-agents` container (G6) | The component's own release image, `bulletproof-markdown-for-agents:1.2.0` by digest, as its user 1002:1002, read-only root, no capability, networks `web` (`internal: true`, shared with a2a-gateway alone) and `web-health` (`internal: true`, shared with bphome alone, for its light; never `web`, so the home app gains no path to a2a-gateway past its relay). Environment: the injection envelope on, no trusted host, document conversion, the browser and the classifier off; no secret, no volume, no port. | Its health check fails unless its `/health` reports the envelope on and no trusted host. Nothing routes to it from the front door, and only a2a-gateway and bphome can resolve it. It has no route out in this release, so a read of an outside page fails (502). The System light "Page converter" reads its `/health` with no credential and is green only while it reports the envelope on and no trusted host. On `web-health` the home app can reach the converter's whole API (`/md` too), not only `/health`; with no route out, and the converter's SSRF guard refusing private addresses, that fetches nothing, and before the converter is given a route out that reach needs narrowing (a probe-only relay or an allow list). |
+| `markdown-for-agents` container (G6) | The component's own release image, `bulletproof-markdown-for-agents:1.2.0` by digest, as its user 1002:1002, read-only root, no capability, networks `web` (`internal: true`, shared with a2a-gateway alone) and `web-health` (`internal: true`, shared with bphome alone, for its light; never `web`, so the home app gains no path to a2a-gateway past its relay). Environment: the injection envelope on, no trusted host, document conversion, the browser and the classifier off; no secret, no volume, no port. | Its health check fails unless its `/health` reports the envelope on and no trusted host. Nothing routes to it from the front door, and only a2a-gateway and bphome can resolve it. It has no route out in this release, so a read of an outside page fails (502). The System light "Page converter" reads its `/health` with no credential and is green only while it reports status ok, injection detection on, the envelope on and no trusted host. On `web-health` the home app can reach the converter's whole API (`/md` too), not only `/health`; with no route out, and the converter's SSRF guard refusing private addresses, that fetches nothing, and before the converter is given a route out that reach needs narrowing (a probe-only relay or an allow list). |
 
 Why `AAB_REQUIRED=1` is safe to ship: the stack registers no agent and nothing in it invokes
 one, so the gateway's answers do not change today (an invoke of an unknown agent is refused
@@ -293,8 +293,9 @@ calling agent's `X-AAB-Principal` and a URL. It is not on the front door: a2a-ga
 admits front and bphome, and Caddy routes nothing to it. The route hands the URL to the broker's
 web adapter (aab.pep.web), which asks for `web.read:get` with reach `web:<host>` (a deny is 403
 `refused: policy`, with the decision id), refuses a URL whose host is not a public address,
-fetches the page through markdown-for-agents and refuses anything that is not inside one intact,
-nonced `<untrusted-web-content>` envelope (502 `refused: content`). The starter policy's
+fetches the page through markdown-for-agents and refuses a body that is not inside one intact,
+nonced `<untrusted-web-content>` envelope (502 `refused: content`); the only text outside it is
+the converter's frontmatter (below). The starter policy's
 `web.converter_url` names the same converter as the launcher's constant
 (`tests/unit/test_a2a_gateway_runtime.py` keeps the two equal); it grants no agent `web.read`.
 `tests/container/test_web_read.py` proves the three answers through the stack, and finds each
@@ -302,9 +303,10 @@ decision id in the broker's ledger as the allow or deny it answered.
 A host grant is enforced only for a class in `mode: enforce`. A class `aab enroll` creates is in
 observe mode, and the web adapter asks for no mode of its own, so that class's reads are allowed
 and recorded with the decision they would have had (`would_be`); a failed identity check is still
-a deny. The converter's frontmatter (the page's own title and description, each cut to 120
-characters, labelled `frontmatter_source: "page-claimed"`) comes before the envelope, outside it,
-and the route returns it with the content. The URL is the decision's resource: the broker records
+a deny. The converter's frontmatter (the page's own title and description, each cut to 120 characters
+and an ellipsis, labelled `frontmatter_source: "page-claimed"`, and `untrusted: true` when its
+scan annotates the page) comes before the envelope, outside it, and the route returns it with the
+content. The URL is the decision's resource: the broker records
 it as sent (its first 2,048 characters), query included, and a URL with credentials is refused
 only after that decision is recorded, so callers must not put credentials or tokens in URLs.
 

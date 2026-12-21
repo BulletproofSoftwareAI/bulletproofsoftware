@@ -30,9 +30,9 @@ Nor is the agentxdr light (C5.3): agentxdr.py asks AgentXDR's own GET /health, a
 AgentXDR panel's cache. The markdown-for-agents light (G6) is a service container without a
 gateway (the component's own release image): GET /health on markdown-for-agents:8090, over
 web-health, which holds this app and the converter alone; green only when the answer is 200
-with "status": "ok", "envelope": "on" and "trusted_hosts": [], the same test as the
-container's Docker health check, so a converter reporting the envelope off or a trusted host
-is red.
+with "status": "ok", "injection": "on", "envelope": "on" and "trusted_hosts": [], the same
+test as the container's Docker health check, so a converter reporting detection or the
+envelope off, or a trusted host, is red.
 Three sources fill no light: the band's (above), metrics-engine's outcomes for the System
 view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
 
@@ -421,8 +421,8 @@ MFA_LIGHT = "markdown-for-agents"
 
 def mfa_result(status: int, body: bytes) -> Result:
     """The Page converter light from one GET /health answer: green only for 200 with status
-    ok, the envelope on and no trusted host; otherwise red, naming what failed. The answer's
-    own text is never shown."""
+    ok, injection detection on, the envelope on and no trusted host; otherwise red, naming
+    what failed. The answer's own text is never shown."""
     try:
         health = json.loads(body)
         if not isinstance(health, dict):
@@ -435,6 +435,8 @@ def mfa_result(status: int, body: bytes) -> Result:
         wrong.append(f"HTTP {status}")
     if health.get("status") != "ok":
         wrong.append("its status is not ok")
+    if health.get("injection") != "on":
+        wrong.append("injection detection is not on")
     if health.get("envelope") != "on":
         wrong.append("the untrusted-web-content envelope is not on")
     if health.get("trusted_hosts") != []:

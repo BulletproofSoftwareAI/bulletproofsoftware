@@ -1389,6 +1389,8 @@ def test_markdown_for_agents_probe(secrets_dir):
     cases = [
         (http(200, json.dumps(MFA_OK)), "green",
          "markdown-for-agents: ok: envelope on, no trusted host"),
+        (http(200, json.dumps({**MFA_OK, "injection": "off"})), "red",
+         "markdown-for-agents: GET /health: injection detection is not on"),
         (http(200, json.dumps({**MFA_OK, "envelope": "off"})), "red",
          "markdown-for-agents: GET /health: the untrusted-web-content envelope is not on"),
         (http(200, json.dumps({**MFA_OK, "trusted_hosts": ["docs.example.com"]})), "red",

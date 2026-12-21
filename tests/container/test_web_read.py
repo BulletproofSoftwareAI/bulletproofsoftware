@@ -54,6 +54,13 @@ OTHER_PAGE = f"http://{UNGRANTED}/article"
 STUB_CONVERTER = "http://stub-converter.web-fixture.test:8090"
 REAL_CONVERTER = "http://markdown-for-agents:8090"
 TITLE = "Field notes on reading a page"
+# The fixture page's own <title> and meta description (compose.web-fixtures.yaml): the
+# converter puts them in its frontmatter, outside the envelope, the description cut to 120
+# characters and an ellipsis (markdown-for-agents 1.2.0, _FRONTMATTER_VALUE_LIMIT).
+PAGE_TITLE = "Fixture page title, as the page itself claims it"
+PAGE_DESCRIPTION = ("A plain description of the fixture article, written long on purpose so that "
+                    "the converter has to cut it short before it reaches the agent that reads it.")
+FRONTMATTER_LIMIT = 120
 OPEN = re.compile(r'<untrusted-web-content id="([0-9a-f]{16})">\n')
 HEALTHY = "markdown-for-agents: ok: envelope on, no trusted host"
 
@@ -270,18 +277,43 @@ def read_in_process(stack, agent: Agent, url: str, converter: str) -> dict:
                                                   "converter": converter})))
 
 
+def split_frontmatter(content: str) -> tuple[list[tuple[str, object]], str]:
+    """The converter's frontmatter block, as (key, value) pairs in order, and what follows it.
+    Its values are YAML double-quoted scalars (JSON-compatible for this page's ASCII) or the
+    bare ``true`` of ``untrusted``; anything else fails."""
+    assert content.startswith("---\n"), content[:400]
+    end = content.index("\n---\n", 4)
+    pairs = []
+    for line in content[4:end].split("\n"):
+        key, sep, value = line.partition(": ")
+        assert sep, line
+        pairs.append((key, True if (key, value) == ("untrusted", "true") else json.loads(value)))
+    return pairs, content[end + 5:]
+
+
 def assert_framed(body: dict, url: str) -> None:
-    """The page as the route returns it: the converter's markdown, still inside one intact,
-    nonced envelope (after the converter's frontmatter, if any), holding the article."""
+    """The page as the route returns it, exactly: the converter's frontmatter block (only the
+    page-claimed title and description, labelled, and an optional ``untrusted``), one blank
+    line, then one intact, nonced envelope holding the article, and nothing after it."""
     content = body["content"]
-    rest = content
-    if rest.startswith("---\n"):
-        rest = rest[rest.index("\n---\n", 4) + 5:].lstrip("\n")
+    pairs, rest = split_frontmatter(content)
+    keys = [k for k, _ in pairs]
+    assert keys in (["frontmatter_source", "title", "description"],
+                    ["untrusted", "frontmatter_source", "title", "description"]), pairs
+    got = dict(pairs)
+    assert got.get("untrusted", True) is True, pairs
+    assert got["frontmatter_source"] == "page-claimed", pairs
+    assert got["title"] == PAGE_TITLE, pairs
+    assert got["description"] == PAGE_DESCRIPTION[:FRONTMATTER_LIMIT].rstrip() + "\u2026", pairs
+    assert all(len(v) <= FRONTMATTER_LIMIT + 1 for k, v in pairs if k != "untrusted"), pairs
+    assert rest.startswith("\n"), rest[:200]
+    rest = rest[1:]
     m = OPEN.match(rest)
     assert m, content[:400]
     assert m.group(1) == body["nonce"], (m.group(1), body["nonce"])
-    assert rest.endswith(f'</untrusted-web-content id="{body["nonce"]}">\n'), content[-200:]
-    assert TITLE in rest, content[:600]
+    close = f'</untrusted-web-content id="{body["nonce"]}">\n'
+    assert rest.endswith(close) and rest.count("</untrusted-web-content") == 1, content[-200:]
+    assert TITLE in rest and PAGE_DESCRIPTION[:40] not in rest, content[:600]
     assert body["url"] == url and body["decision_id"], body
     assert body["content_sha256"] == hashlib.sha256(content.encode()).hexdigest(), body
     assert body["content_id"] == "web_" + body["content_sha256"][:24], body

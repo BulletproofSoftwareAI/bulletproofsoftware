@@ -48,7 +48,10 @@ services:
       - |
         import http.server
         PAGE = (b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-                b"<title>Field notes on reading a page</title></head><body><main><article>"
+                b"<title>Fixture page title, as the page itself claims it</title>"
+                b"<meta name=\"description\" content=\"A plain description of the fixture "
+                b"article, written long on purpose so that the converter has to cut it short "
+                b"before it reaches the agent that reads it.\"></head><body><main><article>"
                 b"<h1>Field notes on reading a page</h1>"
                 b"<p>This article is a fixture of the page-read test. It describes, in plain "
                 b"prose, how a service turns a web page into markdown for an agent to read. "
