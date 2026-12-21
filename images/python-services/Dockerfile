@@ -59,7 +59,7 @@ RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/e
 # this pin to the lock; a2a-gateway.sh refuses any other staged commit). Since v1.4.0 (G6)
 # it imports the authz broker's web adapter: a2a-gateway.sh copies the aab package from the
 # staged authz-broker source, and refuses unless that staging is the commit the gateway pins.
-ARG A2A_GATEWAY_COMMIT=41a16081d525e4c06b7028a33f5e20f7dfe894fb
+ARG A2A_GATEWAY_COMMIT=58fa32d2333ae75027e5acd10fe280e4863b378b
 RUN --mount=type=bind,from=bpcomponents,source=a2a-gateway,target=/tmp/bp-src/a2a-gateway \
     --mount=type=bind,from=bpcomponents,source=authz-broker,target=/tmp/bp-src/authz-broker \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \

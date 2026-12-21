@@ -46,8 +46,15 @@
 # conductor-kernel--v0.2.13, conductor-dev--v1.2.14, governance--v0.4.1, and marketplace main.
 # Two refs on 2026-12-21 (G6, the page-read route): a2a-gateway v1.4.0 and markdown-for-agents
 # v1.2.0, both lightweight tags on their main (git ls-remote).
+# One ref again on 2026-12-21: a2a-gateway v1.4.1 (page-read security fixes), a lightweight
+# tag on its main (git ls-remote).
 
 [components.a2a-gateway]
+# 2026-12-21: v1.4.1: POST /api/v1/web/read returns the envelope alone (the converter's
+# frontmatter, the page's own title and description, is dropped), refuses a URL with
+# credentials before the broker is asked, and tells the broker the URL with its query as
+# ?[redacted]; only src/web_read.py changes. requirements.txt is v1.4.0's, so the venv lock,
+# the wheel record and the authz-broker source pin stand.
 # 2026-12-21: v1.4.0 (G6): POST /api/v1/web/read, page reads through the authz broker's web
 # adapter (aab.pep.web), consumed in the stack with markdown-for-agents as its converter; and
 # v1.3.0's health/v1 /health ("status": "ok"; the service check accepts it since installer
@@ -61,8 +68,8 @@
 # 2026-11-28: v1.2.16 (standalone compose, opentelemetry-api 1.45.2, base image by digest);
 # main 99d1b60dd4a0 is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-a2a-gateway"
-tag = "v1.4.0"
-commit = "41a16081d525e4c06b7028a33f5e20f7dfe894fb"
+tag = "v1.4.1"
+commit = "58fa32d2333ae75027e5acd10fe280e4863b378b"
 containers = ["python-services"]
 build = "build/components/a2a-gateway.sh"
 
