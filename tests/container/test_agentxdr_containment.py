@@ -40,8 +40,10 @@ fixture's class at the broker with the containment token.
 Tokens are read only into this process's memory and into the tools' .env files in a temporary
 folder (mode 0600, removed at teardown; a killed run leaves it), and are handed to a container
 on stdin; no assertion or error message carries one, and a failure is reported without
-pytest's traceback, which would print the helpers' arguments (``sanitized``). live: it downloads the two install scripts from GitHub and
-pulls the two release images from ghcr.io.
+pytest's traceback, which would print the helpers' arguments (``sanitized``).
+
+live: it downloads the two install scripts from GitHub and pulls the two release images from
+ghcr.io.
 """
 
 from __future__ import annotations
@@ -150,18 +152,23 @@ def sanitized(test):
     every frame's arguments, and the helpers below take tokens as arguments (a bearer token,
     a mint's CompletedProcess, the .env values). The failure keeps its type, message (cut of
     anything shaped like a token) and the lines of this file it passed through."""
+    here = Path(__file__).resolve()
+
     @functools.wraps(test)
     def run(*args, **kwargs):
+        # pytest's fail and skip outcomes are BaseExceptions: they pass through untouched.
         try:
             return test(*args, **kwargs)
-        except (pytest.fail.Exception, pytest.skip.Exception):
-            raise
         except Exception as exc:  # noqa: BLE001 - every failure, reported without values
             where = " < ".join(f"{f.name}:{f.lineno}"
                                for f in reversed(traceback.extract_tb(exc.__traceback__))
-                               if f.filename == __file__)
-            message = TOKENISH.sub("<cut>", str(exc))[:4000]
-            pytest.fail(f"{type(exc).__name__} at {where}: {message}", pytrace=False)
+                               if Path(f.filename).resolve() == here)
+            failure = (f"{type(exc).__name__} at {where}: "
+                       f"{TOKENISH.sub('<cut>', str(exc))[:1500]}")
+            del exc
+        # Raised outside the handler, so the report chains no original exception (whose text
+        # and, under --full-trace, frames pytest would print uncut).
+        pytest.fail(failure, pytrace=False)
     return run
 
 
