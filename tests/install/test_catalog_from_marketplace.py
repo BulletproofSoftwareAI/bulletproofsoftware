@@ -107,22 +107,22 @@ def test_a_repo_the_marketplace_names_differently_is_refused():
 
 # AgentXDR in the suite (C5.1): the picker installs the release the marketplace pins, by its tag,
 # the tag's peeled commit and its release's install.sh. Each value was read from its source when
-# the copy was re-pinned, not from the copy: git ls-remote refs/tags/v0.4.9 (a lightweight tag,
+# the copy was re-pinned, not from the copy: git ls-remote refs/tags/v0.5.1 (a lightweight tag,
 # so it is the commit), sha256 of the release asset install.sh, and the image digest from
 # `docker buildx imagetools inspect`. A re-pin that moves AgentXDR updates these with it.
 # This checks the catalog and the marketplace copy, not what runs: the release's install.sh
 # pulls its image by tag, so the digest here is the record of what was verified at re-pin time.
 AGENTXDR_PIN = {
-    "ref": "v0.4.9",
-    "commit": "08c607495360217e0aa597be7dc2d3e1532faefb",
-    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.9/install.sh",
-    "sha256": "67caa9474b5c170e454fc9d2b3ec3b83b22331e3c58321efd4cde99c2879dc54",
-    "image": "sha256:7316f1a2919bdf400a0fd49593f331600ef2d01a92629e69de25dbbf1d3281f2",
+    "ref": "v0.5.1",
+    "commit": "3cc58209d8dd218c117daf8ceae6a3f3b621c4a3",
+    "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.5.1/install.sh",
+    "sha256": "35086060ca13cf364920581ff1b0554dedf61b97da34095bded6125a7bda6f1b",
+    "image": "sha256:24ebe5657d8b5b3b50bef6b3f0f46e8efde40c90d39bd978574586669bc4e716",
 }
 
 
 def test_agentxdr_s_install_writes_its_first_run_tokens_to_a_file_not_the_screen():
-    # AgentXDR 0.4.9's install.sh --tokens-out (bulletproofsoftware#176): like the broker's,
+    # AgentXDR's install.sh --tokens-out (since 0.4.9, bulletproofsoftware#176): like the broker's,
     # a new node's tokens go to a 0600 file, so an install logged to a file never holds them.
     tool = next(t for t in CATALOG["tools"] if t["name"] == "agentxdr")
     assert tool["install"]["steps"] == [["sh", "install.sh", "--tokens-out", "{dir}/run/first-run-tokens"]]
@@ -133,11 +133,11 @@ def test_agentxdr_s_install_writes_its_first_run_tokens_to_a_file_not_the_screen
 def test_the_catalog_pins_agentxdr_at_the_release_read_from_its_sources():
     tool = next(t for t in CATALOG["tools"] if t["name"] == "agentxdr")
     assert tool["status"] == "available"
-    assert (tool["ref"], tool["commit"], tool["version"]) == (AGENTXDR_PIN["ref"], AGENTXDR_PIN["commit"], "0.4.9")
+    assert (tool["ref"], tool["commit"], tool["version"]) == (AGENTXDR_PIN["ref"], AGENTXDR_PIN["commit"], "0.5.1")
     assert (tool["install"]["script"], tool["install"]["sha256"]) == (AGENTXDR_PIN["script"], AGENTXDR_PIN["sha256"])
     entry = SERVICES["agentxdr"]
     assert [i["digest"] for i in entry["images"]] == [AGENTXDR_PIN["image"]]
-    assert entry["images"][0]["ref"].endswith(":0.4.9")
+    assert entry["images"][0]["ref"].endswith(":0.5.1")
 
 
 # authz-broker 0.5.0: keeps the responder role AgentXDR contains with (since 0.4.0, C5.2) and
