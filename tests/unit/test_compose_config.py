@@ -86,12 +86,12 @@ NO_IMAGE_MESSAGE = ("use --env-file images.lock for a release or --env-file dev.
 DIGEST_REF = re.compile(r"[a-z0-9./-]+@sha256:[0-9a-f]{64}")
 FAKE_DIGEST = "sha256:" + "0123456789abcdef" * 4  # shape only; names no real image
 VENDOR_IMAGES = {
-    "postgres": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:"
-                "c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
-    "qdrant": "qdrant/qdrant:v1.20.0-unprivileged@sha256:"
-              "8c215051dc7bc15221b5f89c100a84a4b04d0dd8497fb73e6fa86fc948d1a41d",
-    "valkey": "valkey/valkey:8.1.10-alpine3.24@sha256:"
-              "081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
+    "postgres": "pgvector/pgvector:0.8.7-pg16-trixie@sha256:"
+                "c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8",
+    "qdrant": "qdrant/qdrant:v1.20.3-unprivileged@sha256:"
+              "0a1e0b01002a7d5d4f5f4d8a6e04ab2df7ae42f796ff1483e2dfc4b8c2aa0dc3",
+    "valkey": "valkey/valkey:8.1.12-alpine3.24@sha256:"
+              "c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7",
     # G6: markdown-for-agents' own signed release image (components.lock v1.2.1; its digest
     # is catalog/marketplace-services.json's), not one the stack builds.
     "markdown-for-agents": "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1"

@@ -225,8 +225,8 @@ CASES = [
     ("destructive-action", hook_input("Read", file_path="/work/README.md"), None),
     ("credential-write", hook_input("Write", file_path="/work/c.py",
                                     content=f'aws_key = "{FAKE_AWS_KEY}"\n'), "deny"),
-    ("credential-write", hook_input("Write", file_path="/work/c.py", content="x = 1\n"), "allow"),
-    ("secret-output", hook_input("Bash", command="cat .env"), "allow"),
+    ("credential-write", hook_input("Write", file_path="/work/c.py", content="x = 1\n"), None),
+    ("secret-output", hook_input("Bash", command="cat .env"), None),
     ("secret-output", hook_input("Bash", command="cat .env &"), "deny"),
     ("secret-output", hook_input("Bash", command="ls"), None),
     # Task 4.9 step 3: the fourth registered command. A command that mentions no install tool
@@ -256,7 +256,9 @@ def test_the_managed_command_answers_as_bp_with_a_hostile_environment(name, data
     assert decision(proc) == want, (name, proc.returncode, proc.stdout, proc.stderr)
     if want == "BLOCK":
         assert proc.stderr.decode().startswith(f"bp-guard-run: {name}: blocked: ")
-    if name == "secret-output" and want == "allow":
+    # Since governance 0.5.0 a pass and a rewrite carry no decision (the user's own permission
+    # rules apply), so the rewrite itself is what shows the guard worked.
+    if name == "secret-output" and data == hook_input("Bash", command="cat .env"):
         rewritten = json.loads(proc.stdout)["hookSpecificOutput"]["updatedInput"]["command"]
         # The redactor runs by the guard's own absolute interpreter with -I (the template since
         # governance 0.3.10), as test_the_secret_rewrite_runs_and_redacts asserts.
@@ -300,13 +302,79 @@ def test_guards_armed_with_no_extra_settings():
         "destructive-action": (hook_input("Bash", command="rm -rf /work/x"), "deny"),
         "credential-write": (hook_input("Write", file_path="/work/k",
                                         content=f'api_key = "{FAKE_AWS_KEY}"\n'), "deny"),
-        "secret-output": (hook_input("Bash", command="cat /work/.env"), "allow"),
+        "secret-output": (hook_input("Bash", command="cat /work/.env"), None),
         "install-gate": (hook_input("Bash", command="npm install left-pad@1.3.0"), "deny"),
     }
     for name, command in managed_commands().items():
         data, want = probes[name]
         got = run_image("7400:7400", command, stdin=data, groups=("7401",))
         assert decision(got) == want, (name, got.stdout, got.stderr)
+        if name == "secret-output":
+            assert b"redact-secrets.py" in got.stdout, (got.stdout, got.stderr)
+
+
+PLUGIN = "/opt/bp/claude-seed/marketplace/plugins/governance"
+
+
+def plugin_guards() -> dict:
+    """The guards the plugin's own hooks.json arms: name -> the command, as Claude Code runs it."""
+    proc = run_image("7400:7400", f"cat {PLUGIN}/hooks/hooks.json", groups=("7401",))
+    assert proc.returncode == 0, proc.stderr
+    commands = [h["command"] for e in json.loads(proc.stdout)["hooks"]["PreToolUse"]
+                for h in e["hooks"]]
+    return {c.rsplit(" ", 1)[1]: f"export CLAUDE_PLUGIN_ROOT={PLUGIN}; {c}"
+            for c in commands if "/hooks/guard_run.sh" in c}
+
+
+def test_plugin_alone_arms_guards():
+    """W2-13, the other half of the plan's test: since governance 0.5.0 the plugin's own
+    hooks.json arms its guards, beside the managed ones. The seed's copy is run as bp."""
+    armed = plugin_guards()
+    assert sorted(armed) == ["credential_write_guard", "destructive_action_guard",
+                             "secret_output_guard", "self_kill_guard"]
+    guard, delete, want = CASES[0]  # the recursive delete the managed guard refuses
+    assert (guard, want) == ("destructive-action", "deny")
+    assert len(json.loads(delete)["tool_input"]["command"]) == 20
+    probes = {
+        "destructive_action_guard": delete,
+        "credential_write_guard": hook_input("Write", file_path="/work/k",
+                                             content=f'api_key = "{FAKE_AWS_KEY}"\n'),
+        "self_kill_guard": hook_input("Bash", command="kill $PPID"),
+    }
+    for name, data in probes.items():
+        got = run_image("7400:7400", armed[name], stdin=data, groups=("7401",))
+        assert decision(got) == "deny", (name, got.stdout, got.stderr)
+        # Not the fallback: a launcher that cannot use the bundled core says so on stderr.
+        assert got.stderr == b"", (name, got.stderr)
+
+
+def test_guards_armed_twice_ask_nobody_and_stop_no_ordinary_call():
+    """Every call meets the managed guards and the plugin's. An ordinary one passes both with no
+    decision, so nobody is asked because of them; a command that may print a secret is rewritten
+    by both, and either rewrite, whichever Claude Code takes, runs and gives the exit code back."""
+    managed, plugin = managed_commands(), plugin_guards()
+    pairs = {"Bash": ("destructive-action", "secret-output", "destructive_action_guard",
+                      "secret_output_guard", "self_kill_guard"),
+             "Write": ("destructive-action", "credential-write", "destructive_action_guard",
+                       "credential_write_guard")}
+    ordinary = [hook_input("Bash", command=c) for c in
+                ("ls -la /work", "git status", "git add README.md && git commit -m 'Fix a typo'",
+                 "python3 -m pytest -q", "grep -rn main src | head -5", "npm test", "kill 12345")]
+    ordinary.append(hook_input("Write", file_path="/work/c.py", content="x = 1\n"))
+    for data in ordinary:
+        for name in pairs[json.loads(data)["tool_name"]]:
+            got = run_image("7400:7400", managed.get(name) or plugin[name], stdin=data,
+                            groups=("7401",))
+            assert (got.returncode, got.stdout) == (0, b""), (name, data, got.stdout, got.stderr)
+    data = hook_input("Bash", command="cat /tmp/x/.env; (exit 3)")
+    for command in (managed["secret-output"], plugin["secret_output_guard"]):
+        got = run_image("7400:7400", command, stdin=data, groups=("7401",))
+        out = json.loads(got.stdout)["hookSpecificOutput"]
+        assert "permissionDecision" not in out, out
+        run = run_image("7400:7400", "mkdir -p /tmp/x && echo GREETING=hello > /tmp/x/.env && "
+                        "exec /bin/bash -c " + shlex.quote(out["updatedInput"]["command"]),
+                        groups=("7401",))
+        assert run.returncode == 3 and b"GREETING=" in run.stdout, (run.stdout, run.stderr)
 
 
 # --- every failure is a refusal ---------------------------------------------------------------
@@ -463,5 +531,5 @@ def test_g4_a_canary_under_secrets_comes_back_redacted(stack):
                                     managed_commands()["secret-output"]], user="7400")
     assert proc.returncode == 0, proc.stderr[-2000:]
     got = json.loads(proc.stdout.strip().splitlines()[-1])
-    assert got == {"decision": "allow", "rewritten": True, "eval": True, "rc": 0,
+    assert got == {"decision": None, "rewritten": True, "eval": True, "rc": 0,
                    "value_len": 43, "absent": True, "redacted": True}, got

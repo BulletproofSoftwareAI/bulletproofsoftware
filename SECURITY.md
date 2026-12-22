@@ -748,6 +748,24 @@ Dependabot's open alerts on `build/caddy/go.mod` were cleared on 2026-11-21 with
 - What would close it: a `smallstep/certificates` release built on `go.step.sm/crypto` v0.92.0 or later (go-jose v4), taken by a Caddy release or by `build/caddy/go.mod` once it cools.
 - Checked 2026-11-29: `smallstep/certificates` has no release after v0.30.2 (proxy.golang.org `@latest`). Its untagged commit `cddde30af36e` (2026-11-05, "Update crypto that includes go-jose v4") does build with Caddy 2.11.7 under Go 1.26.10 and drops go-jose v3 from the binary (`go get github.com/smallstep/certificates@cddde30af36e`, then `go mod tidy`; every module dated on or before 2026-11-14), but it is not a release, and against this `go.mod` it moves 17 other modules and adds one (among them `go.step.sm/crypto` v0.92.0, go-jose v4 v4.1.9, grpc v1.85.0 and google.golang.org/api v0.310.0, and `cloud.google.com/go/auth` to an untagged commit too), so it is outside the patch-or-minor rule and is not taken without the owner's ruling.
 
+## Known limitations (vendor images: Postgres, Qdrant and Valkey, 2026-12-22)
+
+**The three store images carry known HIGH findings that a newer package would fix, and Postgres one CRITICAL.**
+
+- File: `compose.yaml` (`pgvector/pgvector:0.8.7-pg16-trixie`, `qdrant/qdrant:v1.20.3-unprivileged`, `valkey/valkey:8.1.12-alpine3.24`, each by its publisher's digest).
+- The limit, by trivy on 2026-12-22 (fixable HIGH and CRITICAL; a package is counted once per finding):
+
+| Image | Before v1.0.7 | Now | What is left |
+|---|---|---|---|
+| Postgres | 171 (13 CRITICAL) | 101 (1 CRITICAL) | 30 in `gosu` (Go's standard library), 56 in the Kerberos libraries, 15 in the Debian base |
+| Qdrant | 45 | 36 | 25 in the web page's packages (`tar`, `react-router`), 11 in the Debian base |
+| Valkey | 18 | 9 | `busybox` |
+
+- The CRITICAL one is CVE-2025-68121, in the TLS code of `gosu`. The image's start script runs `gosu` only when the container starts as root, and this stack starts it as user 999, so it does not run.
+- The Kerberos libraries are loaded by Postgres. They serve sign-in by GSSAPI, which this stack does not set up; that no request can reach them is not proven.
+- Why accepted: these are the newest patch versions that have passed the 14-day waiting period. Each store runs without root, without capabilities, on a read-only root, and only on the stack's internal network, with no published port unless the owner turns on `host-stores`.
+- What would close it: the publishers' next images, once they have passed the waiting period.
+
 ## Process limits
 
 Owner's ruling 2026-11-20: "Limit workspace + claude-install (Recommended)". [docs/m4-test-rules.md](docs/m4-test-rules.md) ("Release-one rulings") has the tests; the container test is written and not yet run.

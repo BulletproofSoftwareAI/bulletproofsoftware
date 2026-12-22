@@ -912,7 +912,7 @@
         "7001",
         "7020"
       ],
-      "image": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
+      "image": "pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8",
       "keys": [
         "cap_drop",
         "command",
@@ -2972,7 +2972,7 @@
         ],
         "timeout": "5s"
       },
-      "image": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
+      "image": "pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8",
       "keys": [
         "cap_drop",
         "command",
@@ -3905,7 +3905,7 @@
         "7001",
         "7020"
       ],
-      "image": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
+      "image": "pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8",
       "keys": [
         "cap_drop",
         "command",
@@ -4288,7 +4288,7 @@
         ],
         "timeout": "5s"
       },
-      "image": "qdrant/qdrant:v1.20.0-unprivileged@sha256:8c215051dc7bc15221b5f89c100a84a4b04d0dd8497fb73e6fa86fc948d1a41d",
+      "image": "qdrant/qdrant:v1.20.3-unprivileged@sha256:0a1e0b01002a7d5d4f5f4d8a6e04ab2df7ae42f796ff1483e2dfc4b8c2aa0dc3",
       "keys": [
         "cap_drop",
         "command",
@@ -5353,7 +5353,7 @@
         "7001",
         "7020"
       ],
-      "image": "pgvector/pgvector:0.8.6-pg16-trixie@sha256:c8483555ce48101872f888c1df8a895ff689d6c7c7a5f7ac266475f9dfe89e0b",
+      "image": "pgvector/pgvector:0.8.7-pg16-trixie@sha256:c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8",
       "keys": [
         "cap_drop",
         "command",
@@ -5656,7 +5656,7 @@
         ],
         "timeout": "5s"
       },
-      "image": "valkey/valkey:8.1.10-alpine3.24@sha256:081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
+      "image": "valkey/valkey:8.1.12-alpine3.24@sha256:c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7",
       "keys": [
         "cap_drop",
         "command",

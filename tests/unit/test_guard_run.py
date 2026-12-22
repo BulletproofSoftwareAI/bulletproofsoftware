@@ -701,7 +701,8 @@ def test_the_real_guards_decide_through_the_launcher(real_guards):
     assert out["updatedInput"]["command"] == (
         f"{{ eval 'cat .env'\n}} 2>&1 | {shlex.quote(sys.executable)} -I "
         f"{shlex.quote(str(real_guards / 'redact-secrets.py'))} ; "
-        f'exit "${{PIPESTATUS[0]:-${{pipestatus[-2]}}}}"')
+        # In a subshell since governance 0.5.0: the exit code comes back, the shell stays.
+        f'(exit "${{PIPESTATUS[0]:-${{pipestatus[-2]}}}}")')
     assert decision(gr.run(["secret-output"], hook_input(command="cat .env &"), s)) == "deny"
     # The install gate: a command that names no install tool and reads plainly is no decision.
     # Only that: any other answer of it files an approval request or writes its log, and this
