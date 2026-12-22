@@ -54,12 +54,12 @@ numpy==2.2.1
 PyJWT==2.15.0
 cryptography==50.0.0
 """
-LOCK_COMMIT = "d8cd7af6611e3898905f890f9e9f0bcaa826d150"
+LOCK_COMMIT = "ae6be88fe10db6e5daa15f6042e73d3ffe97054e"
 
 
 def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)[NAME]
-    assert comp.commit == LOCK_COMMIT and comp.tag == "v2.0.10"
+    assert comp.commit == LOCK_COMMIT and comp.tag == "v2.1.0"
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG RUNTIME_SECURITY_COMMIT=([0-9a-f]{40})$", text, re.M)
     assert pins == [comp.commit]

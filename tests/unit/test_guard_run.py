@@ -686,10 +686,11 @@ def test_the_real_guards_decide_through_the_launcher(real_guards):
                                       content=f'aws_key = "{key}"\n'), s)) == "deny"
     assert decision(gr.run(["credential-write"],
                            hook_input("Write", file_path="/work/c.py", content="x = 1\n"),
-                           s)) == "allow"
+                           s)) is None  # since governance 0.5.0 a pass approves nothing
     answer = gr.run(["secret-output"], hook_input(command="cat .env"), s)
     out = json.loads(answer.stdout)["hookSpecificOutput"]
-    assert out["permissionDecision"] == "allow"
+    # Since governance 0.5.0 the rewrite carries no decision: the user's permission rules apply.
+    assert "permissionDecision" not in out
     # governance--v0.3.12's rewrite (a98e7c2, guards/secret_output_guard.py:67, WRAP_TEMPLATE;
     # the file is 0.3.11's unchanged, and the text 0.3.10's at :65):
     # the command is one single-quoted word run by eval, so a line that is just "}" inside it

@@ -113,6 +113,7 @@ containers = ["python-services"]
 build = "build/components/authz-broker.sh"
 
 [components.compliance]
+# 2026-12-22, for v1.0.7: v0.3.0 (the plugin ships its own bpc launcher and a build report; an audit trail reader).
 # 2026-11-28: v0.1.0.dev15 (one-machine compose, setup pinned to dev14; no code change); main
 # 6ebdf327607a is ahead of the tag (git ls-remote).
 # main is at the tag commit (2026-11-23). Its only tags are .dev pre-releases; v0.1.0.dev14 is
@@ -133,12 +134,13 @@ build = "build/components/authz-broker.sh"
 # refs/tags/v0.1.0.dev14^{} is this commit (74d6417; dev13 was 2e5ef70).
 # bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.1.0.dev15"
-commit = "3f0af924345a06d4e4b67f2c8dd2485c41af6969"
+tag = "v0.3.0"
+commit = "0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
 [components.conductor-dev]
+# 2026-12-22, for v1.0.7: conductor-dev--v1.6.1.
 # 2026-12-10: conductor-dev--v1.2.14 (adopting or updating existing software defaults to the
 # MINOR tier; schemas/conductor-state.schema.json gains an optional tier_rationale; docs
 # name the BPS.ai Dashboard);
@@ -149,11 +151,12 @@ build = "build/components/compliance.sh"
 # 2026-11-29: conductor-dev--v1.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-dev"
-tag = "conductor-dev--v1.2.14"
-commit = "52e8d26a294b879746c057dae31e519eaefcb790"
+tag = "conductor-dev--v1.6.1"
+commit = "6a4b92633253a0d9479ab0dfee56bc650cddf9cc"
 containers = ["workspace"]
 
 [components.conductor-kernel]
+# 2026-12-22, for v1.0.7: conductor-kernel--v0.2.17.
 # 2026-12-10: conductor-kernel--v0.2.13 (the dashboard-integration skill describes the shipped
 # integration, the BPS.ai Dashboard reading conductor-state.json; docs only, schemas/
 # unchanged); main is at the tag commit (git ls-remote).
@@ -163,17 +166,18 @@ containers = ["workspace"]
 # 2026-11-29: conductor-kernel--v0.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.2.13"
-commit = "93f87d6d44a20f837f03ed77754c2a5ff4fc5ec6"
+tag = "conductor-kernel--v0.2.17"
+commit = "2542067f0668ae6bb1096905dc56cc7480c567db"
 containers = ["workspace"]
 
 [components.context-guard]
+# 2026-12-22, for v1.0.7: context-guard--v3.10.0.
 # 2026-12-07: context-guard--v3.9.0 (the status line ends with a subscription usage meter, on
 # by default, off with CONTEXT_GUARD_USAGE_METER=0; the one-time legacy-state migration copies
 # only the candidate with the newest file); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-context-guard"
-tag = "context-guard--v3.9.0"
-commit = "b0f033e500fd4d47ce6e7a24b33967fa26e97fee"
+tag = "context-guard--v3.10.0"
+commit = "80b7a9770a61e791c0d4784003093aa6d02ef4d7"
 containers = ["workspace"]
 
 [components.docs-portal]
@@ -205,6 +209,8 @@ containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
+# 2026-12-22, for v1.0.7: governance--v0.6.1 (four guards armed by the plugin itself since v0.5.0; the credential and
+# secret guards no longer approve a call).
 # 2026-12-10: governance--v0.4.1 (change-impact: estate extension points for local API
 # wrappers, ports and files, G8; the ledger CLI accepts the legacy accept name and estate
 # aliases, G9; guards/, requirements.txt and requirements.in unchanged); main is at the tag
@@ -217,8 +223,8 @@ build = "build/components/event-router.sh"
 # accept mcp__bulletproof-memory__* as well as mcp__claude-memory__*; requirements.txt
 # unchanged).
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.4.1"
-commit = "1dcc4452d0abcf11c31bf40a8c24efd2e3e81a91"
+tag = "governance--v0.6.1"
+commit = "3bd79a47643ffe56e4e3412efb0665e8fe7537a5"
 containers = ["workspace"]
 build = "build/components/governance.sh"
 
@@ -241,6 +247,7 @@ commit = "384e4abdaed714610d282f28a46157e91a2b6112"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-22, for v1.0.7: main at the catalogue that lists the releases above.
 # 2026-12-10: main after the catalog pin merge (marketplace #23, 468e199: conductor-kernel--v0.2.13,
 # conductor-dev--v1.2.14, governance--v0.4.1); still no release tag.
 # 2026-12-07: main after the catalog pin merge (marketplace #22, 18a2ab0: conductor-kernel--v0.2.12,
@@ -257,7 +264,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "468e19975d3f1ba379b070c2647099a855a29142"
+commit = "7ce5cccde15b24506b1b15c63b56a64cd6441bd8"
 containers = ["workspace"]
 
 [components.memory]
@@ -337,22 +344,24 @@ commit = "0baeea18885a0a5517c33a60bc64e14f62c31061"
 containers = ["workspace"]
 
 [components.runtime-security]
+# 2026-12-22, for v1.0.7: v2.1.0 (2.0.11: caller-sent values are logged on one line; 2.1.0: health/v1).
 # 2026-11-28: v2.0.10 (standalone compose, base image by digest); main ec1b1012fce5 is ahead
 # of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-runtime-security"
-tag = "v2.0.10"
-commit = "d8cd7af6611e3898905f890f9e9f0bcaa826d150"
+tag = "v2.1.0"
+commit = "ae6be88fe10db6e5daa15f6042e73d3ffe97054e"
 containers = ["python-services"]
 build = "build/components/runtime-security.sh"
 
 [components.validation-gate]
+# 2026-12-22, for v1.0.7: validation-gate--v0.5.0.
 # 2026-12-07: validation-gate--v0.4.0 (a second Stop hook, intent_judge.py, that does nothing
 # unless VALIDATION_GATE_INTENT=shadow and never blocks; VALIDATION_GATE_MAIN on/shadow/off,
 # default on; settings the admin file next to the gates locks; while that file is present but
 # refused, auto judges with local Ollama only); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-validation-gate"
-tag = "validation-gate--v0.4.0"
-commit = "0f2bee362cb0fa7335fbd870ae119934ed64ee43"
+tag = "validation-gate--v0.5.0"
+commit = "934dec175fae10d7de80e7285d4adfecdf8655d8"
 containers = ["workspace"]
 
 # --- Third-party tools ----------------------------------------------------------------------

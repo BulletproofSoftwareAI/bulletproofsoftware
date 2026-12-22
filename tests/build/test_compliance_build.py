@@ -40,7 +40,7 @@ CHECK = BUILD / "check_component_ranges.py"
 # The release locked (verified on 2026-11-28: the tag v0.1.0.dev15 peels to this commit; it
 # replaces v0.1.0.dev14, 74d6417, whose pyproject.toml differs only in its version, and
 # v0.1.0.dev11, ff7c5f3, the release made for Task 2.3).
-TAG, COMMIT = "v0.1.0.dev15", "3f0af924345a06d4e4b67f2c8dd2485c41af6969"
+TAG, COMMIT = "v0.3.0", "0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6"
 # What pyproject.toml declares at that commit: [build-system] requires, [project]
 # dependencies and the "server" extra the image installs. Unchanged since v0.1.0.dev10.
 DECLARED = {

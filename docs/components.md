@@ -29,21 +29,21 @@ pin.
 | a2a-gateway | bulletproof-a2a-gateway | `v1.4.1` | `58fa32d` | python-services | at the pin (2026-12-21) |
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
-| compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
-| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.14` | `52e8d26` | workspace | at the pin (2026-12-10) |
-| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.13` | `93f87d6` | workspace | at the pin (2026-12-10) |
-| context-guard | bulletproof-context-guard | `context-guard--v3.9.0` | `b0f033e` | workspace | at the pin |
+| compliance | bulletproof-compliance | `v0.3.0` | `0dfac1b` | python-services, workspace | 2 commits ahead (2026-12-22) |
+| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.6.1` | `6a4b926` | workspace | at the pin (2026-12-22) |
+| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.17` | `2542067` | workspace | 1 commit ahead (2026-12-22) |
+| context-guard | bulletproof-context-guard | `context-guard--v3.10.0` | `80b7a97` | workspace | at the pin (2026-12-22) |
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
-| governance | bulletproof-governance-plugin | `governance--v0.4.1` | `1dcc445` | workspace | at the pin (2026-12-10) |
+| governance | bulletproof-governance-plugin | `governance--v0.6.1` | `3bd79a4` | workspace | at the pin (2026-12-22) |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |
-| marketplace | bulletproof-marketplace | no tag; `main` | `468e199` | workspace | at the pin (2026-12-10) |
+| marketplace | bulletproof-marketplace | no tag; `main` | `7ce5ccc` | workspace | at the pin (2026-12-22) |
 | memory | bulletproof-memory | `v1.1.31` | `5fe4471` | workspace, node-services, python-services | diverged: the pin is on release/1.1.x (v1.1.30 plus the AAB signer); main carries unreleased work (2026-12-09) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
 | process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.7` | `0baeea1` | workspace | 2 commits ahead |
-| runtime-security | bulletproof-runtime-security | `v2.0.10` | `d8cd7af` | python-services | 2 commits ahead |
-| validation-gate | bulletproof-validation-gate | `validation-gate--v0.4.0` | `0f2bee3` | workspace | at the pin |
+| runtime-security | bulletproof-runtime-security | `v2.1.0` | `ae6be88` | python-services | at the pin (2026-12-22) |
+| validation-gate | bulletproof-validation-gate | `validation-gate--v0.5.0` | `934dec1` | workspace | 4 commits ahead (2026-12-22) |
 
 All repositories are under the `BulletproofSoftwareAI` organisation. codehardener is not in
 this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
@@ -90,8 +90,8 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   context-guard, governance, orchestrator, validation-gate and bulletproof-compliance are the
   seven plugins of the `bulletproof` marketplace (the marketplace component). The marketplace
   lists bulletproof-compliance as a `git-subdir` source: the `plugin/` directory of the
-  compliance component, at compliance's own release tag (`v0.1.0.dev15`; plugin.json spells
-  the version `0.1.0-dev.15`). `build/stage_component.py` exports
+  compliance component, at compliance's own release tag (`v0.3.0`; plugin.json spells
+  the version `0.3.0`). `build/stage_component.py` exports
   the paths listed in `build/components/<name>.files`, and `build/seed_marketplace.py`
   writes `/opt/bp/claude-seed` from them; it refuses a staged commit, plugin manifest or
   catalogue that disagrees with `components.lock`, through `build/components/claude-seed.json`,
