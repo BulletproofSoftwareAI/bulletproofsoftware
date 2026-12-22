@@ -2292,6 +2292,8 @@ def test_the_catalog_wires_agentxdr_to_a_broker_of_its_own_with_two_minted_token
         assert m["name"] in m["command"]
     assert XDR_BROKER["join"] == {"service": "agentxdr", "network": "default"}
     assert "AGENTXDR_MODE=enforce" in XDR_BROKER["wired"]
+    # Since 0.5.0 AgentXDR does not start when two places name different modes.
+    assert "name the mode in no other place" in XDR_BROKER["wired"]
     # The broker's reverse link, its hold check, is wired too (#175; replaces ruling D5's step by
     # hand): AgentXDR mints an ingest token for it, and the broker reaches AgentXDR by name on
     # its own project network, which AgentXDR's link joins.

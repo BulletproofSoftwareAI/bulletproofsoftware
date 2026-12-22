@@ -257,13 +257,13 @@
       "description": "Detection and response for AI agents",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
-      "ref": "v0.4.9",
-      "commit": "08c607495360217e0aa597be7dc2d3e1532faefb",
-      "version": "0.4.9",
+      "ref": "v0.5.0",
+      "commit": "e5bbf19759c56e37f8197e792046fbd0d7fd19f9",
+      "version": "0.5.0",
       "env_file": "{dir}/run/.env",
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.9/install.sh",
-        "sha256": "67caa9474b5c170e454fc9d2b3ec3b83b22331e3c58321efd4cde99c2879dc54",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.5.0/install.sh",
+        "sha256": "0ef51c6766a5ed78cab111864a8af9cf5ce0065af7d69eda4f8ca63edf996e95",
         "command": "sh install.sh --tokens-out {dir}/run/first-run-tokens",
         "cwd": "{dir}",
         "env": {
@@ -343,7 +343,7 @@
             "service": "agentxdr",
             "network": "default"
           },
-          "wired": "AgentXDR reads the broker's decision feed and can contain agents through it, but it stays in shadow mode, so containment records not_acted: to act, set AGENTXDR_MODE=enforce in {dir}/run/.env (outside the links block) and recreate AgentXDR (docker compose up -d in {dir}/run)",
+          "wired": "AgentXDR reads the broker's decision feed and can contain agents through it, but it stays in shadow mode, so containment records not_acted: to act, set AGENTXDR_MODE=enforce in {dir}/run/.env (outside the links block), name the mode in no other place (AgentXDR does not start when two places name different modes) and recreate AgentXDR (docker compose up -d in {dir}/run)",
           "without": "AgentXDR alerts only: it pulls no broker decisions and contains no agent through the broker"
         }
       ],
