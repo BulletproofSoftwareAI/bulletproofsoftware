@@ -56,6 +56,14 @@ DOWNLOAD = ('[ ! -f "${AGENTXDR_HOME-}/compose.override.yaml" ] || echo "overrid
             'echo "install.sh ran in $(pwd) AGENTXDR_HOME=${AGENTXDR_HOME-}" >>"$STUB_LOG"\n'
             '[ -z "${AAB_PROJECT-}" ] || { mkdir -p "$AAB_HOME"; '
             'echo "COMPOSE_PROJECT_NAME=$AAB_PROJECT" >>"$AAB_HOME/.env"; }\n'
+            # Like AgentXDR's release script, it writes compose.yaml into its folder. With
+            # STUB_INSTALL_STOPS (an image pull that fails, say) it stops before it is done and,
+            # as AgentXDR's does since 0.5.0, takes a compose.yaml it made away again.
+            '[ -z "${AGENTXDR_HOME-}" ] || { mkdir -p "$AGENTXDR_HOME"; cd "$AGENTXDR_HOME"; '
+            'had=0; [ ! -f compose.yaml ] || had=1; : >>compose.yaml; '
+            'if [ -n "${STUB_INSTALL_STOPS-}" ]; then [ "$had" = 1 ] || rm compose.yaml; exit 1; fi; }\n'
+            # A mode it is given in its environment, for the test that none is.
+            '[ -z "${AGENTXDR_MODE-}${AGENTDR_MODE-}" ] || echo "install.sh was given a mode" >>"$STUB_LOG"\n'
             # STUB_INSTALL_FAIL: the release script fails (after it ran, as a health check would).
             '[ -z "${STUB_INSTALL_FAIL-}" ] || { echo "install.sh failed" >>"$STUB_LOG"; exit 1; }\n')
 BUNDLED = set(TOOLS["dashboard"]["bundles"])
@@ -121,6 +129,7 @@ cp "$STUB_DIR/download" "$out"
 
 DOCKER_STUB = r"""#!/bin/sh
 printf 'docker | %s | %s\n' "$(pwd)" "$*" >>"$STUB_LOG"
+[ -z "${AGENTXDR_MODE-}${AGENTDR_MODE-}" ] || echo "docker was given a mode" >>"$STUB_LOG"
 # The compose project a caller's COMPOSE_PROJECT_NAME names, beside each call that sees one.
 [ -z "${COMPOSE_PROJECT_NAME+set}" ] ||
     printf '%s | %s | %s\n' "$COMPOSE_PROJECT_NAME" "$(pwd)" "$*" >>"$STUB_DIR/projects.log"
@@ -217,8 +226,10 @@ case "$*" in
         [ ! -f "$STUB_DIR/containers" ] ||
             awk -F '\t' -v p="${4#label=com.docker.compose.project=}" '$2 == p { print "id-" NR }' "$STUB_DIR/containers" ;;
     # The volumes a compose file names ($STUB_DIR/compose-volumes), and "<project> <volume>"
-    # for each volume Docker has ($STUB_DIR/volumes).
-    *" config --volumes") [ ! -f "$STUB_DIR/compose-volumes" ] || cat "$STUB_DIR/compose-volumes" ;;
+    # for each volume Docker has ($STUB_DIR/volumes). Without a compose file it fails, as in Compose.
+    *" config --volumes")
+        [ -f compose.yaml ] || { echo "no configuration file provided: not found" >&2; exit 1; }
+        [ ! -f "$STUB_DIR/compose-volumes" ] || cat "$STUB_DIR/compose-volumes" ;;
     "volume ls --format "*) [ ! -f "$STUB_DIR/volumes" ] || cat "$STUB_DIR/volumes" ;;
     # The running containers of a service (a link's partner, asked before any change): one,
     # unless $STUB_DIR/stopped names the service (stopped, or taken down).
@@ -2071,6 +2082,44 @@ def test_a_removal_that_keeps_the_data_keeps_its_project_for_the_reinstall(world
     ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
     assert f"docker | {run_dir(world)} | compose -p custom down -v" in world.calls()
     assert world.installed() == [] and not project_record(world).exists()
+
+
+def test_an_agentxdr_install_that_stopped_early_goes_on_with_the_same_command(world):
+    # Since 0.5.0 AgentXDR's install.sh takes its compose.yaml away when it stops before it is
+    # done (an image pull that fails, Ctrl-C). The folder left holds settings and no data, so
+    # it is not one a removal kept.
+    proc = world.run("--add", "agentxdr", "--yes", STUB_INSTALL_STOPS="1")
+    assert proc.returncode == 1 and "run the same command again to go on" in proc.stderr
+    assert Path(run_dir(world)).is_dir() and not (Path(run_dir(world)) / "compose.yaml").exists()
+    assert world.installed() == [] and not project_record(world).exists()
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    assert "kept data" not in proc.stdout + proc.stderr
+    assert world.installed() == ["agentxdr"] and project_record(world).read_text() == "run\n"
+
+
+def test_containers_of_a_folder_without_a_compose_file_still_name_its_project(world):
+    # The compose file is gone and a container started from the folder is left: Docker still
+    # says which project it is in, and the install starts it there.
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    project_record(world).unlink()
+    (Path(run_dir(world)) / "compose.yaml").unlink()
+    containers(world, "custom")
+    proc = ok(world.run("--add", "agentxdr", "--yes"))
+    assert "its containers are in the compose project custom" in proc.stdout
+    assert project_record(world).read_text() == "custom\n"
+
+
+@pytest.mark.parametrize("name", ["AGENTXDR_MODE", "AGENTDR_MODE"])
+def test_a_mode_in_the_caller_s_shell_never_reaches_agentxdr(world, name):
+    # Since 0.5.0 AgentXDR takes a mode from the shell compose runs in, and does not start when
+    # it differs from the one in run/.env. The install says "stays in shadow mode": it is so.
+    ok(world.run("--tools", "authz-broker", "--yes"))
+    proc = ok(world.run("--add", "agentxdr", "--yes", **{name: "enforce"}))
+    assert "stays in shadow mode" in proc.stdout
+    assert not any("was given a mode" in c for c in world.calls())
+    assert f"{name} in your shell is not used" in proc.stderr
+    assert "in your shell is not used" not in ok(world.run("--list")).stderr
 
 
 def test_the_project_recorded_is_the_one_compose_resolves_with_the_users_override(world):

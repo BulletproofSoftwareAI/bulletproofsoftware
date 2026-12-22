@@ -34,6 +34,15 @@
 # option or tool, a tool named that cannot be installed yet, or no terminal to ask on).
 set -eu
 
+# AgentXDR (since 0.5.0) takes a mode from the shell its compose commands run in, and does not
+# start when that differs from the one in its run/.env. Its mode is named there alone.
+for mode_var in AGENTXDR_MODE AGENTDR_MODE; do
+    eval "mode_val=\${$mode_var-}"
+    [ -z "$mode_val" ] ||
+        printf 'note: %s in your shell is not used by this script; name the mode in AgentXDR'\''s run/.env\n' "$mode_var" >&2
+    unset "$mode_var"
+done
+
 PROG=bulletproof-install
 TAB=$(printf '\t')
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -1436,7 +1445,9 @@ save_project() {
 # (Compose labels each with com.docker.compose.project and com.docker.compose.volume). The one
 # found is recorded (save_project) and its install starts it there; none found, KP_PROJ is ""
 # (the project its own files make). More than one, or Docker failing to say, stops the install
-# before it starts it.
+# before it starts it. A folder with no such container and no compose file is not kept data:
+# Compose never ran there. It is what an install that stopped early leaves (AgentXDR's
+# install.sh, since 0.5.0, takes its compose.yaml away then), so the same command goes on.
 kept_project() {
     KP_PROJ=
     kp_id=$1
@@ -1446,6 +1457,11 @@ kept_project() {
         die "$kp_id: docker ps could not say which compose project the containers of $kp_dir are in, so the project of its kept data is unknown; its install was not started. $kp_fix"
     kp_what="its containers are"
     if [ -z "$(printf '%s\n' "$kp_found" | sed '/^$/d')" ]; then
+        kp_file=
+        for kp_a in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+            [ ! -f "$kp_dir/$kp_a" ] || kp_file=$kp_a
+        done
+        [ -n "$kp_file" ] || return 0
         kp_i=$(tool_idx "$kp_id")
         set -- docker compose
         while IFS= read -r kp_a; do
