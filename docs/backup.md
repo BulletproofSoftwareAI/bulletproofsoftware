@@ -328,7 +328,7 @@ You have two ways on:
 
 ### Go back
 
-Going back to the old release means restoring the backup made before the upgrade into fresh volumes. The archive is restored with the NEW release, the one whose backup table wrote it. Only then is the old release started. `bp restore` takes an archive of older data only when its `written_by` is its own version; every other archive of another version is still refused.
+Going back to the old release means restoring the backup made before the upgrade into fresh volumes. The archive is restored with the NEW release, the one whose backup table wrote it. Only then is the old release started. So the new release's Postgres and Qdrant write the restored volumes, and the old release's must be able to read them: a new store image is taken only when they can. `bp restore` takes an archive of older data only when its `written_by` is its own version; every other archive of another version is still refused.
 
 1. Copy the archive out (`archive get`, above). Keep the old release's `compose.yaml` and `images.lock` at hand.
 2. With the new release's files in the folder, remove the volumes (`down -v`, under "Restore") and put the archive back (`archive put`).
