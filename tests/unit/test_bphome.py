@@ -81,7 +81,7 @@ NOT_A_CONTAINER = {"first-start"}
 # setup stored (Task 3.5), and Code Hardener, its own compose project (the owner's ruling,
 # 2026-11-30; tests/unit/test_bphome_codehardener.py). Each has a row on the page and is left
 # out of /healthz, the stack's own answer (tests/unit/test_bphome_health.py).
-OUTSIDE = {"ollama", "codehardener"}
+OUTSIDE = {"ollama", "codehardener", "agentxdr"}
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS")
 NAMES = [spec.name for spec in LIGHTS]
 # The bar's count is the stack's (app.page): the lights outside it, the user's Ollama and Code
@@ -128,6 +128,7 @@ def fake_sources() -> dict[str, Fake]:
             "valkey": Fake(("valkey",)), "event-router": Fake(("event-router",)),
             "a2a-gateway": Fake(("a2a-gateway",)), "egress": Fake(("egress",)),
             "authz-broker": Fake(("authz-broker",)),
+            "markdown-for-agents": Fake(("markdown-for-agents",)),
             "project-state": Fake(("project-state",)), BAND_ENTRY: Fake((BAND_ENTRY,)),
             "runtime-security": Fake(("runtime-security",)),
             "metrics-engine": Fake(("metrics-engine",)),
@@ -138,7 +139,8 @@ def fake_sources() -> dict[str, Fake]:
             "ollama-relay": Fake(("ollama-relay",)),
             "bphome": Fake(("bphome",)),
             "front": Fake(("front",)), "workspace": Fake(("workspace",)),
-            "ollama": Fake(("ollama",)), "codehardener": Fake(("codehardener",))}
+            "ollama": Fake(("ollama",)), "codehardener": Fake(("codehardener",)),
+            "agentxdr": Fake(("agentxdr",))}
 
 
 @pytest.fixture
@@ -481,14 +483,14 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 20 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 21 services healthy; not healthy: " + \
         ", ".join(STACK_LIGHTS)
     collector.round_started_at = clock.t
     assert client.get("/healthz/home").status_code == 200
     assert client.get("/healthz/front").status_code == 404
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 20 of 20 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 21 of 21 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
@@ -503,7 +505,7 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     assert r.status_code == 503
     # One line, names only (Milestone 3 spec, open call 10): the route is open, so the
     # reasons stay on the System page.
-    assert r.text == "healthz: 18 of 20 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == "healthz: 19 of 21 services healthy; not healthy: valkey, event-router\n"
     assert "PING did not answer PONG" in htmllib.unescape(client.get("/system").text)
     # The home app's own check does not follow the other services...
     own = client.get("/healthz/home")
@@ -528,7 +530,7 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 19 of 20 services healthy; not healthy: first-start\n"
+    assert r.text == "healthz: 20 of 21 services healthy; not healthy: first-start\n"
     light = lights_of(client.get("/system").text)["first-start"]
     assert (light["state"], light["word"]) == ("red", "Down"), light
     assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
@@ -545,7 +547,7 @@ def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 19 of 20 services healthy; not healthy: memory\n"
+    assert r.text == "healthz: 20 of 21 services healthy; not healthy: memory\n"
     assert reason not in r.text
     light = lights_of(client.get("/system").text)["memory"]
     assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light
@@ -742,7 +744,23 @@ def test_every_other_panel_tells_the_truth(home):
     panels = dict(re.findall(r'<section class="panel(?: [a-z0-9 -]+)?" data-panel="([a-z-]+)"'
                              r'[^>]*>(.*?)</section>', page, re.S))
     assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
-                           "compliance", "docs", "economics", "system"}
+                           "agentxdr", "compliance", "docs", "authz", "economics", "system"}
+    # DEC-17, option (a): Agent authorization is live, the broker's own light in full (like
+    # Documentation and Compliance), and Open is the broker's read-only console through the
+    # front door, the one Open link that is not this app's page.
+    assert home_app.LIVE_PANELS["authz"] == "authz-broker"
+    assert [p for p in home_app.PANELS if p[0] == "authz"] == [
+        ("authz", "Agent authorization", None, home_app.AUTHZ_GAP, "c4")]
+    assert '<a class="open" href="/authz/console/" aria-label="Open Agent authorization">' \
+        in panels["authz"]
+    assert home_app.AUTHZ_GAP in htmllib.unescape(panels["authz"])
+    assert "authz-broker-admin" in home_app.AUTHZ_GAP
+    # The security review (G4): the browser gets the auditor-only console token, never the
+    # owner's operator token.
+    assert "console token" in home_app.AUTHZ_GAP and "operator" not in home_app.AUTHZ_GAP
+    assert re.search(r'<span class="dot" data-state="[a-z]+" aria-hidden="true"></span>'
+                     r'<h2>Agent authorization</h2>', panels["authz"])
+    assert home_app.PREVIEW not in panels["authz"]
     assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
     assert home_app.BAND_EMPTY in panels["project"]
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
@@ -753,6 +771,9 @@ def test_every_other_panel_tells_the_truth(home):
         in panels["memory"]
     assert '<span class="word" data-state="checking">Checking</span>' in panels["codehardener"]
     assert home_app.PREVIEW not in panels["codehardener"]
+    # AgentXDR's panel (tests/unit/test_bphome_agentxdr.py) is live the same way.
+    assert '<span class="word" data-state="checking">Checking</span>' in panels["agentxdr"]
+    assert home_app.PREVIEW not in panels["agentxdr"]
     previewed = ("activity", "economics")
     assert set(home_app.PANEL_PREVIEWS) == set(previewed)
     for name in previewed:
@@ -1169,8 +1190,10 @@ def test_every_service_light_reads_its_own_container():
     assert probes.SELF == "bphome" and "bphome" not in probes.OWN_PROBES
     # M4 slice S8: the exporter's container is a service container like the others (it runs
     # under stack-gateway), so its light is its gateway's verdict, not a probe of the app's own.
+    # G6: markdown-for-agents runs its own release image, with no gateway: its own probe.
     assert set(probes.OWN_PROBES) == {"first-start", "postgres", "qdrant", "valkey", "front",
-                                      "ollama", "codehardener"}
+                                      "ollama", "codehardener", "agentxdr",
+                                      "markdown-for-agents"}
     assert probes.gateway_target("project-state") == ("project-state", 8099)
     spec = next(s for s in LIGHTS if s.name == "project-state")
     assert (spec.label, spec.source, spec.stack) == ("Project state", "project-state", True)
@@ -1201,8 +1224,10 @@ def test_home_shows_bphome(home):
         assert '<span class="name">Dashboard</span>' in light["body"], path
         order = re.findall(r'data-light="([a-z0-9-]+)"', page)
         # Task 3.5: the lights outside the stack, the user's Ollama and (the owner's ruling,
-        # 2026-11-30) Code Hardener, come after them; M4 slice S9's Terminal light just before.
-        assert order[-5:] == ["bphome", "front", "workspace", "ollama", "codehardener"], path
+        # 2026-11-30) Code Hardener, then AgentXDR, come after them; M4 slice S9's Terminal
+        # light just before.
+        assert order[-6:] == ["bphome", "front", "workspace", "ollama", "codehardener",
+                              "agentxdr"], path
     spec = lights_module.BY_NAME["bphome"]
     assert (spec.label, spec.source, spec.fix) == (
         "Dashboard", "bphome",
@@ -1341,6 +1366,73 @@ def test_front_probe(secrets_dir):
             server.close()
 
 
+# G6: the Page converter light, markdown-for-agents' own GET /health (no gateway).
+MFA_OK = {"status": "ok", "version": "1.2.1", "injection": "on", "envelope": "on",
+          "trusted_hosts": [], "documents": "off", "playwright": "disabled"}
+
+
+def test_markdown_for_agents_probe(secrets_dir):
+    """G6: the Page converter light asks markdown-for-agents:8090/health (over web-health) and
+    is green only for 200 with status ok, the envelope on and no trusted host, the test of its
+    Docker health check. Each way it can fail is red and named: the envelope off, a trusted
+    host, a status but ok, an HTTP error, an answer that is no health document, and no
+    answer at all. The answer's own text is never shown."""
+    assert probes.MFA_HEALTH == ("markdown-for-agents", 8090)
+    sources = {s.key: s for s in probes.default_sources(None, ProjectCache())}
+    assert sources["markdown-for-agents"].lights == ("markdown-for-agents",)
+    spec = lights_module.BY_NAME["markdown-for-agents"]
+    assert (spec.label, spec.source, spec.stack, spec.tool) == (
+        "Page converter", "markdown-for-agents", True, "a2a-gateway")
+    assert spec.fix == ("Run docker compose logs markdown-for-agents to see why, then docker "
+                        "compose up -d markdown-for-agents")
+    store = SecretStore(secrets_dir)
+    cases = [
+        (http(200, json.dumps(MFA_OK)), "green",
+         "markdown-for-agents: ok: envelope on, no trusted host"),
+        (http(200, json.dumps({**MFA_OK, "injection": "off"})), "red",
+         "markdown-for-agents: GET /health: injection detection is not on"),
+        (http(200, json.dumps({**MFA_OK, "envelope": "off"})), "red",
+         "markdown-for-agents: GET /health: the untrusted-web-content envelope is not on"),
+        (http(200, json.dumps({**MFA_OK, "trusted_hosts": ["docs.example.com"]})), "red",
+         "markdown-for-agents: GET /health: it names a trusted host"),
+        (http(200, json.dumps({**MFA_OK, "status": "degraded"})), "red",
+         "markdown-for-agents: GET /health: its status is not ok"),
+        (http(503, json.dumps({**MFA_OK, "status": "down"}), "Service Unavailable"), "red",
+         "markdown-for-agents: GET /health: HTTP 503; its status is not ok"),
+        (http(200, json.dumps({**MFA_OK, "envelope": "off", "trusted_hosts": "*"})), "red",
+         "markdown-for-agents: GET /health: the untrusted-web-content envelope is not on; it "
+         "names a trusted host"),
+        (http(200, "<html>secret-looking text</html>"), "red",
+         "markdown-for-agents: GET /health did not answer its health document (HTTP 200)"),
+        (http(200, "[]"), "red",
+         "markdown-for-agents: GET /health did not answer its health document (HTTP 200)"),
+    ]
+    servers = [FakeServer(lambda d, a=answer: a) for answer, _, _ in cases]
+    try:
+        for server, (_, state, reason) in zip(servers, cases):
+            r = collect(probes.markdown_for_agents_source(store, "127.0.0.1", server.port),
+                        store)["markdown-for-agents"]
+            assert (r.state, r.reason) == (state, reason)
+            assert server.received[0].startswith(b"GET /health HTTP/1.0\r\n")
+            assert "secret-looking" not in r.reason
+    finally:
+        for server in servers:
+            server.close()
+    # No answer: nothing listens on the port.
+    closed = socket.create_server(("127.0.0.1", 0))
+    port = closed.getsockname()[1]
+    closed.close()
+    r = collect(probes.markdown_for_agents_source(store, "127.0.0.1", port),
+                store)["markdown-for-agents"]
+    assert r.state == "red" and r.reason.startswith("markdown-for-agents: not reachable"), r
+    # a2a-gateway not installed: the Page converter is grey with it, and nothing is asked.
+    sources = {s.key: s for s in probes.default_sources(
+        None, ProjectCache(), environ={"BP_TOOLS_NOT_INSTALLED": "a2a-gateway"})}
+    r = collect(sources["markdown-for-agents"], store)["markdown-for-agents"]
+    assert (r.state, r.reason) == (
+        "absent", "markdown-for-agents: not installed: BP_TOOLS_NOT_INSTALLED names a2a-gateway")
+
+
 class FakePg:
     """Stands in for pg8000.native.Connection; records what the probe passed."""
 
@@ -1418,11 +1510,12 @@ def test_default_sources_cover_every_light(secrets_dir):
     assert sorted(covered) == sorted([*NAMES, BAND_ENTRY])
     assert {s.key for s in sources} == {"first-start", "postgres", "qdrant", "valkey",
                                         "event-router", "a2a-gateway", "authz-broker", "egress",
-                                        "project-state",
+                                        "markdown-for-agents", "project-state",
                                         BAND_ENTRY, "runtime-security", "metrics-engine",
                                         "compliance", "docs-portal", "memory", "memory-dashboard",
                                         "memory-mcp", "ollama-relay", "bphome", "front", "workspace",
-                                        "ollama", "codehardener", "metrics-outcomes"}
+                                        "ollama", "codehardener", "agentxdr",
+                                        "metrics-outcomes"}
     band = next(s for s in sources if s.key == BAND_ENTRY)
     assert band.lights == (BAND_ENTRY,)
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale", "absent"}
@@ -1511,7 +1604,7 @@ def test_home_shows_runtime_security(home):
     assert lights["event-router"]["word"] == "Healthy"
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == ("healthz: 19 of 20 services healthy; not healthy: "
+    assert r.text.splitlines()[0] == ("healthz: 20 of 21 services healthy; not healthy: "
                                       "runtime-security")
     # One line, names only since Milestone 3 (open call 10): the reason is on System.
     assert "the admin token is not set" not in r.text
@@ -1551,3 +1644,36 @@ def test_prd_and_design_are_staged_in_the_navigation():
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()
     home_line = next(line for line in caddy.splitlines() if "@home path" in line).split()
     assert "/prd" in home_line and "/design" in home_line
+
+
+# The Terminal light reads amber until Claude Code is signed in. Its fix line says how to sign
+# in, not to read the container's logs and restart it (found in the v1.0.5 dashboard,
+# 2026-12-19); any other amber or red reason of the Terminal keeps the logs-and-restart line.
+def _workspace_light(reason: str, state: str = "amber") -> dict:
+    from bphome.collector import Entry
+    now = 1_000_000.0
+    collector = Collector([], None)
+    collector.entries["workspace"] = Entry(state, reason, None, now, None)
+    return next(light for light in home_app.view(collector, now) if light["name"] == "workspace")
+
+
+def test_the_terminal_light_not_signed_in_says_how_to_sign_in():
+    light = _workspace_light("workspace: Claude Code is not signed in: open the terminal and "
+                             "run /login")
+    assert light["state"] == "amber"
+    assert "docker compose" not in light["fix"]
+    assert "/login" in light["fix"] and "Terminal" in light["fix"]
+
+
+def test_the_terminal_light_other_faults_keep_the_logs_and_restart_line():
+    light = _workspace_light("workspace: the plugins did not install", state="amber")
+    assert light["fix"] == lights_module.BY_NAME["workspace"].fix
+    light = _workspace_light("workspace: not reachable: connection refused", state="red")
+    assert light["fix"] == lights_module.BY_NAME["workspace"].fix
+
+
+def test_the_terminal_reason_fix_matches_the_workspace_checks_sentence():
+    check = (REPO_ROOT / "images" / "workspace" / "rootfs" / "opt" / "bp" / "services"
+             / "workspace" / "data" / "check").read_text()
+    sentence = re.search(r'^NOT_SIGNED_IN = "([^"]+)"', check, re.M).group(1)
+    assert ("workspace", sentence) in {(n, e) for n, e, _ in lights_module.REASON_FIXES}

@@ -29,7 +29,7 @@ from pathlib import Path
 
 import pytest
 
-from compose_harness import (CODEHARDENER_LIGHT, EXPECTED_AMBER, EXPECTED_OUTSIDE_ABSENT,
+from compose_harness import (EXPECTED_AMBER, EXPECTED_OUTSIDE_ABSENT,
                              REPO_ROOT, HarnessError, Stack, healthz_answer, signal_service,
                              up_args)
 
@@ -48,7 +48,8 @@ UID = "7100"
 # 18; slice S9 moved the light "Workspace" to the terminal ("Terminal"), the same count. The
 # user's Ollama light is not one of the stack's, and /healthz does not count it.
 # The AAB release (2026-12-09) added authz-broker's (Agent authorization): 20.
-LIGHTS = 20
+# G6 added markdown-for-agents' (Page converter): 21.
+LIGHTS = 21
 
 
 def router_token(stack) -> str:
@@ -385,9 +386,10 @@ QUIET_WINDOW_S = 65
 # and project-state's (M4 slice S8: the exporter's own container; slice S9 made workspace the
 # terminal's light), and since F3 memory-mcp's (memory's MCP server for the terminal). The
 # page's twentieth, ollama, is not a stack light and /healthz does not count it. The AAB
-# release (2026-12-09) adds authz-broker's ("Agent authorization"): 20 stack lights.
+# release (2026-12-09) adds authz-broker's ("Agent authorization"): 20 stack lights. G6 adds
+# markdown-for-agents' ("Page converter"): 21.
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
-                  "authz-broker", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
+                  "authz-broker", "markdown-for-agents", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
                   "docs-portal", "memory", "memory-dashboard", "memory-mcp", "ollama-relay",
                   "workspace", "bphome", "front"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
@@ -456,8 +458,8 @@ def test_event_router_runs_without_the_economics_bridge(stack):
     lights = dict(ANY_LIGHT.findall(html))
     # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, outside the stack too,
     # is grey "Not installed" in a stack without it (EXPECTED_OUTSIDE_ABSENT).
-    assert set(lights) == SHIPPED_LIGHTS | {"ollama", CODEHARDENER_LIGHT} \
-        and len(lights) == LIGHTS + 2, sorted(lights)
+    assert set(lights) == SHIPPED_LIGHTS | {"ollama", *EXPECTED_OUTSIDE_ABSENT} \
+        and len(lights) == LIGHTS + 1 + len(EXPECTED_OUTSIDE_ABSENT), sorted(lights)
     # Since the merge of Milestone 3 the page also shows the user's Ollama (Task 3.5): this
     # stack is set up by seeding the admin record, so no address is stored and it reads amber,
     # "not set yet", and memory, which needs it (lights.NEEDS), reads amber with it; the

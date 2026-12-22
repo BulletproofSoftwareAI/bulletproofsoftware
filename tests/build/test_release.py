@@ -312,6 +312,8 @@ def git(repo: Path, *args: str) -> str:
 
 
 CODEHARDENER_ASSETS = ("codehardener/codehardener-setup.sh", "codehardener/codehardener.bps.yaml")
+# C5.3: the overlay the picker writes beside AgentXDR when the dashboard is installed.
+AGENTXDR_ASSETS = ("agentxdr/agentxdr.bps.yaml",)
 PICKER_ASSETS = ("bulletproof-install.sh", "catalog.json")
 
 
@@ -319,10 +321,11 @@ def make_world(tmp_path):
     repo, stubdir, bindir, home = (tmp_path / n for n in ("repo", "stub", "bin", "home"))
     for d in (repo / "build" / "components", repo / "tests" / "container", stubdir, bindir,
               home / ".docker", PLACEHOLDERS_IN(repo).parent, stubdir / "images",
-              stubdir / "tags", repo / "codehardener"):
+              stubdir / "tags", repo / "codehardener", repo / "agentxdr"):
         d.mkdir(parents=True)
     for rel in ("build/release.sh", "build/release_lib.py", "build/check_images_lock.py",
-                "compose.yaml", ".gitignore", *CODEHARDENER_ASSETS, *PICKER_ASSETS):
+                "compose.yaml", ".gitignore", *CODEHARDENER_ASSETS, *AGENTXDR_ASSETS,
+                *PICKER_ASSETS):
         shutil.copy(ROOT / rel, repo / rel)
     shutil.copy(PLACEHOLDERS, PLACEHOLDERS_IN(repo))
     (repo / "build" / "stage_component.py").write_text(STAGE, encoding="utf-8")
@@ -577,8 +580,8 @@ def test_the_default_run_publishes_nothing(world, shell):
     digest = hashlib.sha256((world.repo / "compose.yaml").read_bytes()).hexdigest()
     assert (release / "compose.yaml.sha256").read_text() == f"{digest}  compose.yaml\n"
     # F2: Code Hardener's setup script and override ship as they are at the commit.
-    # The picker and its catalog ship as they are at the commit, too.
-    for rel in (*CODEHARDENER_ASSETS, *PICKER_ASSETS):
+    # The picker, its catalog and AgentXDR's overlay (C5.3) ship as they are at the commit, too.
+    for rel in (*CODEHARDENER_ASSETS, *AGENTXDR_ASSETS, *PICKER_ASSETS):
         name = rel.split("/")[-1]
         assert (release / name).read_bytes() == (world.repo / rel).read_bytes(), name
         assert f"  {name}\n" in (release / "SHA256SUMS").read_text(), name
@@ -690,10 +693,13 @@ def test_a_vendor_image_that_cannot_be_fetched_stops_the_tests(world, which):
     assert not (world.work / "passed" / "tests").exists() and published(world) == []
 
 
-def test_the_vendor_images_are_compose_yamls_three_stores_each_by_digest():
+def test_the_vendor_images_are_compose_yamls_stores_and_converter_each_by_digest():
+    """The three stores, and (G6) markdown-for-agents' own release image, the converter of
+    a2a-gateway's page-read route."""
     refs = vendor_refs()
-    assert [r.split(":", 1)[0] for r in refs] == ["pgvector/pgvector", "qdrant/qdrant",
-                                                  "valkey/valkey"]
+    assert [r.split(":", 1)[0] for r in refs] == [
+        "pgvector/pgvector", "qdrant/qdrant", "valkey/valkey",
+        "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents"]
     assert all(re.fullmatch(r"[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}", r) for r in refs)
 
 
@@ -1274,13 +1280,15 @@ def test_publish_with_both_pushes_signs_by_digest_and_drafts_the_release(world):
         f"--target {git(world.repo, 'rev-parse', 'HEAD')} --title v{VERSION} --notes-file ")
     for asset in ("compose.yaml", "compose.yaml.sha256", "images.lock", "licences.md",
                   "SHA256SUMS", "sbom-front-amd64.spdx.json", "codehardener-setup.sh",
-                  "codehardener.bps.yaml", "bulletproof-install.sh", "catalog.json"):
+                  "codehardener.bps.yaml", "agentxdr.bps.yaml", "bulletproof-install.sh",
+                  "catalog.json"):
         assert f"/release/{asset}" in args, asset
     assert args.endswith("/signing/cosign.pub")
     sums = (world.work / "release" / "SHA256SUMS").read_text()
     # compose.yaml, its checksum, images.lock, licences.md, notes.md, Code Hardener's setup script
-    # and override (F2), the picker and its catalog, and one SBOM per image and platform.
-    assert len(sums.splitlines()) == 9 + len(ROLES) * len(ARCHES) and "  images.lock\n" in sums
+    # and override (F2), AgentXDR's overlay (C5.3), the picker and its catalog, and one SBOM per
+    # image and platform.
+    assert len(sums.splitlines()) == 10 + len(ROLES) * len(ARCHES) and "  images.lock\n" in sums
     assert "latest" not in (world.stub / "calls.log").read_text()
     assert "Dry run" not in proc.stdout and "DRAFT release" in proc.stdout
     # No tag was made here: the tag appears when the owner publishes the draft.

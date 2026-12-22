@@ -181,7 +181,9 @@ def test_lock_pins_one_python_314_and_no_pip():
 
 def test_exceptions_are_exactly_the_recorded_one():
     """The only pins younger than the cutoff are the OpenSSL 4.0 libraries at 4.0.4-r0, under
-    the owner's exception of 2026-12-07; the lock has no security pin.
+    the owner's exception of 2026-12-07, and glibc 2.44-r34 (its four packages), a security
+    pin under D1 since 2026-12-19: Wolfi's rebuild of the same upstream 2.44 as the cooled
+    2.44-r9, the fix for CVE-2026-136270 (HIGH, the v1.0.5 release scan) and CVE-2026-146838.
 
     The re-pin of 2026-11-16 (decision D1) moved the cutoff to 2026-11-02. libexpat1's
     fix, the new upstream release 2.10.0-r0 (built 2026-11-02), is now cooled, and
@@ -192,7 +194,10 @@ def test_exceptions_are_exactly_the_recorded_one():
     """
     young = {m["name"]: (m["ver"], m["fixes"], m["rb_ver"], m["rb_built"]) for m in lock_rows()
              if m["rule"] == "security"}
-    assert young == {}
+    assert young == {name: ("2.44-r34", "CVE-2026-136270,CVE-2026-146838", "2.44-r9",
+                            "2026-10-21")
+                     for name in ("glibc-2.44", "glibc-2.44-locale-posix", "ld-linux-2.44",
+                                  "libcrypt1-2.44")}
     excepted = {m["name"]: (m["ver"], m["built"], m["fixes"], m["ruling"]) for m in lock_rows()
                 if m["rule"] == "exception"}
     assert excepted == {name: ("4.0.4-r0", "2026-12-01", "CVE-2026-107494,CVE-2026-124709",
@@ -573,14 +578,18 @@ def real_lock_run(fake, index, now):
 
 def test_real_lock_passes_the_installer(fake):
     """The real lock against an index that lists its pins at their recorded dates
-    (the real signed index is checked in every image build). The build runs 14 days
-    after the cutoff, when a pin built at noon on the cutoff date is 14 days old."""
+    (the real signed index is checked in every image build). The build runs on the day of
+    the 2026-12-19 re-pin, after the youngest pin (glibc 2.44-r34, built 2026-12-13) and more
+    than 14 days after the cutoff. Each of glibc's four security pins names its cooled
+    2.44-r9 build, so the installer checks four rebuild_of builds too."""
     rows = lock_rows()
-    proc = real_lock_run(fake, real_lock_index(), now="2026-12-07T12:00:00")
+    rebuilds = [m for m in rows if m["rb_ver"]]
+    assert len(rebuilds) == 4
+    proc = real_lock_run(fake, real_lock_index(), now="2026-12-19T12:00:00")
     assert proc.returncode == 0, proc.stderr
     assert len(fake.add_args()) == len(rows) + 2
-    assert (f"signed APKINDEX: {len(rows)} pins and 0 rebuild_of builds listed with the recorded "
-            "build dates (cutoff 2026-11-23)") in proc.stdout
+    assert (f"signed APKINDEX: {len(rows)} pins and {len(rebuilds)} rebuild_of builds listed "
+            "with the recorded build dates (cutoff 2026-11-23)") in proc.stdout
 
 
 # The build times of the 2026-12-07 re-pin in the APKINDEX of packages.wolfi.dev/os, the

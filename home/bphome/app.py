@@ -12,7 +12,9 @@ renders the project-state exporter's summary from the same cache, under the same
 metrics-engine (outcomes.py, Task 2.5). The Documentation panel (Task 2.10) shows
 docs-portal's light from the same cache. The Code hardener view and panel show Code
 Hardener's own summary, or that it is not installed or not reachable, from the same cache
-(codehardener.py; the owner's ruling, 2026-11-30). The /memory, /compliance and /docs views frame
+(codehardener.py; the owner's ruling, 2026-11-30). The AgentXDR panel shows AgentXDR's own
+health document, or that it is not installed or not reachable, from the same cache
+(agentxdr.py, C5.3). The /memory, /compliance and /docs views frame
 each component's own pages (W12, FRAMES and templates/frame.html), or, when the component's
 tool is not installed (FRAME_LIGHTS), say so with the one command that adds it and frame
 nothing. Every other panel and navigation view says truthfully that
@@ -102,13 +104,16 @@ from .approvals import Approvals, DecisionRefused
 from .audit import Audit
 from .auth import (Auth, HashFailed, PasswordError, StepNotRecorded, WrongCode,
                    accept_sign_in, refuse_sign_in, sign_in)
+from .agentxdr import LIGHT as AGENTXDR_LIGHT
+from .agentxdr import AgentXDRCache
+from .agentxdr import panel_view as agentxdr_view
 from .codehardener import LIGHT as CODEHARDENER_LIGHT
 from .codehardener import CodeHardenerCache
 from .codehardener import panel_view as codehardener_view
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
                    LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
-from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view
+from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view, reason_fix
 from .memory import HOST as MEMORY_LIGHT
 from .memory import MemoryCache
 from .memory import panel_view as memory_panel_view
@@ -195,7 +200,8 @@ PANEL_PREVIEWS = {"activity": "preview_activity.html",
 CODEHARDENER_PATH = "/codehardener"
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
-# span). The spans are the mockup's 12-column layout. A panel in PANEL_PREVIEWS shows its
+# span). The spans are the mockup's 12-column layout; since C5.3 the third and fourth rows
+# are three c4 panels each, AgentXDR beside Code hardener. A panel in PANEL_PREVIEWS shows its
 # sample data under the PREVIEW label, and its line says what it will hold.
 # The Memory panel of an app made without memory's reader (tests; serve() always passes one).
 MEMORY_UNREAD = "Not read by this page"
@@ -206,7 +212,14 @@ MEMORY_UNREAD = "Not read by this page"
 # The Compliance panel (Task 2.3) shows bpcd's own check (the ledger, the summary gate,
 # timestamping off); the controls and gates come from bpcd's read-only summary, which this
 # app holds no token for in this build, so it says where they will appear.
-LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance"}
+# The Agent authorization panel (the owner's decision DEC-17, option (a), 2026-12-17) shows the
+# broker's own check (its node id, its token gate, the ledger verified); its Open link is the
+# broker's console behind the front door (the Caddyfile's /authz/console/), read-only, signed
+# into with the broker's own token, so this app holds no broker token and reads no feed.
+LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance", "authz": "authz-broker"}
+AUTHZ_GAP = ("Open shows the broker's console, read-only: sign in there with the broker's "
+             "read-only console token (auditor). Every change stays on authz-broker-admin in "
+             "the broker's container.")
 DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
             "portal can hand them to this page.")
 COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
@@ -223,19 +236,26 @@ PANELS = (
      "memory's dashboard.", "c4"),
     ("codehardener", "Code hardener", None,
      "The quality score and the open findings by severity, from Code hardener.", "c4"),
+    # C5.3: AgentXDR's own health, beside Code hardener (agentxdr_panel.html). It has no view
+    # of its own: its alerts need a reader token this app does not hold.
+    ("agentxdr", "AgentXDR", None,
+     "AgentXDR's version, mode and the state of each of its checks, from AgentXDR.", "c4"),
     ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
-    ("docs", "Documentation", None, DOCS_GAP, "c6"),
+    ("docs", "Documentation", None, DOCS_GAP, "c4"),
+    ("authz", "Agent authorization", None, AUTHZ_GAP, "c4"),
     ("economics", "Economics", PREVIEW,
-     "Will show the value figure for this month and its trend.", "c6"),
+     "Will show the value figure for this month and its trend.", "c4"),
 )
 # The band without a run (Task 1.8): what makes one appear. The line names the file the
 # conductor writes, which a run started in the Terminal creates.
 BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project folder in "
               "the workspace holds its conductor-state.json.")
-# Where each overview panel's full view opens (a link, not an action).
+# Where each overview panel's full view opens (a link, not an action). The broker's console
+# is the one that is not this app's page: it is served by the broker through the front door
+# and refuses to be framed (frame-ancestors 'none'), so it opens on its own.
 OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codehardener",
          "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
-         "system": "/system", "activity": "/system#event-router"}
+         "system": "/system", "activity": "/system#event-router", "authz": "/authz/console/"}
 
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
@@ -375,7 +395,8 @@ def view(collector: Collector, now: float) -> list[dict]:
         else:
             light.update(state=entry.state, reason=entry.reason, checked=when(entry.checked_at))
             if entry.state != "green":
-                light.update(last_good=when(entry.last_good_at), fix=entry.fix or spec.fix)
+                light.update(last_good=when(entry.last_good_at),
+                             fix=entry.fix or reason_fix(spec.name, entry.reason) or spec.fix)
         light["word"] = WORDS[light["state"]]
         out.append(light)
     # Task 3.5: what /healthz counts, and amber for a light whose service needs an amber one.
@@ -463,6 +484,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                outcomes: OutcomesCache | None = None,
                memory: MemoryCache | None = None,
                codehardener: CodeHardenerCache | None = None,
+               agentxdr: AgentXDRCache | None = None,
                gate: Gate | None = None, session_key: bytes | None = None,
                placeholders: Iterable[str] = (), hasher=None,
                audit_stream: TextIO | None = None,
@@ -484,9 +506,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     docs-portal's token (serve() reads bphome's copy at every call, so a rotated value is
     picked up); None, the default, and /auth/docs-portal never opens (503, Task 3.4).
     ``codehardener`` is the Code hardener view's cache, filled by its source with its light
-    (codehardener.py); None makes an empty one, so the view says "Checking"."""
+    (codehardener.py); None makes an empty one, so the view says "Checking". ``agentxdr`` is
+    the AgentXDR panel's cache, filled by its source with its light (agentxdr.py); None makes
+    an empty one, so the panel says "Checking"."""
     project = project if project is not None else ProjectCache()
     codehardener = codehardener if codehardener is not None else CodeHardenerCache()
+    agentxdr = agentxdr if agentxdr is not None else AgentXDRCache()
     approvals = approvals if approvals is not None else Approvals()
     approvals.sweep()
     outcomes = outcomes if outcomes is not None else OutcomesCache()
@@ -698,10 +723,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                or (memory_panel_view(memory, clock(), when) if memory is not None else None))
         ch = codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
                                when)
+        ax = agentxdr_view(collector.entries.get(AGENTXDR_LIGHT), agentxdr, clock(), when)
         waiting = await asyncio.to_thread(approvals.pending)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
                     opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem,
-                    ch=ch, waiting=waiting, decide_token=None, previews=PANEL_PREVIEWS,
+                    ch=ch, ax=ax, waiting=waiting, decide_token=None, previews=PANEL_PREVIEWS,
                     sample=PREVIEW)
 
     async def approvals_page(request: Request, message: str | None = None,
@@ -1268,11 +1294,12 @@ def serve() -> int:
     outcomes = OutcomesCache()
     memory_cache = MemoryCache()
     codehardener = CodeHardenerCache()
+    agentxdr = AgentXDRCache()
     collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache,
-                                          codehardener=codehardener),
+                                          codehardener=codehardener, agentxdr=agentxdr),
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
-                     codehardener=codehardener,
+                     codehardener=codehardener, agentxdr=agentxdr,
                      session_key=key, placeholders=placeholders,
                      docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
                      compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE),

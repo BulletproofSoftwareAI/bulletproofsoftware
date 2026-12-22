@@ -44,9 +44,10 @@ POLICY = COMP / f"{NAME}.policy.yaml"
 GATEWAY_REQS = COMP / "a2a-gateway.requirements.txt"
 GATEWAY_RECORD = COMP / "a2a-gateway.wheels.json"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
-LOCK_COMMIT = "9f2c655f641ef4d41b4d8b9331330d4e045bd71e"
+LOCK_COMMIT = "5ef4282d9b118ed2c399ed0c71e6ff716aa9910b"
 
-# bulletproof-authz-broker's requirements.txt at the lock commit (tag v0.2.2), as uv wrote
+# bulletproof-authz-broker's requirements.txt at the lock commit (tag v0.5.0, the same file as
+# v0.2.2's: git diff v0.2.2 v0.5.0 -- requirements.txt is empty), as uv wrote
 # it: these are its 26 pins (read from v0.2.1's file on 2026-12-10, unchanged in v0.2.2;
 # v0.2.1 moved fastapi, idna, opentelemetry-api, uvicorn and uvloop past the 14-day
 # cooldown). A lock bump that
@@ -84,7 +85,7 @@ def _pin_blocks(path: Path) -> dict[str, tuple[str, list[str]]]:
 def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)[NAME]
     assert (comp.repo, comp.tag, comp.commit) == (
-        "BulletproofSoftwareAI/bulletproof-authz-broker", "v0.2.2", LOCK_COMMIT)
+        "BulletproofSoftwareAI/bulletproof-authz-broker", "v0.5.0", LOCK_COMMIT)
     assert comp.build == f"build/components/{NAME}.sh"
     assert comp.containers == ("python-services",)
     text = DOCKERFILE.read_text()

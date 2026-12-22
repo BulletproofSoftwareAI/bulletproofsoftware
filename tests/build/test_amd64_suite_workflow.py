@@ -247,7 +247,8 @@ def test_both_modes_stage_every_listed_component_and_build_mode_builds_once():
     assert 'python -I build/stage_component.py "$name"' in stage
     assert list((REPO_ROOT / "build" / "components").glob("*.files")), "no component is listed"
     build = run_scripts(named("Build the stack"))
-    assert build.splitlines() == ["docker compose --env-file dev.env pull postgres qdrant valkey",
+    assert build.splitlines() == ["docker compose --env-file dev.env pull postgres qdrant valkey "
+                                  "markdown-for-agents",
                                   "docker compose --env-file dev.env build"]
     assert condition(named("Build the stack")) == "steps.lock.outputs.mode == 'build'"
 

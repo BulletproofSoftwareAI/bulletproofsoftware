@@ -27,7 +27,7 @@ import time
 
 import pytest
 
-from compose_harness import CODEHARDENER_LIGHT, HarnessError, one_shot_services
+from compose_harness import EXPECTED_OUTSIDE_ABSENT, HarnessError, one_shot_services
 from test_first_start import inspect
 from test_home import LIGHT_NAMES, OLLAMA_LIGHT, page_lights, wait_all_healthy, wait_light
 
@@ -567,9 +567,10 @@ def test_status_matches_home_lights(stack):
         code, lines, page = status_and_page(stack)
         # The page's lights are the table's, in the table's order.
         assert [name for name, _s, _r in page] == [spec.name for spec in home_lights.LIGHTS]
-        # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, grey "Not installed".
+        # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, grey "Not installed";
+        # AgentXDR's too (C5.3): neither runs beside a test stack.
         assert sorted(name for name, _s, _r in page) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT,
-                                                                CODEHARDENER_LIGHT])
+                                                                *EXPECTED_OUTSIDE_ABSENT])
         assert [name for name, _s, _r in lines] == [name for name, _s, _r in page]
         for (name, state, reason), (_n, page_state, page_reason) in zip(lines, page):
             assert state == page_state, (name, state, page_state)

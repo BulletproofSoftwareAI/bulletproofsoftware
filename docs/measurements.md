@@ -21,7 +21,7 @@ Each architecture is measured on its own hardware (Revision 3). Every number car
 
 ```
 python3 build/stage_component.py event-router        # staged at the components.lock commit
-docker compose --env-file dev.env pull postgres qdrant valkey
+docker compose --env-file dev.env pull postgres qdrant valkey markdown-for-agents
 python3 -I build/measure.py --json FILE --markdown FILE
 ```
 

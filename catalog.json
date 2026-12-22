@@ -83,9 +83,9 @@
       "description": "Tiered agent memory over MCP, with its own dashboard",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-memory",
-      "ref": "v3.0.0",
-      "commit": "db109e70dcbd0abece1f56cab98a64eaa726eee9",
-      "version": "3.0.0",
+      "ref": "v3.0.2",
+      "commit": "4844b70ace86bdbe970f4fe3432390e8e32315b1",
+      "version": "3.0.2",
       "install": {
         "command": "bash install.sh",
         "cwd": "{dir}",
@@ -98,7 +98,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -108,9 +109,9 @@
       "description": "Event bus with a dead-letter queue",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-event-router",
-      "ref": "v1.2.0",
-      "commit": "bdfd38c5feae1db6348ac68097c0b0f35089261a",
-      "version": "1.2.0",
+      "ref": "v1.3.0",
+      "commit": "48202d34f4fb5323149da93492d020b1b6f91ee1",
+      "version": "1.3.0",
       "env_file": "{dir}/.env",
       "env_example": "{dir}/.env.example",
       "secrets": [
@@ -131,7 +132,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -141,9 +143,9 @@
       "description": "Outcome metrics and predictive scaling from events",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-metrics-engine",
-      "ref": "v1.3.2",
-      "commit": "ed56fe7aa8c8b106872405c8255ac0ac14a97952",
-      "version": "1.3.2",
+      "ref": "v1.4.0",
+      "commit": "d3d963a4530e9969444766dd97cbaf2c9a31315b",
+      "version": "1.4.0",
       "env_file": "{dir}/.env",
       "secrets": [
         "METRICS_API_TOKEN"
@@ -163,7 +165,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -192,9 +195,9 @@
       "description": "Authenticated, audited agent-to-agent calls",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-a2a-gateway",
-      "ref": "v1.2.18",
-      "commit": "ff3ae2ef3cd49b9db6e79542af20bb279cc9197d",
-      "version": "1.2.18",
+      "ref": "v1.4.1",
+      "commit": "58fa32d2333ae75027e5acd10fe280e4863b378b",
+      "version": "1.4.1",
       "env_file": "{dir}/.env",
       "env_example": "{dir}/.env.example",
       "secrets": [
@@ -215,7 +218,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -237,7 +241,12 @@
         },
         {
           "tool": "authz-broker",
-          "without": "the gateway asks no broker for a decision before an invocation"
+          "without": "the gateway asks no broker for a decision before an invocation",
+          "manual": "set AAB_URL (the broker's address as the gateway's container reaches it), AAB_NODE_ID (the node id the broker's install prints on its Node id line, also served at the broker's /.well-known/aab-node.json) and AAB_PEP_TOKEN (the pep token in the broker's first-run tokens: run/first-run-tokens in its folder, until you move it to your vault) in {dir}/.env, then recreate the gateway (docker compose up -d in {dir}). With AAB_URL set and either of the other two missing, the gateway refuses every invoke (503). The broker's docs/OPERATIONS.md has the rest",
+          "stale": {
+            "key": "AAB_URL",
+            "text": "the gateway keeps asking the broker that is gone and, failing closed, refuses every invoke it cannot get a decision for. To restore service, add the broker back (one removed with its data kept comes back with the same node id and pep token; after --purge, set the new ones), or delete AAB_URL, AAB_NODE_ID and AAB_PEP_TOKEN from {dir}/.env (and AAB_REQUIRED=1, which refuses every invoke without a broker), then recreate the gateway (docker compose up -d in {dir})"
+          }
         }
       ]
     },
@@ -248,14 +257,14 @@
       "description": "Detection and response for AI agents",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
-      "ref": "v0.4.3",
-      "commit": "81319c052990a30693766bf982445147957aa4e8",
-      "version": "0.4.3",
+      "ref": "v0.5.1",
+      "commit": "3cc58209d8dd218c117daf8ceae6a3f3b621c4a3",
+      "version": "0.5.1",
       "env_file": "{dir}/run/.env",
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.4.3/install.sh",
-        "sha256": "624d46fc4b159c761015749614ca8d52d1e1b52193520b6058d28537a4620bc5",
-        "command": "sh install.sh",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.5.1/install.sh",
+        "sha256": "35086060ca13cf364920581ff1b0554dedf61b97da34095bded6125a7bda6f1b",
+        "command": "sh install.sh --tokens-out {dir}/run/first-run-tokens",
         "cwd": "{dir}",
         "env": {
           "AGENTXDR_HOME": "{dir}/run"
@@ -263,13 +272,16 @@
         "steps": [
           [
             "sh",
-            "install.sh"
+            "install.sh",
+            "--tokens-out",
+            "{dir}/run/first-run-tokens"
           ]
         ]
       },
       "compose": {
         "dir": "{dir}/run",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -291,9 +303,55 @@
         },
         {
           "tool": "authz-broker",
-          "without": "AgentXDR alerts only: it pulls no broker decisions"
+          "env": [
+            "AGENTXDR_BROKER_URL",
+            "AGENTXDR_BROKER_TOKEN",
+            "AGENTXDR_BROKER_CONTAIN_TOKEN"
+          ],
+          "set": {
+            "AGENTXDR_BROKER_URL": "http://authz-broker:8440"
+          },
+          "mint": [
+            {
+              "key": "AGENTXDR_BROKER_TOKEN",
+              "service": "authz-broker",
+              "name": "agentxdr-feed-{home_id}",
+              "command": [
+                "aab-entrypoint",
+                "token",
+                "create",
+                "agentxdr-feed-{home_id}",
+                "--roles",
+                "auditor"
+              ]
+            },
+            {
+              "key": "AGENTXDR_BROKER_CONTAIN_TOKEN",
+              "service": "authz-broker",
+              "name": "agentxdr-contain-{home_id}",
+              "command": [
+                "aab-entrypoint",
+                "token",
+                "create",
+                "agentxdr-contain-{home_id}",
+                "--roles",
+                "responder"
+              ]
+            }
+          ],
+          "join": {
+            "service": "agentxdr",
+            "network": "default"
+          },
+          "wired": "AgentXDR reads the broker's decision feed and can contain agents through it, but it stays in shadow mode, so containment records not_acted: to act, set AGENTXDR_MODE=enforce in {dir}/run/.env (outside the links block), name the mode in no other place (AgentXDR does not start when two places name different modes) and recreate AgentXDR (docker compose up -d in {dir}/run)",
+          "without": "AgentXDR alerts only: it pulls no broker decisions and contains no agent through the broker"
         }
-      ]
+      ],
+      "stack_overlay": {
+        "file": "agentxdr.bps.yaml",
+        "why": "joins AgentXDR to the dashboard's internal xdr network as agentxdr, so the dashboard's AgentXDR light can read its /health"
+      },
+      "note": "A new AgentXDR node writes its first-run tokens (collector, operator) to {dir}/run/first-run-tokens (mode 0600), never to the screen: store them in your vault, then delete the file. A node kept from an earlier install writes none and keeps its earlier credentials."
     },
     {
       "name": "runtime-security",
@@ -302,9 +360,9 @@
       "description": "Agent identity, behaviour monitoring, SOC 2 evidence",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-runtime-security",
-      "ref": "v2.0.11",
-      "commit": "4d240e6f54b407deea84f7f05fc8a29867f19388",
-      "version": "2.0.11",
+      "ref": "v2.1.0",
+      "commit": "ae6be88fe10db6e5daa15f6042e73d3ffe97054e",
+      "version": "2.1.0",
       "env_file": "{dir}/.env",
       "env_example": "{dir}/.env.example",
       "secrets": [
@@ -327,7 +385,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -362,7 +421,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "optional_links": [
         {
@@ -391,9 +451,9 @@
       "description": "Turns web pages and documents into clean Markdown",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-markdown-for-agents",
-      "ref": "v1.1.7",
-      "commit": "d600ab641cb58415192bcfa8c8acf9ec2886280e",
-      "version": "1.1.7",
+      "ref": "v1.2.1",
+      "commit": "384e4abdaed714610d282f28a46157e91a2b6112",
+      "version": "1.2.1",
       "install": {
         "command": "docker compose up -d --build",
         "cwd": "{dir}",
@@ -409,7 +469,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       }
     },
     {
@@ -441,7 +502,8 @@
       },
       "compose": {
         "dir": "{dir}",
-        "args": []
+        "args": [],
+        "networks": 1
       },
       "note": "it lists the folders beside its own checkout until DOCS_HOST_ROOT in {dir}/.env names your projects folder; then run: cd {dir} && docker compose up -d"
     },
@@ -457,7 +519,8 @@
         "metrics-engine",
         "a2a-gateway",
         "runtime-security",
-        "docs-portal"
+        "docs-portal",
+        "authz-broker"
       ],
       "install": {
         "command": "docker compose --env-file {stack_env} --env-file tools.env pull && docker compose --env-file {stack_env} --env-file tools.env up -d",
@@ -491,7 +554,8 @@
           "{stack_env}",
           "--env-file",
           "tools.env"
-        ]
+        ],
+        "networks": 9
       },
       "backup": "tools-profile",
       "note": "open http://localhost:8080 to set it up (docs/install.md, step 3)"
@@ -526,7 +590,8 @@
         "args": [
           "-p",
           "bulletproofsoftware-codehardener"
-        ]
+        ],
+        "networks": 2
       }
     },
     {
@@ -542,8 +607,74 @@
       "kind": "service",
       "title": "Authz broker",
       "description": "Agent authorization and a signed decision ledger",
-      "status": "coming-soon",
-      "reason": "v0.3.0 has its own install.sh, but the picker does not run it yet (its first run prints the broker's tokens)"
+      "status": "available",
+      "repo": "BulletproofSoftwareAI/bulletproof-authz-broker",
+      "ref": "v0.5.0",
+      "commit": "5ef4282d9b118ed2c399ed0c71e6ff716aa9910b",
+      "version": "0.5.0",
+      "env_file": "{dir}/run/.env",
+      "install": {
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/releases/download/v0.5.0/install.sh",
+        "sha256": "19dc1611fc206fbf7967023074e977fa27d33bce71cc2c84168e7e65cdf518ce",
+        "command": "sh install.sh --tokens-out {dir}/run/first-run-tokens",
+        "cwd": "{dir}",
+        "env": {
+          "AAB_HOME": "{dir}/run",
+          "AAB_PROJECT": "bp-authz-broker-{home_id}",
+          "AAB_IMAGE": "",
+          "AAB_SKIP_VERIFY": ""
+        },
+        "steps": [
+          [
+            "sh",
+            "install.sh",
+            "--tokens-out",
+            "{dir}/run/first-run-tokens"
+          ]
+        ],
+        "needs": {
+          "cosign": "the broker's install.sh checks its release image's signature with cosign (https://docs.sigstore.dev/cosign/system_config/installation/)"
+        }
+      },
+      "compose": {
+        "dir": "{dir}/run",
+        "args": [
+          "-f",
+          "{dir}/run/compose.yaml",
+          "-p",
+          "bp-authz-broker-{home_id}"
+        ],
+        "networks": 1
+      },
+      "note": "A new broker node writes its first-run tokens (pep, operator, approver) to {dir}/run/first-run-tokens (mode 0600), never to the screen: store them in your vault, then delete the file. A node kept from an earlier install writes none and keeps its earlier credentials.",
+      "optional_links": [
+        {
+          "tool": "agentxdr",
+          "env": [
+            "AAB_AGENTXDR_URL",
+            "AAB_AGENTXDR_TOKEN"
+          ],
+          "set": {
+            "AAB_AGENTXDR_URL": "http://agentxdr:8701"
+          },
+          "mint": [
+            {
+              "key": "AAB_AGENTXDR_TOKEN",
+              "service": "agentxdr",
+              "name": "authz-broker-hold-{home_id}",
+              "command": [
+                "sh",
+                "-c",
+                "out=$(agentxdr token create --name \"$1\" --role ingest) || exit; printf '%s\\n' \"$out\" | awk 'p { print; exit } /\\(shown once\\):$/ { p = 1 }'",
+                "sh",
+                "authz-broker-hold-{home_id}"
+              ]
+            }
+          ],
+          "wired": "the broker asks AgentXDR to check each call before it answers (POST /v1/check): with AGENTXDR_MODE=enforce, AgentXDR holds unlabeled, irreversible and financial calls and exfiltration for a verdict, and can then contain the agent; whenever AgentXDR cannot answer (stopped, restarting or upgrading), in either mode, the broker holds unlabeled, irreversible and financial calls and lets read_only and reversible calls through",
+          "without": "the broker does not ask AgentXDR to check a call before it answers, so AgentXDR cannot hold a call policy allows, and AgentXDR learns no sink trust from the broker, so its exfiltration rule and the contain-exfiltration playbook never fire"
+        }
+      ]
     },
     {
       "name": "process-knowledge-mcp",

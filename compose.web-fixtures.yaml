@@ -1,0 +1,129 @@
+# TEST ONLY (G6): the fixtures of tests/container/test_web_read.py, merged after compose.yaml
+# and compose.test.yaml by the harness (stack_factory(extra_files=...)). A user's stack never
+# reads this file: compose reads only compose.yaml (and an override file, which is never
+# committed) unless -f names another. markdown-for-agents, a2a-gateway, the broker and its
+# policy are the shipped ones; nothing here switches a check off. The test grants its own agent
+# class in the live policy, never in the shipped starter policy.
+#
+# - web-fixture: a network with a public-unicast subnet, 11.0.1.0/24 (beside the egress
+#   fixtures' 11.0.0.0/24, never overlapping it), so the converter's SSRF guard and the broker
+#   adapter's address check, which both refuse private, loopback and link-local addresses,
+#   need no test knob. internal: true, so nothing on it has a route out.
+# - web-page (11.0.1.10): the page host, answering on port 80 to the names
+#   pages.web-fixture.test (the host the test grants) and other.web-fixture.test (a host it
+#   does not), with one HTML article on /article, long enough for the converter (30 tokens
+#   at least). It logs one line per request with the Host it was asked for, so a test proves
+#   what was and was not fetched.
+# - web-stub-converter (11.0.1.11, stub-converter.web-fixture.test:8090): a converter that
+#   answers GET /md with 200 text/markdown and the page WITHOUT the untrusted-web-content
+#   envelope, which the real converter never does with the envelope on. Only the unframed-page
+#   test points the gateway's route at it (in a process of its own); it logs each request.
+# - markdown-for-agents and a2a-gateway join web-fixture: the converter fetches the page there,
+#   and the gateway resolves the page's host for its own address check.
+
+x-fixture: &fixture
+  image: ${BP_PYTHON_SERVICES_IMAGE:?use --env-file dev.env}
+  pull_policy: never
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  init: true
+  # Long-running, as the stack's long-running services (compose.egress-fixtures.yaml says why).
+  restart: unless-stopped
+  tmpfs:
+    - /tmp
+
+services:
+  web-page:
+    <<: *fixture
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-web-page
+    user: "7493:7493"
+    # Port 80 without a capability.
+    sysctls:
+      net.ipv4.ip_unprivileged_port_start: "0"
+    entrypoint:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - |
+        import http.server
+        PAGE = (b"<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+                b"<title>Fixture page title, as the page itself claims it</title>"
+                b"<meta name=\"description\" content=\"A plain description of the fixture "
+                b"article, written long on purpose so that the converter has to cut it short "
+                b"before it reaches the agent that reads it.\"></head><body><main><article>"
+                b"<h1>Field notes on reading a page</h1>"
+                b"<p>This article is a fixture of the page-read test. It describes, in plain "
+                b"prose, how a service turns a web page into markdown for an agent to read. "
+                b"The page is fetched, its main text is extracted, and the result is handed "
+                b"back as data, inside a frame that marks where the page begins and ends.</p>"
+                b"<p>The frame lets the agent that receives the page tell it apart from its own "
+                b"instructions. Nothing on the page can grant the agent more authority than "
+                b"its own grant gives it, and a page that is not inside the frame is refused "
+                b"before the agent ever sees it.</p>"
+                b"<p>A second paragraph of ordinary text keeps the article above the converter's "
+                b"minimum length, so the static extraction is used and no browser is needed. "
+                b"The weather was mild, the river was calm, and the notes ended here.</p>"
+                b"</article></main></body></html>")
+        class Page(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                host = (self.headers.get("Host") or "-").replace(" ", "_")
+                print(f"web-page: GET {self.path} host={host}", flush=True)
+                body, status = (PAGE, 200) if self.path.split("?", 1)[0] == "/article" else (b"not found", 404)
+                self.send_response(status)
+                self.send_header("Content-Type", "text/html; charset=utf-8" if status == 200 else "text/plain")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, *args):
+                pass
+        http.server.ThreadingHTTPServer(("0.0.0.0", 80), Page).serve_forever()
+    networks:
+      web-fixture:
+        ipv4_address: 11.0.1.10
+        aliases: [pages.web-fixture.test, other.web-fixture.test]
+
+  web-stub-converter:
+    <<: *fixture
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-web-stub-converter
+    user: "7494:7494"
+    entrypoint:
+      - /usr/bin/python3
+      - -I
+      - -c
+      - |
+        import http.server
+        BODY = (b"# Field notes on reading a page\n\nThis answer is the page's text with no "
+                b"untrusted-web-content envelope around it.\n")
+        class Stub(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                print(f"web-stub-converter: GET {self.path.split('?', 1)[0]}", flush=True)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/markdown; charset=utf-8")
+                self.send_header("Content-Length", str(len(BODY)))
+                self.end_headers()
+                self.wfile.write(BODY)
+            def log_message(self, *args):
+                pass
+        http.server.ThreadingHTTPServer(("0.0.0.0", 8090), Stub).serve_forever()
+    networks:
+      web-fixture:
+        ipv4_address: 11.0.1.11
+        aliases: [stub-converter.web-fixture.test]
+
+  markdown-for-agents:
+    networks:
+      web-fixture:
+        ipv4_address: 11.0.1.5
+
+  a2a-gateway:
+    networks:
+      web-fixture:
+        ipv4_address: 11.0.1.6
+
+networks:
+  web-fixture:
+    internal: true
+    ipam:
+      config:
+        - subnet: 11.0.1.0/24

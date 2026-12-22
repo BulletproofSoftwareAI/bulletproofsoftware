@@ -943,7 +943,8 @@ step_licences() {
     pass_check licences
 }
 
-# fetch_vendor_images ARCH: compose.yaml's vendor images (pgvector, qdrant, valkey), each by its
+# fetch_vendor_images ARCH: compose.yaml's vendor images (pgvector, qdrant, valkey and, since G6,
+# markdown-for-agents' release image), each by its
 # digest, for linux/ARCH. The suite never pulls (tests/container/compose_harness.py), and with
 # the containerd image store an image held for one platform is "found but does not provide" the
 # other: the 1.0.0 dry run of 2026-11-27 failed its amd64 smoke test on qdrant that way. A pull
@@ -1040,6 +1041,10 @@ step_manifest() {
         git show "$commit:codehardener/$_ch" >"$_out/$_ch" ||
             die "codehardener/$_ch could not be read from commit $commit."
     done
+    # AgentXDR beside the stack (C5.3): the overlay the picker writes into AgentXDR's folder
+    # while the dashboard is installed (catalog.json, stack_overlay), from the same commit.
+    git show "$commit:agentxdr/agentxdr.bps.yaml" >"$_out/agentxdr.bps.yaml" ||
+        die "agentxdr/agentxdr.bps.yaml could not be read from commit $commit."
     # The picker (reset plan section 3): one command for any one tool, any few, or all of them,
     # and the catalog it reads, from the same commit.
     for _pk in bulletproof-install.sh catalog.json; do
@@ -1063,6 +1068,7 @@ step_manifest() {
             "- compose.yaml and compose.yaml.sha256: the stack and its checksum." \
             "- images.lock: the images above, as the env file compose reads." \
             "- codehardener-setup.sh and codehardener.bps.yaml: Code Hardener beside the stack (optional; docs/install.md, step 4)." \
+            "- agentxdr.bps.yaml: AgentXDR beside the stack, so the dashboard can read its health; the picker uses it (docs/install.md, \"Pick your tools\")." \
             "- bulletproof-install.sh and catalog.json: the picker, to install any one tool, any few or all of them (docs/install.md, \"Pick your tools\")." \
             "- sbom-<role>-<platform>.spdx.json: one SBOM per image and platform." \
             "- licences.md: the licence inventory made from the SBOMs." \

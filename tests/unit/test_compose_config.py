@@ -55,7 +55,9 @@ SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "e
             "ollama-relay", "bphome", "front", "egress", "claude-install", "workspace",
             "judge-dir",
             # The AAB release (v1.0.4): the agent authorization broker, in its own container.
-            "authz-broker"}
+            "authz-broker",
+            # G6: the converter of a2a-gateway's page-read route, the component's own image.
+            "markdown-for-agents"}
 ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup", "claude-install", "judge-dir"}
 # init and its twin pre-init (Task 8.1, review 1, finding 1): one block, two commands
 # (init_twin_violations); what a rule says of init's mounts and groups holds for both.
@@ -90,9 +92,14 @@ VENDOR_IMAGES = {
               "8c215051dc7bc15221b5f89c100a84a4b04d0dd8497fb73e6fa86fc948d1a41d",
     "valkey": "valkey/valkey:8.1.10-alpine3.24@sha256:"
               "081c2f5cb575efc901aa80ff9cdbd1ec6a301682fd35e1ebb4b0990a4a4a8507",
+    # G6: markdown-for-agents' own signed release image (components.lock v1.2.1; its digest
+    # is catalog/marketplace-services.json's), not one the stack builds.
+    "markdown-for-agents": "ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1"
+                           "@sha256:eb7e83bf16a784daa7d59bffec19b47caaa7774bdc3330cf649d537bfb8ee363",
 }
 # Vendor users, verified against the pulled images (compose.yaml "verified:" lines).
-VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000"}
+VENDOR_USERS = {"postgres": "999:999", "qdrant": "1000:1000", "valkey": "999:1000",
+                "markdown-for-agents": "1002:1002"}
 # Which secrets directory (secret-groups service) each container mounts. front, Caddy alone
 # since Milestone 3 (slice S1), is not here: it mounts none. egress holds no credential (spec
 # M4, section 2 table: "none (it holds no credential)"), so it has no row and mounts nothing of
@@ -430,7 +437,8 @@ def test_own_images_use_the_in_image_check():
                 continue
             assert spec["healthcheck"]["test"] == ["CMD", "/opt/bp/bin/healthcheck"], name
             checked.add(name)
-    assert checked == set(long_running(base())) - STORES
+    # G6: markdown-for-agents runs its own vendor image, with its own check (VENDOR_IMAGES).
+    assert checked == set(long_running(base())) - set(VENDOR_IMAGES)
 
 
 # --- networks ------------------------------------------------------------------------
@@ -451,8 +459,10 @@ def test_stores_only_on_internal_network():
         elif name == "bphome":
             # The home app: the stores and gateways it probes, the exporter on work, and
             # since Task 3.3 edge, the only way out, for the setup form's Ollama check; since
-            # slice S9 agent, for the Terminal light (workspace:8099).
-            assert nets == {"edge", "internal", "work", "agent"}
+            # slice S9 agent, for the Terminal light (workspace:8099); since C5.3 xdr, for the
+            # AgentXDR light (agentxdr:8701, AgentXDR's own project beside the stack); since G6
+            # web-health, for the Page converter light (markdown-for-agents:8090), never web.
+            assert nets == {"edge", "internal", "work", "agent", "xdr", "web-health"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "egress":
             # Task 4.10: the one way out besides the front door (spec M4, section 2).
@@ -479,6 +489,16 @@ def test_stores_only_on_internal_network():
             # F3: the stores and the Ollama relay on internal; agent, where the terminal
             # reaches its gateway. Both internal; nothing published.
             assert nets == {"internal", "agent"}
+            assert not spec.get("ports") and not spec.get("expose")
+        elif name == "a2a-gateway":
+            # G6: internal, as every service, and web, where it reaches markdown-for-agents,
+            # the converter of its page-read route (v1.4.0). web is internal.
+            assert nets == {"internal", "web"}
+        elif name == "markdown-for-agents":
+            # G6: web, where a2a-gateway reaches it, and web-health, where bphome reads its
+            # health for its light; it reaches no store and nothing outside (both are
+            # internal). Nothing published.
+            assert nets == {"web", "web-health"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name in INIT_TWINS:
             # init generates the secrets the stores read, so it runs before them, offline;
@@ -648,9 +668,14 @@ def test_stores_not_reachable_from_host_config():
 # the terminal's validation-gate judge reaches the user's Ollama through it; agent is internal,
 # so the relay gains no route out (JUDGE_ROUTE pins its allow list and networks).
 OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
+# G6: web holds a2a-gateway and markdown-for-agents, the converter of its page-read route, and
+# nothing else; internal, so the converter has no route out in this release. web-health holds
+# markdown-for-agents and bphome, which reads its health for the light, and nothing else.
 NETWORK_MEMBERS = {"install": {"egress", "claude-install"},
                    "agent": {"egress", "workspace", "front", "bphome", "ollama-relay",
-                             "memory-mcp"}}
+                             "memory-mcp"},
+                   "web": {"a2a-gateway", "markdown-for-agents"},
+                   "web-health": {"bphome", "markdown-for-agents"}}
 # The host-stores profile (opt-in, memory migration plan gap 7a): its relay publishes Postgres
 # and Qdrant on 127.0.0.1, so its own network, host-stores, cannot be internal. The network
 # holds the relay alone, which holds no secret, group or volume; a default install has neither
@@ -1460,10 +1485,11 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # so since the merge of Milestone 3 front is not on the list (docs/m4-test-rules.md).
 # authz-broker (the AAB release): a2a-gateway, its one policy enforcement point, which asks
 # it for a decision before every invoke, and bphome, which reads its health for the light.
-# front is not on the list: Caddy routes none of its paths; the operator uses
-# authz-broker-admin inside the container (docs/trust.md).
+# Since the owner's decision DEC-17, option (a) (2026-12-17), front too: Caddy's read-only
+# console route (/authz/console/ and the console's own reads); the operator still changes the
+# policy with authz-broker-admin inside the container (docs/trust.md).
 REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
-         "authz-broker": ["a2a-gateway", "bphome"],
+         "authz-broker": ["front", "bphome", "a2a-gateway"],
          "a2a-gateway": ["front", "bphome"], "runtime-security": ["front", "bphome"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
          "docs-portal": ["front", "bphome"], "memory": ["bphome"],
@@ -1477,19 +1503,27 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
 # asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge,
 # and since slice S9 the terminal's light on agent. The Ollama relay (M10) reaches the user's
 # Ollama through edge, and nothing on work, and is on agent for the terminal's judge (Task
-# 4.3); egress is the workspace's way out (Task 4.10).
-SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent"},
+# 4.3); egress is the workspace's way out (Task 4.10). C5.3: the home app is the one service
+# on xdr, AgentXDR's way in (tests/unit/test_agentxdr_beside.py). G6: and on web-health, for
+# the Page converter light.
+SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent", "xdr", "web-health"},
                     "ollama-relay": {"edge", "internal", "agent"},
                     "egress": {"edge", "install", "agent"},
                     # F3: internal for the stores and the Ollama relay, agent where the
                     # terminal reaches its gateway; both internal, so no way out.
-                    "memory-mcp": {"internal", "agent"}}
+                    "memory-mcp": {"internal", "agent"},
+                    # G6: web, where the page-read route reaches markdown-for-agents;
+                    # internal, so no way out.
+                    "a2a-gateway": {"internal", "web"}}
 # The one service container that holds no secret and keeps no state (the merge of Milestone
 # 3): the Ollama relay reads no credential and sends none. It mounts nothing but, since W12
 # (2026-11-23), the settings volume, read-only: the setup page's Ollama address (SHARES).
 MOUNTS_NOTHING = {"ollama-relay"}
 # Service containers that hold no credential and so mount no secrets directory (Task 4.10).
-CREDENTIAL_FREE = {"egress"}
+# G6: markdown-for-agents too (the component's own image, not a gateway service container): no
+# secret, no volume, nothing init writes; it waits for init alone (DEPENDS) and touches no data
+# while a restore loads (restore_chain_violations).
+CREDENTIAL_FREE = {"egress", "markdown-for-agents"}
 # The uids containers share by design: the init image's three one-shots as 7000 (init,
 # pre-init and firststart; Revision 7 and Task 8.1), and the home app's with judge-dir (Marc's
 # ruling (6), 2026-11-20: the owner of bphome-data's root makes its judge/ as itself, so no
@@ -1628,6 +1662,21 @@ def test_reachability_matches_the_design():
     gateway = (PY_ROOTFS / "opt" / "bp" / "libexec" / "stack-gateway").read_text()
     assert 'env.get("BP_GATEWAY_HEALTH", "8099")' in gateway
     assert 'env.get("BP_GATEWAY_LISTEN", "0.0.0.0")' in gateway
+
+
+def test_authz_broker_admin_writes_are_pinned_off():
+    """The owner's decision DEC-17, option (a) (2026-12-17): the broker's console is reachable
+    through the front door read-only, and its writes stay on the CLI. compose pins
+    AAB_ADMIN_WRITES to "0" on the broker (its launcher refuses any other value,
+    test_authz_broker_runtime.py), so enroll and apply-grant answer 403 with the command to
+    run; no other service sets it."""
+    for cfg in (base(), merged()):
+        for name, spec in services(cfg).items():
+            env = spec.get("environment") or {}
+            if name == "authz-broker":
+                assert env.get("AAB_ADMIN_WRITES") == "0", env
+            else:
+                assert "AAB_ADMIN_WRITES" not in env, name
 
 
 def test_qdrant_writable_tmpfs_carry_its_user():
@@ -2663,6 +2712,11 @@ DEPENDS = {
     "front": {"init": DONE, "bphome": HEALTHY},
     # Task 4.10: no volume, no secret, nothing init writes; it waits for nothing.
     "egress": {},
+    # G6: markdown-for-agents uses nothing init writes either, but waits for it like every
+    # container but egress (tests/unit/test_bphome.py, the one-light rule): it starts only on
+    # a stack whose version check passed. a2a-gateway does not wait for it (a page read while
+    # it is down is refused, 502 content: the converter is unreachable).
+    "markdown-for-agents": {"init": DONE},
     # Task 4.1: init first (it gives the empty claude-code volume its owner), and egress
     # healthy (its one way out). The terminal waits for it (slice S9).
     "claude-install": {"init": DONE, "egress": HEALTHY},
@@ -2827,7 +2881,8 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                 assert spec["image"] == image, (role, name)
                 assert ("build" in spec) is (name == ROLE_BUILDER[role]), (role, name)
         own = {n for c in roles.values() for n in c}
-        assert own == set(services(cfg)) - STORES, own
+        # G6: and markdown-for-agents, the component's own released image (VENDOR_IMAGES).
+        assert own == set(services(cfg)) - set(VENDOR_IMAGES), own
     assert set(role_containers(base())["init"]) == {"init", "pre-init", "firststart", "judge-dir"}
     assert set(role_containers(base())["python-services"]) == {"event-router", "a2a-gateway",
                                                                 "runtime-security",
@@ -3510,6 +3565,71 @@ def test_pids_limits_are_the_terminal_s_and_the_installer_s_only():
             "workspace", "claude-install"}
 
 
+# --- markdown-for-agents, the page-read route's converter (G6) -------------------------
+
+# Its environment is the converter's own settings and nothing else: detection and the envelope
+# on, no trusted host (a trusted host is served unframed, so every read of it is refused), and
+# what the stack does not use off (documents, the Playwright browser, the classifier, which
+# would call an Ollama it cannot reach). No variable names a secret, an address or a file.
+MFA_ENV = {"INJECTION_DETECTION": "on", "INJECTION_ENVELOPE": "on", "INJECTION_TRUSTED_HOSTS": "",
+           "INJECTION_CLASSIFIER": "off", "DOC_CONVERSION": "off", "PLAYWRIGHT_ENABLED": "false"}
+MFA_KEYS = {"image", "container_name", "user", "init", "environment", "tmpfs", "networks",
+            "healthcheck", "read_only", "cap_drop", "security_opt", "restart", "depends_on"}
+
+
+def web_violations(cfg: dict, raw: dict | None = None) -> list[str]:
+    """G6: markdown-for-agents runs its pinned release image as the image's user, hardened, on
+    web and web-health, with the converter's own settings only (MFA_ENV), no volume, secret,
+    group or port, waiting for init alone (DEPENDS), and a health check that fails unless its
+    /health reports the envelope on and no trusted host. web is internal and holds it and
+    a2a-gateway only; web-health is internal and holds it and bphome only (its light)."""
+    out = []
+    spec = services(cfg).get("markdown-for-agents")
+    if spec is None:
+        return ["there is no markdown-for-agents service"]
+    for key in sorted(set(spec) - MFA_KEYS - {"command", "entrypoint", "pull_policy"}):
+        out.append(f"markdown-for-agents sets {key}")
+    if spec.get("command") or spec.get("entrypoint"):
+        out.append("markdown-for-agents replaces its image's command")
+    if spec.get("image") != VENDOR_IMAGES["markdown-for-agents"]:
+        out.append(f"markdown-for-agents runs {spec.get('image')}")
+    if spec.get("user") != VENDOR_USERS["markdown-for-agents"] or spec.get("init") is not True:
+        out.append("markdown-for-agents is not the image's user under Docker's init")
+    if (spec.get("environment") or {}) != MFA_ENV:
+        out.append(f"markdown-for-agents' environment is {spec.get('environment')!r}")
+    if spec.get("tmpfs") != ["/tmp:uid=1002,gid=1002,mode=0700"]:
+        out.append(f"markdown-for-agents' tmpfs is {spec.get('tmpfs')!r}")
+    if set(spec.get("networks") or {}) != {"web", "web-health"}:
+        out.append(f"markdown-for-agents joins {sorted(spec.get('networks') or {})}")
+    if set(spec.get("depends_on") or {}) != {"init"}:
+        out.append(f"markdown-for-agents waits for {sorted(spec.get('depends_on') or {})}")
+    test = " ".join((spec.get("healthcheck") or {}).get("test") or [])
+    for needle in ('h.get("envelope") == "on"', 'h.get("trusted_hosts") == []',
+                   'h.get("status") == "ok"', 'h.get("injection") == "on"',
+                   "sys.exit(0 if ok else 1)", '"127.0.0.1", 8090'):
+        if needle not in test:
+            out.append(f"markdown-for-agents' health check does not check {needle}")
+    web = (cfg.get("networks") or {}).get("web") or {}
+    if web.get("internal") is not True:
+        out.append("web is not internal")
+    members = {n for n, sp in services(cfg).items() if "web" in (sp.get("networks") or {})}
+    if members != {"a2a-gateway", "markdown-for-agents"}:
+        out.append(f"web holds {sorted(members)}")
+    health = (cfg.get("networks") or {}).get("web-health") or {}
+    if health.get("internal") is not True:
+        out.append("web-health is not internal")
+    members = {n for n, sp in services(cfg).items()
+               if "web-health" in (sp.get("networks") or {})}
+    if members != {"bphome", "markdown-for-agents"}:
+        out.append(f"web-health holds {sorted(members)}")
+    return out
+
+
+def test_markdown_for_agents_is_the_pinned_converter_on_web_and_web_health():
+    for cfg in (base(), merged()):
+        assert web_violations(cfg) == []
+
+
 # --- mutants that must stay killed ---------------------------------------------------
 
 # The exporter's health check lines in compose.yaml (M4 slice S8), the anchor of its mutants.
@@ -3540,6 +3660,7 @@ RULES = {
     "judge-choice": judge_choice_violations,
     "judge-dir": judge_dir_violations,
     "pids": lambda cfg, raw: pids_limit_violations(cfg),
+    "web": web_violations,
 }
 # The terminal's health check lines in compose.yaml (M4 slice S9), the anchor of its mutants.
 WORKSPACE_HEALTH = (
@@ -3830,9 +3951,37 @@ MUTANTS = [
     ("egress-health-exit-0", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress\n",
      "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-egress\n"
      '    healthcheck: {test: ["CMD-SHELL", "exit 0"]}\n', "health"),
-    ("a2a-gateway-joins-edge", "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n",
-     "    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway\n"
-     "    networks: [internal, edge]\n", "outside"),
+    # G6: a2a-gateway's block names its networks (internal and web) since the page-read route.
+    ("a2a-gateway-joins-edge", "    networks: [internal, web]\n",
+     "    networks: [internal, web, edge]\n", "outside"),
+    ("markdown-for-agents-joins-edge", "    networks: [web, web-health]\n",
+     "    networks: [web, web-health, edge]\n", "outside"),
+    ("markdown-for-agents-envelope-off", '      INJECTION_ENVELOPE: "on"\n',
+     '      INJECTION_ENVELOPE: "off"\n', "web"),
+    ("markdown-for-agents-trusts-a-host", '      INJECTION_TRUSTED_HOSTS: ""\n',
+     '      INJECTION_TRUSTED_HOSTS: "pages.example.com"\n', "web"),
+    ("markdown-for-agents-documents-on", '      DOC_CONVERSION: "off"\n',
+     '      DOC_CONVERSION: "on"\n', "web"),
+    ("markdown-for-agents-other-image",
+     "    image: ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1@sha256:",
+     "    image: ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.2@sha256:",
+     "web"),
+    ("markdown-for-agents-health-skips-envelope", '          and h.get("envelope") == "on" and ',
+     '          and ', "web"),
+    ("markdown-for-agents-gains-a-volume", "    networks: [web, web-health]\n",
+     "    networks: [web, web-health]\n    volumes: [{type: volume, source: settings, "
+     "target: /settings, read_only: true}]\n", "web"),
+    ("markdown-for-agents-joins-internal", "    networks: [web, web-health]\n",
+     "    networks: [web, web-health, internal]\n", "web"),
+    # G6: the home app reads the converter's health on web-health, never on web, where it
+    # would be beside a2a-gateway past its relay.
+    ("bphome-joins-web", "    networks: [edge, internal, work, agent, xdr, web-health]\n",
+     "    networks: [edge, internal, work, agent, xdr, web-health, web]\n", "web"),
+    ("a2a-gateway-joins-web-health", "    networks: [internal, web]\n",
+     "    networks: [internal, web, web-health]\n", "web"),
+    ("web-health-not-internal", "  web-health:\n    internal: true\n", "  web-health: {}\n",
+     "outside"),
+
     ("project-state-joins-agent", "    networks: [work]\n", "    networks: [work, agent]\n",
      "outside"),
     ("project-state-joins-install", "    networks: [work]\n", "    networks: [work, install]\n",

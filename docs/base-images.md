@@ -588,6 +588,46 @@ all ten images (five roles, two platforms) and `risk: passed`. `trivy image` of 
 node-services images reports 0 on both platforms; the same command on the v1.0.4 front image lists
 the seven findings above.
 
+## Re-pin of glibc-2.44 (2026-12-19)
+
+**Why.** The hosted `release.yml` run 50497320514 on tag v1.0.5 stopped at image-risk on its first
+image, `init (amd64)`: trivy's database of 2026-12-19 reports **CVE-2026-136270** (HIGH) in
+`glibc-2.44`, `glibc-2.44-locale-posix`, `ld-linux-2.44` and `libcrypt1-2.44` at 2.44-r9, fixed in
+2.44-r34. The risk step stops at the first failing image, but every role image installs these four
+pins: `build/wolfi-python.lock` in init, python-services, node-services and front, and
+`build/wolfi-workspace.lock` (which carries the same lines) in workspace.
+
+**The rule that admits it: security (D1), not an exception.** 2.44-r34 (`t:` of
+**2026-12-13T22:35:01Z** for all four packages, the same in the aarch64 and x86_64 APKINDEX of
+`apk.cgr.dev/chainguard`, fetched 2026-12-19 through `apk update` in the pinned base) is 6 days old
+and would be cooled only on 2026-12-27. It is Wolfi's rebuild of the **same upstream 2.44** as the
+cooled 2.44-r9 (`t:` 2026-10-21T20:00:37Z), with the same dependencies on both architectures (the
+glibc-2.44 package depends on `ld-linux-2.44` at its own build, `glibc-2.44-locale-posix`, `libgcc`,
+`wolfi-baselayout` and the `merged-*` names; `libcrypt1-2.44` adds `libxcrypt`, unversioned).
+Wolfi's security database (`packages.wolfi.dev/os/security.json`, read 2026-12-19) records
+`glibc-2.44` 2.44-r34 as the fix for CVE-2026-136270 and CVE-2026-146838. This is exactly the
+`security` rule of the owner's 2026-11-08 ruling, read strictly as D1: a same-upstream Wolfi
+rebuild of a cooled build, recorded as the fix for the listed CVEs. So the installer admits it as
+it stands, with no new ruling and no change to `check_exception`:
+
+```
+glibc-2.44=2.44-r34 security built=2026-12-13 fixes=CVE-2026-136270,CVE-2026-146838 rebuild_of=2.44-r9@2026-10-21
+```
+
+The same form for the three other packages, in both locks. The cutoff (2026-11-23) and every other
+pin are unchanged. Like every `security` pin, the four skip the 14-day build-time cooldown; their
+`rebuild_of` build (2.44-r9) must still be cooled and 14 days old, and both builds' dates are checked
+against the signed index at build time. At a re-pin whose cutoff is on or after 2026-12-13 the
+installer refuses the lines ("pin it as cooled").
+
+**Build and re-scan (2026-12-19, linux/amd64 and linux/arm64).** `sh build/release.sh --version
+0.1219.1 components build export risk` on commit `cb32662a` (a throwaway version, so the local
+1.0.5 tags were not touched) built every role image for both platforms. Every install logged
+`signed APKINDEX: <n> pins and 4 rebuild_of builds listed with the recorded build dates`, and each
+exported filesystem's `usr/lib/apk/db/installed` lists the four packages at 2.44-r34. The risk step
+printed `operating system wolfi: 0 fixable HIGH or CRITICAL finding(s)` for all ten images (five
+roles, two platforms) and `risk: passed`.
+
 ## Decision D2: Caddy built from source
 
 > [!note] Made autonomously during the owner's flight 2026-11-08; **confirmed by the owner on 2026-11-10**
@@ -1536,6 +1576,19 @@ Docker behaviour the init design relies on, checked the same day: an empty named
 image mount point's owner and mode on its first mount, through a **read-only** mount too (probe
 image with `/mnt/v` at `999:999 0700`: the volume root became `999 999 700`). That is why `-init`
 pre-creates each mount point per `volume-owners`.
+
+## markdown-for-agents' release image (G6, 2026-12-21)
+
+The stack runs `ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1`, pinned by
+digest in `compose.yaml` (an OCI index for linux/amd64 and linux/arm64), as it is released: the
+lock's `browser` role, with no image built here. Checked against that digest;
+`test_markdown_for_agents_runs_hardened_with_the_envelope_on` keeps the facts pinned on the stack.
+
+| # | Fact | Command | Result |
+|---|---|---|---|
+| 12 | it runs as its own user, 1002:1002, and its Python is `/opt/venv/bin/python` (the health check uses that Python's standard library, as the stack's own checks do, rather than the image's curl) | `docker run --rm --entrypoint sh IMAGE -c 'id; grep ^mfa: /etc/passwd /etc/group; ls -l /opt/venv/bin/python'` | `uid=1002(mfa) gid=1002(mfa)`, `mfa:x:1002:1002::/home/mfa:/bin/bash`. **True.** |
+| 13 | with the stack's settings it starts on a read-only root with no capability and a tmpfs `/tmp` owned by 1002, and `/health` reports the envelope on and no trusted host | `docker run --read-only --cap-drop ALL --security-opt no-new-privileges:true --user 1002:1002 --tmpfs /tmp -e INJECTION_ENVELOPE=on -e INJECTION_TRUSTED_HOSTS= -e DOC_CONVERSION=off -e PLAYWRIGHT_ENABLED=false IMAGE`, then `GET /health` on :8090 | 200, `"status": "ok"`, `"envelope": "on"`, `"trusted_hosts": []`, `"documents": "off"`, `"playwright": "disabled"`. **True.** |
+| 14 | the compose health check fails on a converter that reports the envelope off (or injection detection off, a trusted host, or a status other than ok) | the health check's command in that container, then again with `INJECTION_ENVELOPE=off` | exit 0 `markdown-for-agents: ok: envelope on, no trusted host`; with the envelope off, exit 1 `markdown-for-agents: not ok, or detection or the envelope off, or a trusted host`. **True.** |
 
 ## Probe-only credentials (Task 1.7, 2026-11-14)
 

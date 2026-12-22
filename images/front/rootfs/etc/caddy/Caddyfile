@@ -115,6 +115,34 @@
 #                         Milestone 3: an event, an invoke or an MCP request
 #                         may be larger than a form, and each service decides
 #                         what it reads.
+#      /authz, /authz/*   authz-broker's operator console, read-only (the owner's
+#                         decision DEC-17, option (a), 2026-12-17, as reworked
+#                         after the G4 security review), page and API alike:
+#                         first forward_auth to bphome /auth/check, the question
+#                         every page is asked (302 /setup, then 302 /login without
+#                         a session, whatever token the request carries), with
+#                         the Authorization header removed from that question.
+#                         The broker's console sends every call under /authz
+#                         with the suite's cookie (authz-broker-serve sets
+#                         AAB_CONSOLE_BASE_PATH=/authz and
+#                         AAB_CONSOLE_CREDENTIALS=same-origin) and its own bearer
+#                         token, the read-only console token (auditor). GET only,
+#                         on exactly the console's files and the read paths it
+#                         calls (one segment for a record id; any other GET 404,
+#                         the ledger export and escalations included); POST only
+#                         to exactly /authz/v1/console/signin and signout, with
+#                         one Origin, exactly this request's scheme, host and
+#                         port, and no Sec-Fetch-Site but same-origin (403),
+#                         and at most 8 KB (413); every other
+#                         method or write is answered here, 403 with the command
+#                         line to use, and never reaches the broker. The page,
+#                         its files and /authz/health get no Authorization. The bare
+#                         /authz, /authz/ and /authz/console are 308
+#                         /authz/console/. The prefix stripped; no Cookie goes
+#                         up, Set-Cookie is dropped, every answer is no-store
+#                         and nosniff, and at most 16 connections reach the
+#                         broker's relay at once (it has 256, shared with
+#                         a2a-gateway's decisions).
 #   7. The full views inside the home app's frame (the owner's ruling W12, 2026-11-23):
 #      each component's own pages under its prefix, which Caddy strips; the exact
 #      /memory, /compliance and /docs stay the home app's frame pages (8). Each UI sends
@@ -183,8 +211,10 @@
 #                         dropped (header -Set-Cookie: header_down does not reach a 101).
 #                         All measured on Caddy 2.11.7 (docs/base-images.md, "The terminal
 #                         route").
-#   9. everything else    forward_auth to bphome /auth/check: 204 lets the request
-#                         go on; any other answer (302 /setup until setup is
+#   9. everything else    forward_auth to bphome /auth/check (the Authorization
+#                         header removed from that question: a bearer token sent
+#                         to a path no route claims never reaches bphome): 204
+#                         lets the request go on; any other answer (302 /setup until setup is
 #                         complete, then 302 /login without a session) goes
 #                         to the client with its Location unchanged. The
 #                         sub-request is always a GET; bphome decides from its
@@ -327,6 +357,56 @@
 			}
 		}
 
+		@authz path /authz /authz/*
+		route @authz {
+			forward_auth bphome:8180 {
+				uri /auth/check
+				header_up X-Bp-Client-Ip {remote_host}
+				header_up -Authorization
+			}
+			header {
+				-Set-Cookie
+				Cache-Control no-store
+				X-Content-Type-Options nosniff
+				defer
+			}
+			@authz_write {
+				not method GET
+				not {
+					method POST
+					path_regexp ^/authz/v1/console/(signin|signout)$
+				}
+			}
+			header @authz_write Content-Type application/json
+			respond @authz_write `{"detail":"the console behind the front door is read-only","cli":"docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>"}` 403
+			@authz_bare path /authz /authz/ /authz/console
+			redir @authz_bare /authz/console/ 308
+			@authz_unknown {
+				method GET
+				not path_regexp ^/authz/(console/([a-z0-9][a-z0-9_-]{0,63}\.(html|css|js|svg|png|ico|woff2))?|health|v1/(whoami|policy|stats|spend|freezes|peps|tokens|ledger/verify|feed|replay|federation/quarantine)|v1/records/[A-Za-z0-9_-]{1,64})$
+			}
+			respond @authz_unknown "not found" 404
+			@authz_foreign {
+				method POST
+				expression `{http.request.header.Origin} != {http.request.scheme} + "://" + {http.request.hostport} || !({http.request.header.Sec-Fetch-Site} in ["", "same-origin"])`
+			}
+			respond @authz_foreign "forbidden origin" 403
+			@authz_tokenless path_regexp ^/authz/(console/.*|health)$
+			request_header @authz_tokenless -Authorization
+			request_body {
+				max_size 8KB
+			}
+			uri strip_prefix /authz
+			reverse_proxy authz-broker:8180 {
+				header_up -Cookie
+				transport http {
+					max_conns_per_host 16
+					dial_timeout 5s
+					response_header_timeout 30s
+				}
+			}
+		}
+
 		@memory_frame path /memory/*
 		route @memory_frame {
 			forward_auth bphome:8180 {
@@ -443,6 +523,7 @@
 		forward_auth bphome:8180 {
 			uri /auth/check
 			header_up X-Bp-Client-Ip {remote_host}
+			header_up -Authorization
 		}
 
 		@home path / /system /project /memory /codehardener /compliance /docs /prd /design /economics /approvals /terminal /approvals/events

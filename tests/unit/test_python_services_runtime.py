@@ -57,7 +57,8 @@ def free_port() -> int:
 
 
 class FakeRouter(http.server.BaseHTTPRequestHandler):
-    """Answers like event-router; ``behaviour`` switches individual answers."""
+    """Answers like event-router; ``behaviour`` switches individual answers. With "v1" its
+    /health takes the health/v1 shape (contract, name, checks) beside the older fields."""
 
     behaviour: dict = {}
 
@@ -79,9 +80,14 @@ class FakeRouter(http.server.BaseHTTPRequestHandler):
         if self.path == "/health" and b.get("plain"):
             self.reply(200, {"status": "ok"})  # some other service's /health
         elif self.path == "/health":
-            self.reply(b.get("health_status", 200), {"status": b.get("status", "ok"), "version": "1.1.2",
-                                                      "taxonomy_loaded": b.get("taxonomy", True),
-                                                      "routes_loaded": True, "dlq_pending": 0})
+            health = {"status": b.get("status", "ok"), "version": "1.1.2",
+                      "taxonomy_loaded": b.get("taxonomy", True), "routes_loaded": True,
+                      "dlq_pending": 0}
+            if b.get("v1"):
+                health.update({"contract": "health/v1", "name": "event-router",
+                               "checks": [{"name": "taxonomy", "status": health["status"],
+                                           "detail": "taxonomy and routing rules loaded"}]})
+            self.reply(b.get("health_status", 200), health)
         elif self.path.startswith("/events"):
             auth = self.headers.get("Authorization", "")
             if b.get("gate_off") or auth == f"Bearer {b.get('token', TOKEN)}":
@@ -149,9 +155,23 @@ def test_router_check_green_only_when_everything_works(router, secret_helper, tm
     assert TOKEN not in proc.stdout + proc.stderr
 
 
+def test_router_check_green_with_a_health_v1_body(router, secret_helper, tmp_path):
+    port, b = router
+    b["v1"] = True
+    proc = run_check(router_check_at(tmp_path, port), {"BP_SECRET": str(secret_helper())})
+    assert (proc.returncode, proc.stdout) == (
+        0, "event-router: ok: version 1.1.2, token enforced, routing log readable, "
+           "0 DLQ entries pending\n")
+    assert TOKEN not in proc.stdout + proc.stderr
+
+
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "GET /health answered 500"),
     ({"status": "degraded"}, "GET /health reports status 'degraded'"),
+    # health/v1: degraded answers 200, down 503; neither is healthy
+    ({"v1": True, "status": "degraded"}, "GET /health reports status 'degraded'"),
+    ({"v1": True, "status": "down", "health_status": 503}, "GET /health answered 503"),
+    ({"v1": True, "status": "down"}, "GET /health reports status 'down'"),
     ({"taxonomy": False}, "GET /health reports taxonomy_loaded = False"),
     ({"gate_off": True}, "the token gate is off: GET /events without a token answered 200"),
     ({"token": "s" * 43}, "GET /events with the token answered 401"),

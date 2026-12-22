@@ -14,7 +14,7 @@ python3 build/fetch_components.py --verify-only
 ```
 
 It reads every pinned commit from its remote with `git ls-remote` and prints
-`all 17 commits resolve`.
+`all 18 commits resolve`.
 
 ## Pins
 
@@ -26,9 +26,9 @@ pin.
 
 | Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-28 |
 |---|---|---|---|---|---|
-| a2a-gateway | bulletproof-a2a-gateway | `v1.2.17` | `9b04cf8` | python-services | 1 commit ahead (2026-12-09) |
+| a2a-gateway | bulletproof-a2a-gateway | `v1.4.1` | `58fa32d` | python-services | at the pin (2026-12-21) |
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
-| authz-broker | bulletproof-authz-broker | `v0.2.2` | `9f2c655` | python-services | at the pin (2026-12-10) |
+| authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
 | compliance | bulletproof-compliance | `v0.1.0.dev15` | `3f0af92` | python-services, workspace | 3 commits ahead |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.2.14` | `52e8d26` | workspace | at the pin (2026-12-10) |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.2.13` | `93f87d6` | workspace | at the pin (2026-12-10) |
@@ -36,7 +36,7 @@ pin.
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
 | governance | bulletproof-governance-plugin | `governance--v0.4.1` | `1dcc445` | workspace | at the pin (2026-12-10) |
-| markdown-for-agents | bulletproof-markdown-for-agents | `v1.1.6` | `9781142` | browser | 5 commits ahead |
+| markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |
 | marketplace | bulletproof-marketplace | no tag; `main` | `468e199` | workspace | at the pin (2026-12-10) |
 | memory | bulletproof-memory | `v1.1.31` | `5fe4471` | workspace, node-services, python-services | diverged: the pin is on release/1.1.x (v1.1.30 plus the AAB signer); main carries unreleased work (2026-12-09) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
@@ -58,12 +58,34 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   `build/components/memory-dashboard.sh`) and a service directory under
   `images/<image>/rootfs/opt/bp/services/`. The front door
   (`images/front/rootfs/etc/caddy/Caddyfile`) routes paths under `/api/<component>/` for
-  a2a-gateway (its keyed routes only; authz-broker has no route: docs/trust.md), event-router,
+  a2a-gateway (its keyed routes only), event-router,
   runtime-security, metrics-engine and
   compliance (`readyz` and `v1/summary` only), and, since the owner's ruling W12, three full
   views inside the frame: the memory dashboard at `/memory/*`, compliance's portal at
   `/compliance/*` and docs-portal at `/docs/*` (`/docs/`, `/docs/healthz` and `/docs/p/*`).
+  Since the owner's decision DEC-17 (2026-12-17), authz-broker's operator console, read-only:
+  its page and its API under `/authz/` (the console sends every call under the prefix with the
+  suite's cookie and the broker's read-only console token; docs/trust.md). That needs the
+  broker's `AAB_CONSOLE_BASE_PATH` and `AAB_CONSOLE_CREDENTIALS` (bulletproof-authz-broker
+  branch `feat/console-behind-front-door`, commits b7e8438 and 263748b, after v0.4.x): until
+  a broker release carries them and components.lock pins it, the pinned v0.2.2's console calls
+  the root paths, which the front door no longer routes, so its data views stay empty.
   Which of those routes need the admin's session is in [docs/trust.md](trust.md).
+- **markdown-for-agents (G6).** A compose service of its own, `markdown-for-agents`, that is
+  not built here: the lock's `browser` role is the component's own released image,
+  `ghcr.io/bulletproofsoftwareai/bulletproof-markdown-for-agents:1.2.1`, pinned by digest in
+  `compose.yaml`; there is no `images/browser/` directory and no build script. It runs as the
+  image's user (1002:1002) with the injection envelope on, no trusted host, and document
+  conversion, the browser (Playwright) and the classifier off. It is the converter of
+  a2a-gateway's page-read route (since v1.4.0, `POST /api/v1/web/read`; pinned at v1.4.1): a2a-gateway hands each read
+  to the authz broker's web adapter (aab.pep.web, from authz-broker at the pinned commit,
+  copied into a2a-gateway's environment by `build/components/a2a-gateway.sh`), which asks the
+  broker for `web.read:get` on the page's host and fetches the page through the converter.
+  It is on the internal network `web` with a2a-gateway, and on the internal network
+  `web-health` with the home app, which reads its `/health` for the System light "Page
+  converter" (green only while the envelope is on and no host is trusted): it has no route out
+  in this release, so a read of an outside page fails (502) until it is given one, and nothing
+  routes to it from the front door.
 - **Claude Code plugins in the workspace image.** conductor-kernel, conductor-dev,
   context-guard, governance, orchestrator, validation-gate and bulletproof-compliance are the
   seven plugins of the `bulletproof` marketplace (the marketplace component). The marketplace
@@ -90,9 +112,8 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   installed and enabled but records nothing: its hook script exits 0 when no `bpc` is on
   `PATH`, and its MCP server (`bpc mcp`) is not in `allowedMcpServers`, so it is blocked, as
   context-guard's is.
-- **agent-economics and markdown-for-agents.** Locked, with no compose service, build script
-  or service directory at `main`. The lock's `browser` role image (markdown-for-agents) has
-  no `images/browser/` directory at `main`.
+- **agent-economics.** Locked, with no compose service, build script or service directory
+  at `main`.
 
 The plan for each component is in [docs/plan.md](plan.md); the design in
 [docs/design.md](design.md).

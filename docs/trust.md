@@ -265,18 +265,21 @@ offline; `tests/container/test_workspace_memory_mcp.py` through the stack.
 
 ## The AAB release (2026-12-09, for v1.0.4): agent authorization
 
-bulletproof-authz-broker (AAB) v0.2.2 (v0.1.0 at the release's start; v0.2.0 on 2026-12-10 adds
+bulletproof-authz-broker (AAB) v0.5.0 (v0.1.0 at the release's start; v0.2.0 on 2026-12-10 adds
 the operator console, v0.2.1 the same day makes ledger reads take the ledger's lock, and
-v0.2.2 orders a reconstructed cross-node trail parents first) is the stack's agent authorization control plane, and
-a2a-gateway v1.2.17 its policy enforcement point:
+v0.2.2 orders a reconstructed cross-node trail parents first; v0.5.0 on 2026-12-20 serves its
+console read-only behind the suite's sign-in at /authz, G4) is the stack's agent authorization control plane, and
+a2a-gateway (v1.2.17 at the release, v1.4.0 since G6, v1.4.1 since 2026-12-21) its policy enforcement point:
 
 | Piece | What it is | Control |
 |---|---|---|
-| `authz-broker` container | -python-services, uid 7111, group 7022, network `internal` only. Its launcher (`/opt/bp/libexec/authz-broker-serve`) runs the broker on 127.0.0.1:8440 with its node key, built in memory from init's `node-seed`, and its token list (SHA-256 of each token only). | The gateway relay :8180 is its only listener; `BP_GATEWAY_ALLOW: "a2a-gateway,bphome"`: a2a-gateway for decisions, bphome for the light. No Caddy route: the front door never reaches it. No outbound traffic: the launcher clears the credential backend (`VAULT_*`, `AAB_VAULT_*`), dev credentials and the SIEM forwarder (`AAB_SIEM_*`). |
+| `authz-broker` container | -python-services, uid 7111, group 7022, network `internal` only. Its launcher (`/opt/bp/libexec/authz-broker-serve`) runs the broker on 127.0.0.1:8440 with its node key, built in memory from init's `node-seed`, and its token list (SHA-256 of each token only). | The gateway relay :8180 is its only listener; `BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway"`: a2a-gateway for decisions, bphome for the light, and (since DEC-17, below) front for the read-only console route. `AAB_ADMIN_WRITES: "0"` in compose, and the launcher refuses to start with any other value. No outbound traffic: the launcher clears the credential backend (`VAULT_*`, `AAB_VAULT_*`), dev credentials and the SIEM forwarder (`AAB_SIEM_*`). |
 | `authz-broker pep-token` | Role `pep` only. shared-secrets copies it to `/secrets/a2a-gateway/authz-broker-pep-token`. | It can ask for decisions and report outages; it cannot read the ledger, change the policy or approve anything (the broker's data/check proves the 403 on every run). |
-| `authz-broker operator-token` | Roles operator, approver and auditor: one owner per stack. Copied nowhere. | Read only in the broker's container, by its data/check and by `authz-broker-admin` (`docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>`), which send it to 127.0.0.1:8440 alone. The commands that make keys or tokens, or open the ledger with a key file, are refused there. |
+| `authz-broker operator-token` | Roles operator, approver and auditor: one owner per stack. Copied nowhere. | Read in the broker's container by its data/check and by `authz-broker-admin` (`docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>`), which send it to 127.0.0.1:8440 alone. The commands that make keys or tokens, or open the ledger with a key file, are refused there. Never typed into a browser. |
+| `authz-broker console-token` | Role auditor alone: the read-only token for the console behind the front door (DEC-17). Copied nowhere. | The owner prints it (`docker compose exec -T authz-broker /opt/bp/lib/secret authz-broker console-token`) and types it into `/authz/console/`, which keeps it in that tab's memory and sends it, under the suite's sign-in, to the broker alone: Caddy removes it from its question to the home app and keeps no access log. The broker refuses it on every write. |
 | The node id | The node key's public did:key, written by the launcher to `public/node-id` on `authz-broker-data` at every start. | a2a-gateway mounts only that directory, read-only, and pins it as `AAB_NODE_ID`, so it verifies each decision's Ed25519 signature without holding the seed (a gateway holding the seed could forge decisions and the ledger would no longer prove who decided). |
-| a2a-gateway | v1.2.17 with `AAB_URL=http://authz-broker:8180`, `AAB_NODE_ID`, `AAB_PEP_TOKEN` and `AAB_REQUIRED=1`, all set by `a2a-gateway-serve` over whatever the start environment held. | Every invoke, REST and MCP, blocks on `POST /v1/decide`; a deny, an escalation, an unreachable broker or a decision that fails verification refuses it (fail closed). `AAB_REQUIRED=1` refuses every invoke if `AAB_URL` were ever empty. |
+| a2a-gateway | v1.4.1 with `AAB_URL=http://authz-broker:8180`, `AAB_NODE_ID`, `AAB_PEP_TOKEN`, `AAB_REQUIRED=1` and `AAB_WEB_CONVERTER_URL=http://markdown-for-agents:8090`, all set by `a2a-gateway-serve` over whatever the start environment held (it clears `AAB_WEB_ALLOWED_PORTS`, `AAB_WEB_MAX_BYTES`, `AAB_WEB_TIMEOUT_S` and `AAB_OUTAGE_JOURNAL`, so their defaults hold). | Every invoke, REST and MCP, blocks on `POST /v1/decide`; a deny, an escalation, an unreachable broker or a decision that fails verification refuses it (fail closed). `AAB_REQUIRED=1` refuses every invoke if `AAB_URL` were ever empty. Each page read (`POST /api/v1/web/read`, below) is decided the same way. |
+| `markdown-for-agents` container (G6) | The component's own release image, `bulletproof-markdown-for-agents:1.2.1` by digest, as its user 1002:1002, read-only root, no capability, networks `web` (`internal: true`, shared with a2a-gateway alone) and `web-health` (`internal: true`, shared with bphome alone, for its light; never `web`, so the home app gains no path to a2a-gateway past its relay). Environment: the injection envelope on, no trusted host, document conversion, the browser and the classifier off; no secret, no volume, no port. | Its health check fails unless its `/health` reports the envelope on and no trusted host. Nothing routes to it from the front door, and only a2a-gateway and bphome can resolve it. It has no route out in this release, so a read of an outside page fails (502). The System light "Page converter" reads its `/health` with no credential and is green only while it reports status ok, injection detection on, the envelope on and no trusted host. On `web-health` the home app can reach the converter's whole API (`/md` too), not only `/health`; with no route out, and the converter's SSRF guard refusing private addresses, that fetches nothing, and before the converter is given a route out that reach needs narrowing (a probe-only relay or an allow list). |
 
 Why `AAB_REQUIRED=1` is safe to ship: the stack registers no agent and nothing in it invokes
 one, so the gateway's answers do not change today (an invoke of an unknown agent is refused
@@ -285,7 +288,60 @@ policy (`build/components/authz-broker.policy.yaml`, `policy_version: "bp-1"`) e
 class, so until the owner enrolls one (`authz-broker-admin enroll`, then `reload`) every decision
 is a deny.
 
-The operator console (v0.2.0, `/console/` on the broker) is not routed, like bpcd's portal and the memory dashboard in release one: no Caddy route and no published port reach it, and the stack does not set `AAB_ADMIN_WRITES`, so its write endpoints answer 403; the operator reads the same data in the container with `docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin` (`feed`, `escalations`, `verify-ledger`, ...), and `tests/container/test_authz_broker.py::test_console_is_served_only_inside_and_admin_writes_are_off` proves both.
+Page reads (G6, a2a-gateway v1.4.0; v1.4.1 pinned since 2026-12-21): `POST /api/v1/web/read` takes the stack's API key, the
+calling agent's `X-AAB-Principal` and a URL. It is not on the front door: a2a-gateway's relay
+admits front and bphome, and Caddy routes nothing to it. The route hands the URL to the broker's
+web adapter (aab.pep.web), which asks for `web.read:get` with reach `web:<host>` (a deny is 403
+`refused: policy`, with the decision id), refuses a URL whose host is not a public address,
+fetches the page through markdown-for-agents and refuses a body that is not inside one intact,
+nonced `<untrusted-web-content>` envelope (502 `refused: content`); it returns the envelope
+alone (below), and its `content_sha256` is the hash of the converter's whole answer (the value
+the broker's `web.read` observation records), not of the returned `content`. The starter policy's
+`web.converter_url` names the same converter as the launcher's constant
+(`tests/unit/test_a2a_gateway_runtime.py` keeps the two equal); it grants no agent `web.read`.
+`tests/container/test_web_read.py` proves the three answers through the stack, finds each
+decision id in the broker's ledger as the allow or deny it answered, and proves the two 1.4.1
+fixes below.
+A host grant is enforced only for a class in `mode: enforce`. A class `aab enroll` creates is in
+observe mode, and the web adapter asks for no mode of its own, so that class's reads are allowed
+and recorded with the decision they would have had (`would_be`); a failed identity check is still
+a deny. Fixed in a2a-gateway 1.4.1: the converter's frontmatter (the page's own title and
+description, each cut to 120 characters and an ellipsis, labelled `frontmatter_source:
+"page-claimed"`, and `untrusted: true` when its scan annotates the page) comes before the
+envelope, outside it, and 1.4.0 returned it with the content; 1.4.1 drops it, so nothing the
+page chose reaches the agent outside the envelope (`flagged` still carries `untrusted: true`).
+Fixed in 1.4.1: 1.4.0 sent the whole URL, query and any credentials included, to the broker as
+the decision's resource, and refused a URL with credentials only after that decision was
+recorded; 1.4.1 refuses a URL with credentials (or one that is not http(s), has no host, or has
+a malformed or out-of-range port) before the broker is asked (403 `refused: address`, no
+decision id; the converter's port allowlist is still checked after the decision), and the
+broker records `scheme://host[:port]/path` with the query as `?[redacted]` and no fragment (the
+path as sent). A request-bound principal proof binds that recorded form too, so it does not
+tell apart two queries on one path. The container test counts no broker decision for the
+refused URL and finds neither a password nor a query token in the ledger record, any file of
+the broker's data, or the gateway's or the broker's log. The converter still receives the whole URL
+(it fetches it, query included), but since markdown-for-agents 1.2.1 its logs never record the
+query string or credentials: every line, its access line included, shows
+`scheme://host[:port]/path` with the query as `?[redacted]`, and it refuses a URL with
+credentials itself (400) before fetching. The same container test finds the query token of
+the page it read (which the converter fetched) nowhere in the converter's log, and finds its
+access line with `?[redacted]`.
+
+### The operator console behind the front door, read-only (the owner's decision DEC-17, option (a), 2026-12-17; reworked after the G4 security review)
+
+The operator console (`/console/` on the broker) was not routed until this decision. Option (a), chosen by the owner: a read-only console behind the front door; writes stay on the CLI. A security review of the first cut found its API reads token-only (behind `/auth/ready`, not the sign-in), the owner's all-roles operator token typed into the browser, and the broker's admin-writes switch covering two writes of eight. The rework puts every path behind the sign-in, gives the browser a read-only token, and refuses every write at the door. It needs the broker's console to take a base path and same-origin cookies (bulletproof-authz-broker, `AAB_CONSOLE_BASE_PATH` and `AAB_CONSOLE_CREDENTIALS`, after v0.4.x; see docs/components.md for the pin). What the stack does (the Caddyfile, block 6; `authz-broker-serve`; init's secrets):
+
+| Path on the front door | Gate | What passes |
+|---|---|---|
+| Every path under `/authz` (`/authz/console/` and its files, `/authz/health`, `/authz/v1/...`) | `forward_auth` to the home app's `/auth/check`, the question every signed-in page asks: 302 `/setup` before setup, then 302 `/login` without a session, whatever token the request carries. Neither the `Authorization` header nor anything else of the broker's goes to that question. | `GET` on exactly the console's files and the read paths it calls (`/health`, `/v1/whoami`, `/v1/policy`, `/v1/stats`, `/v1/spend`, `/v1/freezes`, `/v1/peps`, `/v1/tokens`, `/v1/ledger/verify`, `/v1/feed`, `/v1/replay`, `/v1/federation/quarantine`, and one segment of id under `/v1/records/`); any other `GET` is Caddy's 404 (the ledger export, the feed stream and escalations are not offered: `authz-broker-admin` refuses `export` too; the console token cannot read escalations). `POST` only to exactly `/v1/console/signin` and `/v1/console/signout` (the broker's signed record of who used the console), with one `Origin`, exactly the scheme the request arrived on and its own host and port, and no `Sec-Fetch-Site` but `same-origin` (403), and at most 8 KB (413). The broker checks the same again (bulletproof-authz-broker `cross_site_refusal`). Behind a TLS proxy the browser's `https://` Origin is refused, as the home app's own form check refuses it (`home/bphome/csrf.py`); the suite trusts no `X-Forwarded-Proto`. Every other method or write is Caddy's own 403 `{"detail": "the console behind the front door is read-only", "cli": "docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>"}`, so it never reaches the broker, whatever the token. A `GET` of the bare `/authz`, `/authz/` or `/authz/console` is 308 `/authz/console/`. The page, its files and `/authz/health` reach the broker without `Authorization`. The prefix is stripped; no Cookie goes to the broker; its `Set-Cookie` is dropped; every answer is `Cache-Control: no-store` and `X-Content-Type-Options: nosniff`; at most 16 connections to the broker's relay at once, with a 5 s dial and 30 s header timeout. The broker's own CSP holds (`default-src 'self'`, `frame-ancestors 'none'`): the console opens on its own, not in the home app's frame. |
+
+Nothing at the site's root reaches the broker any more: `/health` and `/v1/...` are the site's last question and then the home app's 404, and that last question passes no `Authorization` header on to the home app either.
+
+How the console's calls carry the sign-in: `authz-broker-serve` sets `AAB_CONSOLE_BASE_PATH=/authz` (the console sends every call under it) and `AAB_CONSOLE_CREDENTIALS=same-origin` (its requests carry this origin's cookies, so `/auth/check` sees `bp_session`), and clears `AAB_CONSOLE_DIR`, `AAB_CONSOLE_ORIGINS`, `AAB_CONSOLE_IDLE_MINUTES` (so idle sign-out stays at the broker's 15 minutes) and `AAB_AGENTXDR_*` (no hold check calls out of the stack), whatever the start environment holds; uvicorn keeps no access log. The broker never reads a cookie: every call still needs its bearer token, which no other site can make a browser attach, so the cookie adds the sign-in as a gate and grants nothing at the broker (bulletproof-authz-broker docs/OPERATIONS.md, "Console behind a front door").
+
+The browser's token: init mints `authz-broker console-token`, role `auditor` alone, and the launcher lists it as `console`. The owner prints it (`docker compose exec -T authz-broker /opt/bp/lib/secret authz-broker console-token`) and types it into the console, which keeps it in that tab's memory only. The broker refuses it on every write, with admin writes on or off (bulletproof-authz-broker `tests/test_console_front_door.py`). The operator token (operator, approver and auditor) is never typed into a browser: it stays in the broker's container, for `authz-broker-admin` and the service's check.
+
+Why writes cannot be turned on through the front door: Caddy answers every write but the two console records itself; compose pins `AAB_ADMIN_WRITES: "0"` (`tests/unit/test_compose_config.py::test_authz_broker_admin_writes_are_pinned_off`) and the launcher refuses any other value (`tests/unit/test_authz_broker_runtime.py`); and the browser's token has no role that writes. The broker's own switch covers enroll, apply-grant and the tokens reload; freeze, unfreeze, instance release, token revoke, policy reload, approve, reject and peer discovery stay role-gated on purpose, because `aab` (so `authz-broker-admin`) makes those calls over the API (bulletproof-authz-broker docs/OPERATIONS.md, "Which writes AAB_ADMIN_WRITES covers"). The owner changes the policy with `docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin` (`enroll`, `propose --apply`, `reload`, ...). `tests/container/test_authz_broker.py` proves the route through a running stack: `test_console_through_the_front_door_needs_the_sign_in`, `test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_token` and `test_console_writes_through_the_front_door_answer_403_with_the_cli`; `test_console_is_served_inside_and_admin_writes_are_off` checks the broker itself.
 
 memory v1.1.31's MCP server can sign its calls to an AAB-governed gateway
 (`AAB_AGENT_KEY_FILE`, `AAB_AGENT_CLASS`). The stack sets neither: memory has no gateway to
@@ -340,7 +396,9 @@ call here (neither `A2A_GATEWAY_URL` nor `A2A_GATEWAY_API_KEY` is set,
   runtime-security, metrics-engine and compliance do, or be routed under the final
   `forward_auth /auth/check` block. It must not be copied from the two token-only blocks if
   the home sign-in is to be what protects it, nor from the docs-portal block, which hands
-  docs-portal's token to its upstream.
+  docs-portal's token to its upstream. Since the G4 security review the broker's console is
+  not a token-only route: every `/authz` path, its API included, asks `/auth/check` ("The
+  operator console behind the front door, read-only", above).
 - **No identity header exists in release one.** `/auth/check` answers 204 with no identity, and
   docs-portal's token says only "the front door sent this", not who is signed in. Memory
   v1.1.22's trusted header stays off, and compliance v0.1.0.dev12 is skipped (owner's ruling

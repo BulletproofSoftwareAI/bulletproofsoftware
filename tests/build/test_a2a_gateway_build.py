@@ -3,11 +3,13 @@
 - the Dockerfile's A2A_GATEWAY_COMMIT equals the components.lock commit, and the
   lock names the build script;
 - the venv lock pins every package by version and SHA-256, the overrides file
-  changes no pin (v1.2.16 pins opentelemetry-api 1.45.2, the GHSA-mf5v-w3w3-f6cg fix the
+  changes no version (v1.2.16 pins opentelemetry-api 1.45.2, the GHSA-mf5v-w3w3-f6cg fix the
   stack's override carried for v1.2.15; v1.2.17 adds cryptography, cffi and pycparser; every
-  pin is past the cooldown on the stack's Python),
+  pin is past the cooldown on the stack's Python) and leaves one pin out of the venv: v1.4.0's
+  bulletproof-authz-broker, a GitHub archive at the broker's v0.5.0 commit, whose aab package
+  a2a-gateway.sh copies from the staged authz-broker source at that commit (G6);
   and build/check_component_pins.py reads the component's own requirements.txt,
-  which is uv's hash-pinned format;
+  which is uv's hash-pinned format, with that one source form;
 - build/stage_component.py stages only the listed files (not the component's
   example registry or its deploy scripts) at the locked commit;
 - the stack's own registry and the install script.
@@ -39,10 +41,11 @@ OVERRIDES = BUILD / "components" / "a2a-gateway.overrides"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 REGISTRY = BUILD / "components" / "a2a-gateway.registry.yaml"
 
-# The component's requirements.txt at the lock commit (v1.2.17), as uv writes it: every
+# The component's requirements.txt at the lock commit (v1.4.0), as uv writes it: every
 # pin is followed by its hashes on continuation lines and "# via" comments, and one pin
-# carries an environment marker. These are the 26 pins it holds (v1.2.16's 23 plus
-# cryptography and its cffi and pycparser, for the AAB decision signatures).
+# carries an environment marker. These are the 26 wheel pins it holds (v1.2.16's 23 plus
+# cryptography and its cffi and pycparser, for the AAB decision signatures; unchanged in
+# v1.4.0), and v1.4.0's one source pin, AAB_PIN.
 COMPONENT_PINS = {
     "annotated-doc": "0.0.5", "annotated-types": "0.8.0", "anyio": "4.15.1",
     "certifi": "2026.10.23", "cffi": "2.1.1", "click": "8.5.0", "cryptography": "50.0.2",
@@ -53,6 +56,13 @@ COMPONENT_PINS = {
     "typing-extensions": "4.16.0", "typing-inspection": "0.4.4", "uvicorn": "0.54.0",
     "uvloop": "0.23.0", "watchfiles": "1.3.0", "websockets": "17.3",
 }
+# v1.4.0's source pin (G6): bulletproof-authz-broker at the commit of its v0.5.0 release, the
+# commit components.lock pins authz-broker at; check_component_pins reads its version as the
+# commit.
+AAB_COMMIT = "5ef4282d9b118ed2c399ed0c71e6ff716aa9910b"
+AAB_URL = ("https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/archive/"
+           f"{AAB_COMMIT}.tar.gz")
+AAB_PIN = {"bulletproof-authz-broker": ccp.SourcePin(AAB_COMMIT)}
 
 
 def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
@@ -60,10 +70,15 @@ def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG A2A_GATEWAY_COMMIT=([0-9a-f]{40})$", text, re.M)
     assert pins == [comp.commit]
-    assert comp.tag == "v1.2.17"
+    assert comp.tag == "v1.4.1"
     assert comp.build == "build/components/a2a-gateway.sh"
     assert comp.containers == ("python-services",)
     assert "sh /tmp/bp-build/components/a2a-gateway.sh" in text
+    # v1.4.0 (G6): the a2a-gateway step mounts the staged authz-broker source, from which the
+    # script copies the aab package, and passes its path as the fifth argument.
+    step = text[text.index("ARG A2A_GATEWAY_COMMIT="):text.index("ARG RUNTIME_SECURITY_COMMIT=")]
+    assert "--mount=type=bind,from=bpcomponents,source=authz-broker,target=/tmp/bp-src/authz-broker" in step
+    assert ('"$A2A_GATEWAY_COMMIT" /tmp/bp-build /tmp/bp-src/authz-broker\n') in step
     # The runtime stage copies the finished tree only (no pip came with it).
     assert "COPY --from=builder /opt/bp/a2a-gateway /opt/bp/a2a-gateway" in text
 
@@ -79,19 +94,31 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
         assert re.search(rf"^# {name}: aarch64 \S+\.whl; x86_64 \S+\.whl$", text, re.M), name
 
 
-# The stack changes no pin (a2a-gateway.overrides has no line): v1.2.16 pins
-# opentelemetry-api 1.45.2 (GHSA-mf5v-w3w3-f6cg's patch release), which the stack's
-# override gave v1.2.15.
-OVERRIDDEN: dict[str, tuple[str, str]] = {}
+# The stack changes no version (v1.2.16 pins opentelemetry-api 1.45.2, GHSA-mf5v-w3w3-f6cg's
+# patch release, which the stack's override gave v1.2.15). Its one override (G6) leaves
+# v1.4.0's source pin out of the venv: the aab package comes from the staged authz-broker.
+OVERRIDDEN: dict[str, tuple[str, str]] = {"bulletproof-authz-broker": (AAB_COMMIT, "-")}
 
 
-def test_the_lock_is_the_component_pins_with_no_override():
-    """Every pin of v1.2.17 has CPython 3.14 wheels for both architectures, so the stack
-    installs the component's own set (the cooldown is checked from the wheel record)."""
+def test_the_lock_is_the_component_pins_with_the_source_pin_left_out():
+    """Every wheel pin of v1.4.0 has CPython 3.14 wheels for both architectures, so the stack
+    installs the component's own set (the cooldown is checked from the wheel record); the
+    source pin is the one override, and it is left out ("-")."""
     assert ccp.overrides(OVERRIDES) == OVERRIDDEN
-    want = dict(COMPONENT_PINS, **{name: now for name, (_, now) in OVERRIDDEN.items()})
-    assert ccp.locked_pins(REQS) == want
-    assert ccp.problems(COMPONENT_PINS, ccp.locked_pins(REQS), ccp.overrides(OVERRIDES)) == []
+    assert ccp.locked_pins(REQS) == COMPONENT_PINS
+    component = dict(COMPONENT_PINS, **AAB_PIN)
+    assert ccp.problems(component, ccp.locked_pins(REQS), ccp.overrides(OVERRIDES)) == []
+    # Without the override the source pin is refused: the lock installs wheels only.
+    assert ccp.problems(component, ccp.locked_pins(REQS), {}) == [
+        f"bulletproof-authz-broker: the component pins source commit {AAB_COMMIT}, which the lock "
+        "cannot install; only a reviewed override that leaves it out ('-') passes"]
+    # A move of the broker commit makes the override stale: a review, never a silent pass.
+    moved = dict(COMPONENT_PINS, **{"bulletproof-authz-broker": "1" * 40})
+    assert ccp.problems(moved, ccp.locked_pins(REQS), ccp.overrides(OVERRIDES)) == [
+        f"bulletproof-authz-broker: the component now pins {'1' * 40}, the override was "
+        f"written for {AAB_COMMIT}; review the override"]
+    # The commit it names is the one components.lock pins authz-broker at.
+    assert fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)["authz-broker"].commit == AAB_COMMIT
     # v1.2.15's pin of opentelemetry-api would no longer match the lock without an override.
     assert ccp.problems(dict(COMPONENT_PINS, **{"opentelemetry-api": "1.45.1"}),
                         ccp.locked_pins(REQS), {}) == [
@@ -356,6 +383,143 @@ def test_the_lock_must_be_exact_sha256_pins(tmp_path, locked_line):
     assert proc.returncode == 2, (proc.stdout, proc.stderr)
 
 
+ARCHIVE_PIN = f"bulletproof-authz-broker @ {AAB_URL} \\\n    --hash=sha256:{'e' * 64}\n"
+
+
+def test_pin_check_reads_a_github_archive_at_one_commit(tmp_path):
+    """G6: a2a-gateway v1.4.0 pins bulletproof-authz-broker as uv writes a direct URL: a
+    GitHub archive of one full commit, hash-checked. Its version is the commit, so the lock
+    (wheels only) never has it and only a reviewed override leaving it out ("-") passes."""
+    component = HASH_FORMAT + ARCHIVE_PIN + "    # via -r requirements.in\n"
+    pins = ccp.component_pins(_write(tmp_path / "c.txt", component))
+    assert pins == {
+        "fastapi": "0.162.0", "uvicorn": "0.54.0", "uvloop": "0.23.0",
+        "bulletproof-authz-broker": AAB_COMMIT}
+    # The commit keeps its kind; a wheel pin does not have it.
+    assert isinstance(pins["bulletproof-authz-broker"], ccp.SourcePin)
+    assert not isinstance(pins["uvicorn"], ccp.SourcePin)
+    proc = run_check(tmp_path, component, LOCKED, "")
+    assert proc.returncode == 1
+    assert (f"bulletproof-authz-broker: the component pins source commit {AAB_COMMIT}, which "
+            "the lock cannot install; only a reviewed override that leaves it out ('-') "
+            "passes") in proc.stderr
+    over = f"bulletproof-authz-broker {AAB_COMMIT} - copied from the staged source\n"
+    proc = run_check(tmp_path, component, LOCKED, over)
+    assert proc.returncode == 0, proc.stderr
+    assert "4 component pins match the lock (1 reviewed overrides, 3 locked packages)" in proc.stdout
+    # An override that installs it is refused, even when the lock has that wheel version: a
+    # source pin can only be left out.
+    wheel = f"bulletproof-authz-broker==0.5.0 \\\n    --hash=sha256:{'4' * 64}\n"
+    for locked in (LOCKED, LOCKED + wheel):
+        proc = run_check(tmp_path, component, locked,
+                         f"bulletproof-authz-broker {AAB_COMMIT} 0.5.0 x\n")
+        assert proc.returncode == 1, (proc.stdout, proc.stderr)
+        assert (f"bulletproof-authz-broker: the component pins source commit {AAB_COMMIT}, "
+                "which the lock cannot install; its override must leave it out ('-'), not say "
+                "0.5.0") in proc.stderr
+    # Nor does a lock that seems to hold the commit itself pass it without the override.
+    as_wheel = f"bulletproof-authz-broker=={AAB_COMMIT} \\\n    --hash=sha256:{'4' * 64}\n"
+    proc = run_check(tmp_path, component, LOCKED + as_wheel, "")
+    assert proc.returncode == 1, (proc.stdout, proc.stderr)
+    assert "only a reviewed override that leaves it out ('-') passes" in proc.stderr
+    # Negative control: the same lock line, as a wheel pin of the component, passes.
+    proc = run_check(tmp_path, HASH_FORMAT + "bulletproof-authz-broker==0.5.0 \\\n"
+                     f"    --hash=sha256:{'4' * 64}\n", LOCKED + wheel, "")
+    assert proc.returncode == 0, (proc.stdout, proc.stderr)
+
+
+GH = "https://github.com/BulletproofSoftwareAI/bulletproof-authz-broker"
+
+
+@pytest.mark.parametrize("line", [
+    # No hash.
+    f"bulletproof-authz-broker @ {GH}/archive/{AAB_COMMIT}.tar.gz",
+    # Not one full lowercase commit: a tag, a branch, a short or upper-case sha.
+    f"bulletproof-authz-broker @ {GH}/archive/v0.5.0.tar.gz --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/main.tar.gz --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/{AAB_COMMIT[:12]}.tar.gz --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/{AAB_COMMIT.upper()}.tar.gz --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/refs/tags/v0.5.0.tar.gz --hash=sha256:{'e' * 64}",
+    # Another scheme, host, archive kind, or anything after the file name.
+    f"bulletproof-authz-broker @ http://github.com/BulletproofSoftwareAI/bulletproof-authz-broker/archive/{AAB_COMMIT}.tar.gz --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ https://example.invalid/x/y/archive/{AAB_COMMIT}.tar.gz --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/{AAB_COMMIT}.zip --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/{AAB_COMMIT}.tar.gz?x=1 --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/{AAB_COMMIT}.tar.gz#egg=x --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ git+{GH}.git@{AAB_COMMIT} --hash=sha256:{'e' * 64}",
+    # Extras, a marker, or a hash that is not SHA-256.
+    f"bulletproof-authz-broker[x] @ {GH}/archive/{AAB_COMMIT}.tar.gz --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/{AAB_COMMIT}.tar.gz ; python_version >= '3.12' --hash=sha256:{'e' * 64}",
+    f"bulletproof-authz-broker @ {GH}/archive/{AAB_COMMIT}.tar.gz --hash=md5:{'e' * 32}",
+])
+def test_pin_check_refuses_every_other_source_form(tmp_path, line):
+    """Only the exact archive form is read (G6); any other URL, ref, archive kind, extra,
+    marker or a missing or non-SHA-256 hash is a malformed file (exit 2), as before."""
+    proc = run_check(tmp_path, f"uvicorn==0.54.0\n{line}\n", LOCKED,
+                     f"bulletproof-authz-broker {AAB_COMMIT} - x\n")
+    assert proc.returncode == 2, (proc.stdout, proc.stderr)
+
+
+def _write(path: Path, text: str) -> Path:
+    path.write_text(text)
+    return path
+
+
+def _aab_world(tmp_path: Path, url_commit: str = AAB_COMMIT, staged: str = AAB_COMMIT,
+               lines: str | None = None, web: bool = True) -> tuple[Path, Path, Path]:
+    """A staged a2a-gateway whose requirements.txt is the stack's lock (a valid
+    component file) plus an authz-broker pin, and a staged authz-broker. DEST exists, so a
+    run that passes every check before the venv stops there, on "already exists"."""
+    src, aab, dest = tmp_path / "src", tmp_path / "aab", tmp_path / "dest"
+    for d in (src, aab / "src" / "aab" / "pep", dest):
+        d.mkdir(parents=True)
+    (src / "COMMIT").write_text("a" * 40 + "\n")
+    pin = (f"bulletproof-authz-broker @ https://github.com/BulletproofSoftwareAI/"
+           f"bulletproof-authz-broker/archive/{url_commit}.tar.gz \\\n    --hash=sha256:{'e' * 64}\n")
+    (src / "requirements.txt").write_text(REQS.read_text() + (pin if lines is None else lines))
+    (aab / "COMMIT").write_text(staged + "\n")
+    if web:
+        (aab / "src" / "aab" / "pep" / "web.py").write_text("")
+    return src, aab, dest
+
+
+def run_script(src: Path, aab: Path, dest: Path) -> subprocess.CompletedProcess:
+    return subprocess.run(["sh", str(BUILD / "components" / "a2a-gateway.sh"), str(src), str(dest),
+                           "a" * 40, str(BUILD), str(aab)], capture_output=True, text=True,
+                          timeout=120, env={"PATH": "/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin"})
+
+
+def test_the_script_takes_aab_only_from_the_staged_broker_at_the_pinned_commit(tmp_path):
+    """G6: with the pin check and the record check passed, the script refuses a staged
+    authz-broker at another commit than the gateway's URL names, an authz-broker pin in any
+    other form or repository, a second one, and a staging without the web adapter; with all of
+    them right it goes on to the venv (here DEST already exists, so it stops there)."""
+    proc = run_script(*_aab_world(tmp_path / "ok"))
+    assert proc.returncode == 1 and "already exists" in proc.stderr, proc.stderr
+    assert "27 component pins match the lock (1 reviewed overrides, 26 locked packages)" in proc.stdout
+
+    proc = run_script(*_aab_world(tmp_path / "moved", staged="b" * 40))
+    assert proc.returncode == 1, proc.stderr
+    assert (f"the staged authz-broker is {'b' * 40}, a2a-gateway pins {AAB_COMMIT}; "
+            f"components.lock must pin authz-broker at the gateway's commit") in proc.stderr
+
+    proc = run_script(*_aab_world(tmp_path / "noweb", web=False))
+    assert proc.returncode == 1 and "has no src/aab/pep/web.py" in proc.stderr, proc.stderr
+
+    other_repo = (f"bulletproof-authz-broker @ https://github.com/someone/bulletproof-authz-broker/"
+                  f"archive/{AAB_COMMIT}.tar.gz \\\n    --hash=sha256:{'e' * 64}\n")
+    over = tmp_path / "repo"
+    proc = run_script(*_aab_world(over, lines=other_repo))
+    assert proc.returncode == 1, proc.stderr
+    assert "in another form than its GitHub archive at one commit" in proc.stderr
+
+    twice = (f"bulletproof-authz-broker @ {AAB_URL} \\\n    --hash=sha256:{'e' * 64}\n"
+             f"bulletproof-authz-broker-extra==1.0 \\\n    --hash=sha256:{'f' * 64}\n")
+    proc = run_script(*_aab_world(tmp_path / "twice", lines=twice))
+    # The pin check refuses the unreviewed second package first; the count is the next gate.
+    assert proc.returncode != 0 and "bulletproof-authz-broker-extra" in proc.stderr, proc.stderr
+
+
 def test_pin_check_still_reads_plain_pins(tmp_path):
     """event-router's requirements.txt is plain "name==version" lines with extras."""
     proc = run_check(tmp_path, "fastapi==0.162.0\nuvicorn[standard]==0.54.0\nuvloop==0.23.0\n",
@@ -431,7 +595,10 @@ def test_install_script_is_posix_sh_and_clean_under_shellcheck():
     for needle in ('[ "$staged" = "$COMMIT" ]', "check_component_pins.py",
                    "--require-hashes --only-binary=:all: --no-deps", "pip uninstall --yes pip",
                    'A2A_REGISTRY_PATH="$DEST/registry/capabilities.yaml"',
-                   'cp "$B/components/a2a-gateway.registry.yaml" "$DEST/registry/capabilities.yaml"'):
+                   'cp "$B/components/a2a-gateway.registry.yaml" "$DEST/registry/capabilities.yaml"',
+                   # G6: the aab package from the staged broker at the URL's commit, imported.
+                   '[ "$aab_staged" = "$aab_commit" ]', 'cp -R "$AAB_SRC/src/aab" "$purelib/aab"',
+                   "import aab, aab.pep.web", "src.web_read"):
         assert needle in text, needle
     proc = subprocess.run(["shellcheck", "-s", "sh", str(script)], capture_output=True, text=True,
                           timeout=60)

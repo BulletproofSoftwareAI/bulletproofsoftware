@@ -89,16 +89,22 @@ class Fake(http.server.BaseHTTPRequestHandler):
 
 
 class FakeMetrics(Fake):
-    """Answers like metrics-engine 1.3.0 (app/main.py, app/api_auth.py)."""
+    """Answers like metrics-engine 1.3.0 (app/main.py, app/api_auth.py). With "v1" its
+    /health takes the health/v1 shape (contract, name, checks) beside the older fields."""
 
     behaviour: dict = {}
 
     def do_GET(self) -> None:  # noqa: N802
         b = self.behaviour
         if self.path == "/health":
-            self.reply(b.get("health_status", 200), {
-                "status": b.get("status", "ok"), "service": b.get("service", "metrics-engine"),
-                "version": "1.3.0", "prds": METRICS_PRDS})
+            health = {"status": b.get("status", "ok"),
+                      "service": b.get("service", "metrics-engine"), "version": "1.3.0",
+                      "prds": METRICS_PRDS}
+            if b.get("v1"):
+                health.update({"contract": "health/v1", "name": "metrics-engine",
+                               "checks": [{"name": "store", "status": health["status"],
+                                           "detail": "outcome store readable"}]})
+            self.reply(b.get("health_status", 200), health)
         elif self.path == "/api/outcomes?period=24h":
             if b.get("no_token"):
                 self.reply(503, {"detail": "API disabled: METRICS_API_TOKEN not set"})
@@ -214,9 +220,23 @@ def test_check_green_only_when_everything_works(upstreams, helper, tmp_path):
     assert TOKEN not in proc.stdout + proc.stderr and ROUTER_TOKEN not in proc.stdout + proc.stderr
 
 
+def test_check_green_with_a_health_v1_body(upstreams, helper, tmp_path):
+    _, b, _, _ = upstreams
+    b["v1"] = True
+    proc = run_check(check_env(helper()), at(tmp_path, upstreams))
+    assert (proc.returncode, proc.stdout) == (
+        0, "metrics-engine: ok: version 1.3.0, token enforced, outcomes readable (2 tasks "
+           "finished in 24 h), pulling from event-router\n")
+    assert TOKEN not in proc.stdout + proc.stderr and ROUTER_TOKEN not in proc.stdout + proc.stderr
+
+
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "GET /health answered 500"),
     ({"status": "degraded"}, "GET /health reports status 'degraded'"),
+    # health/v1: degraded answers 200, down 503; neither is healthy
+    ({"v1": True, "status": "degraded"}, "GET /health reports status 'degraded'"),
+    ({"v1": True, "status": "down", "health_status": 503}, "GET /health answered 503"),
+    ({"v1": True, "status": "down"}, "GET /health reports status 'down'"),
     # whole-branch review 2, finding 2: a service name prints only when it is one of the
     # stack's (event-router's /health has none)
     ({"service": "runtime-security"}, "GET /health is not metrics-engine's (service 'runtime-security')"),

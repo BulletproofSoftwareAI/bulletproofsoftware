@@ -72,7 +72,9 @@ STACK_NAMES: tuple[str, ...] = ("init", "pre-init", "firststart", "postgres", "q
                                 "authz-broker",
                                 # The host-stores profile's relay (opt-in, gap 7a): on internal,
                                 # where this app is, while it runs.
-                                "host-stores")
+                                "host-stores",
+                                # G6: a2a-gateway's page-read converter (on web, not internal).
+                                "markdown-for-agents")
 
 CONNECT_S = 3.0
 TOTAL_S = 5.0
