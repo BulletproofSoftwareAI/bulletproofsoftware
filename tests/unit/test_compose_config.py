@@ -88,8 +88,8 @@ FAKE_DIGEST = "sha256:" + "0123456789abcdef" * 4  # shape only; names no real im
 VENDOR_IMAGES = {
     "postgres": "pgvector/pgvector:0.8.7-pg16-trixie@sha256:"
                 "c28c0b700f3f1b5eec14082b31ad6e7c8a566d14386323609c615315e7c0ffc8",
-    "qdrant": "qdrant/qdrant:v1.20.3-unprivileged@sha256:"
-              "0a1e0b01002a7d5d4f5f4d8a6e04ab2df7ae42f796ff1483e2dfc4b8c2aa0dc3",
+    "qdrant": "qdrant/qdrant:v1.20.2-unprivileged@sha256:"
+              "f60765106f26981dabc593d88fe4d0c8138893442c7c59d62257390891b65277",
     "valkey": "valkey/valkey:8.1.12-alpine3.24@sha256:"
               "c3b7a10e8080c9de0c61791a78c791b293fa440e791d7b67bcd2be968f3446a7",
     # G6: markdown-for-agents' own signed release image (components.lock v1.2.1; its digest

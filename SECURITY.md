@@ -752,18 +752,19 @@ Dependabot's open alerts on `build/caddy/go.mod` were cleared on 2026-11-21 with
 
 **The three store images carry known HIGH findings that a newer package would fix, and Postgres one CRITICAL.**
 
-- File: `compose.yaml` (`pgvector/pgvector:0.8.7-pg16-trixie`, `qdrant/qdrant:v1.20.3-unprivileged`, `valkey/valkey:8.1.12-alpine3.24`, each by its publisher's digest).
+- File: `compose.yaml` (`pgvector/pgvector:0.8.7-pg16-trixie`, `qdrant/qdrant:v1.20.2-unprivileged`, `valkey/valkey:8.1.12-alpine3.24`, each by its publisher's digest).
 - The limit, by trivy on 2026-12-22 (fixable HIGH and CRITICAL; a package is counted once per finding):
 
 | Image | Before v1.0.7 | Now | What is left |
 |---|---|---|---|
 | Postgres | 171 (13 CRITICAL) | 101 (1 CRITICAL) | 30 in `gosu` (Go's standard library), 56 in the Kerberos libraries, 15 in the Debian base |
-| Qdrant | 45 | 36 | 25 in the web page's packages (`tar`, `react-router`), 11 in the Debian base |
+| Qdrant | 45 | 37 | 25 in the web page's packages (`tar`, `react-router`), 12 in the Debian base |
 | Valkey | 18 | 9 | `busybox` |
 
 - The CRITICAL one is CVE-2025-68121, in the TLS code of `gosu`. The image's start script runs `gosu` only when the container starts as root, and this stack starts it as user 999, so it does not run.
 - The Kerberos libraries are loaded by Postgres. They serve sign-in by GSSAPI, which this stack does not set up; that no request can reach them is not proven.
-- Why accepted: these are the newest patch versions that have passed the 14-day waiting period. Each store runs without root, without capabilities, on a read-only root, and only on the stack's internal network, with no published port unless the owner turns on `host-stores`.
+- Qdrant 1.20.3 is past the waiting period too, and is not used: Qdrant 1.20.0, which v1.0.6 runs, does not start on data 1.20.3 has written, so nobody could go back (docs/backup.md, "Go back"). Its own security fixes are therefore missing here. They concern crashes by crafted requests or snapshots, access to its gRPC storage API, a memory error after a failed resize, and payloads in its log.
+- Why accepted: these are the newest patch versions that have passed the 14-day waiting period and from which the way back works. Each store runs without root, without capabilities, on a read-only root, and only on the stack's internal network, with no published port unless the owner turns on `host-stores`.
 - What would close it: the publishers' next images, once they have passed the waiting period.
 
 ## Process limits
