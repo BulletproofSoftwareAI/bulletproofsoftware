@@ -7,13 +7,13 @@
       "title": "AgentXDR",
       "description": "Detection and response for agents: signed telemetry, tiered detection (rules, session, local LLM judge), alerts.",
       "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
-      "ref": "v0.5.0",
-      "commit": "e5bbf19759c56e37f8197e792046fbd0d7fd19f9",
-      "version": "0.5.0",
+      "ref": "v0.5.1",
+      "commit": "3cc58209d8dd218c117daf8ceae6a3f3b621c4a3",
+      "version": "0.5.1",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agentxdr:0.5.0",
-          "digest": "sha256:e17645f5ac5162d815e8ea7577159936264f1e2a12f52aafd750ddf1a5f93672"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agentxdr:0.5.1",
+          "digest": "sha256:24ebe5657d8b5b3b50bef6b3f0f46e8efde40c90d39bd978574586669bc4e716"
         }
       ],
       "signer": {
@@ -22,8 +22,8 @@
         "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-agentxdr"
       },
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.5.0/install.sh",
-        "sha256": "0ef51c6766a5ed78cab111864a8af9cf5ce0065af7d69eda4f8ca63edf996e95",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.5.1/install.sh",
+        "sha256": "35086060ca13cf364920581ff1b0554dedf61b97da34095bded6125a7bda6f1b",
         "command": "sh install.sh"
       },
       "ports": [

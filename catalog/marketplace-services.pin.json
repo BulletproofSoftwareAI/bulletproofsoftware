@@ -1,7 +1,7 @@
 {
   "repo": "BulletproofSoftwareAI/bulletproof-marketplace",
   "path": "catalog/services.json",
-  "commit": "1ab06afc0f57cb89bcbd0ac01e4f052503f454d9",
-  "sha256": "245a0f2b464d2b1f2bc5d5d0a2e98d90717322f0b3dee97367a33ab04f291851",
-  "note": "bulletproof-marketplace main, PR 57's squash merge (agentxdr 0.5.0; the last change to catalog/services.json). To move it: copy a newer published catalog/services.json here, update commit and sha256, run build/sync_catalog.py."
+  "commit": "7ce5cccde15b24506b1b15c63b56a64cd6441bd8",
+  "sha256": "3ea4c10640cfc5ae5454507720ed2b8b3cf60f1343a7bdf936715ae2b9a98047",
+  "note": "bulletproof-marketplace main, PR 59's squash merge (agentxdr 0.5.1; the last change to catalog/services.json). To move it: copy a newer published catalog/services.json here, update commit and sha256, run build/sync_catalog.py."
 }
