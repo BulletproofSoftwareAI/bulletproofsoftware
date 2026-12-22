@@ -502,13 +502,13 @@
       "title": "Compliance server",
       "description": "bpcd, the compliance evidence server that the bulletproof-compliance plugin records to.",
       "repo": "BulletproofSoftwareAI/bulletproof-compliance",
-      "ref": "v0.2.0",
-      "commit": "160922f2cb065a2d4ab0458112c1ef0808bc63cc",
-      "version": "0.2.0",
+      "ref": "v0.3.0",
+      "commit": "0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6",
+      "version": "0.3.0",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-compliance:0.2.0",
-          "digest": "sha256:e7420aa838e5fc203de2cc08fccc215a1ca66e6531fe48432f68930e9735b6de"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-compliance:0.3.0",
+          "digest": "sha256:77ab782ad0d5737f270df0579e39bd501afea83518d095b32d97090af588b7bf"
         }
       ],
       "signer": {
