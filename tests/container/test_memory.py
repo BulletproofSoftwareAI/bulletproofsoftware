@@ -420,8 +420,10 @@ class Stub(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length") or 0)
         if length:
             self.rfile.read(length)
-        print(json.dumps({"method": method, "path": self.path, "host": self.headers.get("Host"),
-                          "headers": sorted(k.lower() for k in self.headers.keys())}), flush=True)
+        # One write a line: two requests at once must not share one.
+        sys.stdout.write(json.dumps({
+            "method": method, "path": self.path, "host": self.headers.get("Host"),
+            "headers": sorted(k.lower() for k in self.headers.keys())}) + "\n")
         doc = ANSWERS.get((method, self.path))
         body = json.dumps(doc if doc is not None else {"error": "not found"}).encode()
         self.send_response(200 if doc is not None else 404)
