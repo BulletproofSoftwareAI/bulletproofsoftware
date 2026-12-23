@@ -65,7 +65,7 @@ The manifest also records the format (`bp-backup/1`), the version of the data (`
 | `egress` | It keeps nothing on disk. Its allow-list is in the image. |
 | `markdown-for-agents` | It keeps nothing on disk: no volume, its cache is in memory and its settings are in `compose.yaml`. |
 | `claude-code` (the installed Claude Code) | `claude-install` downloads the pinned release again, from the image's lock, when it finds the volume empty. |
-| `claude-config` (Claude Code's own directory, `/data/claude`, row `workspace-claude`) | The terminal writes its settings and plugins again on every start (`bp-claude-seed`, `bp-claude-plugins`), and you sign in again after a restore. Lost by a restore: Claude Code's sign-in, its history and its per-project memory. Whether an archive should carry the sign-in and Claude Code's history is not settled. Needs Marc. |
+| `claude-config` (Claude Code's own directory, `/data/claude`, row `workspace-claude`) | The terminal writes its settings and plugins again on every start (`bp-claude-seed`, `bp-claude-plugins`), and you sign in again after a restore. Lost by a restore: Claude Code's sign-in, its history, its per-project memory, and governance's audit trail (`governance/audit.db`: since governance 0.5.0 prompts, tool inputs and results, with secrets masked by pattern; nothing removes old entries). Whether an archive should carry the sign-in and Claude Code's history is not settled. Needs Marc. |
 | `workspace-home` (bp's home, `/home/bp`, row `workspace-home`) | What the shell and its tools make there. Your projects are in `work`, which the `workspace` row saves. Lost by a restore: `~/.gitconfig`, SSH keys made in the terminal, git credential helpers and the shell's history. After a restore, sign in to Claude Code again and make your git and SSH settings in `/home/bp` again. |
 | `approval-requests` (the governance hook's requests, row `workspace-approvals`) | A request is the hook's question while it waits, and no hook waits on one after a restore. |
 | `approval-decisions` (the governance decisions, row `bphome-approvals`) | A decision answers a request that the workspace's governance hook waits on, and no hook waits on one after a restore. Each decision's line is in the home app's audit log, which the `bphome` row saves. |
@@ -328,7 +328,7 @@ You have two ways on:
 
 ### Go back
 
-Going back to the old release means restoring the backup made before the upgrade into fresh volumes. The archive is restored with the NEW release, the one whose backup table wrote it. Only then is the old release started. `bp restore` takes an archive of older data only when its `written_by` is its own version; every other archive of another version is still refused.
+Going back to the old release means restoring the backup made before the upgrade into fresh volumes. The archive is restored with the NEW release, the one whose backup table wrote it. Only then is the old release started. So the new release's Postgres and Qdrant write the restored volumes, and the old release's must be able to read them: a new store image is taken only when they can. `bp restore` takes an archive of older data only when its `written_by` is its own version; every other archive of another version is still refused.
 
 1. Copy the archive out (`archive get`, above). Keep the old release's `compose.yaml` and `images.lock` at hand.
 2. With the new release's files in the folder, remove the volumes (`down -v`, under "Restore") and put the archive back (`archive put`).

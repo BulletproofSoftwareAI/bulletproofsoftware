@@ -184,7 +184,10 @@ def test_verify_passes_on_the_staged_component_when_present(tmp_path):
     assert (STAGED / "COMMIT").read_text().strip() == governance_commit()
     image = make_image(tmp_path, STAGED)
     assert verify(STAGED, image) == []
-    assert mg.documented_matchers(STAGED / "guards" / "README.md") == {
+    # The rows for a tool call; the table's other hooks (Stop, PostToolUse) are none of ours.
+    assert {name: pair for name, pair
+            in mg.documented_matchers(STAGED / "guards" / "README.md").items()
+            if pair[0] == "PreToolUse"} == {
         "destructive_action_guard.py": ("PreToolUse", ""),
         "credential_write_guard.py": ("PreToolUse", "Write|Edit|MultiEdit|NotebookEdit"),
         "secret_output_guard.py": ("PreToolUse", "Bash"),
@@ -456,6 +459,23 @@ def test_a_readme_that_documents_another_matcher_fails_the_build(staged, image):
     readme.write_text(readme.read_text().replace("`PreToolUse` / `Bash` | Rewrites",
                                                  "`PreToolUse` / `Bash\\|Read` | Rewrites"))
     assert refused(verify(staged, image), "documented as PreToolUse / 'Bash|Read'")
+
+
+def test_a_note_after_a_documented_matcher_is_not_part_of_it(staged, image):
+    """governance 0.6.1 writes what the plugin's own hook adds behind the matcher, in one pair of
+    parentheses. The matcher is the one in the backquotes; any other note or text still fails
+    the build, so a matcher that grows in a note is not missed."""
+    readme = staged / "guards" / "README.md"
+    row = "`PreToolUse` / `Write\\|Edit\\|MultiEdit\\|NotebookEdit`"
+    text = readme.read_text()
+    assert text.count(row) == 1
+    readme.write_text(text.replace(row, row + " (the plugin adds the memory server's `memory_store`)"))
+    assert mg.documented_matchers(readme)["credential_write_guard.py"] == (
+        "PreToolUse", "Write|Edit|MultiEdit|NotebookEdit")
+    for other in (" and `PostToolUse` / `Bash`", " (and `Monitor`, required)",
+                  " (the plugin adds one) (and another)"):
+        readme.write_text(text.replace(row, row + other))
+        assert "credential_write_guard.py" not in mg.documented_matchers(readme), other
 
 
 def test_a_readme_without_the_web_approver_row_fails_the_build(staged, image):

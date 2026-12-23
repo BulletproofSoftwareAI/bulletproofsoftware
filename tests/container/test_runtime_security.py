@@ -1,6 +1,6 @@
 """Task 2.8, plan Revision 8: runtime-security in its own container, behind -front.
 
-runtime-security v2.0.10 runs non-root on 127.0.0.1:8093 inside -runtime-security, a
+runtime-security v2.1.0 runs non-root on 127.0.0.1:8093 inside -runtime-security, a
 container of the -python-services image, as its own user 7102 (the image's services table).
 Its gateway, stack-gateway, is the entrypoint: it starts runtime-security as its one child
 (Docker's own init is PID 1), restarts it with backoff, and is the container's only listener
@@ -150,7 +150,7 @@ def test_runtime_security_not_503_after_setup(stack):
     assert status == 200, body
     health = json.loads(body)
     assert (health["status"], health["service"], health["version"]) == (
-        "ok", "runtime-security", "2.0.10"), health  # components.lock tag v2.0.10
+        "ok", "runtime-security", "2.1.0"), health  # components.lock tag v2.1.0
     assert health["autonomy"] == "advisory", health
     assert health["audit_forwarder"]["enabled"] is False, health
     status, body = stack.http(DASHBOARD)
@@ -368,7 +368,7 @@ def test_healthz_services_reports_runtime_security_from_front(stack):
     status, text = gateway_health(stack, "/healthz")
     assert status == 200, text
     assert text.startswith("stack-gateway: ok: runtime-security: runtime-security: ok: version "
-                           "2.0.10, token enforced, autonomy advisory"), text
+                           "2.1.0, token enforced, autonomy advisory"), text
     assert text.endswith(RELAY_OK), text
     status, report = services_report(stack)
     assert status == 200, report
@@ -376,7 +376,7 @@ def test_healthz_services_reports_runtime_security_from_front(stack):
     assert [(s["name"], s["state"], s["restarts"], s["last_exit"])
             for s in report["services"]] == [("runtime-security", "green", 0, None)], report
     assert report["services"][0]["reason"].startswith(
-        "runtime-security: ok: version 2.0.10, token enforced, autonomy advisory"), report
+        "runtime-security: ok: version 2.1.0, token enforced, autonomy advisory"), report
 
 
 def test_runtime_security_light_red_when_frozen(stack):

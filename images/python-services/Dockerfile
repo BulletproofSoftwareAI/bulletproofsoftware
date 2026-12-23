@@ -68,7 +68,7 @@ RUN --mount=type=bind,from=bpcomponents,source=a2a-gateway,target=/tmp/bp-src/a2
 
 # runtime-security at the components.lock commit (tests/build/test_runtime_security_build.py
 # ties this pin to the lock; runtime-security.sh refuses any other staged commit).
-ARG RUNTIME_SECURITY_COMMIT=d8cd7af6611e3898905f890f9e9f0bcaa826d150
+ARG RUNTIME_SECURITY_COMMIT=ae6be88fe10db6e5daa15f6042e73d3ffe97054e
 RUN --mount=type=bind,from=bpcomponents,source=runtime-security,target=/tmp/bp-src/runtime-security \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/runtime-security.sh /tmp/bp-src/runtime-security /opt/bp/runtime-security \
@@ -111,7 +111,7 @@ RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory 
 # compliance's bpcd at the components.lock commit (tests/build/test_compliance_build.py
 # ties this pin to the lock; compliance.sh refuses any other staged commit). The component
 # declares version ranges, so compliance.sh checks the venv lock against them first.
-ARG COMPLIANCE_COMMIT=3f0af924345a06d4e4b67f2c8dd2485c41af6969
+ARG COMPLIANCE_COMMIT=0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6
 RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/compliance \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/compliance.sh /tmp/bp-src/compliance /opt/bp/compliance \

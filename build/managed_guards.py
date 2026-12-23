@@ -60,7 +60,8 @@ import stat
 import sys
 from pathlib import Path
 
-# governance--v0.4.1 guards/ (v0.4.0's, unchanged; v0.3.16's but destructive_action_guard.py, whose `git add`
+# governance--v0.6.1 guards/ (the four guards decide by themselves here; the core bundled under
+# guards/_vendor is used only by the plugin's own launcher, plugin_guard.py; v0.4.1's were v0.4.0's, unchanged; v0.3.16's but destructive_action_guard.py, whose `git add`
 # staging pattern no longer backtracks exponentially and matches the same strings,
 # install_gate_guard.py, whose log file mode is written with stat constants, the same 0640,
 # and telegram_approval.py, not among FILES): the
@@ -226,7 +227,8 @@ _CELL_SPLIT = re.compile(r"(?<!\\)\|")
 
 def documented_matchers(readme: Path) -> dict:
     """guards/README.md's table: guard file -> (event, matcher), for the rows whose second
-    cell is one `Event` / `matcher` pair."""
+    cell is one `Event` / `matcher` pair, with or without one note "(the plugin adds ...)"
+    after it (governance 0.6.1: what the plugin's own hook adds to the matcher)."""
     try:
         text = readme.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -239,7 +241,7 @@ def documented_matchers(readme: Path) -> dict:
         if len(cells) < 2:
             continue
         first = re.match(r"`([^`]+)`", cells[0])
-        pair = re.fullmatch(r"`(\w+)` / `([^`]*)`", cells[1])
+        pair = re.fullmatch(r"`(\w+)` / `([^`]*)`(?: \(the plugin adds [^()]*\))?", cells[1])
         if first and pair:
             matcher = pair.group(2).replace("\\|", "|")
             out[first.group(1)] = (pair.group(1), "" if matcher == '""' else matcher)

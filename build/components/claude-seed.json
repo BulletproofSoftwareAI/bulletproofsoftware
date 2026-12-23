@@ -1,43 +1,43 @@
 {
   "marketplace": {
     "branch": "main",
-    "commit": "468e19975d3f1ba379b070c2647099a855a29142",
+    "commit": "7ce5cccde15b24506b1b15c63b56a64cd6441bd8",
     "component": "marketplace",
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
   },
   "plugins": [
     {
-      "commit": "93f87d6d44a20f837f03ed77754c2a5ff4fc5ec6",
+      "commit": "2542067f0668ae6bb1096905dc56cc7480c567db",
       "component": "conductor-kernel",
       "name": "conductor-kernel",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
-      "tag": "conductor-kernel--v0.2.13",
-      "version": "0.2.13"
+      "tag": "conductor-kernel--v0.2.17",
+      "version": "0.2.17"
     },
     {
-      "commit": "52e8d26a294b879746c057dae31e519eaefcb790",
+      "commit": "6a4b92633253a0d9479ab0dfee56bc650cddf9cc",
       "component": "conductor-dev",
       "name": "conductor-dev",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-dev",
-      "tag": "conductor-dev--v1.2.14",
-      "version": "1.2.14"
+      "tag": "conductor-dev--v1.6.1",
+      "version": "1.6.1"
     },
     {
-      "commit": "b0f033e500fd4d47ce6e7a24b33967fa26e97fee",
+      "commit": "80b7a9770a61e791c0d4784003093aa6d02ef4d7",
       "component": "context-guard",
       "name": "context-guard",
       "repo": "BulletproofSoftwareAI/bulletproof-context-guard",
-      "tag": "context-guard--v3.9.0",
-      "version": "3.9.0"
+      "tag": "context-guard--v3.10.0",
+      "version": "3.10.0"
     },
     {
-      "commit": "1dcc4452d0abcf11c31bf40a8c24efd2e3e81a91",
+      "commit": "3bd79a47643ffe56e4e3412efb0665e8fe7537a5",
       "component": "governance",
       "name": "governance",
       "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
-      "tag": "governance--v0.4.1",
-      "version": "0.4.1"
+      "tag": "governance--v0.6.1",
+      "version": "0.6.1"
     },
     {
       "commit": "b5556eda86218baff21c4ef28d5131a78110ca32",
@@ -48,21 +48,21 @@
       "version": "0.3.0"
     },
     {
-      "commit": "0f2bee362cb0fa7335fbd870ae119934ed64ee43",
+      "commit": "934dec175fae10d7de80e7285d4adfecdf8655d8",
       "component": "validation-gate",
       "name": "validation-gate",
       "repo": "BulletproofSoftwareAI/bulletproof-validation-gate",
-      "tag": "validation-gate--v0.4.0",
-      "version": "0.4.0"
+      "tag": "validation-gate--v0.5.0",
+      "version": "0.5.0"
     },
     {
-      "commit": "3f0af924345a06d4e4b67f2c8dd2485c41af6969",
+      "commit": "0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6",
       "component": "compliance",
       "name": "bulletproof-compliance",
       "repo": "BulletproofSoftwareAI/bulletproof-compliance",
       "subdir": "plugin",
-      "tag": "v0.1.0.dev15",
-      "version": "0.1.0-dev.15"
+      "tag": "v0.3.0",
+      "version": "0.3.0"
     }
   ],
   "schema": "bp-claude-seed-plan/1"
