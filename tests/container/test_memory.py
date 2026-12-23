@@ -146,7 +146,9 @@ def test_memory_bridge_enforces_its_key(stack):
     assert bridge(stack, "") == (401, '{"error":"Unauthorized"}')
     assert bridge(stack, "wrong") == (401, '{"error":"Unauthorized"}')
     status, body = bridge(stack, key)
-    assert (status, json.loads(body)) == (200, {"ok": True, "proof_engine": True}), status
+    # moves (memory 3.1.0): the stack's qdrant can copy and move memories safely.
+    assert (status, json.loads(body)) == (
+        200, {"ok": True, "proof_engine": True, "moves": {"ok": True}}), body
     assert key not in stack.logs(), "the governance key appears in the stack's logs"
 
 
@@ -304,12 +306,19 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
     red = healthz_answer(21, ("memory",))
     wait_for(lambda: stack.http("/healthz") == red, 60, "/healthz naming memory")
 
-    stack.compose("start", "memory-setup", check=True)
-    time.sleep(0.2)
-    subprocess.run(["docker", "kill", inspect(stack, "memory-setup", "{{.Id}}")],
+    # Started and killed in one go: with one collection to restore, the whole run takes well
+    # under a second, and a kill after a pause came too late.
+    setup = inspect(stack, "memory-setup", "{{.Id}}")
+    subprocess.run(["sh", "-c", 'docker start "$1" && docker kill "$1"', "sh", setup],
                    capture_output=True, text=True, timeout=60, check=True)
+    wait_for(lambda: inspect(stack, "memory-setup", "{{.State.Status}}") == "exited", 30,
+             "the killed memory-setup to be gone")
     assert inspect(stack, "memory-setup", "{{.State.ExitCode}}") == "137", \
         "the setup completed before it could be killed"
+    # The killed run may already have put the collection back, and then memory is rightly green
+    # again. Take it away once more: what is tested is a store left incomplete by a killed setup.
+    proc = stack.run("firststart", ["-I", "-c", DROP_COLLECTION], entrypoint="python3")
+    assert proc.stdout.strip() == "200", proc.stdout + proc.stderr[-500:]
     subprocess.run(["docker", "start", inspect(stack, SERVICE, "{{.Id}}")], capture_output=True,
                    text=True, timeout=60, check=True)
     deadline = time.monotonic() + 60
@@ -601,8 +610,17 @@ def test_a_held_back_memory_is_released_or_rejected_from_the_host(embedding_stac
     assert not any(i in recalled() for i in ids.values())
     status, answer = held_back(stack, {"operation": "list"})
     assert status == 200 and {i["id"] for i in answer["items"]} == set(ids.values()), answer
+    seen = {i["id"]: i["content_sha256"] for i in answer["items"]}
+    # A release names the text that was looked at (memory 3.1.0): without it, or with another
+    # text's checksum, nothing is released.
+    for wrong in ({}, {"content_sha256": seen[ids["unwanted"]]}):
+        status, answer = held_back(stack, {"operation": "release", "id": ids["harmless"],
+                                           "actor": "owner", **wrong})
+        assert status == 409, answer
+    assert not any(i in recalled() for i in ids.values())
     status, answer = held_back(stack, {"operation": "release", "id": ids["harmless"],
-                                       "actor": "owner"})
+                                       "actor": "owner",
+                                       "content_sha256": seen[ids["harmless"]]})
     assert (status, answer["released_by"], answer["can_use_as_instruction"]) \
         == (200, "owner", False), answer
     status, answer = held_back(stack, {"operation": "reject", "id": ids["unwanted"],

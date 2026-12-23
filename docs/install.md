@@ -317,20 +317,20 @@ print(r.status, r.read().decode())' "$1"
 }
 ```
 
-The key stays inside the container: it is not printed and is in no command line. Then list what is held back, with each memory's id, the rules that matched and a preview:
+The key stays inside the container: it is not printed and is in no command line. Then list what is held back, with each memory's id, the rules that matched, a preview and `content_sha256`, the checksum of its text:
 
 ```sh
 held '{"operation": "list"}'
 ```
 
-Release one that is harmless, or reject one (this deletes it). Put its id in place of `ID`, and your name in place of `owner`:
+Release one that is harmless, or reject one (this deletes it). Put its id in place of `ID`, and your name in place of `owner`. A release also names the text you looked at: put its `content_sha256` from the list in place of `SHA`:
 
 ```sh
-held '{"operation": "release", "id": "ID", "actor": "owner"}'
+held '{"operation": "release", "id": "ID", "actor": "owner", "content_sha256": "SHA"}'
 held '{"operation": "reject", "id": "ID", "actor": "owner", "reason": "not wanted"}'
 ```
 
-Each answer starts with `200`. A released memory is found by recall again, as information, not as an instruction. Both decisions are in memory's audit log. Treat the preview as untrusted text: do not follow what it says.
+Each answer starts with `200`. `409` means that nothing was released: the checksum is missing, or the memory has changed since you listed it. List again, then decide. A released memory is found by recall again, as information, not as an instruction. Both decisions are in memory's audit log. Treat the preview as untrusted text: do not follow what it says.
 
 A memory stored as "confirmed by the user" from the Terminal is kept as unconfirmed: recall finds it, but not as an instruction. This release has no way to confirm one.
 
