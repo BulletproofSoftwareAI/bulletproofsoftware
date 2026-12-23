@@ -41,7 +41,7 @@ DOCKERFILE = REPO / "images" / "python-services" / "Dockerfile"
 STAGED = REPO / ".build" / "components" / "memory"
 STAGED_REQS = STAGED / "packages" / "dashboard" / "app" / "requirements.txt"
 
-# packages/dashboard/app/requirements.txt of memory's next release (main, 2210b0d): eight
+# packages/dashboard/app/requirements.txt of memory v3.1.0: eight
 # version-only pins.
 COMPONENT_PINS = {
     "fastapi": "0.166.0", "uvicorn": "0.56.0", "httpx": "0.29.0", "jinja2": "3.1.6",

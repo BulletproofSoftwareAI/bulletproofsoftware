@@ -2,7 +2,7 @@
 """memory-mcp-serve: memory's MCP server for the terminal's Claude Code (F3, plan Task 4.3).
 
 Started by /opt/bp/services/memory-mcp/run, which stack-gateway runs as the container's own
-non-root user, memory-mcp (7501). memory v1.1.31 (`@bulletproofsoftware/memory-mcp`) speaks
+non-root user, memory-mcp (7501). memory v3.1.0 (`@bulletproofsoftware/memory-mcp`) speaks
 MCP on stdio only, so this launcher is the network end of it: it listens on ENDPOINT,
 127.0.0.1:5682 inside this container, which the gateway relays from :8180 for the peers its
 BP_GATEWAY_ALLOW names (workspace, the terminal, and bphome for the light). For each
@@ -62,7 +62,7 @@ SESSIONS_JSONL_DIR=/sessions to memory's environment and SESSION_TOOLS (sessions
 sessions_list, sessions_read: read-only, masked output) to ALLOWED_TOOLS. Without the folder,
 or with a writable mount (logged), nothing changes: memory's default folder is under HOME,
 /nonexistent, so its `jsonl` source reports `unavailable`, and the relay passes no session
-tool. The tools need a memory release that has them: v1.1.31 has none.
+tool. The tools need a memory release that has them: v3.1.0 does, v1.1.31 did not.
 
 Exit codes: 1 a secret is not usable or the listener cannot open (the gateway restarts the
 service with backoff, and the health check reports red meanwhile); 0 on SIGTERM.

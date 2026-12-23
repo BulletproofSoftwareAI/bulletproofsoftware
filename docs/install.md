@@ -281,7 +281,7 @@ The relay is removed and the two ports close. A later `up -d` without `--profile
 
 Off by default. Memory's past-session tools (`sessions_search`, `sessions_list`, `sessions_read`) can read the Claude Code session files of this computer, so that the Terminal's Claude Code finds what was said in earlier sessions. The override file `compose.sessions.yaml`, in this repository, mounts the folder you name into `memory-mcp`, read-only, at `/sessions`. Nothing else changes: no port, no network, no other container.
 
-It needs a memory release that has the tools. v1.1.31, which this release pins, has none: with the file and no newer memory, the tools do not appear and the folder is not read.
+It needs a memory release that has the tools. v3.1.0, which this release pins, has them.
 
 Turn it on. `BP_SESSIONS_DIR` has no default: name the folder, usually `~/.claude/projects` of the user whose sessions you want:
 

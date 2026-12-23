@@ -34,7 +34,7 @@
 # 2026-12-01) was too early for the 14-day cooldown; the same command run again on 2026-12-07
 # with --locked-on 2026-12-07 gave the same 23 pins and hashes, and only the record's
 # locked_on moved.
-# Re-locked 2026-12-23 for memory's next release, whose packages/dashboard/app/requirements.txt
+# Re-locked 2026-12-23 for memory v3.1.0, whose packages/dashboard/app/requirements.txt
 # moves three pins: fastapi 0.165.0 -> 0.166.0 (uploaded 2026-12-09), uvicorn 0.54.0 -> 0.56.0
 # (2026-12-07) and httpx 0.28.1 -> 0.29.0 (2026-11-26). The other 20 pins are unchanged (resolved
 # as above, both architectures alike), then locked:

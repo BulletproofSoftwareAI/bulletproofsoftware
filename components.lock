@@ -268,6 +268,10 @@ commit = "7ce5cccde15b24506b1b15c63b56a64cd6441bd8"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-23: v3.1.0 (peeled cff806c, on main; for v1.0.7). From the release/1.1.x line to main: the
+# memory journal, held-back memories, access per principal, past-session tools, deletes that
+# also cover copies and quotes. 80 tools (v1.1.31: 74). The dashboard's fastapi 0.166.0, uvicorn
+# 0.56.0 and httpx 0.29.0; the server's npm packages are in memory.npm-cooldown.
 # 2026-12-09: v1.1.31 (peeled 5fe4471, on release/1.1.x): v1.1.30 plus the MCP server's
 # optional signed caller identity for an AAB-governed gateway (AAB_AGENT_KEY_FILE; off
 # unless set). No dependency changed: package-lock.json differs from v1.1.30's only in its
@@ -310,8 +314,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v1.1.31"
-commit = "5fe4471c534942b7f84460e6550ea12f08253eeb"
+tag = "v3.1.0"
+commit = "cff806c0fee7bddd69528dab5fae9f2b3c841af9"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
