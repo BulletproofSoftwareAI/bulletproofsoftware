@@ -1,0 +1,9 @@
+#!/bin/sh
+# bpc-hook, in the place the bulletproof-compliance plugin looks first. bpc is not part of this
+# image, and the terminal's egress refuses github.com, so the install the plugin's own hook
+# would start at every session start could not succeed. This one records nothing and says
+# nothing. When the plugin's launcher has installed bpc after all (the owner allowed it), the
+# event goes to that one.
+real="${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/bulletproof-compliance/active/bin/bpc-hook"
+[ -x "$real" ] && exec "$real" "$@"
+exit 0

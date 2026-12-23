@@ -348,6 +348,16 @@ def test_plugin_alone_arms_guards():
         assert got.stderr == b"", (name, got.stderr)
 
 
+def test_the_compliance_plugin_starts_a_session_quietly():
+    """compliance 0.3.0's hook announces and starts an install of bpc, which egress refuses, when
+    it finds no bpc-hook. The image ships one that does nothing (tests/unit/test_bpc_hook.py)."""
+    hook = "/opt/bp/claude-seed/marketplace/plugins/bulletproof-compliance/hooks/bpc-hook.sh"
+    got = run_image("7400:7400", "export HOME=/tmp/h PATH=/usr/local/bin:/usr/bin:/bin; mkdir $HOME; "
+                    f"sh {hook} session-start; echo rc=$?; ls -A $HOME", stdin=b"{}",
+                    groups=("7401",))
+    assert (got.stdout, got.stderr) == (b"rc=0\n", b""), (got.stdout, got.stderr)
+
+
 def test_guards_armed_twice_ask_nobody_and_stop_no_ordinary_call():
     """Every call meets the managed guards and the plugin's. An ordinary one passes both with no
     decision, so nobody is asked because of them; a command that may print a secret is rewritten

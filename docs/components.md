@@ -109,8 +109,11 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   one entry of the managed `allowedMcpServers` ([docs/trust.md](trust.md), "F3"). compliance's
   part is not built: the workspace image stages only the marketplace and the seven plugins
   above (`images/workspace/Dockerfile`). Until `bpc` is, the bulletproof-compliance plugin is
-  installed and enabled but records nothing: its hook script exits 0 when no `bpc` is on
-  `PATH`, and its MCP server (`bpc mcp`) is not in `allowedMcpServers`, so it is blocked, as
+  installed and enabled but records nothing. Since 0.3.0 its hook would announce and start an
+  install of `bpc` from github.com at every session start, which the terminal's egress refuses;
+  the image's own `/usr/local/bin/bpc-hook` keeps it quiet, and passes events on once a `bpc`
+  is installed. Typing `bpc` in a session still tries that install and says why it failed.
+  Its MCP server (`bpc mcp`) is not in `allowedMcpServers`, so it is blocked, as
   context-guard's is.
 - **agent-economics.** Locked, with no compose service, build script or service directory
   at `main`.

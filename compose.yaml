@@ -424,7 +424,7 @@ services:
     healthcheck:
       <<: *health
       # An authenticated PING that must answer PONG.
-      # verified: valkey-cli 8.1.10 is at /usr/local/bin (docker run --entrypoint
+      # verified (8.1.10; the same check on 8.1.12, 2026-12-22): valkey-cli is at /usr/local/bin (docker run --entrypoint
       # sh IMAGE -c 'ls -la /usr/local/bin; valkey-cli --version') and
       # authenticates from REDISCLI_AUTH (compose up of init + valkey: the health
       # check answers PONG; without it, NOAUTH) -

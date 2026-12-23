@@ -1,6 +1,6 @@
 """The compliance (bpcd) build inputs (Task 2.3), offline.
 
-- components.lock pins bulletproof-compliance v0.1.0.dev15 (dev12's Code Hardener fixes of
+- components.lock pins bulletproof-compliance v0.3.0 (with dev12's Code Hardener fixes of
   v0.1.0.dev11, the release made for this task: unattended init from files, /readyz, the
   read-only summary credential; and dev13's sign-in log with no typed identifier), and the
   Dockerfile's COMPLIANCE_COMMIT equals it; the lock names the build script;
@@ -9,7 +9,7 @@
   component declares in its pyproject.toml (it has no requirements.txt of exact pins, unlike
   the other components), accepts what is in range and refuses a version out of range, a
   missing package and anything it cannot read exactly; and the real lock meets every range
-  v0.1.0.dev15 declares;
+  v0.3.0 declares;
 - the file list, the install script, and the image's render-and-seal check.
 The image build itself proves the rest: the range check against the staged pyproject.toml,
 the hash-checked install, and a PDF rendered and sealed (build/components/compliance.sh and
@@ -37,9 +37,8 @@ REQS = BUILD / "components" / "compliance.requirements.txt"
 SCRIPT = BUILD / "components" / "compliance.sh"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 CHECK = BUILD / "check_component_ranges.py"
-# The release locked (verified on 2026-11-28: the tag v0.1.0.dev15 peels to this commit; it
-# replaces v0.1.0.dev14, 74d6417, whose pyproject.toml differs only in its version, and
-# v0.1.0.dev11, ff7c5f3, the release made for Task 2.3).
+# The release locked (verified on 2026-12-22: the tag v0.3.0 is this commit; it replaces
+# v0.1.0.dev15, 3f0af92).
 TAG, COMMIT = "v0.3.0", "0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6"
 # What pyproject.toml declares at that commit: [build-system] requires, [project]
 # dependencies and the "server" extra the image installs. Unchanged since v0.1.0.dev10.

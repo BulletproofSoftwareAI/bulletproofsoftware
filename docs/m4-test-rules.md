@@ -651,7 +651,8 @@ the command makes it allow.
   permission prompt (deny and ask rules still apply). Arming these guards therefore
   auto-approves those calls in the workspace. The brief says an allow passes through, so the
   launcher does not change the guard's answer. Governance's release could answer with no
-  decision instead.
+  decision instead. It does since governance 0.5.0 (pinned on 2026-12-22 at 0.6.1): a pass
+  prints nothing, a rewrite carries no decision, and the user's permission rules apply.
 - **"Prints nothing" is not a refusal.** The spec's `test_guard_failure_is_a_refusal` counts a
   guard that prints nothing as a failure. At v0.3.6, two of the three guards allow by printing
   nothing, so the case is replaced: a crash (made visible by the runner), garbage output, any

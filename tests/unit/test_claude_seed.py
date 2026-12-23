@@ -1245,10 +1245,11 @@ def test_the_seed_hash_is_what_the_container_suite_compares():
 # --- the judge's config (Task 4.3, 2026-11-20; spec M4, open call N15 a) ---------------------
 #
 # validation-gate at its locked tag (build/components/claude-seed.json, validation-gate--v0.5.0,
-# commit 0f2bee3) reads every setting from the environment first, then from ONE JSON config file,
+# commit 934dec1; the keys below read again there on 2026-12-22, all four still read) reads
+# every setting from the environment first, then from ONE JSON config file,
 # the first of $VALIDATION_GATE_CONFIG, <the gate's directory>/validation-gate.json and
 # ${CLAUDE_CONFIG_DIR:-~/.claude}/validation-gate/config.json (completion_claim_gate.py:84-207,
-# _load_config and _setting; the same copy in subagent_completion_gate.py), except a setting the
+# _load_config and _setting, line numbers here and below at 0.4.0; the same copy in subagent_completion_gate.py), except a setting the
 # admin file <the gate's directory>/validation-gate.json lists under "locked" (new in 0.4.0,
 # _load_admin_locks, :168-191), which takes that file's value over both; the seed ships no admin
 # file, so nothing is locked. The keys this seed

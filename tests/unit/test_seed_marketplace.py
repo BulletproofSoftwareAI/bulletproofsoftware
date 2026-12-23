@@ -9,7 +9,7 @@ These tests build seeds from small staged trees made here (each component: COMMI
 manifest, a script, a README, under the plan's "subdir" for compliance's plugin, whose
 component also holds a file outside it that must stay out of the seed; the marketplace: the
 real catalogue of the locked commit,
-tests/unit/fixtures/claude-seed/marketplace-7ce5ccc.json, a byte copy of git blob b073c4254505),
+tests/unit/fixtures/claude-seed/marketplace-7ce5ccc.json, a byte copy of git blob 7505a677376d),
 then break them one way at a time: a wrong version, an extra or a missing plugin, a catalogue
 that pins another tag, commit, repository or directory, a file writable by the terminal's user, a file
 owned by someone else, a symbolic link escaping the seed, special files and hard links. Every

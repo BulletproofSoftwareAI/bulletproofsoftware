@@ -227,8 +227,8 @@ _CELL_SPLIT = re.compile(r"(?<!\\)\|")
 
 def documented_matchers(readme: Path) -> dict:
     """guards/README.md's table: guard file -> (event, matcher), for the rows whose second
-    cell is one `Event` / `matcher` pair, with or without one note in parentheses after it
-    (governance 0.6.1 notes there what the plugin's own hook adds to the matcher)."""
+    cell is one `Event` / `matcher` pair, with or without one note "(the plugin adds ...)"
+    after it (governance 0.6.1: what the plugin's own hook adds to the matcher)."""
     try:
         text = readme.read_text(encoding="utf-8")
     except (OSError, UnicodeDecodeError) as exc:
@@ -241,7 +241,7 @@ def documented_matchers(readme: Path) -> dict:
         if len(cells) < 2:
             continue
         first = re.match(r"`([^`]+)`", cells[0])
-        pair = re.fullmatch(r"`(\w+)` / `([^`]*)`(?: \([^()]*\))?", cells[1])
+        pair = re.fullmatch(r"`(\w+)` / `([^`]*)`(?: \(the plugin adds [^()]*\))?", cells[1])
         if first and pair:
             matcher = pair.group(2).replace("\\|", "|")
             out[first.group(1)] = (pair.group(1), "" if matcher == '""' else matcher)
