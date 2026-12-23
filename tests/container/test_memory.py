@@ -306,21 +306,32 @@ def test_memory_stays_red_until_a_killed_setup_has_completed(stack):
     red = healthz_answer(21, ("memory",))
     wait_for(lambda: stack.http("/healthz") == red, 60, "/healthz naming memory")
 
-    # Started and killed in one go: with one collection to restore, the whole run takes well
-    # under a second, and a kill after a pause came too late.
+    # Killed at a known point: with qdrant paused, the run gets past postgres and then waits for
+    # qdrant's answer. A kill after a pause in time came too late: with one collection to
+    # restore, the whole run takes well under a second.
+    postgres_done = "memory-setup: postgres: already set up"
+    before = stack.logs("memory-setup").count(postgres_done)
     setup = inspect(stack, "memory-setup", "{{.Id}}")
-    subprocess.run(["sh", "-c", 'docker start "$1" && docker kill "$1"', "sh", setup],
-                   capture_output=True, text=True, timeout=60, check=True)
-    wait_for(lambda: inspect(stack, "memory-setup", "{{.State.Status}}") == "exited", 30,
-             "the killed memory-setup to be gone")
+    stack.compose("pause", "qdrant", check=True, timeout_s=60)
+    try:
+        # Plain docker start: compose would wait for qdrant's health first.
+        subprocess.run(["docker", "start", setup], capture_output=True, text=True, timeout=60,
+                       check=True)
+        wait_for(lambda: stack.logs("memory-setup").count(postgres_done) > before, 60,
+                 "memory-setup to get past postgres")
+        subprocess.run(["docker", "kill", setup], capture_output=True, text=True, timeout=60,
+                       check=True)
+        wait_for(lambda: inspect(stack, "memory-setup", "{{.State.Status}}") == "exited", 30,
+                 "the killed memory-setup to be gone")
+    finally:
+        stack.compose("unpause", "qdrant", check=True, timeout_s=60)
     assert inspect(stack, "memory-setup", "{{.State.ExitCode}}") == "137", \
-        "the setup completed before it could be killed"
-    # The killed run may already have put the collection back, and then memory is rightly green
-    # again. Take it away once more: what is tested is a store left incomplete by a killed setup.
-    proc = stack.run("firststart", ["-I", "-c", DROP_COLLECTION], entrypoint="python3")
-    assert proc.stdout.strip() == "200", proc.stdout + proc.stderr[-500:]
+        "the setup ended before it could be killed"
     subprocess.run(["docker", "start", inspect(stack, SERVICE, "{{.Id}}")], capture_output=True,
                    text=True, timeout=60, check=True)
+    # Other lights may follow the pause for a moment; the collection is still gone.
+    wait_for(lambda: reason in gateway_health(stack, "/healthz")[1]
+             and stack.http("/healthz") == red, 90, "memory's red check after the pause")
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         # Memory still red and nothing else changed: 503 naming memory and the terminal (amber

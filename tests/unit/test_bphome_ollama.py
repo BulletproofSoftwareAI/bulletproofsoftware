@@ -849,7 +849,7 @@ def test_required_models_name_the_locked_commits():
     assert models.REQUIRED_MODELS == (
         ("memory", "nomic-embed-text",
          "bulletproof-memory@cff806c0fee7bddd69528dab5fae9f2b3c841af9:"
-         "packages/mcp-server/src/index.ts:433 "
+         "packages/mcp-server/src/index.ts:486 "
          "(EMBED_MODEL)"),)
 
 
