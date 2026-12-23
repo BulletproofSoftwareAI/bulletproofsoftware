@@ -102,7 +102,7 @@ RUN --mount=type=bind,from=bpcomponents,source=docs-portal,target=/tmp/bp-src/do
 # (tests/build/test_memory_dashboard_build.py ties this pin to the lock; memory-dashboard.sh
 # refuses any other staged commit). Its venv is hash-pinned in
 # build/components/memory-dashboard.requirements.txt.
-ARG MEMORY_COMMIT=5fe4471c534942b7f84460e6550ea12f08253eeb
+ARG MEMORY_COMMIT=cff806c0fee7bddd69528dab5fae9f2b3c841af9
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory-dashboard.sh /tmp/bp-src/memory /opt/bp/memory-dashboard \

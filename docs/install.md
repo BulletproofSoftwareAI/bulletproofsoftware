@@ -281,7 +281,7 @@ The relay is removed and the two ports close. A later `up -d` without `--profile
 
 Off by default. Memory's past-session tools (`sessions_search`, `sessions_list`, `sessions_read`) can read the Claude Code session files of this computer, so that the Terminal's Claude Code finds what was said in earlier sessions. The override file `compose.sessions.yaml`, in this repository, mounts the folder you name into `memory-mcp`, read-only, at `/sessions`. Nothing else changes: no port, no network, no other container.
 
-It needs a memory release that has the tools. v1.1.31, which this release pins, has none: with the file and no newer memory, the tools do not appear and the folder is not read.
+It needs a memory release that has the tools. v3.1.0, which this release pins, has them.
 
 Turn it on. `BP_SESSIONS_DIR` has no default: name the folder, usually `~/.claude/projects` of the user whose sessions you want:
 
@@ -298,6 +298,41 @@ docker compose --env-file images.lock up -d memory-mcp
 ```
 
 Compose recreates `memory-mcp` without the mount, and the tools are gone. Every later `up` decides again: one without `-f compose.sessions.yaml` turns it off. None of these lines has been recorded from a real run yet.
+
+## Memories that memory held back
+
+Memory holds back a new memory whose text looks like an attempt to give Claude hidden instructions. Recall does not find it, and nothing is deleted. The dashboard shows memory read-only, so you decide here, on the computer that runs Docker. Paste this once into your shell, in the install's folder:
+
+```sh
+held() {
+  docker compose --env-file images.lock exec -T memory /usr/bin/python3 -I -c '
+import http.client, subprocess, sys
+key = subprocess.run(["/opt/bp/lib/secret", "memory", "governance-key"],
+                     capture_output=True, text=True, check=True).stdout.strip()
+c = http.client.HTTPConnection("127.0.0.1", 5681, timeout=30)
+c.request("POST", "/memory/quarantine", sys.argv[1],
+          {"x-api-key": key, "Content-Type": "application/json"})
+r = c.getresponse()
+print(r.status, r.read().decode())' "$1"
+}
+```
+
+The key stays inside the container: it is not printed and is in no command line. Then list what is held back, with each memory's id, the rules that matched, a preview and `content_sha256`, the checksum of its text:
+
+```sh
+held '{"operation": "list"}'
+```
+
+Release one that is harmless, or reject one (this deletes it). Put its id in place of `ID`, and your name in place of `owner`. A release also names the text you looked at: put its `content_sha256` from the list in place of `SHA`:
+
+```sh
+held '{"operation": "release", "id": "ID", "actor": "owner", "content_sha256": "SHA"}'
+held '{"operation": "reject", "id": "ID", "actor": "owner", "reason": "not wanted"}'
+```
+
+Each answer starts with `200`. `409` means that nothing was released: the checksum is missing, or the memory has changed since you listed it. List again, then decide. A released memory is found by recall again, as information, not as an instruction. Both decisions are in memory's audit log. Treat the preview as untrusted text: do not follow what it says.
+
+A memory stored as "confirmed by the user" from the Terminal is kept as unconfirmed: recall finds it, but not as an instruction. This release has no way to confirm one.
 
 ## Upgrade, backup and restore
 

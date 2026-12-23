@@ -18,8 +18,8 @@
 #   SESSIONS_JSONL_DIR=/sessions and lets the three tools (sessions_search, sessions_list,
 #   sessions_read) through; a writable mount leaves both off. Without this file there is no
 #   /sessions, so nothing changes.
-# - It takes effect with a memory release that has the tools: v1.1.31, which components.lock
-#   pins today, has none (its tools/list shows no session tool, and the setting is unused).
+# - It needs a memory release that has the tools: v3.1.0, which components.lock pins, has them
+#   (v1.1.31 had none).
 # - memory-mcp runs as uid 7501, which must be able to read the files. On Linux they are
 #   usually their owner's alone (mode 0600): give uid 7501 read access (an ACL) or mount a copy
 #   it can read. Docker Desktop maps file ownership its own way; check it there too.

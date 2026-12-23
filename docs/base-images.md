@@ -111,21 +111,25 @@ wolfi-python.lock wolfi-node.lock` installs both. The Node image, which carries 
 too (plan Revision 8, owner's answer 3), waits for memory's release (`docs/plan.md`, Task 2.2, M2).
 
 memory's native addon (Task 2.2, conductor's ruling of 2026-11-17). memory's proof engine opens
-SQLite through `better-sqlite3`, a native addon. `npm ci --ignore-scripts` runs no install
-script, so it builds no binding, and the image carries no compiler and no Node headers (Wolfi
-ships no `nodejs-26-dev`) to build one. So the `-node-services` builder stage fetches the
-addon's own prebuilt binding: the asset `better-sqlite3-v<version>-node-v<ABI>-linux-<arm64|x64>.tar.gz`
-of its GitHub release (github.com/WiseLibs/better-sqlite3), which is the file its install script
-(prebuild-install) would download. It comes through `build/fetch_verified.py`, pinned in
-`build/third-party.lock` by URL, size and sha256 per architecture (12.11.1, Node ABI 147,
-glibc). The build refuses a pin whose version is not the one memory's `package-lock.json`
-locks, and an asset for another ABI than the builder's `process.versions.modules`, for musl or
-for the other architecture. Only `build/Release/better_sqlite3.node` is unpacked, into
-`node_modules/better-sqlite3`, and no script from the archive runs. The builder then opens an
-in-memory database with it, and the runtime stage checks the file is root-owned and writable by
-no one else. Nothing is fetched at run time. Measured 2026-11-17 on linux/arm64: "better-sqlite3
-opens a database (SQLite 3.53.2, Node ABI 147)". If memory replaces `better-sqlite3` with Node's
-own `node:sqlite`, the addon and this pin go away.
+SQLite through `better-sqlite3`, a native addon, and the image carries no compiler and no Node
+headers (Wolfi ships no `nodejs-26-dev`) to build one. From 13.0.0 the addon publishes no GitHub
+release assets: its npm package itself carries Node-API prebuilds (`prebuilds/linux-x64.node`,
+`prebuilds/linux-arm64.node`, glibc 2.34 or later, one binary for every Node version) and has no
+install script, so `npm ci --ignore-scripts` installs a working package. The pin in
+`build/third-party.lock` is that package's registry tarball, by URL, size and sha256, one archive
+for both architectures (13.2.0, published 2026-11-14). The build refuses a pin whose version is not
+the one memory's `package-lock.json` locks, or that is not the registry tarball of that version,
+and a `build/` directory inside `node_modules/better-sqlite3` (the loader would prefer a compiled
+binding), as a file, a directory or a link. It
+fetches the pinned tarball through `build/fetch_verified.py`, unpacks only
+`package/prebuilds/linux-<x64|arm64>.node`, requires npm's copy to be byte-identical to it, and
+removes every other prebuild (the other architecture's, musl's, macOS's and Windows'), so the one
+binding left is the one checked. No script from either archive runs. The builder then opens an
+in-memory database with it, and the runtime stage checks that exactly this architecture's
+prebuild is left, with no `build/` beside it, root-owned and writable by no one else. Nothing is
+fetched at run time. Until 12.x the pin was the GitHub release asset
+`better-sqlite3-v<version>-node-v<ABI>-linux-<arm64|x64>.tar.gz` (12.11.1, Node ABI 147). If
+memory replaces `better-sqlite3` with Node's own `node:sqlite`, the addon and this pin go away.
 
 How Wolfi's Python differs from the Debian base, and what the images do about it:
 - The interpreter is `/usr/bin/python3` (3.14.8, a git snapshot of the 3.14 branch, not a tagged
@@ -387,7 +391,8 @@ those three keep their cooled pins (`c-ares=1.34.9-r0`, `libuv=1.53.0-r0`,
 `libnghttp2-14=1.70.0-r6`). With both locks pinned, the container lists 42 packages, `node
 --version` prints `v26.13.1`, and `apk add --simulate` of `build/wolfi-npm.lock` still adds only
 `node-gyp` 13.1.0-r1 and `npm-12` 12.2.1-r1. Node's ABI stays 147 within Node 26, so memory's
-`better-sqlite3` addon (`build/third-party.lock`, node-v147) is unchanged.
+`better-sqlite3` addon (`build/third-party.lock`, node-v147) is unchanged. (From better-sqlite3
+13.0.0 the binding is a Node-API prebuild, independent of the ABI; see above.)
 
 ## Re-pin of python-3.14 and openssl-4.0 (2026-12-07)
 
@@ -1116,8 +1121,8 @@ libghostty-vt, as WebAssembly with an xterm.js-like API. MIT: the tarball's `LIC
 (`https://registry.npmjs.org/ghostty-web/-/ghostty-web-0.4.0.tgz`, 645 565 bytes) was downloaded on
 2026-11-21; its sha512 equals the registry's `dist.integrity`
 (`sha512-0puDBik2qapbD/QQBW9o5ZHfXnZBqZWx/ctBiVtKZ6ZLds4NYb+wZuw1cRLXZk9zYovIQ908z3rvFhexAvc5Hg==`)
-and `build/third-party.lock` records its SHA-256. `fetch_verified.py` accepts this one unscoped
-package of the registry and no other name. Nothing in the tarball was run: its files were read.
+and `build/third-party.lock` records its SHA-256. `fetch_verified.py` accepts this unscoped
+package of the registry by its own name (and, since 2026-12-19, `better-sqlite3` the same way). Nothing in the tarball was run: its files were read.
 
 The `-python-services` builder stage extracts four members, unmodified, and copies three to the
 home app's static folder (`/opt/bp/bphome/app/bphome/static/ghostty/`, root 0644 in a root 0755

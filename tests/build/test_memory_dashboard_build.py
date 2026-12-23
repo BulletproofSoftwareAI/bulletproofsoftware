@@ -41,10 +41,10 @@ DOCKERFILE = REPO / "images" / "python-services" / "Dockerfile"
 STAGED = REPO / ".build" / "components" / "memory"
 STAGED_REQS = STAGED / "packages" / "dashboard" / "app" / "requirements.txt"
 
-# packages/dashboard/app/requirements.txt at v1.1.31 (unchanged since v1.1.29): eight
+# packages/dashboard/app/requirements.txt of memory v3.1.0: eight
 # version-only pins.
 COMPONENT_PINS = {
-    "fastapi": "0.165.0", "uvicorn": "0.54.0", "httpx": "0.28.1", "jinja2": "3.1.6",
+    "fastapi": "0.166.0", "uvicorn": "0.56.0", "httpx": "0.29.0", "jinja2": "3.1.6",
     "pyyaml": "6.0.4", "asyncpg": "0.32.0", "python-multipart": "0.0.34", "itsdangerous": "2.2.0",
 }
 # Their dependencies on CPython 3.14, at the versions the stack already locks elsewhere
@@ -115,17 +115,17 @@ def test_the_component_s_own_pins_are_in_the_lock():
 def test_the_committed_wheel_record_proves_the_cooldown():
     record = json.loads(RECORD.read_text())
     assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
-        "bp-wheel-record/1", "3.14", "2026-11-20", "2026-12-07")
+        "bp-wheel-record/1", "3.14", "2026-12-09", "2026-12-23")
     assert lp.verify_record(REQS, RECORD) == []
     assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS) | set(DEPENDENCIES)
     hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())
     assert sorted(w["sha256"] for w in record["wheels"]) == sorted(hashes)
-    assert max(w["uploaded"] for w in record["wheels"])[:10] <= "2026-11-20"
+    assert max(w["uploaded"] for w in record["wheels"])[:10] <= "2026-12-09"
 
 
 def test_the_record_check_refuses_a_wheel_younger_than_the_cutoff(tmp_path):
     record = json.loads(RECORD.read_text())
-    next(w for w in record["wheels"] if w["name"] == "asyncpg")["uploaded"] = "2026-11-21T00:00:01Z"
+    next(w for w in record["wheels"] if w["name"] == "asyncpg")["uploaded"] = "2026-12-10T00:00:01Z"
     young = tmp_path / "wheels.json"
     young.write_text(json.dumps(record))
     problems = lp.verify_record(REQS, young)
