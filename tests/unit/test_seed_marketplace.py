@@ -9,7 +9,7 @@ These tests build seeds from small staged trees made here (each component: COMMI
 manifest, a script, a README, under the plan's "subdir" for compliance's plugin, whose
 component also holds a file outside it that must stay out of the seed; the marketplace: the
 real catalogue of the locked commit,
-tests/unit/fixtures/claude-seed/marketplace-468e199.json, a byte copy of git blob b073c4254505),
+tests/unit/fixtures/claude-seed/marketplace-7ce5ccc.json, a byte copy of git blob 7505a677376d),
 then break them one way at a time: a wrong version, an extra or a missing plugin, a catalogue
 that pins another tag, commit, repository or directory, a file writable by the terminal's user, a file
 owned by someone else, a symbolic link escaping the seed, special files and hard links. Every
@@ -35,9 +35,11 @@ BUILD = REPO_ROOT / "build"
 SCRIPT = BUILD / "seed_marketplace.py"
 PLAN_FILE = BUILD / "components" / "claude-seed.json"
 LOCK = REPO_ROOT / "components.lock"
-UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-468e199.json"
-# `git ls-tree 468e199 .claude-plugin/marketplace.json` in bulletproof-marketplace
-# (conductor-kernel 0.2.13, conductor-dev 1.2.14, context-guard 3.9.0, governance 0.4.1,
+UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-7ce5ccc.json"
+# `git ls-tree 7ce5ccc .claude-plugin/marketplace.json` in bulletproof-marketplace
+# (conductor-kernel 0.2.17, conductor-dev 1.6.1, context-guard 3.10.0, governance 0.6.1,
+# bulletproof-orchestrator 0.3.0, validation-gate 0.5.0, bulletproof-compliance 0.3.0; 468e199's,
+# the catalogue locked before it, pinned conductor-kernel 0.2.13, conductor-dev 1.2.14, context-guard 3.9.0, governance 0.4.1,
 # bulletproof-orchestrator 0.3.0, validation-gate 0.4.0; 18a2ab0's, the catalogue locked before
 # it, pinned conductor-kernel 0.2.12, conductor-dev 1.2.13 and governance 0.4.0; afd705d's,
 # before that, pinned conductor-kernel 0.2.11, context-guard 3.8.3, governance 0.3.16,
@@ -45,7 +47,7 @@ UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marke
 # conductor-dev 1.2.11; f104e6b's, before that, pinned
 # conductor-kernel 0.2.10, conductor-dev 1.2.10 and governance 0.3.15; 021c5fc's, before that,
 # pinned governance 0.3.14 and had no bulletproof-compliance entry).
-UPSTREAM_BLOB = "b073c4254505d4fca0589553087faab2935f257a"
+UPSTREAM_BLOB = "7505a677376da92756b0ace21175c18c8dedf665"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(BUILD))
 import fetch_components as fc  # noqa: E402
@@ -53,7 +55,7 @@ import seed_marketplace as sm  # noqa: E402
 
 # The seed's plugins by component and by plugin name, in install order: the six release-one
 # plugins (docs/plan.md, Task 4.2), then compliance's (the owner's ruling of 2026-11-29, "Teach
-# seed builder": marketplace 468e199 lists it as the seventh).
+# seed builder": marketplace 7ce5ccc lists it as the seventh).
 PLUGINS = [("conductor-kernel", "conductor-kernel"), ("conductor-dev", "conductor-dev"),
            ("context-guard", "context-guard"), ("governance", "governance"),
            ("orchestrator", "bulletproof-orchestrator"), ("validation-gate", "validation-gate"),
@@ -145,14 +147,14 @@ def test_seed_marketplace_pins_equal_components_lock():
         comp = comps[p["component"]]
         assert (p["repo"], p["tag"], p["commit"]) == (comp.repo, comp.tag, comp.commit)
         if p["component"] == "compliance":
-            assert (p["tag"], p["subdir"]) == ("v0.1.0.dev15", "plugin")
+            assert (p["tag"], p["subdir"]) == ("v0.3.0", "plugin")
         else:
             assert p["tag"] == f"{p['name']}--v{p['version']}" and "subdir" not in p
         assert "workspace" in comp.containers
     assert {p["name"]: p["version"] for p in the_plan["plugins"]} == {
-        "conductor-kernel": "0.2.13", "conductor-dev": "1.2.14", "context-guard": "3.9.0",
-        "governance": "0.4.1", "bulletproof-orchestrator": "0.3.0", "validation-gate": "0.4.0",
-        "bulletproof-compliance": "0.1.0-dev.15"}
+        "conductor-kernel": "0.2.17", "conductor-dev": "1.6.1", "context-guard": "3.10.0",
+        "governance": "0.6.1", "bulletproof-orchestrator": "0.3.0", "validation-gate": "0.5.0",
+        "bulletproof-compliance": "0.3.0"}
 
 
 @pytest.mark.parametrize("component, tag, want", [
@@ -194,7 +196,7 @@ def test_the_locked_marketplace_names_exactly_the_locked_tags():
 
 
 def test_a_lock_whose_plugin_is_not_on_a_release_tag_is_refused(tmp_path):
-    text = LOCK.read_text().replace('tag = "governance--v0.4.1"', 'branch = "main"')
+    text = LOCK.read_text().replace('tag = "governance--v0.6.1"', 'branch = "main"')
     lock = tmp_path / "components.lock"
     lock.write_text(text)
     shutil.copytree(BUILD, tmp_path / "build")
@@ -203,7 +205,7 @@ def test_a_lock_whose_plugin_is_not_on_a_release_tag_is_refused(tmp_path):
 
 
 def test_a_lock_whose_compliance_is_not_on_its_release_tag_is_refused(tmp_path):
-    text = LOCK.read_text().replace('tag = "v0.1.0.dev15"', 'branch = "main"')
+    text = LOCK.read_text().replace('tag = "v0.3.0"', 'branch = "main"')
     lock = tmp_path / "components.lock"
     lock.write_text(text)
     shutil.copytree(BUILD, tmp_path / "build")
@@ -313,7 +315,7 @@ CATALOGUE_BREAKS = {
         path=".")), "pins bulletproof-compliance to"),
     "compliance-as-github": (_cat(lambda c: _entry(c, "bulletproof-compliance").update(source={
         "source": "github", "repo": "BulletproofSoftwareAI/bulletproof-compliance",
-        "ref": "v0.1.0.dev15", "sha": "3f0af924345a06d4e4b67f2c8dd2485c41af6969"})),
+        "ref": "v0.3.0", "sha": "0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6"})),
         "pins bulletproof-compliance to"),
     "compliance-adds-mcp": (_cat(lambda c: _entry(c, "bulletproof-compliance").update(
         mcpServers={"x": {"command": "sh"}})), "keys the seed does not allow"),
@@ -382,7 +384,7 @@ def _subdir_escaping(src: Path) -> None:
 
 STAGED_BREAKS = {
     "wrong-version": (lambda s: _plugin_json(s, "governance", version="0.3.5"),
-                      "plugin.json has version '0.3.5', the lock's tag governance--v0.4.1"),
+                      "plugin.json has version '0.3.5', the lock's tag governance--v0.6.1"),
     "wrong-name": (lambda s: _plugin_json(s, "orchestrator", name="orchestrator"),
                    "names 'orchestrator'"),
     "no-version": (lambda s: _plugin_json(s, "context-guard", version=None), "has version None"),
@@ -393,8 +395,8 @@ STAGED_BREAKS = {
     "other-commit": (_commit, "staged commit ffff"),
     "not-staged": (_unstaged, "conductor-kernel is not staged"),
     "compliance-wrong-version": (lambda s: _plugin_json(s, "compliance/plugin", version="0.1.0.dev15"),
-                                 "has version '0.1.0.dev15', the lock's tag v0.1.0.dev15 is "
-                                 "version 0.1.0-dev.15"),
+                                 "has version '0.1.0.dev15', the lock's tag v0.3.0 is "
+                                 "version 0.3.0"),
     "compliance-no-plugin-dir": (_no_subdir, "compliance: plugin is not a directory"),
     "compliance-plugin-dir-link": (_subdir_link, "compliance: plugin is not a directory"),
     "compliance-symlink-escaping": (_subdir_escaping, "hooks/passwd is a symbolic link"),
@@ -586,7 +588,7 @@ def test_the_command_line_builds_verifies_and_refuses(staged, tmp_path):
     proc = cli("verify", str(dest), str(PLAN_FILE), "--owner", str(os.getuid()))
     assert proc.returncode == 0, proc.stderr
     assert "bulletproof-orchestrator 0.3.0" in proc.stdout
-    assert "bulletproof-compliance 0.1.0-dev.15" in proc.stdout
+    assert "bulletproof-compliance 0.3.0" in proc.stdout
     proc = cli("verify", str(dest), str(PLAN_FILE))  # owner 0: refused here, not root's
     assert proc.returncode == 1 and "refused:" in proc.stderr, proc.stderr
     proc = cli("build", str(staged), str(dest), str(PLAN_FILE))

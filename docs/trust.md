@@ -347,6 +347,9 @@ memory v1.1.31's MCP server can sign its calls to an AAB-governed gateway
 (`AAB_AGENT_KEY_FILE`, `AAB_AGENT_CLASS`). The stack sets neither: memory has no gateway to
 call here (neither `A2A_GATEWAY_URL` nor `A2A_GATEWAY_API_KEY` is set,
 `tests/unit/test_memory_in_stack.py`), so the signer stays off.
+It is turned on in the release that gives the suite its first agent (the owner's ruling of
+2026-12-22): until then the gateway lists no agent and the terminal is offered no tool that calls
+one, so a key and a way to the gateway would serve nothing.
 
 ## What already holds
 

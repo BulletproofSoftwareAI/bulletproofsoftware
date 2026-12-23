@@ -416,7 +416,7 @@ def test_the_governance_venv_keeps_portalocker_3_2_0(image):
 # its guards unchanged; 2026-11-29 for 0.3.16, both memory prefixes; 2026-12-07 for 0.4.0,
 # the staging pattern's ReDoS fix and the per-session delegation cap; 2026-12-10 for 0.4.1,
 # change-impact's estate extension points, guards/ unchanged).
-GOVERNANCE_VERSION = "0.4.1"
+GOVERNANCE_VERSION = "0.6.1"
 CATALOGUE = "/opt/bp/claude-seed/marketplace/.claude-plugin/marketplace.json"
 
 
