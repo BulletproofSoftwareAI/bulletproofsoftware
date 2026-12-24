@@ -31,3 +31,16 @@ docs/INSTALL.md
 docs/OVERVIEW.md
 docs/SBOM.md
 docs/scan
+# Left out on purpose; a file that is neither above nor here stops the build.
+!.github
+!.gitignore
+!.gitleaks.toml
+!CONTRIBUTING.md
+!conftest.py
+!contracts
+!docs/media
+!launchd
+!media
+!requirements-dev.in
+!requirements-dev.txt
+!tests

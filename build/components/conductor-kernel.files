@@ -11,6 +11,7 @@ scripts
 schemas
 templates
 workflows
+gates.yaml
 config.example
 examples
 API.md
@@ -29,3 +30,16 @@ docs/OVERVIEW.md
 docs/SBOM.md
 docs/scan
 docs/security-pgp-public-key.asc
+docs/EFFICIENCY.md
+docs/RECORDED-RUNS.md
+docs/UNATTENDED.md
+# Left out on purpose; a file that is neither above nor here stops the build.
+!.github
+!.gitignore
+!.gitleaks.toml
+!.oxlintrc.json
+!CONTRIBUTING.md
+!contracts
+!docs/media
+!media
+!tests

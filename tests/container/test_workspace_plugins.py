@@ -201,6 +201,38 @@ def test_governance_venv_imports_offline_and_is_found_without_a_variable():
     assert proc.stdout.split() == ["/opt/bp/governance/venv"], proc.stdout
 
 
+CODE_GATE_PROBE = r"""
+import json, os, subprocess, sys
+script = "/opt/bp/claude-seed/marketplace/plugins/conductor-kernel/scripts/record-run.py"
+project = "/tmp/project"
+os.makedirs(project + "/.conductor")
+def run(*args):
+    p = subprocess.run([sys.executable, "-B", script, *args, "--project", project],
+                       capture_output=True, text=True)
+    return [p.returncode, (p.stdout + p.stderr)[-1500:]]
+checks = {"format": "bulletproof.checks.v1", "checks": {"test": {"argv": ["test", "-f", "ok.txt"]}}}
+with open(project + "/.conductor/checks.json", "w") as f:
+    json.dump(checks, f)
+open(project + "/ok.txt", "w").close()
+for args in (["init", "-q"], ["add", "."],
+             ["-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "x"]):
+    subprocess.run(["git", "-C", project, *args], check=True, capture_output=True)
+gate = ["gate", "--gate", "post_implementation"]
+print(json.dumps({"before": run(*gate), "record": run("record"), "after": run(*gate)}))
+"""
+
+
+def test_the_kernels_code_gates_run_in_the_image():
+    """With the kernel as the image ships it (its gates.yaml included), a code gate is refused
+    without a recorded run and satisfied by one."""
+    proc = python_in(workspace_image(), CODE_GATE_PROBE)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["before"][0] == 1 and "cannot read" not in out["before"][1], out
+    assert out["record"][0] == 0, out
+    assert out["after"][0] == 0 and "SATISFIED post_implementation" in out["after"][1], out
+
+
 def test_the_plugin_installer_needs_claude_code():
     """Without the claude-code volume the link /usr/local/bin/claude dangles: the installer
     stops with exit 1 and its one line, and runs nothing."""

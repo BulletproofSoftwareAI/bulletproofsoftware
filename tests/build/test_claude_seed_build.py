@@ -21,6 +21,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import pytest
+
 REPO_ROOT = Path(__file__).resolve().parents[2]
 BUILD = REPO_ROOT / "build"
 sys.dont_write_bytecode = True
@@ -94,6 +96,43 @@ def test_every_seed_component_has_a_file_list_of_runtime_paths_only():
             assert ".claude-plugin" in paths and "LICENSE" in paths, name
     assert "requirements.txt" in sc.read_file_list(BUILD / "components" / "governance.files")
     assert ".mcp.json" in sc.read_file_list(BUILD / "components" / "context-guard.files")
+
+
+def test_a_plugins_list_names_what_it_leaves_out_and_a_file_in_neither_is_refused(tmp_path):
+    # conductor-kernel 0.2.16 added gates.yaml, its list did not, and the code gates could not
+    # run in the image. With a "!" line, a list is complete or the build stops.
+    for name in SEED_COMPONENTS:
+        if name != "marketplace" and name not in sm.SUBDIR_PLUGINS:
+            assert sc.read_left_out(BUILD / "components" / f"{name}.files"), name
+    assert "gates.yaml" in sc.read_file_list(BUILD / "components" / "conductor-kernel.files")
+
+    listing = tmp_path / "x.files"
+    listing.write_text("# comment\nhooks\nplugin.json\n!tests\n!docs/media\n")
+    paths, left_out = sc.read_file_list(listing), sc.read_left_out(listing)
+    assert (paths, left_out) == (["hooks", "plugin.json"], ["tests", "docs/media"])
+    src = tmp_path / "src"
+    for rel in ("hooks/a/b.sh", "plugin.json", "tests/t.py", "docs/media/x.png", ".git/config"):
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_text("x")
+    sc.refuse_unaccounted(src, paths, left_out)
+    for rel in ("gates.yaml", "docs/NEW.md", "hooks2/c.sh"):
+        (src / rel).parent.mkdir(parents=True, exist_ok=True)
+        (src / rel).write_text("x")
+    with pytest.raises(fc.ResolveError, match=r": docs/NEW\.md, gates\.yaml, hooks2/c\.sh$"):
+        sc.refuse_unaccounted(src, paths, left_out)
+    for bad in ("hooks/a", "hooks", "hooks/a/b.sh"):
+        with pytest.raises(fc.LockError, match=f"both exports and leaves out: {bad}$"):
+            sc.refuse_unaccounted(src, paths, [*left_out, bad])
+    with pytest.raises(fc.LockError, match="does not have: gone.md$"):
+        sc.refuse_unaccounted(src, paths, [*left_out, "gone.md"])
+
+
+@pytest.mark.parametrize("line", ["!", "!/etc", "!../x", "!.git", "!.git/config"])
+def test_an_unsafe_left_out_line_is_refused(tmp_path, line):
+    listing = tmp_path / "x.files"
+    listing.write_text(f"hooks\n{line}\n")
+    with pytest.raises(fc.LockError, match="unsafe path"):
+        sc.read_left_out(listing)
 
 
 def test_the_lock_names_governances_build_script_and_the_plan_is_the_lock():
