@@ -45,7 +45,7 @@ TERMINAL_JS = HOME / "static" / "terminal.js"
 TERMINAL_HTML = HOME / "templates" / "terminal.html"
 
 TTYD_ARGV = ["-i", "127.0.0.1", "-p", "7681", "-b", "/terminal", "-W", "-O", "-m", "2", "-w"]
-# bp-login-shell, which resets SIGPIPE and execs a login bash, with no tmux (the owner's ruling W2).
+# bp-login-shell, which resets SIGPIPE and joins or starts the one lasting session (ruling 46).
 TTYD_COMMAND = ["/opt/bp/libexec/bp-login-shell"]
 TTYD_ENV = {"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
             "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm-256color", "LANG": "C.UTF-8",
@@ -287,6 +287,9 @@ def _signals_as_they_were():
 # tests/container/test_terminal.py measures it in the real terminal; these pin the program.
 
 
+SESSION = "/opt/bp/libexec/bp-terminal-session"
+
+
 def seed_runs(shell, monkeypatch, result=None):
     """Record each subprocess.run of SHELL (the --judge-only seed); RESULT is what it returns
     or, an exception, raises (default: exit 0, nothing on stderr)."""
@@ -299,13 +302,15 @@ def seed_runs(shell, monkeypatch, result=None):
         return result or subprocess.CompletedProcess(argv, 0, None, b"")
 
     monkeypatch.setattr(shell.subprocess, "run", fake_run)
+    monkeypatch.setattr(shell.os, "isatty", lambda fd: False)   # whatever pytest runs under
     return runs
 
 
-def test_login_shell_resets_sigpipe_and_execs_exactly_a_login_bash(monkeypatch):
+def test_login_shell_resets_sigpipe_and_joins_or_starts_the_one_session(monkeypatch):
     shell = load(LOGIN_SHELL, "bp_login_shell")
-    calls = []
     seed_runs(shell, monkeypatch)
+    monkeypatch.setattr(shell.os, "isatty", lambda fd: True)
+    calls = []
     monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append((path, list(argv))))
     monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
     saved = {sig: signal.getsignal(sig) for sig in (signal.SIGPIPE, signal.SIGXFSZ)}
@@ -318,7 +323,38 @@ def test_login_shell_resets_sigpipe_and_execs_exactly_a_login_bash(monkeypatch):
         for sig, handler in saved.items():
             signal.signal(sig, handler)
     assert after == {signal.SIGPIPE: signal.SIG_DFL, signal.SIGXFSZ: signal.SIG_DFL}
+    assert calls[0] == (SESSION, [SESSION])
+
+
+def test_without_a_terminal_on_stdin_the_login_bash_itself_runs(monkeypatch):
+    """docker compose exec -T and scripts: no page to lose, so no lasting session."""
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    calls = []
+    seed_runs(shell, monkeypatch)
+    monkeypatch.setattr(shell.os, "isatty", lambda fd: False)
+    monkeypatch.setattr(shell.os, "execv", lambda path, argv: calls.append((path, list(argv))))
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    shell.main()
     assert calls == [("/bin/bash", ["/bin/bash", "-l"])]
+
+
+def test_a_session_program_that_cannot_run_gives_a_plain_login_bash_and_a_line(monkeypatch, capsys):
+    shell = load(LOGIN_SHELL, "bp_login_shell")
+    seed_runs(shell, monkeypatch)
+    monkeypatch.setattr(shell.os, "isatty", lambda fd: True)
+    calls = []
+
+    def execv(path, argv):
+        if path == SESSION:
+            raise PermissionError(13, "no")
+        calls.append((path, list(argv)))
+
+    monkeypatch.setattr(shell.os, "execv", execv)
+    monkeypatch.setattr(shell.sys, "argv", [str(LOGIN_SHELL)])
+    shell.main()
+    assert calls == [("/bin/bash", ["/bin/bash", "-l"])]
+    assert capsys.readouterr().err == (f"bp-login-shell: cannot run {SESSION} (PermissionError); "
+                                       "this shell ends with its connection\n")
 
 
 def test_login_shell_refuses_any_argument_and_is_a_constant_program(monkeypatch, capsys):
@@ -899,7 +935,7 @@ def connect_body(code: str) -> str:
 
 
 def test_reconnect_resets_the_screen_the_last_program_left():
-    """No tmux since the owner's ruling W2: each connection is a new shell, so a reconnect
+    """A reconnect joins the running session (the owner's ruling 46), whose last output comes again, so it
     first writes RIS (ESC c) to the screen, clearing the alternate screen and the modes the last
     program set, before the new socket opens; the first connection does not. Terminal.reset()
     is not used: in 0.4.0 it frees the engine the selection manager still holds."""

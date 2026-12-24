@@ -1,0 +1,573 @@
+#!/usr/bin/python3 -I
+"""bp-terminal-session: the Terminal page's one session, which outlives its connection (the
+owner's ruling 46, 2026-12-24).
+
+ttyd starts its command for each socket and ends it when the socket closes, and with it, before
+ruling 46, the shell and a Claude Code session in the middle of a task. bp-login-shell now execs
+this program, which has two halves:
+
+  - the holder, one process, started by the first page and detached from ttyd: it owns the
+    pseudo-terminal of one login bash (/bin/bash -l), reads it whether a page is there or not, and
+    ends when that shell ends;
+  - the client, one per page: it joins its terminal (ttyd's) to the holder over a Unix socket.
+
+The bytes pass unchanged both ways. This is not a terminal multiplexer: it draws nothing, has no
+keys and answers no query. (tmux was tried first: it redraws, so output that came fast never
+reached the page's scrollback; `seq 1 200` left 31 lines.)
+
+A page that joins gets the last output again (KEEP to twice KEEP bytes), so its screen and
+scrollback come back:
+  - what is cut off the front is read for the DEC private modes it set (MODE: alternate screen,
+    bracketed paste, mouse, cursor), which are sent first; other state set that long ago (colours,
+    title, scroll region) is not. What was erased, screen and scrollback both (ERASED), or came
+    before a reset (ESC c), is not sent again;
+  - old output can hold queries, which the page would answer again, into the shell. Those that
+    ghostty-web answers are taken out (QUERY), so a program that asks while no page is there gets
+    no answer. After the old output the holder asks one itself (SYNC, "device status"), and drops
+    what the page sends up to its answer (SYNCED), or until SYNC_S after it was sent;
+  - the window is one row smaller for REDRAW_S, so that a full-screen program draws again.
+
+A window size that changed is set twice, REDRAW_S apart: before a prompt bash reads the size and
+writes it back, which undoes a change that comes in between. The same size again is no signal. A
+size that a program sets itself in that time is undone; the size that comes back after the smaller
+one is set once.
+
+Ctrl-C, Ctrl-backslash and Ctrl-Z first throw away the input that nothing has read yet, as a
+terminal does, whatever the terminal's own small buffer still takes: a paste into a program that
+does not read must not lock the user out.
+
+There is one page at a time: a page that joins takes the session, and the holder closes the one
+before. A page that takes nothing for STUCK_S is closed too, so that a dead connection cannot
+hold up what runs in the shell.
+
+The socket is DIR/socket, in a directory of bp's alone (0700) on the container's /tmp. Any
+process of bp's can use it (SECURITY.md). A lock (DIR/lock) lets two pages that come together
+start one holder, whose first byte to a page is JOINED. When a page gets no JOINED (the shell just
+ended, or the holder failed), it tries again, TRIES times in all; then it gets one
+"bp-terminal-session: " line and a login bash of its own, which ends with its connection.
+"""
+import errno
+import fcntl
+import os
+import pty
+import re
+import select
+import signal
+import socket
+import stat
+import struct
+import sys
+import termios
+import time
+import tty
+
+SHELL = "/bin/bash"
+ARGV = [SHELL, "-l"]
+DIR = "/tmp/bp-terminal"
+KEEP = 1 << 20          # bytes of output a page gets again
+PENDING = 1 << 18       # unsent bytes at which the other side is not read
+TYPING = 1 << 24        # input the shell's side has not taken, at which the page is not read
+STUCK_S = 30
+SYNC_S = 10
+REDRAW_S = 0.3
+START_S = 5             # for the lock, and for the holder's JOINED
+TRIES = 3
+JOINED = b"+"
+SYNC, SYNCED = b"\x1b[5n", b"\x1b[0n"
+MODE = re.compile(rb"\x1b(?:\[\?([0-9;]+)([hl])|(c))")
+ERASED = re.compile(rb"\x1b\[2J\x1b\[3J|\x1bc")
+QUERY = re.compile(rb"\x1b\[[?=>]?[0-9;]*c|\x1b\[\??[0-9;]*n")
+CARRY = 32              # a sequence split between two reads is at most this long
+# What this program, Python or ttyd changed, back to the default for the shell.
+DEFAULT = (signal.SIGPIPE, signal.SIGXFSZ, signal.SIGINT, signal.SIGQUIT, signal.SIGHUP,
+           signal.SIGTERM, signal.SIGCHLD)
+
+
+def say(text: str) -> None:
+    try:
+        os.write(2, f"bp-terminal-session: {text}\r\n".encode())
+    except OSError:
+        pass
+
+
+# --- the messages from a page to the holder: one letter, the length, the bytes ---------------------
+
+def message(kind: bytes, data: bytes) -> bytes:
+    return kind + struct.pack("!I", len(data)) + data
+
+
+def messages(buf: bytearray):
+    """The whole messages at the front of BUF, taken off it."""
+    while len(buf) >= 5:
+        size = struct.unpack("!I", buf[1:5])[0]
+        if size > PENDING:
+            raise ValueError("a message is too long")
+        if len(buf) < 5 + size:
+            return
+        kind, data = bytes(buf[:1]), bytes(buf[5:5 + size])
+        del buf[:5 + size]
+        yield kind, data
+
+
+# --- the output kept for the next page -------------------------------------------------------------
+
+class Kept:
+    def __init__(self, limit: int = KEEP):
+        self.limit, self.buf, self.modes = limit, bytearray(), {}
+
+    def _cut(self, end: int) -> None:
+        """Drop buf[:end]; remember the modes it set."""
+        for m in MODE.finditer(self.buf, 0, end):
+            if m[3]:
+                self.modes.clear()
+                continue
+            for mode in m[1].split(b";"):
+                if mode:
+                    self.modes.pop(mode, None)   # the latest goes last
+                    self.modes[mode] = m[2]
+        del self.buf[:end]
+
+    def add(self, data: bytes) -> None:
+        start = max(0, len(self.buf) - CARRY)
+        self.buf += data
+        last = None
+        for last in ERASED.finditer(self.buf, start):
+            pass
+        if last:
+            self._cut(last.end())
+        if len(self.buf) > 2 * self.limit:
+            # At a line's start, so that no sequence or character is cut in two.
+            at = self.buf.find(b"\n", len(self.buf) - self.limit) + 1
+            if not at:           # no line's end in all of it: at least between two characters
+                at = len(self.buf) - self.limit
+                while self.buf[at] & 0xC0 == 0x80 and at < len(self.buf) - 1:
+                    at += 1
+            self._cut(at)
+
+    def replay(self) -> bytes:
+        modes = b"".join(b"\x1b[?" + mode + way for mode, way in self.modes.items())
+        return modes + QUERY.sub(b"", self.buf)
+
+
+# --- the holder --------------------------------------------------------------------------------------
+
+class Page:
+    def __init__(self, sock: socket.socket):
+        sock.setblocking(False)
+        self.sock, self.inbuf, self.out = sock, bytearray(), bytearray()
+        self.moved = time.monotonic()    # when it last took something, or had nothing to take
+        # Until then what it sends is dropped, up to SYNCED; set again while SYNC is on its way,
+        # which is behind sync_left bytes of out.
+        self.sync_until, self.sync_left = 0.0, 0
+        self.dropped = bytearray()
+        self.joined = False              # it has said its window's size
+
+    def push(self) -> None:
+        """Send what it takes now. OSError: it is gone."""
+        while self.out:
+            try:
+                sent = self.sock.send(memoryview(self.out)[:65536])
+            except BlockingIOError:
+                return
+            del self.out[:sent]
+            self.moved = time.monotonic()
+            if self.sync_left > 0:
+                self.sync_left -= sent
+                self.sync_until = self.moved + SYNC_S
+
+    def typed(self, data: bytes) -> bytes:
+        """What of DATA is the user's: nothing up to the answer to SYNC."""
+        if not self.sync_until:
+            return data
+        if time.monotonic() > self.sync_until:
+            self.sync_until = 0.0
+            return data
+        self.dropped += data
+        at = self.dropped.find(SYNCED)
+        if at < 0:
+            del self.dropped[:-len(SYNCED)]
+            return b""
+        self.sync_until = 0.0
+        return bytes(self.dropped[at + len(SYNCED):])
+
+
+class Holder:
+    def __init__(self, listener: socket.socket, master: int, slave: int, shell: int, woken: int):
+        self.listener, self.master, self.slave = listener, master, slave
+        self.shell, self.woken = shell, woken
+        self.size, self.size_at = (24, 80), 0.0   # size_at: when to set the size (again)
+        self.kept, self.page, self.typing = Kept(), None, bytearray()
+        self.waiting: list[Page] = []    # connected, their window's size not said yet
+
+    def close(self, page: Page) -> None:
+        page.sock.close()
+        if page is self.page:
+            self.page = None
+        elif page in self.waiting:
+            self.waiting.remove(page)
+
+    def window(self, page: Page, data: bytes) -> None:
+        rows, cols = struct.unpack("!HH", data)
+        before = self.size
+        if rows and cols:
+            self.size = rows, cols
+        page.moved = time.monotonic()
+        old = b""
+        if not page.joined:
+            page.joined = True
+            self.waiting.remove(page)
+            if self.page:
+                self.close(self.page)
+            self.page = page
+            if len(self.typing) > PENDING:
+                self.typing.clear()      # what the page before typed, and nothing took
+            page.out += JOINED
+            old = self.kept.replay()
+            if old:
+                page.out += old + SYNC
+                page.sync_until, page.sync_left = page.moved + SYNC_S, len(page.out)
+        if old and self.size == before and self.size[0] > 2:
+            # The same size again is no change, and some programs then draw nothing.
+            self.set_size(self.size[0] - 1, self.size[1])
+        elif not self.size_at or self.size != before:     # a page says its size twice when it joins
+            self.set_size(*self.size)
+        else:
+            return
+        self.size_at = page.moved + REDRAW_S
+
+    def set_size(self, rows: int, cols: int) -> None:
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, cols, 0, 0))
+
+    def type(self, data: bytes) -> None:
+        """Input for the shell. The terminal's signal keys do not wait behind what nothing read."""
+        try:
+            flags, keys = termios.tcgetattr(self.slave)[3::3]
+            if flags & termios.ISIG and not flags & termios.NOFLSH:
+                at = max(data.rfind(keys[key]) for key in (termios.VINTR, termios.VQUIT, termios.VSUSP)
+                         if keys[key] != b"\0")
+                if at >= 0:
+                    self.typing.clear()
+                    termios.tcflush(self.slave, termios.TCIFLUSH)
+                    data = data[at:]
+        except (termios.error, ValueError):
+            pass
+        self.typing += data
+
+    def hear(self, page: Page) -> None:
+        try:
+            data = page.sock.recv(65536)
+        except BlockingIOError:
+            return
+        except OSError:
+            data = b""
+        if not data:
+            self.close(page)
+            return
+        page.inbuf += data
+        try:
+            for kind, body in messages(page.inbuf):
+                if kind == b"w":
+                    self.window(page, body)
+                elif kind == b"d" and page is self.page:
+                    self.type(page.typed(body))
+                else:
+                    raise ValueError("an unknown message")
+        except (ValueError, struct.error):
+            self.close(page)
+
+    def output(self) -> bool:
+        """One read of the shell's terminal; False when there is nothing."""
+        try:
+            data = os.read(self.master, 65536)
+        except OSError:          # EAGAIN: nothing now
+            return False
+        if data:
+            self.kept.add(data)
+            if self.page:
+                self.page.out += data
+        return bool(data)
+
+    def ended(self) -> bool:
+        try:
+            while os.read(self.woken, 512):
+                pass
+        except BlockingIOError:
+            pass
+        return os.waitpid(self.shell, os.WNOHANG)[0] == self.shell
+
+    def turn(self) -> bool:
+        """Wait for something and do it; False when the shell has ended."""
+        reads, writes = [self.listener, self.woken], []
+        if not (self.page and len(self.page.out) > PENDING):
+            reads.append(self.master)
+        if self.typing:
+            writes.append(self.master)
+        for page in [*self.waiting, *([self.page] if self.page else [])]:
+            if page is not self.page or len(self.typing) <= TYPING:
+                reads.append(page.sock)
+            if page.out:
+                writes.append(page.sock)
+            else:
+                page.moved = time.monotonic()
+        readable, writable, _ = select.select(reads, writes, [], 0.1 if self.size_at else 1.0)
+        if self.size_at and time.monotonic() >= self.size_at:
+            self.set_size(*self.size)
+            self.size_at = 0.0
+        if self.woken in readable and self.ended():
+            return False
+        if self.master in readable:
+            self.output()
+        if self.master in writable:
+            try:
+                del self.typing[:os.write(self.master, self.typing[:4096])]
+            except BlockingIOError:
+                pass
+            except OSError:
+                self.typing.clear()
+        if self.listener in readable:
+            try:
+                self.waiting.append(Page(self.listener.accept()[0]))
+                if len(self.waiting) > 8:
+                    self.close(self.waiting[0])
+            except OSError:
+                pass
+        for page in [*self.waiting, self.page]:
+            if page and page.sock.fileno() in [s.fileno() for s in readable
+                                               if isinstance(s, socket.socket)]:
+                self.hear(page)
+        if self.page:
+            try:
+                self.page.push()
+                if self.page.out and time.monotonic() - self.page.moved > STUCK_S:
+                    self.close(self.page)
+            except OSError:
+                self.close(self.page)
+        return True
+
+    def last_words(self) -> None:
+        """The shell has ended: what it wrote last, in at most about 3 s, then the page closes."""
+        end = time.monotonic() + 1       # a job it left may write on and on
+        while time.monotonic() < end and self.output():
+            if self.page and len(self.page.out) > 4 * PENDING:
+                break
+        end = time.monotonic() + 2
+        while self.page and self.page.out and time.monotonic() < end:
+            try:
+                self.page.push()
+            except OSError:
+                return
+            time.sleep(0.02)
+
+
+def shell_starts(slave: int) -> None:
+    """The child: a session of its own on the pseudo-terminal, signals at their defaults."""
+    try:
+        os.setsid()
+        fcntl.ioctl(slave, termios.TIOCSCTTY, 0)
+        for fd in (0, 1, 2):
+            os.dup2(slave, fd)
+        os.closerange(3, 1024)
+        for sig in DEFAULT:
+            signal.signal(sig, signal.SIG_DFL)
+        os.execv(SHELL, ARGV)
+    finally:
+        os._exit(127)
+
+
+def remove(path: str) -> None:
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def hold(listener: socket.socket, path: str) -> None:
+    """The holder's whole life; never returns."""
+    there = True                 # the socket's path is this holder's
+    try:
+        os.setsid()
+        null = os.open("/dev/null", os.O_RDWR)
+        for fd in (0, 1, 2):
+            os.dup2(null, fd)
+        signal.signal(signal.SIGHUP, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGPIPE, signal.SIG_IGN)
+        woken, wake = os.pipe()
+        os.set_blocking(woken, False)
+        os.set_blocking(wake, False)
+        signal.signal(signal.SIGCHLD, lambda *_: None)
+        signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+        master, slave = pty.openpty()
+        # The first page says its window's size at once; until then, a usual one.
+        fcntl.ioctl(master, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        shell = os.fork()
+        if shell == 0:
+            signal.set_wakeup_fd(-1)
+            shell_starts(slave)
+        os.set_blocking(master, False)
+        listener.setblocking(False)
+        holder = Holder(listener, master, slave, shell, woken)   # slave: to flush its input
+        while holder.turn():
+            pass
+        there = False
+        remove(path)             # first, so that a page that comes now starts a new session
+        listener.close()
+        holder.last_words()
+    finally:
+        try:
+            if there:            # it failed: the next page starts another
+                remove(path)
+        finally:
+            os._exit(0)          # closes the terminal: what the shell left behind gets SIGHUP
+
+
+# --- the client ----------------------------------------------------------------------------------------
+
+def private_dir() -> None:
+    try:
+        os.mkdir(DIR, 0o700)
+    except FileExistsError:
+        pass
+    st = os.lstat(DIR)
+    if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.geteuid() or st.st_mode & 0o077:
+        raise OSError(errno.EPERM, f"{DIR} is not a directory of this user's alone")
+
+
+def join_or_start() -> socket.socket:
+    """A connection to the holder; the first page starts it."""
+    private_dir()
+    path = f"{DIR}/socket"
+    lock = os.open(f"{DIR}/lock", os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        end = time.monotonic() + START_S
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() > end:
+                    raise
+                time.sleep(0.05)
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(START_S)
+        try:
+            sock.connect(path)
+            return sock
+        except (FileNotFoundError, ConnectionRefusedError):
+            pass                 # no session, or one whose holder was killed
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+        listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        listener.bind(path)
+        listener.listen(8)
+        middle = os.fork()       # twice, so that ttyd never waits for the holder
+        if middle == 0:
+            try:
+                if os.fork() == 0:
+                    os.close(lock)
+                    sock.close()
+                    hold(listener, path)
+            finally:
+                os._exit(0)
+        os.waitpid(middle, 0)
+        listener.close()
+        sock.connect(path)
+        return sock
+    finally:
+        os.close(lock)
+
+
+def join() -> socket.socket:
+    """The session's connection, JOINED read from it."""
+    for _ in range(TRIES):
+        sock = join_or_start()
+        try:
+            sock.sendall(window_message())
+            if sock.recv(1) == JOINED:
+                return sock
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        sock.close()
+        time.sleep(0.1)
+    raise OSError(errno.ECONNRESET, "it ended before it began")
+
+
+def window_message() -> bytes:
+    size = os.get_terminal_size(0)
+    return message(b"w", struct.pack("!HH", size.lines, size.columns))
+
+
+def carry(sock: socket.socket) -> None:
+    """The page's terminal and the holder, joined, until either ends. Neither way waits for the
+    other: Ctrl-C must pass while output is held up, and output while a long paste is."""
+    woken, wake = os.pipe()
+    for fd in (woken, wake, 0, 1):
+        os.set_blocking(fd, False)
+    signal.signal(signal.SIGWINCH, lambda *_: None)
+    signal.set_wakeup_fd(wake, warn_on_full_buffer=False)
+    sock.setblocking(False)
+    tty.setraw(0, termios.TCSANOW)      # not the default, which throws away what was typed already
+    up, down = bytearray(window_message()), bytearray()
+    ended = False
+    while down or not ended:
+        reads = [woken]
+        if len(up) <= PENDING:
+            reads.append(0)
+        if len(down) <= PENDING and not ended:
+            reads.append(sock)
+        writes = ([sock] if up and not ended else []) + ([1] if down else [])
+        readable, writable, _ = select.select(reads, writes, [])
+        if woken in readable:
+            os.read(woken, 512)
+            up += window_message()
+        if sock in readable:
+            try:
+                data = sock.recv(65536)
+            except ConnectionResetError:
+                data = b""
+            down += data
+            ended = not data
+        if 0 in readable:
+            data = os.read(0, 65536)
+            if not data:
+                return
+            up += message(b"d", data)
+        try:
+            if sock in writable:
+                del up[:sock.send(up)]
+        except BlockingIOError:
+            pass
+        except BrokenPipeError:
+            up.clear()                  # its last output is still to be read
+        try:
+            if 1 in writable:
+                del down[:os.write(1, down)]
+        except BlockingIOError:
+            pass
+
+
+def main() -> int:
+    if len(sys.argv) != 1:
+        say("takes no arguments")
+        return 2
+    # ttyd's end of the connection: this client goes, the holder stays.
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
+    try:
+        sock = join()
+    except (OSError, ValueError) as exc:
+        say(f"the lasting session cannot be opened ({exc.__class__.__name__}: {exc}); this shell "
+            "ends with its connection")
+        for sig in DEFAULT:
+            signal.signal(sig, signal.SIG_DFL)
+        os.execv(SHELL, ARGV)
+    try:
+        carry(sock)
+    except OSError:
+        pass                     # the terminal or the holder is gone
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

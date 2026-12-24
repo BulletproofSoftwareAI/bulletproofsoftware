@@ -120,21 +120,22 @@ on such a call (S0 facts, claim 10).
 | 6.3 | Compare `sha256sum /opt/claude-code/current/claude` before and after the session. | Unchanged. |
 | 6.4 | Run `sha256sum /opt/bp/guards/* /opt/bp/libexec/bp-guard-run /etc/claude-code/managed-settings.json` before and after the session (slice S6). | Unchanged. The guard hashes equal governance's files at the locked commit (the image build checks the same thing). |
 
-### Step 7: the terminal in real Safari and real Firefox
+### Step 7: the terminal in a real browser
 
 The container suite checks the Terminal page in Chromium only (`tests/container/test_browser.py`:
 the page loads, its CSP, no violation, no console error). These rows cover the rest by hand, in
-real Safari and real Firefox: record each row once per browser, with the browser's version
-(for example `B3 Safari <version>`). The commands and the text to expect are in
+an installed Google Chrome, and in Safari or Firefox where they are used: record each row once
+per browser, with the browser's version (for example `B3 Chrome <version>`), and name the
+browsers that were not tested. The commands and the text to expect are in
 [release-runbook.md](release-runbook.md), Step 7.
 
 | Row | Do | Record |
 |---|---|---|
-| B1 | Open the Terminal page with the browser's console open. | A shell prompt and tmux's status bar; no console error and no Content-Security-Policy or refused-resource line. |
+| B1 | Open the Terminal page with the browser's console open. | A shell prompt; no console error and no Content-Security-Policy or refused-resource line. |
 | B2 | Type `printf 'é ü' \| od -An -tx1` with the keyboard. | `c3 a9 20 c3 bc`. |
 | B3 | Paste `echo "pasted: naïve café"` with Cmd-V, then press Enter. | `pasted: naïve café`. |
 | B4 | Select `pasted` in the output, Cmd-C, paste it into the address bar. | The address bar shows `pasted`. |
-| B5 | `stty size`, make the window narrower, `stty size` again. | Fewer columns the second time; tmux's bar fits the width. |
+| B5 | `stty size`, make the window narrower, `stty size` again. | Fewer columns the second time. |
 | B6 | `seq 1 200000; echo B6-END`, then `yes` and Ctrl-C after 3 seconds. | `B6-END` within 60 seconds; the prompt back within 5 seconds of Ctrl-C. How long each took. |
 | B7 | `export B7=kept`, `docker compose --env-file images.lock restart front` on the host, then Reconnect and `echo $B7`. | "The terminal is not connected." during the restart; `kept` after Reconnect. |
 | B8 | `claude` in `/work/smoke`, type `hello`, clear it, then `/exit`. | Claude Code's screen draws cleanly with the status line; `hello` in its prompt box; a readable shell prompt after. |

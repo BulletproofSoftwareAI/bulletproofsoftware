@@ -24,7 +24,8 @@
 #      BPS's /work), then pairs (pair: the service account and the two keys, written into
 #      BPS's secrets for the terminal and the BPS Code Hardener page).
 # Run it again at any time: what exists is kept, and pair keeps keys that still work.
-# A Terminal session started after it has CODEHARDENER_API_KEY; open a new one.
+# A Terminal session started after it has CODEHARDENER_API_KEY: end the running one with exit,
+# then press Reconnect.
 #
 # Exit codes: 0 connected; 1 a step failed (its message says which).
 set -eu
@@ -100,4 +101,4 @@ say "starting Code Hardener (backend, scanner)"
 "$@" up -d backend scanner || die "Code Hardener did not start"
 say "connecting it to the BPS stack"
 "$@" run --rm pair || die "pairing failed (its last line says why)"
-say "done: open a new Terminal session; the conductor's hardening step and the Code Hardener page use it"
+say "done: in the Terminal, type exit and press Reconnect; the conductor's hardening step and the Code Hardener page use it"

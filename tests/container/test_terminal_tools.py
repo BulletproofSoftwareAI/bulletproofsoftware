@@ -6,7 +6,7 @@ docs/m4-test-rules.md). Needs Docker and the built images; no stack is started.
   build/third-party.lock pins for the machine, version 1.7.7; and ttyd under the options the
   terminal's slice (S9) will start it with behaves as docs/base-images.md "ttyd (Task 4.4)"
   records (loopback only, the base path, the origin check, the "tty" subprotocol, the frames).
-  No tmux since the owner's ruling W2: ttyd runs a login bash itself.
+  No tmux since the owner's ruling W2: this file's ttyd runs a shell itself.
 - -python-services: the Terminal page's screen, ghostty-web's module, its WebAssembly and the
   module it imports, and the fallback, xterm.js, its stylesheet and the fit addon, byte for byte
   the members of the pinned npm tarballs, root 0644, with their MIT licences.

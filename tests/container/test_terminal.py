@@ -29,7 +29,7 @@ from compose_harness import (EXPECTED_AMBER, OLLAMA_STUB_FILE, OLLAMA_STUB_MODEL
 pytestmark = pytest.mark.container
 
 SERVICE = "workspace"
-# bp-login-shell, which resets SIGPIPE and execs a login bash: no tmux since the owner's ruling W2.
+# bp-login-shell, which resets SIGPIPE and joins or starts the one lasting session (ruling 46).
 TTYD_LINE = ("/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work "
              "/opt/bp/libexec/bp-login-shell")
 TTYD_ENV = {"HOME=/home/bp", "CLAUDE_CONFIG_DIR=/data/claude", "PATH=/usr/local/bin:/usr/bin:/bin",
@@ -119,13 +119,94 @@ def open_terminal(stack):
     return conn
 
 
+SESSION_SOCKET = "/tmp/bp-terminal/socket"
+# End the holder, bp-terminal-session, which is no child of ttyd's; its shell gets SIGHUP.
+END_HOLDER = r'''import glob, os, signal
+for path in glob.glob("/proc/[0-9]*/cmdline"):
+    try:
+        if b"/opt/bp/libexec/bp-terminal-session" in open(path, "rb").read().split(b"\0")[:4]:
+            os.kill(int(path.split("/")[2]), signal.SIGKILL)
+    except OSError:
+        pass
+try:
+    os.unlink("/tmp/bp-terminal/socket")
+except FileNotFoundError:
+    pass
+'''
+
+
+def session_there(stack) -> bool:
+    return stack.exec(SERVICE, ["test", "-S", SESSION_SOCKET], user="7400").returncode == 0
+
+
+def end_session(stack) -> None:
+    """End the terminal's one session whatever runs in it, and see it gone: the next page starts
+    a new one."""
+    proc = stack.exec(SERVICE, ["/usr/bin/python3", "-I", "-c", END_HOLDER], user="7400")
+    assert proc.returncode == 0, proc.stderr
+
+
+def wait_closed(conn, timeout_s: float = 20) -> None:
+    """The server closes CONN. ttyd pings every 5 s, so a recv timeout alone would never end."""
+    deadline = time.monotonic() + timeout_s
+    conn[0].settimeout(2)
+    while time.monotonic() < deadline:
+        try:
+            if not conn[0].recv(65536):
+                return
+        except TimeoutError:
+            pass
+    raise AssertionError("the page was not sent away")
+
+
+def join_terminal(stack):
+    """A page that joins the running session, and answers the holder's query as a browser does."""
+    conn = open_terminal(stack)
+    old = read_frames(conn, b"\x1b[5n")
+    send_frame(conn[0], b"0\x1b[0n")
+    return conn, old
+
+
 def run_in_terminal(stack, command: str, marker: str) -> str:
+    """COMMAND in a session of its own: the session outlives its socket (ruling 46), so it is
+    ended here, or the next caller would read this one's screen."""
     conn = open_terminal(stack)
     try:
         send_frame(conn[0], b"0" + f"{command}; echo {marker}-$((40+2))\r".encode())
         return read_frames(conn, f"{marker}-42".encode()).decode("utf-8", "replace")
     finally:
         conn[0].close()
+        end_session(stack)
+
+
+def test_a_session_outlives_its_connection_and_ends_with_its_shell(stack):
+    """The owner's ruling 46 (2026-12-24): a job started in the terminal keeps running when the
+    socket closes without a close frame, and the next page returns to the same shell and sees its
+    output again, every line of it. A page that joins
+    sends the other away, and `exit` ends the session, so the page after that has a new shell."""
+    stack.wait_healthy()
+    end_session(stack)
+    first = open_terminal(stack)
+    send_frame(first[0], b"0" + b"KEPT=yes; seq 1 3000; echo PID=$$.; (sleep 4; echo job-$((40+2)) > /tmp/r46) & "
+                                b"echo up-$((40+2))\r")
+    pid = re.search(rb"PID=(\d+)\.", read_frames(first, b"up-42")).group(1)
+    first[0].close()
+    time.sleep(6)
+    assert stack.exec(SERVICE, ["cat", "/tmp/r46"], user="7400").stdout.strip() == "job-42"
+    second, old = join_terminal(stack)
+    assert re.findall(rb"(?<=[\r\n])(\d+)\r\n", old) == [str(n).encode() for n in range(1, 3001)]
+    send_frame(second[0], b"0" + b"echo again=$KEPT:$$:$((40+2))\r")
+    read_frames(second, b"again=yes:" + pid + b":42")
+    third, _ = join_terminal(stack)
+    send_frame(third[0], b"0" + b"echo third=$$:$((40+2))\r")
+    read_frames(third, b"third=" + pid + b":42")
+    wait_closed(second)
+    send_frame(third[0], b"0exit\r")
+    wait_closed(third)
+    assert not session_there(stack)
+    stack.exec(SERVICE, ["rm", "-f", "/tmp/r46"], user="7400")
+    out = run_in_terminal(stack, "echo new=${KEPT:-none}:$$.", "fresh")
+    assert re.search(r"new=none:(\d+)\.", out) and f"new=none:{pid.decode()}." not in out, out[-500:]
 
 
 def verdict(stack) -> dict:
@@ -214,8 +295,8 @@ def test_terminal_requires_login(stack):
 def test_terminal_runs_as_bp_in_work(stack):
     """Through the front door: the session is a login bash, as bp (7400:7400 with groups 7401,
     and since Task 4.5 7108 and 7014: tests/container/test_workspace_privilege.py), in /work,
-    with exactly the run script's environment, run by ttyd through bp-login-shell: no tmux (the owner's ruling
-    W2)."""
+    with exactly the run script's environment, run by ttyd through bp-login-shell and
+    bp-terminal-session: no tmux."""
     stack.wait_healthy()
     out = run_in_terminal(stack, 'echo "R=$(id -u):$(id -g):$(id -G | tr " " ,):$(pwd):$SHELL:$HOME:'
                                  '$CLAUDE_CONFIG_DIR:${TMUX:-no-tmux}:$(shopt -q login_shell && echo login)"',
@@ -257,8 +338,8 @@ print("DFL=" + run(signal.SIG_DFL) + " IGN=" + run(signal.SIG_IGN))
 
 
 def test_terminal_programs_start_with_sigpipe_at_its_default(stack):
-    """ttyd ignores SIGPIPE (libwebsockets) and resets nothing before it execs its command; with
-    tmux gone (the owner's ruling W2), bp-login-shell resets it, so a program run from the
+    """ttyd ignores SIGPIPE (libwebsockets) and resets nothing before it execs its command;
+    bp-login-shell and bp-terminal-session reset it, so a program run from the
     terminal starts with SIGPIPE at its default, as after a normal login: `yes | head` ends with
     yes killed by SIGPIPE (status 141). With SIGPIPE ignored, yes would get EPIPE and exit 1
     instead; the control shows the two statuses in this image, so the test tells them apart."""
@@ -422,6 +503,7 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
     """PID 1 is Docker's init, then stack-gateway, whose one child is the run script's exec,
     ttyd; every process is bp's; the light is amber, Claude Code not installed (a test stack)."""
     stack.wait_healthy()
+    end_session(stack)
     # A process can exit between the glob and the reads (the 2026-11-26 dry run on ecac89b:
     # a row ['57', '', '', '']): one whose uid or parent cannot be read is skipped. A zombie
     # still has both, so its uid is checked; its command line is empty.
@@ -438,8 +520,8 @@ def test_workspace_runs_one_child_under_the_gateway(stack):
     gateway = [r for r in rows
                if r[3].split()[:3] == ["/usr/bin/python3", "-I", "/opt/bp/libexec/stack-gateway"]]
     assert len(gateway) == 1, rows
-    # No tmux since the owner's ruling W2: nothing a session starts detaches from ttyd, so the
-    # gateway's children are ttyd and, at times, data/check.
+    # No page is open and no session runs, so no holder either: the gateway's children are ttyd
+    # and, at times, data/check.
     children = [r for r in rows
                 if r[2] == gateway[0][0] and r[3].strip() and "data/check" not in r[3]]
     assert [c[3].strip() for c in children] == [TTYD_LINE], rows

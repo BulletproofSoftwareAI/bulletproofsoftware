@@ -201,10 +201,12 @@ def test_ttyd_is_copied_into_the_final_stage_as_roots_and_checked():
     for needle in ("set -eu;", '[ -f "$t" ] && [ ! -L "$t" ]', "\"$(stat -c '%u:%g:%a' \"$t\")\" = \"0:0:755\"",
                    f'"ttyd version {version}-"*) ;;', "exit 1"):
         assert needle in check, needle
-    # ttyd's command, bp-login-shell (rootfs): made root 0755 whatever the checkout's umask,
-    # then checked as the same kind of file.
+    # ttyd's command, bp-login-shell, and what it execs, bp-terminal-session (rootfs): made root
+    # 0755 whatever the checkout's umask, then checked as the same kind of file.
     for needle in ('l=/opt/bp/libexec/bp-login-shell; chown 0:0 "$l"; chmod 0755 "$l";',
-                   '[ -f "$l" ] && [ ! -L "$l" ]', "\"$(stat -c '%u:%g:%a' \"$l\")\" = \"0:0:755\""):
+                   '[ -f "$l" ] && [ ! -L "$l" ]', "\"$(stat -c '%u:%g:%a' \"$l\")\" = \"0:0:755\"",
+                   's=/opt/bp/libexec/bp-terminal-session; chown 0:0 "$s"; chmod 0755 "$s";',
+                   '[ -f "$s" ] && [ ! -L "$s" ]', "\"$(stat -c '%u:%g:%a' \"$s\")\" = \"0:0:755\""):
         assert needle in check, needle
     # The five apk tools must be there too, or the build stops (no tmux since the owner's
     # ruling W2: ttyd runs the shell directly; curl and openssl since 2026-11-30).

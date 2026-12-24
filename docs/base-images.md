@@ -836,7 +836,9 @@ documentation without running it. Slice S9 starts ttyd; this slice only ships it
 
 **No tmux since the owner's ruling W2 (2026-11-21).** The measurements below were made with the
 design's command, `tmux new -A -s main`, and are kept as measured. The run script now gives ttyd
-`/opt/bp/libexec/bp-login-shell`, which execs `/bin/bash -l` (a login bash, as tmux started one),
+`/opt/bp/libexec/bp-login-shell`, which ended in `/bin/bash -l` itself until the owner's ruling 46
+(2026-12-24) and since then starts it through `bp-terminal-session`, which keeps that one login bash
+when a socket closes and joins the next page to it (its docstring says how; tests/unit/test_terminal_session.py),
 with the same constant argv and environment otherwise. bp-login-shell exists because ttyd
 1.7.7 ignores SIGPIPE (libwebsockets 4.3, `lws_plat_context_early_init`) and execs its command
 without resetting it (`src/pty.c`) (both **read in the source**). **Inferred** from that: without
@@ -857,7 +859,7 @@ trial runs 2 and 3 (2026-11-22, both at 958a972, with bp-login-shell) or in run 
 test checks it. What that changes, inferred from the measurements below and asserted by
 tests/container/test_terminal.py and test_terminal_tools.py (both passed at 05327e3 in the W2
 trial's run 5, 2026-11-22, which ran them in one pytest with the trial, the checkout holding the
-two untracked trial files, `dirty=2`): each
+two untracked trial files, `dirty=2`), and true until ruling 46 for the session: each
 client gets its own shell instead of sharing one session, the shell ends when its socket closes
 (a reload starts a new one), the shell's `TERM` is ttyd's `xterm-256color`, the window title is
 ttyd's name for the new command, and `stty size` reports every row (no tmux status line).
@@ -898,7 +900,7 @@ is the design's: `ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work tmu
 | `-b /terminal` (`--base-path`) | The page is `/terminal/`, the token `/terminal/token`, the socket `/terminal/ws` (its log prints all three). |
 | `-W` (`--writable`) | Without it the client's input frames are dropped (a command sent never ran). |
 | `-O` (`--check-origin`) | See "The origin check". Without it a foreign `Origin` gets 101. |
-| `-m 2` (`--max-clients`) | A third concurrent socket is closed with no response. With tmux the two clients shared the one session (`new -A`): one's input showed on the other. Without it (W2) each has its own shell. |
+| `-m 2` (`--max-clients`) | A third concurrent socket is closed with no response. With tmux the two clients shared the one session (`new -A`): one's input showed on the other. Between the rulings W2 and 46 each had its own shell; since 46 the newer one takes the session and the older is closed. |
 | `-w /work` (`--cwd`) | `pwd` in the session prints `/work`. |
 | `-P <seconds>` (`--ping-interval`) | Default 5: WebSocket pings arrived 4.7 s and 9.7 s after the last traffic; with `-P 2`, every 2 s. The client answered each with a pong; what an unanswered ping leads to was not measured. |
 | `-T` (`--terminal-type`) | Default `xterm-256color`: ttyd sets `TERM` for its child. Inside tmux `TERM` was `tmux-256color`; without it (W2) the shell has `xterm-256color`. Both terminfo entries are in `ncurses-terminfo-base`, already pinned. |
@@ -906,7 +908,8 @@ is the design's: `ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work tmu
 Every process is the caller's uid (ttyd, the tmux client and server, the shell: 7400 in the
 measurement). ttyd starts the command once per client, when that client's first message
 arrives, and sends it SIGHUP when the client leaves; the tmux server and its session stayed.
-Without tmux (W2) the command is the shell, so the shell is what ends.
+Between the rulings W2 and 46 the command was the shell, so the shell ended; since 46 the command is
+`bp-terminal-session`'s client, which ends, and the shell stays.
 
 **What can make it serve something else.** Options, never to be passed: `-I <file>` serves that
 file as the page (measured: `GET /` returned the other file); `-a` lets the client append
@@ -1201,8 +1204,8 @@ Chromium at 05327e3 (the W2 trial's run 5, 2026-11-22), and the trial's paste ch
 Playwright Chromium and the Playwright Firefox and WebKit builds (run 6). Real Firefox and Safari
 are still to be checked by hand.
 
-**Reconnect resets the screen.** Without tmux each connection is a new shell, so the screen may
-still hold what the last program set (the alternate screen, a hidden cursor, mouse tracking,
+**Reconnect resets the screen.** The session's last output comes again to each page (ruling 46), so the
+old copy must go first, and the screen may still hold what the last program set (the alternate screen, a hidden cursor, mouse tracking,
 bracketed paste, keyboard modes). Before a reconnect, terminal.js writes RIS (`ESC c`) with
 `term.write`, which hands the bytes to the same engine (`write` and `writeInternal`,
 `dist/ghostty-web.js` lines 2381 and 2388, then `ghostty_terminal_write`, line 145). 0.4.0 does

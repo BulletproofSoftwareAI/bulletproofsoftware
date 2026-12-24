@@ -103,6 +103,7 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/libexec/bp-memory-mcp": CLEARS,
     f"{INIT}/libexec/codehardener-pair": CLEARS,
     f"{WORKSPACE}/libexec/bp-claude-mcp": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-terminal-session": NO_CREDENTIAL,
     # The home app, in bphome's own container since Milestone 3 (slice S1): it probes the
     # stores and services by name. front's Caddy has no program file of its own any more
     # (its entrypoint is the binary): test_caddy_s_resolver_cannot_read_the_variables.
