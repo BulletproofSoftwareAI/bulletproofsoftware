@@ -213,3 +213,7 @@ Check the volumes, the memory Docker offers and this container's limits:
 ```sh
 docker compose --env-file images.lock --profile tools run --rm doctor
 ```
+
+## License
+
+Apache-2.0 © 2026 bulletproofsoftware-ai. See [LICENSE](LICENSE). The images also contain third-party software under its own licences; each release lists it in `licences.md`.
