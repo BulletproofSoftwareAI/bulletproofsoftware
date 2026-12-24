@@ -689,13 +689,83 @@ def test_a_retry_keeps_the_time_it_was_finished(ps, tmp_path):
     assert [t["completed_at"] for t in out["tasks"]] == [ps.moment("2026-12-03")]
 
 
-@pytest.mark.parametrize("day, state", [("2026-12-05", "failed"), ("2026-12-03", "done"),
-                                        ("2026-12-01", "done")])
+@pytest.mark.parametrize("day, state", [("2026-12-05", "failed"), ("2026-12-01", "done")])
 def test_a_task_with_an_id_that_failed_after_its_finish_is_failed(ps, tmp_path, day, state):
     out = progress(ps, tmp_path, {
         "failed_tasks": [{**FAILED, "id": "T1", "failed_at": day}],
         "completed_tasks": [{**FINISHED, "id": "T1"}]})
     assert [t["state"] for t in out["tasks"]] == [state] and out["partial"] is False
+
+
+@pytest.mark.parametrize("failed_at, completed_at, states", [
+    ("2026-12-03T11:00Z", "2026-12-03", ["done", "failed"]),  # a day alone is not midnight
+    ("2026-12-03", "2026-12-03T11:00Z", ["done", "failed"]),
+    ("2026-12-03", "2026-12-03", ["done", "failed"]),
+    ("2026-12-03T11:00Z", "2026-12-03T11:00Z", ["done", "failed"]),
+    (None, "2026-12-03", ["done", "failed"]), ("2026-12-03", None, ["done", "failed"]),
+    ("2026-12-03", "2026-12-04", ["done"]), ("2026-12-03", "2026-12-04T00:30Z", ["done"]),
+    ("2026-12-04T00:30Z", "2026-12-03", ["failed"]),
+    ("2026-12-03T11:00Z", "2026-12-03T11:01Z", ["done"])])
+@pytest.mark.parametrize("ident", [{"id": "T1"}, {"step": 2}])
+def test_both_entries_stay_when_nothing_shows_which_came_last(
+        ps, tmp_path, ident, failed_at, completed_at, states):
+    out = progress(ps, tmp_path, {
+        "failed_tasks": [{**FAILED, **ident, "failed_at": failed_at}],
+        "completed_tasks": [{**FINISHED, **ident, "completed_at": completed_at}]})
+    assert [t["state"] for t in out["tasks"]] == states
+    assert out["partial"] is (len(states) == 2) and len(out["problems"]) == len(states) - 1
+
+
+def attempt(day: int | None, state: str) -> dict:
+    time = None if day is None else f"2026-12-0{day}T10:00Z"
+    return {"id": "T1", "name": "Build", "status": state,
+            "failed_at" if state == "failed" else "completed_at": time}
+
+
+@pytest.mark.parametrize("failures, finishes, state, day", [
+    ([1, 5], [3], "failed", None), ([5, 1], [3], "failed", None),
+    ([3], [1, 5], "done", 5), ([3], [5, 1], "done", 5), ([1, 3], [2, 4], "done", 4),
+    ([], [1, 5], "done", 5), ([], [5, 1], "done", 5)])
+@pytest.mark.parametrize("queued", ["failed", "completed", "both"])
+def test_the_last_of_several_attempts_counts(ps, tmp_path, failures, finishes, state, day, queued):
+    lists = {"failed": [attempt(d, "failed") for d in failures],
+             "completed": [attempt(d, "completed") for d in finishes]}
+    doc = {"task_queue": [t for kind, rows in lists.items() if queued in (kind, "both")
+                          for t in rows]}
+    doc |= {f"{kind}_tasks": rows for kind, rows in lists.items() if queued not in (kind, "both")}
+    out = progress(ps, tmp_path, doc)
+    assert [t["state"] for t in out["tasks"]] == [state] and out["partial"] is False
+    assert out["tasks"][0].get("completed_at") == (
+        ps.moment(f"2026-12-0{day}T10:00Z") if day else None)
+
+
+def test_finished_tasks_that_share_only_a_name_keep_the_first_time(ps, tmp_path):
+    """They can be the reviews of three stages, so no later time is the right one."""
+    out = progress(ps, tmp_path, {"completed_tasks": [
+        {"name": "Review", "completed_at": f"2026-12-0{day}"} for day in (1, 5, 3)]})
+    assert [t["completed_at"] for t in out["tasks"]] == [ps.moment("2026-12-01")]
+
+
+def test_a_dated_failure_shows_beside_an_undated_one(ps, tmp_path):
+    failures, finish = [attempt(None, "failed"), attempt(5, "failed")], attempt(3, "completed")
+    out = progress(ps, tmp_path, {"task_queue": failures, "completed_tasks": [finish]})
+    assert [t["state"] for t in out["tasks"]] == ["failed"] and out["partial"] is False
+    # The undated one comes after the finish here, and stays on its own.
+    out = progress(ps, tmp_path, {"completed_tasks": [finish], "failed_tasks": failures})
+    assert [t["state"] for t in out["tasks"]] == ["failed", "failed"] and out["partial"] is True
+
+
+def test_the_time_of_a_failure_is_not_the_time_of_the_finish(ps, tmp_path):
+    out = progress(ps, tmp_path, {"task_queue": [
+        {"id": "T1", "name": "Build", "status": "failed", "completed_at": "2026-12-01"},
+        {"id": "T1", "name": "Build", "status": "completed"}]})
+    assert ["completed_at" in t for t in out["tasks"]] == [False, False]
+
+
+def test_a_later_finish_in_the_plan_does_not_replace_the_one_of_the_state(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": [attempt(1, "completed")]},
+                   {"schema": ps.PLAN_SCHEMA, "tasks": [attempt(5, "completed")]})
+    assert out["tasks"][0]["completed_at"] == ps.moment("2026-12-01T10:00Z")
 
 
 def test_a_plain_name_tied_to_one_id_is_not_joined_to_a_second(ps, tmp_path):
@@ -712,7 +782,22 @@ def test_a_plain_name_tied_to_one_id_is_not_joined_to_a_second(ps, tmp_path):
     ("answered partly, one part open", True), ("approved pending legal", True),
     ("completed_unvalidated", True), ("closed: reopened by Ann", True),
     ("resolved: partly", True), ("resolved: not yet", True), ("not resolved", True),
-    ("closed: " + "x" * 300 + " reopened", True)])
+    ("closed: " + "x" * 300 + " reopened", True),
+    # In an explanation only a doubt that begins it counts, or that it was reopened.
+    ("resolved: Ann chose open source", False), ("resolved: not to split it", False),
+    ("closed: part of D-3", False), ("closed: no longer pending", False),
+    ("rejected: not worth it", False), ("resolved: Ann asked 'why two?' and chose one", False),
+    ("resolved: https://x.example/a?b=1", False), ("resolved: open source", False),
+    ("resolved: partial refunds only", False), ("resolved: to be safe, keep both", False),
+    ("resolved: waiting list first", False), ("resolved:", False),
+    ("closed 2026-11-14T10:00:30Z: delivered", False),
+    ("resolved: to be confirmed", True), ("closed: awaiting owner", True),
+    ("approved: subject to legal", True), ("done: waiting for Ann", True),
+    ("closed: revisit in January", True), ("resolved (tentative)", True),
+    ("resolved: on hold", True), ("approved: under review", True), ("resolved: ?", True),
+    ("resolved: open", True), ("resolved: open, ask Ann", True), ("resolved: TBD", True),
+    ("resolved: partially", True), ("resolved (see D-3): to be confirmed", True),
+    ("closed 2026-11-14T10:00:30Z: to be confirmed", True), ("resolved - not decided", True)])
 def test_only_a_status_that_is_a_finished_word_decides(ps, tmp_path, status, is_open):
     out = progress(ps, tmp_path, {"open_decisions": [
         {"id": "D-1", "question": "A?", "status": status}]})
@@ -722,7 +807,9 @@ def test_only_a_status_that_is_a_finished_word_decides(ps, tmp_path, status, is_
 @pytest.mark.parametrize("fields", [
     {"resolution": "TBD"}, {"resolution": "pending"}, {"resolution": "none yet"},
     {"resolution": "-"}, {"resolved": False, "resolution": "Yes"}, {"choice": "TBD"},
-    {"resolved": "2026-11-08", "resolution": "not decided"},
+    {"resolved": "2026-11-08", "resolution": "not decided"}, {"resolution": "to be decided"},
+    {"resolution": "n/a"}, {"resolution": "waiting for Ann"}, {"choice": "pending legal"},
+    {"status": "resolved", "resolution": "to be confirmed"},
     {"resolved": False, "status": "resolved"}, {"status": "resolved", "resolution": "TBD"}])
 def test_a_placeholder_is_not_a_decision(ps, tmp_path, fields):
     out = progress(ps, tmp_path, {"open_decisions": [{"id": "D-1", "question": "A?", **fields}]})
@@ -731,7 +818,11 @@ def test_a_placeholder_is_not_a_decision(ps, tmp_path, fields):
 
 @pytest.mark.parametrize("fields, is_open", [
     ({}, False), ({"status": "active"}, False), ({"resolved": False}, True),
-    ({"choice": "TBD"}, True), ({"status": "approved pending legal"}, True)])
+    ({"choice": "TBD"}, True), ({"status": "approved pending legal"}, True),
+    ({"status": "ratified, open source"}, False), ({"status": "active until 2027"}, False),
+    ({"status": "accepted: open source licence"}, False), ({"status": "not decided"}, True),
+    ({"status": "largely resolved"}, False), ({"status": "approved by Ann"}, False),
+    ({"status": "approved by Ann: to be confirmed"}, True), ({"status": "undecided"}, True)])
 def test_a_record_among_the_decisions_is_taken_unless_it_says_otherwise(
         ps, tmp_path, fields, is_open):
     out = progress(ps, tmp_path, {"decisions": [{"id": "D-1", "question": "A?", **fields}]})
@@ -752,10 +843,11 @@ def test_the_kept_plan_is_not_changed_by_a_summary(ps):
     assert plan == before
 
 
-def test_a_real_choice_may_begin_like_a_placeholder(ps, tmp_path):
-    out = progress(ps, tmp_path, {"open_decisions": [
-        {"id": "D-1", "question": "A?", "choice": "None of the two"}]})
-    assert out["decisions"][0]["choice"] == "None of the two"
+@pytest.mark.parametrize("field", ["choice", "resolution"])
+@pytest.mark.parametrize("text", ["None of the two", "Not needed", "Open source", "Reopen it"])
+def test_a_real_choice_may_begin_like_a_placeholder(ps, tmp_path, field, text):
+    out = progress(ps, tmp_path, {"open_decisions": [{"id": "D-1", "question": "A?", field: text}]})
+    assert out["decisions"][0]["choice"] == text and out["decisions"][0]["open"] is False
 
 
 def test_a_state_file_renamed_to_the_plan_is_not_read_from_the_cache_as_one(ps, tmp_path):

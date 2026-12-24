@@ -56,15 +56,21 @@ Sometimes only a name says that two entries are one task, with no id and no step
 
 One name several times among the finished tasks has a line in `problems` but is not partial: at worst, finished work is counted too low.
 
-A failed and a finished entry that only share a name count as one task that was tried again when the files show it: neither has an id or a step, the `area` is the same, and `completed_at` of the finished one is later than every time of the failed one (`failed_at`, or its `completed_at`; and `started_at`). That is not partial either. Otherwise both stay, the failed one is visible, and the summary is partial. With the same id they are one task, which is failed when the failure is the later one.
+A failed and a finished entry that only share a name count as one task that was tried again when the files show it: neither has an id or a step, the `area` is the same, and `completed_at` of the finished one is later than every time of the failed one (`failed_at` or its `completed_at`, one of which it needs, and `started_at`). That is not partial either.
+
+With the same `id`, or the same name and `step`, they are one task in the state that came last. An id or a step given several times counts with its last failure and its last finish.
+
+When nothing shows which came last, both entries stay, the failed one is visible, and the summary is partial: a time is missing, both are equal, or one is a date alone and the other falls on that day. A date alone, and also exactly 00:00 UTC, can be any moment of that day in UTC.
 
 An `id` or a `step` on every entry prevents all of this.
 
 ### Open or decided
 
-An entry of `open_decisions` is open, and a record in `decisions` is decided, unless it says something else itself. It is decided with a `choice`, or when its `status` is one of these words: `resolved`, `decided`, `closed`, `answered`, `done`, `completed`, `accepted`, `approved`, `rejected`, `superseded`, `withdrawn` or `cancelled`. A date or an id may follow the word, and an explanation after a colon or in brackets (`closed 2026-11-14: delivered`). A doubt anywhere in the status keeps it open: a question mark, or a word such as `reopened`, `open`, `pending`, `partly`, `not` or `until`. So does any other text, such as `closed for now` or `largely resolved`. Every status is sent and shown.
+An entry of `open_decisions` is open, and a record in `decisions` is decided, unless it says something else itself. It is decided with a `choice`, or when its `status` is one of these words: `resolved`, `decided`, `closed`, `answered`, `done`, `completed`, `accepted`, `approved`, `rejected`, `superseded`, `withdrawn` or `cancelled`. A date (`2026-11-14`, also with a time) or an id (`D-006`) may follow the word, both also after `by` or `on`, and then an explanation after a colon or in brackets (`closed 2026-11-14: delivered`). The explanation takes it back when it begins with a doubt, such as `not yet`, `to be confirmed`, `pending`, `awaiting`, `waiting for`, `subject to`, `partly`, `until` or `TBD`, or when the status says `reopen` anywhere; `resolved: Ann chose open source` is decided. The list of doubts is in the exporter (`DOUBT_FIRST`) and cannot be complete.
 
-`resolution` is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `resolved: false` does not, nor does a placeholder such as `TBD`, `none` or `pending` as the choice or the resolution. `raised_at` is the date of an open one only.
+Any other status, such as `closed for now`, `resolved by Ann` or `largely resolved`, leaves the entry what its list makes it: open in `open_decisions`, decided in `decisions`. A record in `decisions` is open when its status begins with `open`, `reopened`, `pending` or one of those doubts, or when it begins with a finished word and has a doubt before the explanation (`approved pending legal`) or at its beginning. Every status is sent and shown.
+
+`resolution` is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `resolved: false` keeps an entry without a `choice` open. So does a choice or a resolution that is only a placeholder (`TBD`, `none`, `n/a`, `unknown`) or begins with one of the doubts above (`to be decided`, `pending legal`); `None of the two` is a choice. `raised_at` is the date of an open one only.
 
 ## The plan file
 

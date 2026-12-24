@@ -114,20 +114,21 @@ def sentence(text: str) -> str:
 
 def matched(before: list[dict], now: list[dict], name: str = "name") -> list[dict | None]:
     """For each entry of ``now`` the one of ``before`` that is the same: by id, else by name
-    unless both have an id. Each is used once, so entries that share a name pair up in order."""
-    ids: dict[str, int] = {}
+    unless both have an id. Each is used once, so entries that share one pair up in order."""
+    ids: dict[str, list[int]] = {}
     names: dict[str, list[int]] = {}
     for i, row in enumerate(before):
         if row["id"]:
-            ids.setdefault(row["id"].casefold(), i)
+            ids.setdefault(row["id"].casefold(), []).append(i)
         names.setdefault(row[name].casefold(), []).append(i)
     used: set[int] = set()
     out: list[dict | None] = [None] * len(now)
     for n, row in enumerate(now):
-        i = ids.get(row["id"].casefold()) if row["id"] else None
-        if i is not None and i not in used:
-            used.add(i)
-            out[n] = before[i]
+        for i in ids.get(row["id"].casefold(), ()) if row["id"] else ():
+            if i not in used:
+                used.add(i)
+                out[n] = before[i]
+                break
     for n, row in enumerate(now):
         if out[n] is not None:
             continue

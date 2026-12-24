@@ -463,17 +463,26 @@ def gates(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
 DECISION_TEXT = ("question", "decision", "detail")
 DECISION_NOTES = ("id", "status", "owner")
 # A status that settles a question is one of these words, alone or with a date or an id; real
-# files explain it after a colon ("resolved: Ann chose ..."). Any doubt leaves it open.
+# files explain it after a colon or in brackets ("resolved: Ann chose ...").
+SETTLED_WORD = (r"[\W_]*(?:resolved|decided|closed|answered|done|completed|accepted|approved"
+                r"|rejected|superseded|withdrawn|cancelled|canceled)")
 SETTLED = re.compile(
-    r"[\W_]*(?:resolved|decided|closed|answered|done|completed|accepted|approved|rejected"
-    r"|superseded|withdrawn|cancelled|canceled)"
-    r"(?:\s+(?:(?:by|on)\s+)?(?:\d{4}-\d\d-\d\d\S*?|[a-z]{1,8}-?\d+))?\s*(?:[.!]?|[:(].*)")
+    SETTLED_WORD + r"(?:\s+(?:(?:by|on)\s+)?(?:\d{4}-\d\d-\d\d"
+    r"(?:[t ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:z|[+-]\d\d:?\d\d)?)?|[a-z]{1,8}-?\d+))?"
+    r"\s*(?:[.!]?|(?P<told>[:(].*))")
+# A doubt anywhere before the explanation counts; in it, or in an answer, one that begins it.
 DOUBT = re.compile(r"\?|\b(?:re-?open\w*|open|pending|part|parts|partly|partial\w*|until"
                    r"|not(?!\s+(?:needed|required|applicable|relevant)\b)"
                    r"|unresolved|undecided|unvalidated|tbd)\b")
+DOUBT_FIRST = re.compile(
+    r"(?:not (?:yet|decided|resolved|final|settled|approved|done|clear|sure)|none yet|partly"
+    r"|partially|pending|until|undecided|unresolved|unvalidated|unclear|tb[acd]|tentative\w*"
+    r"|to be (?:\w+ed|done|seen)|awaiting|waiting (?:for|on)|on hold|subject to|revisit"
+    r"|under (?:review|discussion))\b|open\s*[.,;:!?]")
+REOPENED = re.compile(r"\bre-?open")
 # Texts that stand where an answer will be.
 PLACEHOLDERS = frozenset({"", "tbd", "tba", "tbc", "todo", "none", "pending", "open", "not",
-                          "unknown", "undecided", "unresolved"})
+                          "n/a", "unknown", "undecided", "unresolved"})
 UNSETTLED_WORDS = frozenset({"open", "reopened", "pending"})
 
 
@@ -643,6 +652,8 @@ def task_row(item, state: str | None, notes: Notes) -> dict:
     take_hours(row, item, notes)
     take_time(row, item, "started_at", notes)
     take_time(row, item, "completed_at", notes)
+    if state == "failed":
+        row.pop("completed_at", None)  # the end of an attempt, not of the task
     take_text(row, item, "blocked_reason", notes, MAX_TEXT)
     take_time(row, item, "blocked_since", notes)
     take_text(row, item, "waiting_for", notes)
@@ -655,7 +666,8 @@ class TaskList:
     lower case are alike. "unsure" is set when only a name says that two entries are one task
     and work that is left could be hidden by it: another state, several tasks of the name, or
     one name twice in a list. Finished work counted once too often as one hides nothing. A
-    failed task joins a finished one only when the files show that it was tried again."""
+    failed task joins a finished one only when the files show which of them came last, and by
+    name alone only when that is the finish."""
 
     def __init__(self, rows=()) -> None:
         """``rows``: tasks already joined, which are not joined again."""
@@ -689,30 +701,37 @@ class TaskList:
         here: set[int] = set()
         for row in rows:
             known, matches = self.find(row)
-            finish = None
+            retried = False
             if known is not None and not planned and {row["state"], known["state"]} == {
                     "done", "failed"}:
                 done, failed = (row, known) if row["state"] == "done" else (known, row)
                 order = self.order(done, failed)
-                if matches and not (matches == 1 and order == "retried" and self.alike(row, known)):
+                retried = order == "retried"
+                if order is None or matches and not (
+                        matches == 1 and retried and self.alike(row, known)):
                     # One of them could be hidden behind the other, so both stay.
                     self.rows.append(row)
                     self.index(row)
                     self.unsure = True
-                    notes.add(f"{source}: a failed and a finished task are alike by name alone and "
-                              "count as two, as nothing shows that it was tried again")
+                    notes.add(f"{source}: a failed and a finished task " + (
+                        "are alike by name alone and count as two, as nothing shows that it was "
+                        "tried again" if matches else
+                        "are the same but count as two, as nothing shows which came last"))
                     continue
-                if order == "failed":  # the same id: it failed after it was finished
+                if order == "failed":  # the same task: it failed after it was finished
                     done["state"] = "failed"
-                elif order == "retried":
-                    finish = done["completed_at"]
             known, matches = self.add(row)
             both = {row["state"], known["state"]}
-            if finish is not None:
-                known["completed_at"] = finish
-                if matches:
-                    notes.add(f"{source}: a failed and a finished task share a name and count as "
-                              "one that was tried again")
+            if known is not row and not planned:
+                # Of several attempts the last one counts. Finished tasks that only share a
+                # name can be different ones, so the first keeps its time.
+                if "failed" in row:
+                    known["failed"] = max(row["failed"], known.get("failed", 0))
+                if not matches and row["state"] == "done" and "completed_at" in row:
+                    known["completed_at"] = max(row["completed_at"], known["completed_at"])
+            if retried and matches:
+                notes.add(f"{source}: a failed and a finished task share a name and count as one "
+                          "that was tried again")
             elif matches and id(known) in here:
                 self.unsure = self.unsure or matches > 1 or both != {"done"}
                 notes.add(f"{source}: tasks without an id that share a name count as one, so "
@@ -729,11 +748,12 @@ class TaskList:
     @staticmethod
     def order(done: dict, failed: dict) -> str | None:
         """"retried" when the finish is later than the failure, "failed" when it is earlier;
-        None when the files do not say."""
+        None when the files do not say. A day without a time may be any moment of that day."""
         finish, failure = done.get("completed_at"), failed.get("failed")
-        if finish is None or failure is None or finish == failure:
+        if finish is None or failure is None:
             return None
-        return "retried" if finish > failure else "failed"
+        ends = [at + 86399 if at % 86400 == 0 else at for at in (finish, failure)]
+        return "retried" if finish > ends[1] else "failed" if failure > ends[0] else None
 
     @staticmethod
     def alike(row: dict, known: dict) -> bool:
@@ -788,6 +808,19 @@ MAX_SETTLED = 4096  # characters of a status that are looked at for a doubt
 CHOICE_FIELDS = ("id", "status", "owner", "blocking", "date", "choice", "decided_by")
 
 
+def undecided(text: str) -> bool:
+    """Whether a text that should be an answer only says that there is none yet."""
+    text = text.casefold().strip()
+    return text.strip(" .-?") in PLACEHOLDERS or DOUBT_FIRST.match(text) is not None
+
+
+def doubted(status: str, told: str) -> bool:
+    """Whether the explanation in a status that begins with a settled word takes it back."""
+    parts = told[1:].split(")", 1) if told.startswith("(") else [told]
+    return REOPENED.search(status) is not None or any(
+        undecided(part) for part in (p.strip(" :.-") for p in parts) if part)
+
+
 def choice_row(item, is_open: bool, notes: Notes, ident: str = "") -> dict | None:
     """One decision, open or taken; None when it has no text to show. A choice or a settled
     status makes it a taken one wherever it stands, and so does "resolved" or a resolution
@@ -812,27 +845,31 @@ def choice_row(item, is_open: bool, notes: Notes, ident: str = "") -> dict | Non
     take_text(row, item, "decided_by", notes)
     take_time(row, item, "date", notes)
     status = clean(item["status"], MAX_SETTLED).casefold() if "status" in row else ""
-    settled = bool(SETTLED.fullmatch(status)) and not DOUBT.search(status)
+    whole = SETTLED.fullmatch(status)
+    settled = whole is not None and not doubted(status, whole["told"] or "")
     resolved = item.get("resolved")
     resolved_at = moment(resolved)
     waiting = resolved is False
-    if "choice" in row and row["choice"].casefold().strip(" .-?") in PLACEHOLDERS:
+    if "choice" in row and undecided(row["choice"]):
         del row["choice"]
         waiting = True
     if "choice" not in row and (settled or not status) \
             and isinstance(item.get("resolution"), str) \
             and (value := clean(item["resolution"], MAX_TEXT)):
-        # "Not needed" is an answer when the status says so, and none without one.
-        told = value.casefold().strip(" .-?")
-        if (told if settled else re.match(r"\w*", told).group()) in PLACEHOLDERS:
+        if undecided(value):
             waiting = True
         elif not waiting:
             row["choice"] = value
     settled = "choice" in row or (not waiting and (settled or (
         not status and (resolved is True or resolved_at is not None))))
     first = re.match(r"[\W_]*([^\W_]*)", status).group(1)
-    row["open"] = not settled and (
-        is_open or waiting or first in UNSETTLED_WORDS or bool(DOUBT.search(status)))
+    if not settled and not (is_open or waiting) and status:
+        # A record in "decisions" is taken unless its status says that it is not.
+        head, colon, told = re.match(r"([^:(]*)([:(]?)(.*)", status).groups()
+        waiting = first in UNSETTLED_WORDS or DOUBT_FIRST.match(status) is not None or (
+            re.match(SETTLED_WORD, status) is not None
+            and (DOUBT.search(head) is not None or doubted(status, colon + told)))
+    row["open"] = not settled and (is_open or waiting)
     if not row["open"] and resolved_at is not None:
         row["date"] = resolved_at
     elif row["open"] and "date" not in row \

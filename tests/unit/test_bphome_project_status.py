@@ -1203,3 +1203,9 @@ def test_an_open_decision_waits_for_the_one_it_names(owner, who):
 def test_too_few_finished_tasks_are_the_reason_even_without_recent_work():
     doc = summary([*finished(3, 40), task("Build", "todo", 5)])
     assert page(doc)["live"]["forecast"]["state"] == "not_enough"
+
+
+def test_two_entries_of_one_id_are_not_new_in_every_summary():
+    rows = [task("Build", "done", 5, id="T1"), task("Build", "failed", 5, id="T1")]
+    doc = recorded(*[(summary(rows)["current"], NOW - back * 60) for back in (3, 2, 1)])
+    assert texts(doc) == texts(recorded((summary(rows)["current"], NOW - 180)))
