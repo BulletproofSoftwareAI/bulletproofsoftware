@@ -1786,7 +1786,9 @@ home app (`f929902`). What it adds:
   is `script-src 'self' 'wasm-unsafe-eval'` without `'unsafe-inline'` (so the residual "allows
   inline styles" became "allows WebAssembly to be compiled", SECURITY.md), and tmux is gone:
   ttyd runs `bp-login-shell`, which resets SIGPIPE and execs `/bin/bash -l`, and the lock, the image's tool check and the tests that named tmux
-  changed with it. The S8 and S9 records above are kept as they were measured.
+  changed with it. Since ruling 46 (2026-12-24) `bp-terminal-session` keeps one session, so that
+  a dropped connection does not end it. The S8 and S9
+  records above are kept as they were measured.
 - The managed settings, approvals and the egress list are unchanged here.
 - `tests/container/test_workspace_settings.py` and `test_workspace_plugins.py` still drive the
   two programs in throwaway containers; the real service's seed step is now checked by

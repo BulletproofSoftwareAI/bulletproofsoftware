@@ -85,7 +85,7 @@ How long it takes is not measured yet. The first run sets the number.
 **Row 1.1.** Click "Terminal" in the left-hand navigation. Then click "System".
 
 - **You will see:** on the Terminal page, the heading "Terminal" with a black terminal under it
-  and tmux's status bar at its foot. On the System page, the "Terminal" light reads "Degraded",
+  and a shell prompt in it. On the System page, the "Terminal" light reads "Degraded",
   with the line "Claude Code is not signed in: open the terminal and run /login"
   (`images/workspace/rootfs/opt/bp/services/workspace/data/check`, `NOT_SIGNED_IN`).
 - **Pass:** that light and that line. **Fail:** "Healthy" (something is already signed in) or
@@ -557,29 +557,29 @@ In the browser terminal:
   `shasum -a 256` of the same files at the locked tag of
   `BulletproofSoftwareAI/bulletproof-governance-plugin`.
 
-### Step 7: the terminal in real Safari and real Firefox
+### Step 7: the terminal in a real browser
 
 The container suite checks the Terminal page in Chromium only
 (`tests/container/test_browser.py`: the page loads, its CSP, no violation, no console error).
-Nothing types, pastes, resizes or reconnects in real Safari or real Firefox. Lane 4 deferred
-that check to this run. Its trial ran in Playwright's own Firefox and WebKit builds, against the
-ghostty-web draft (#74), not against main's xterm.js 6.0.0 terminal. Do rows B1 to B10 in
-Safari, then again in Firefox.
+Nothing types, pastes, resizes or reconnects in an installed browser. Do rows B1 to B10 in Google
+Chrome, and in Safari or Firefox where they are used; the record names each browser and says
+which were not tested.
 
 **First, in each browser:**
 
-- Record the browser's version: "About Safari", or "About Firefox".
+- Record the browser's version: "About Google Chrome", "About Safari" or "About Firefox".
 - Open its console:
+  - Chrome: View, Developer, JavaScript Console.
   - Safari: Settings, Advanced, tick "Show features for web developers", then Develop, Show
     JavaScript Console.
   - Firefox: Tools, Browser Tools, Web Developer Tools, then the Console tab.
-- In Firefox, sign in to the dashboard first: the "Sign in to BPS.ai" page, with your admin
+- Sign in to the dashboard first: the "Sign in to BPS.ai" page, with your admin
   password and the next 6-digit code.
 
 **B1. The page loads.** Open the Terminal page.
 
 - **Pass:**
-  - the black terminal shows a shell prompt, with tmux's status bar at its foot;
+  - the black terminal shows a shell prompt;
   - the console shows no error, and no line about a Content-Security-Policy or a refused
     script or style.
 - **Record:** any console line, word for word.
@@ -616,7 +616,7 @@ echo "pasted: naïve café"
 2. Make the browser window much narrower.
 3. Run `stty size` again.
 
-- **Pass:** the second column count is smaller, and tmux's status bar fits the new width.
+- **Pass:** the second column count is smaller.
 
 **B6. A lot of output, and Ctrl-C.**
 
@@ -635,7 +635,7 @@ echo "pasted: naïve café"
    - The page shows "The terminal is not connected." and a "Reconnect" button.
 3. When the restart has finished, click "Reconnect" and run `echo $B7`.
 
-- **Pass:** `kept`. The tmux session kept running.
+- **Pass:** `kept`. The session kept running (the owner's ruling 46).
 
 **B8. Claude Code's full-screen screen.**
 

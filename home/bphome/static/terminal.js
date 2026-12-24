@@ -42,10 +42,10 @@
  * paste, so each line arrives as Enter does.
  * When the socket closes, one plain line says so with a Reconnect button. There is no
  * automatic retry, and the button cannot start a new connection sooner than RETRY_MS after
- * the last one. Each connection is a new shell (no tmux since the owner's ruling W2), so a
- * reconnect first writes RESET, RIS (ESC c), to the screen: whatever the previous program
- * left set (the alternate screen, a hidden cursor, mouse tracking, bracketed paste, keyboard
- * modes) is cleared before the new shell draws. Terminal.reset() is not used: in 0.4.0 it
+ * the last one. The session outlives the connection (the owner's ruling 46): a reconnect joins it, and
+ * its last output comes again, so a reconnect first writes RESET, RIS (ESC c), to the screen:
+ * the old copy and whatever was left set (the alternate screen, a hidden cursor, mouse tracking,
+ * bracketed paste, keyboard modes) are cleared before that. Terminal.reset() is not used: in 0.4.0 it
  * frees the engine and makes a new one, but the selection manager keeps the freed one
  * (docs/base-images.md, "ghostty-web for the Terminal page").
  * If the engine does not start (the module or the WebAssembly does not load, or ghostty-web
@@ -160,7 +160,7 @@ async function start() {
 
   function connect() {
     if (lastAttempt !== 0) {
-      term.write(RESET);  // a new shell: clear what the last program left set
+      term.write(RESET);  // the session's last output comes again
     }
     lastAttempt = Date.now();
     closed.hidden = true;

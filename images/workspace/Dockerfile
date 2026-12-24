@@ -509,7 +509,8 @@ print("claude seed judge:", ", ".join(sorted(j)))' \
 # to build/third-party.lock). Slice S9 runs it under stack-gateway, as bp (services/workspace/run),
 # on 127.0.0.1:7681 (the measured options and protocol: docs/base-images.md, "ttyd (Task 4.4)").
 # Its command, /opt/bp/libexec/bp-login-shell (rootfs, checked root 0755 below), sets SIGPIPE
-# back to its default, which ttyd ignores, and execs the login bash.
+# back to its default, which ttyd ignores, and execs bp-terminal-session (beside it, checked the
+# same way), which keeps the one login bash when a connection ends (the owner's ruling 46).
 # bash, git, jq, curl and openssl come from the apk lock (curl and openssl since 2026-11-30, for
 # the conductor's hardening step: codehardener-curl.sh and the `openssl rand -hex 16` nonce).
 COPY --from=ttyd /opt/bp/libexec/ttyd /opt/bp/libexec/ttyd
@@ -519,6 +520,9 @@ RUN set -eu; t=/opt/bp/libexec/ttyd; \
     l=/opt/bp/libexec/bp-login-shell; chown 0:0 "$l"; chmod 0755 "$l"; \
     [ -f "$l" ] && [ ! -L "$l" ] && [ "$(stat -c '%u:%g:%a' "$l")" = "0:0:755" ] \
       || { echo "$l is not a regular root 0755 file" >&2; exit 1; }; \
+    s=/opt/bp/libexec/bp-terminal-session; chown 0:0 "$s"; chmod 0755 "$s"; \
+    [ -f "$s" ] && [ ! -L "$s" ] && [ "$(stat -c '%u:%g:%a' "$s")" = "0:0:755" ] \
+      || { echo "$s is not a regular root 0755 file" >&2; exit 1; }; \
     v=$("$t" --version) || { echo "$t does not run on this image" >&2; exit 1; }; \
     case $v in \
       "ttyd version 1.7.7-"*) ;; \

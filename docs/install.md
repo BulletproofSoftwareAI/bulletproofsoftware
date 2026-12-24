@@ -150,7 +150,7 @@ Either way, the setup downloads Code Hardener 0.2.2's source release from GitHub
 codehardener-pair: made workspace/codehardener-api-key (projects:read, projects:write, scans:read, scans:write, findings:read, reports:read, reports:write)
 codehardener-pair: made bphome/codehardener-read-key (projects:read, scans:read, findings:read, reports:read, dashboard:read)
 codehardener-pair: paired: the terminal and the BPS Code Hardener page can reach http://codehardener:4000
-codehardener-setup: done: open a new Terminal session; the conductor's hardening step and the Code Hardener page use it
+codehardener-setup: done: in the Terminal, type exit and press Reconnect; the conductor's hardening step and the Code Hardener page use it
 ```
 
 On a later run, the two `made` lines read `kept ... (it still works)`. What it sets up:

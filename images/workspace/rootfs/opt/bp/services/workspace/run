@@ -14,8 +14,8 @@
 #      the user can see and repair it from there;
 #   4. exec ttyd with a constant argv and a fixed environment (env -i): its command is
 #      bp-login-shell, which sets SIGPIPE back to its default (ttyd ignores it, and the shell
-#      would inherit that) and execs a login bash (no tmux since the owner's ruling W2: each
-#      socket has its own shell, which ends when the socket closes). bp's passwd shell is nologin, so SHELL
+#      would inherit that) and joins or starts the one session, a login bash that
+#      outlives the socket (bp-terminal-session, the owner's ruling 46). bp's passwd shell is nologin, so SHELL
 #      is set for the programs that read it (docs/base-images.md, "ttyd (Task 4.4)"). Never
 #      -I, -a, -c, -t: nothing a client or a variable sends can choose the page, the command
 #      or its arguments. -O is ttyd's own, weaker origin check; Caddy's exact one is the rule.

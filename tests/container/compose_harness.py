@@ -133,7 +133,7 @@ SERVICE_COMMANDS: dict[str, str] = {
     # its own container since the merge of Milestone 3.
     "ollama-relay": "/usr/bin/python3 -I /opt/bp/libexec/ollama-relay",
     # M4 slice S9: the terminal's run script ends by exec'ing ttyd through env -i; its command
-    # is bp-login-shell, which execs a login bash, no tmux (the owner's ruling W2).
+    # is bp-login-shell, which joins or starts the one lasting session (ruling 46).
     "workspace": "/opt/bp/libexec/ttyd -i 127.0.0.1 -p 7681 -b /terminal -W -O -m 2 -w /work "
                  "/opt/bp/libexec/bp-login-shell",
 }
