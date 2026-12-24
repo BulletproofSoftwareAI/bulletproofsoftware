@@ -414,3 +414,31 @@ def test_a_half_written_state_file_is_skipped_as_before(ps, tmp_path):
     out = ps.scan(tmp_path)
     assert out["current"] is None and out["skipped"] == [{"folder": "p",
                                                           "reason": "not valid JSON"}]
+
+
+# --- tasks that cannot be told apart -----------------------------------------------------
+
+SHARED = "tasks without an id that share a name count as one, so the total can be too low"
+
+
+def test_tasks_that_share_a_name_in_one_list_are_named_as_a_problem(ps, tmp_path):
+    """The total may be wrong, so the page must be able to say so. The same task in two
+    lists is the ordinary case, and so is one id twice: no problem line."""
+    out = progress(ps, tmp_path, {
+        "task_queue": [{"name": "Tests", "status": "pending"}, {"name": "Deploy"}],
+        "completed_tasks": ["Tests", "tests", {"name": "Tests"}, "Other"],
+        "failed_tasks": [{"id": "T1", "name": "x"}, {"id": "t1", "name": "y"}]})
+    assert [t["name"] for t in out["tasks"]] == ["Tests", "Deploy", "Other", "x"]
+    assert out["problems"] == [f"completed_tasks: {SHARED} (2)"] and out["partial"] is False
+
+
+def test_tasks_that_share_a_name_in_the_plan_are_named_too(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": ["Tests"]},
+                   plan({"name": "Tests"}, {"name": "Manual"}, {"name": "manual"}))
+    assert out["tasks_total"] == 2 and out["problems"] == [f"{PLAN}: {SHARED} (1)"]
+
+
+def test_two_ids_or_no_name_are_not_a_shared_name(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": [
+        {"id": "a", "name": "Tests"}, {"id": "b", "name": "Tests"}, {}, {}, ""]})
+    assert out["tasks_total"] == 5 and out["problems"] == []

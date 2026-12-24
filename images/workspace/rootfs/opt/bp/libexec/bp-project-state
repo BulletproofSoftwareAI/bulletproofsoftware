@@ -637,6 +637,19 @@ class TaskList:
         self.ids: dict[str, dict] = {}
         self.names: dict[str, dict] = {}
 
+    def add_all(self, rows: list[dict], source: str, notes: Notes, planned: bool = False) -> None:
+        """Add the rows of one list. Two of them that only a name makes one task may be two:
+        the total is then too low, and a problem line says so. (The same task in two lists,
+        or one id twice, is one task.)"""
+        here: dict[int, set] = {}
+        for row in rows:
+            ident = row.get("id", "").casefold()
+            known = self.add(row, planned)
+            if id(known) in here and not (ident and ident in here[id(known)]):
+                notes.add(f"{source}: tasks without an id that share a name count as one, so "
+                          "the total can be too low")
+            here.setdefault(id(known), set()).add(ident)
+
     def find(self, row: dict) -> dict | None:
         ident, name = row.get("id", "").casefold(), row["name"].casefold()
         if ident in self.ids:
@@ -651,9 +664,9 @@ class TaskList:
         found = self.names.get(ident)  # an earlier plain string was this task's id
         return found if found is not None and "stand_in" in found and "id" not in found else None
 
-    def add(self, row: dict, planned: bool = False) -> None:
-        """Add a task, or fill what the one already here lacks. A plan's state is used only
-        for a task the state file does not have."""
+    def add(self, row: dict, planned: bool = False) -> dict:
+        """Add a task, or fill what the one already here lacks; returns the one kept. A
+        plan's state is used only for a task the state file does not have."""
         known = self.find(row)
         if known is None:
             known = row
@@ -671,6 +684,7 @@ class TaskList:
             self.ids.setdefault(known["id"].casefold(), known)
         if known["name"] != UNNAMED:
             self.names.setdefault(known["name"].casefold(), known)
+        return known
 
 
 def is_task_list(value) -> bool:
@@ -812,8 +826,7 @@ def progress_of(doc: dict) -> dict:
             partial = True
             continue
         unread += max(0, len(value) - MAX_LISTED)
-        for item in value[:MAX_LISTED]:
-            tasks.add(task_row(item, state, notes))
+        tasks.add_all([task_row(item, state, notes) for item in value[:MAX_LISTED]], field, notes)
     decided = choices(doc, notes, problems)
     released = releases(doc, notes, problems)
     return {"tasks": tasks.rows, "tasks_total": len(tasks.rows) + unread, "partial": partial,
@@ -862,10 +875,10 @@ def fitted(progress: dict, plan: dict | None, mtime: float | None) -> dict:
     total, problems = progress["tasks_total"], progress["problems"]
     if plan is not None:
         before = len(tasks.rows)
-        for row in plan["tasks"]:
-            tasks.add(dict(row), planned=True)
+        notes = Notes()
+        tasks.add_all([dict(row) for row in plan["tasks"]], PLAN_FILE, notes, planned=True)
         total += len(tasks.rows) - before + plan["unread"]
-        problems = problems + plan["problems"]
+        problems = problems + plan["problems"] + notes.lines()
     out = {**progress, "tasks": [], "tasks_total": total, "problems": problems[:MAX_PROBLEMS],
            "plan": None if mtime is None else {"updated_at": mtime}}
     left = MAX_NOTES

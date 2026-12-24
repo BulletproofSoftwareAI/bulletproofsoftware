@@ -46,7 +46,7 @@ A time is an ISO 8601 date (`2026-12-01`, its first second) or date and time (`2
 
 ### One task, one entry
 
-The same id is the same task. So is the same name, unless both entries have an id. Upper and lower case are alike. A task named in several lists is sent once, in the furthest of these states that a list gives it: `todo`, `in_progress`, `blocked`, `failed`, `skipped`, `done`. The status words `partial` and `completed_unvalidated` count as `in_progress`; a word the exporter does not know counts as `todo`.
+The same id is the same task. So is the same name, unless both entries have an id. Upper and lower case are alike. Two different tasks with the same name and no id in one list therefore count as one, which makes the total too low; `progress.problems` then says so, and an `id` for each prevents it. A task named in several lists is sent once, in the furthest of these states that a list gives it: `todo`, `in_progress`, `blocked`, `failed`, `skipped`, `done`. The status words `partial` and `completed_unvalidated` count as `in_progress`; a word the exporter does not know counts as `todo`.
 
 ## The plan file
 
