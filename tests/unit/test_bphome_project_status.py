@@ -1189,8 +1189,11 @@ def test_a_history_file_too_large_loses_its_oldest_events_and_nothing_else(monke
 
 @pytest.mark.parametrize("owner, who", [
     (None, "you"), ("Owner", "you"), ("The owner", "you"), ("the user", "you"),
+    ("Operator", "you"), ("the operator", "you"), ("the admin", "you"), ("Ann", "other"),
     ("Security team", "other"), ("the owner of the shop", "other")])
 def test_an_open_decision_waits_for_the_one_it_names(owner, who):
     doc = summary([task("Build", "todo", 2)], decisions=[
         {"id": "D-1", "text": "Which one?", "open": True, "owner": owner}], decisions_total=1)
-    assert [w["who"] for w in page(doc)["live"]["waits"]["items"]] == [who]
+    waits = page(doc)["live"]["waits"]
+    assert [w["who"] for w in waits["items"]] == [who]
+    assert waits["named"] == (who == "other")

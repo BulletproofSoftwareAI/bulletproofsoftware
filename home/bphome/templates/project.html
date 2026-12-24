@@ -94,7 +94,7 @@
 <ul class="decisions rows">
 {% for d in view.decisions %}
 <li{% if d.open and d.blocking %} data-blocking="true"{% endif %}><strong>{{ d.text }}</strong>{% if d.id and d.id != d.text %} <span class="cap">({{ d.id }})</span>{% endif %}
-<span class="side"><span class="pill" data-kind="{{ {'you': 'you', 'other': 'other', 'listed': 'other'}[d.who] if d.open else 'ok' }}">{{ {"you": "Waits for you", "other": "Waits for others", "listed": "Listed as open"}[d.who] if d.open else "Decided" }}</span>{% if d.when %} {{ d.when }}{% endif %}</span>
+<span class="side"><span class="pill" data-kind="{{ {'you': 'you', 'other': 'other', 'listed': 'other'}[d.who] if d.open else 'ok' }}">{{ {"you": "Waits for you", "other": "Waits for " ~ d.waits_for, "listed": "Listed as open"}[d.who] if d.open else "Decided" }}</span>{% if d.when %} {{ d.when }}{% endif %}</span>
 {% if d.choice %}<p>Choice: <b>{{ d.choice }}</b></p>{% endif %}
 {% if d.status or d.owner or d.decided_by or (d.open and d.blocking) %}<p class="cap">{% if d.status %}Status: {{ d.status }}.{% endif %}{% if d.owner %} Owner: {{ d.owner }}.{% endif %}{% if d.decided_by %} Decided by: {{ d.decided_by }}.{% endif %}{% if d.open and d.blocking %} Blocks the run.{% endif %}</p>{% endif %}</li>
 {% endfor %}
@@ -133,7 +133,7 @@
 <section class="panel tiles" data-panel="glance" aria-label="At a glance">
 <div class="tile hero"><h2 class="lab">Complete</h2><p class="val">{% if at.percent is none %}Not known{% else %}{{ at.percent }}%{% endif %}</p>{% if at.percent is not none %}{{ meter(at.percent) }}{% endif %}<p class="note">{{ at.note }}</p></div>
 <div class="tile fin"><h2 class="lab">Likely finish</h2><p class="val">{{ at.finish.value }}</p><p class="note">{{ at.finish.note }}</p></div>
-<div class="tile"><h2 class="lab">Waiting for you</h2><p class="val">{{ at.you }}</p><p class="note">{{ at.you_note }}</p>{% if at.you != "0" %}<a href="/project?waits=you#waits">See them<span class="vh"> (what waits for you)</span></a>{% endif %}</div>
+<div class="tile"><h2 class="lab">Waiting for you</h2><p class="val">{{ at.you }}</p><p class="note">{{ at.you_note }}</p>{% if at.you != "0" %}<a href="/project?waits=you#waits">See them<span class="vh"> (what waits for you)</span></a>{% endif %}{% if at.named %}<a href="/project?waits=other#waits">{{ at.named }}</a>{% endif %}</div>
 <div class="tile"><h2 class="lab">Blocked</h2><p class="val">{{ at.blocked }}</p><p class="note">{{ at.blocked_note }}</p>{% if live.blockers %}<a href="/project#blockers">See them<span class="vh"> (what is blocked)</span></a>{% endif %}</div>
 <div class="tile"><h2 class="lab">Last 7 days</h2><p class="val">{{ at.recent }}</p><p class="note">{{ at.recent_note }}</p></div>
 <p class="asof">{{ live.changed }}. Page read at {{ live.read_at }}. All times are UTC.</p>
@@ -145,7 +145,7 @@
 <ul class="rows">
 {% for w in live.waits %}
 <li><strong>{{ w.title }}</strong><span class="side">{% if w.when %}since {{ w.when }}{% endif %}{% if w.kind == "decision" and w.who == "you" %}<a href="/terminal">Answer in the terminal</a>{% elif w.kind == "approval" %}<a href="/approvals">Open Approvals</a>{% endif %}</span>
-<p class="cap"><span class="pill" data-kind="{{ w.who }}">{{ {"you": "You", "agent": "Agents", "other": "Others"}[w.who] }}</span> {{ w.text }}</p></li>
+<p class="cap"><span class="pill" data-kind="{{ w.who }}">{{ {"you": "You", "agent": "Agents", "other": "Named"}[w.who] }}</span> {{ w.text }}</p></li>
 {% endfor %}
 </ul>
 {% if live.waits_more %}<p class="cap">{{ live.waits_more }} more than shown.</p>{% endif %}

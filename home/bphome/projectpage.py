@@ -27,11 +27,12 @@ MAX_BACK_DAYS = 400
 DAY_STEPS = (1, 2, 7, 14, 28, 56, 91, 182, 365, 730, 1825)
 MAX_DIAMONDS = 12
 UNKNOWN = "Not known"
+MAX_PILL = 24  # characters of a name beside a title; the line below has all of it
 INCOMPLETE = "Listed tasks only, may be incomplete"
 
 # The filters: for each list its choices, the first one the default. A choice is a link, so a
 # filter works without a script.
-FILTERS = {"waits": (("all", "All"), ("you", "You"), ("agent", "Agents"), ("other", "Others")),
+FILTERS = {"waits": (("all", "All"), ("you", "You"), ("agent", "Agents"), ("other", "Named")),
            "decisions": (("all", "All"), ("open", "Open"), ("decided", "Decided")),
            "events": (("all", "All"), ("tasks", "Tasks"), ("rest", "Other"))}
 TASK_EVENTS = ("done", "started", "blocked", "failed", "skipped", "reopened", "unblocked", "plan")
@@ -360,13 +361,8 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
         parts.append(amount(held, "hour"))
     if by_you:
         parts.append(f"{number(by_you)} by your decisions")
-    others = sum(1 for w in live["waits"]["items"]
-                 if w["who"] == "other" and w["kind"] == "decision")
     you = [", ".join(plural(kinds.count(k), k) for k in ("decision", "approval", "task")
                      if k in kinds)] if len(mine) == live["waits"]["counts"]["you"] else []
-    if others:
-        you.append(f"{plural(others, 'open decision')} {'names' if others == 1 else 'name'} "
-                   "another owner")
     if "decisions" in live["unread"]:
         you.append("Some decisions could not be read")
     limits = [INCOMPLETE] if live["partial"] else []
@@ -375,6 +371,7 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
         "percent": done["percent"], "note": note, "finish": finish_of(live, now),
         "you": number(live["waits"]["counts"]["you"]),
         "you_note": ". ".join(filter(None, you + limits)),
+        "named": named_text(live["waits"]["named"], more=live["waits"]["counts"]["you"] > 0),
         "blocked": plural(blocked["total"], "task"),
         "blocked_note": ". ".join(filter(None, [", ".join(parts), *limits])),
         "by_you": by_you, "recent": amount(week, unit),
@@ -382,6 +379,17 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
             f"finished; {number(before)} in the 7 days before",
             *([f"Not counted: {plural(recent['undated'], 'finished task')} without a date"]
               if recent["undated"] else []), *limits])}
+
+
+def named_text(count: int, more: bool = False) -> str:
+    """The open decisions that name their owner, who may be the reader; empty for none."""
+    word = "more decision" if more else "decision"
+    return "" if not count else \
+        f"{plural(count, word)} {'waits' if count == 1 else 'wait'} for a named owner"
+
+
+def short_name(name: str) -> str:
+    return name if len(name) <= MAX_PILL else name[:MAX_PILL - 1].rstrip() + "…"
 
 
 def wait_text(wait: dict, unit: str) -> str:
@@ -393,7 +401,7 @@ def wait_text(wait: dict, unit: str) -> str:
         if wait["blocking"]:
             out.append("Blocks the run")
         if wait["who"] == "other":
-            out.append(f"Owner: {wait['detail']}")
+            out.append(f"Waits for {wait['detail']}")
         if wait["tasks"]:
             size = f", {amount(wait['hours'], 'hour')}" if unit == "hour" and wait["hours"] else ""
             out.append(f"Holds up {plural(wait['tasks'], 'task')}{size}")
@@ -446,7 +454,8 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
         out["decisions_more"] = band["decisions_more"]
     if found:
         wanted = {"all": (True, False), "open": (True,), "decided": (False,)}[choice["decisions"]]
-        out["decisions"] = [{**d, "when": past_text(d["date"], now)} for d in found
+        out["decisions"] = [{**d, "when": past_text(d["date"], now),
+                             "waits_for": short_name(d["owner"] or "")} for d in found
                             if d["open"] in wanted]
         if len({d["open"] for d in found}) == 2 or choice["decisions"] != "all":
             out["decision_links"] = links("decisions", choice, None)
@@ -459,6 +468,7 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
     events = [e for e in live["events"]["items"] if choice["events"] == "all"
               or (e["kind"] in TASK_EVENTS) == (choice["events"] == "tasks")]
     in_band = (band.get("run") or {}).get("problems") or []
+    named = named_text(live["waits"]["named"])
     out["live"] = {
         "partial": live["partial"]["text"] if live["partial"] else None,
         "partial_title": "Not everything could be read" + (
@@ -469,9 +479,10 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
         "waits": [{**w, "when": past_text(w["since"], now), "text": wait_text(w, unit)}
                   for w in waits],
         "waits_more": counts[choice["waits"]] - len(waits),
-        "waits_empty": {"all": "Nothing waits.", "you": "Nothing waits for you.",
+        "waits_empty": {"all": "Nothing waits.", "you": "Nothing waits for you." if not named else
+                        f"Nothing is marked as waiting for you. {named}.",
                         "agent": "Nothing waits for an agent.",
-                        "other": "Nothing waits for others."}[choice["waits"]],
+                        "other": "Nothing waits for anybody by name."}[choice["waits"]],
         "wait_links": links("waits", choice, counts),
         "blockers": [{**b, "when": past_text(b["since"], now), "size":
                       amount(b["hours"], "hour") if unit == "hour" and b["hours"] else ""}

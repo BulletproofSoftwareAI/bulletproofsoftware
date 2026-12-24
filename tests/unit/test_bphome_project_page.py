@@ -382,7 +382,7 @@ def test_every_kind_of_task_event_is_in_the_tasks_filter():
 def test_a_filter_with_nothing_in_it_says_so():
     text = drawn(summary(mockup_tasks()), query={"waits": "other", "events": "tasks",
                                                  "decisions": "decided"})
-    assert "Nothing waits for others" in plain(panel(text, "waits"))
+    assert "Nothing waits for anybody by name" in plain(panel(text, "waits"))
 
 
 # --- the workspace's text ----------------------------------------------------------------
@@ -521,19 +521,44 @@ def test_on_a_partial_page_every_number_that_can_be_too_low_says_so():
     assert "Some decisions could not be read" in plain(panel(drawn(doc), "glance"))
 
 
-def test_a_decision_of_someone_else_does_not_wait_for_you():
+def test_a_decision_with_a_named_owner_waits_for_that_name():
+    """The reader may be the one it names, so the page says the name and never "others"."""
     doc = summary(mockup_tasks(), decisions=[
         {"id": "D-1", "text": "Which key?", "open": True, "owner": "Security team"}],
         decisions_total=1)
     text = drawn(doc, query={"waits": "other"})
     said = plain(panel(text, "decisions"))
-    assert "Waits for you" not in said and "Waits for others" in said
+    assert "Waits for you" not in said and "Waits for Security team" in said
+    assert "others" not in plain(text).lower()
     assert "Owner: Security team" in said
     glance = plain(panel(text, "glance"))
-    assert "Waiting for you 0" in glance and "1 open decision names another owner" in glance
+    assert "Waiting for you 0" in glance and "1 decision waits for a named owner" in glance
+    assert 'href="/project?waits=other#waits"' in panel(text, "glance")
     waits = panel(text, "waits")
-    assert "Which key?" in waits and "Owner: Security team" in plain(waits)
+    assert "Which key?" in waits and "Named Decision D-1. Waits for Security team" in plain(waits)
     assert "Answer in the terminal" not in waits
+    waits = plain(panel(drawn(doc, query={"waits": "you"}), "waits"))
+    assert "Nothing waits for you." not in waits
+    assert "Nothing is marked as waiting for you. 1 decision waits for a named owner." in waits
+
+
+def test_the_named_decisions_are_counted_beside_yours():
+    doc = summary(mockup_tasks(), decisions=[
+        {"id": f"D-{i}", "text": f"Question {i}?", "open": True, "owner": owner}
+        for i, owner in enumerate(["Ann", "Ben", None])], decisions_total=3)
+    glance = plain(panel(drawn(doc), "glance"))
+    assert "Waiting for you 1 1 decision" in glance
+    assert "2 more decisions wait for a named owner" in glance
+    assert "named owner" not in plain(drawn(summary(mockup_tasks())))
+
+
+def test_a_long_or_hostile_owner_is_shortened_and_escaped():
+    doc = summary(mockup_tasks(), decisions=[
+        {"id": "D-1", "text": "A?", "open": True, "owner": "Ann " + "x" * 90},
+        {"id": "D-2", "text": "B?", "open": True, "owner": "<b>Ben</b>"}], decisions_total=2)
+    text = panel(drawn(doc), "decisions")
+    assert "Waits for Ann " + "x" * 19 + "\u2026<" in text and "Owner: Ann " + "x" * 90 in text
+    assert "Waits for &lt;b&gt;Ben&lt;/b&gt;" in text and "<b>Ben" not in text
 
 
 def test_decisions_of_an_older_exporter_are_listed_not_assigned():

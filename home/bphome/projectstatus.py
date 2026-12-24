@@ -60,7 +60,8 @@ MAX_AREAS = 24
 MAX_SHOWN = 50
 NO_AREA = "No area"
 OTHER_AREAS = "Other areas"
-OWNER_WORDS = frozenset({"owner", "the owner", "you", "user", "the user", "admin"})
+OWNER_WORDS = frozenset({"you", "owner", "the owner", "user", "the user", "operator",
+                         "the operator", "admin", "the admin"})
 VERSIONS_LINE = ("The project-state exporter sends no task details that this home app can read: "
                  "the two are of different versions.")
 VERSIONS_FIX = "Run docker compose up -d, which starts both from the same release"
@@ -692,7 +693,8 @@ def timeline_of(areas: list[dict], now: float) -> list[dict]:
 
 
 def asked(decision: dict) -> str | None:
-    """Who an open decision waits for: you, unless it names another owner."""
+    """Who an open decision waits for: you, unless it names its owner. That
+    can still be the reader, whose name nobody tells the home app: the page shows the name."""
     if not decision["open"]:
         return None
     owner = (decision["owner"] or "").casefold()
@@ -701,8 +703,8 @@ def asked(decision: dict) -> str | None:
 
 def waits_of(rows: list[dict], decisions: list[dict], approvals: list, by_hours: bool) -> dict:
     """What waits for whom: you (open decisions, approvals, tasks marked so), the agent
-    (tasks in progress) and others (tasks that wait for someone outside, and decisions that
-    name another owner)."""
+    (tasks in progress) and others (tasks and decisions that wait for somebody they name).
+    "named" counts those decisions."""
     def item(who, kind, title, since, detail=None, held=(), **more) -> dict:
         return {"who": who, "kind": kind, "title": title, "detail": detail, "since": since,
                 "tasks": len(held),
@@ -739,7 +741,8 @@ def waits_of(rows: list[dict], decisions: list[dict], approvals: list, by_hours:
     other = [q for q in questions if q["who"] == "other"] + other
     # Each group is cut on its own, so a long one never hides the next.
     return {"items": [*you[:MAX_SHOWN], *agent[:MAX_SHOWN], *other[:MAX_SHOWN]],
-            "counts": {"you": len(you), "agent": len(agent), "other": len(other)}}
+            "counts": {"you": len(you), "agent": len(agent), "other": len(other)},
+            "named": sum(1 for d in opened if asked(d) == "other")}
 
 
 def blockers_of(rows: list[dict], now: float) -> dict:
