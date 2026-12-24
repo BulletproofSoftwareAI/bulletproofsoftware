@@ -156,6 +156,7 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/health.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/models.py": NO_CREDENTIAL,
     "home/bphome/ollama.py": NO_CREDENTIAL,
+    "home/bphome/projectstatus.py": LOCAL,
     "home/bphome/ratelimit.py": LOCAL,
     "home/bphome/sessions.py": NO_CREDENTIAL,
     "home/bphome/setupform.py": NO_CREDENTIAL,

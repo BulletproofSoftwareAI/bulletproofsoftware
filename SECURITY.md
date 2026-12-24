@@ -272,6 +272,22 @@ Two review rounds (fresh Claude stage of `review-any.sh`, 2026-11-18): round 1 f
 - Files: `tests/unit/test_bphome_approvals.py` (`test_audit_store_failure_leaves_no_decision_and_answers_503`), `README.md`.
 - The README now says the list needs the workspace's side (its requests volume mounted in `bphome`, and the approver config), which another task adds.
 
+### From the project status page's data (2026-12-24)
+
+**The project history is as true as the agent's own files.**
+
+- File: `home/bphome/projectstatus.py`.
+- The limit: the task names, times and estimates come from `/work`, which the agent writes. It can report work as done that is not, and the history then records it. The texts are checked, cut and redacted before they are stored (`project.normalize`), and the files hold task names and reasons in clear text, 0600, in `bphome-data` and in its backups. A secret value that changes later is not redacted from what was already stored.
+- Why accepted: the page reports what the run says of itself and decides nothing; a workspace backup holds the same texts.
+- What would close it: nothing planned.
+
+**A project can push another one's history out.**
+
+- File: `home/bphome/projectstatus.py` (`_slot`).
+- The limit: eight projects have a history. Whoever writes `/work` can make a ninth one current, and the history of the project that changed longest ago is replaced.
+- Why accepted: the bound keeps the volume small, and only the chart and the event list are lost.
+- What would close it: a history the admin removes by hand.
+
 ## Known limitations (release pipeline, Milestone 9)
 
 From the second and last independent review of `build/release.sh` (pull request 46, 2026-11-18). Seven of its nine findings were fixed in the follow-up pull request (branch `task/9-release-followups`): `.` and `..` in the patterns and key paths, `.gitleaksignore` at a scan root, the release lookup (now a listing of every release, drafts included, that stops on any error), the work folder's owner and mode, the assertion that could not fail, the owner's steps after the script, and the attestation manifests (the images are built with `--provenance=false --sbom=false`). The other two were fixed in part and remain below; nothing has been published with this script, and each must be accepted by the owner before the first release.

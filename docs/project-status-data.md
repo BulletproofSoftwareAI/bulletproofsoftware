@@ -106,6 +106,25 @@ A plan file that cannot be used (not JSON, half written, another `schema`, a lin
 
 The summary keeps its schema name, `bp-project-state/1`, and every field it had. An older home app ignores `progress`; an older exporter does not send it, so a reader must treat it as optional. A reader must also ignore fields it does not know and take an unknown task state as `todo`.
 
+## What the dashboard keeps and computes
+
+`home/bphome/projectstatus.py`. The collector compares each summary with the last one and writes what changed to `project-history-0.json` to `-7.json` in the volume `bphome-data`, one file per project (`bp-project-history/1`, 0600).
+
+- **Kept:** per UTC day the tasks and hours done and planned (400 days), the last 200 events, and the tasks, decisions, gates and releases of the last summary. A file is at most 2 MiB. A ninth project takes the file of the one that changed longest ago.
+- **Written** only when something changed or a new day began, atomically: a crash leaves the old file. A failed write is one line in the log, and the next summary is compared with the same last one. A file that cannot be read is named in the log and kept while another is free.
+- **Not recorded:** a partial summary, because a task missing from it is not a removed one.
+- **Backup and versions:** a backup saves the files with the volume. A way back to an older version restores the archive made before the upgrade, so the history made since then is gone; an older home app ignores the files. A file of a newer schema is never read or replaced.
+- **When a task was finished:** `completed_at`; without it, the time the dashboard first saw the task done; unknown for a task that was done before the history began.
+
+`status_page(band, history, approvals, audit_log, now)` gives the page everything. Rules that show on the page:
+
+- **Completion** counts hours when every task has an estimate, else tasks. Skipped tasks are not counted. It is 100% only when every task is done.
+- **A partial summary** has `live.partial` with a sentence for the page, `complete.partial` true, no percentage above 99, no forecast and no timeline. The chart is then the recorded one.
+- **Forecast:** the hours left at the pace of the last 14 days, today included; the earliest and latest dates take the best and the worst 7 days in a row of those. There is none with fewer than 5 finished tasks, without estimates, without work in the 14 days, or beyond ten years. After a week without work there is no latest date. How long a decision will take is not predicted.
+- **Areas** are taken one after the other, in the order the tasks name them, for their likely dates.
+- **Waits:** you, for open decisions, approvals and tasks whose `waiting_for` is `owner`, `you`, `user` or `admin`; the agent, for tasks in progress; others, for any other `waiting_for`. A task that waits for an open decision is counted with the decision.
+- **Old data:** `live` is null unless the summary is current. `chart` then holds the recorded days, with `recorded_until`.
+
 ## Changes needed in the other repositories
 
 Not made here. Until they are, a project gets these fields only when somebody writes them.

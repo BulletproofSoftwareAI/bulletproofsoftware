@@ -121,9 +121,10 @@ from .outcomes import HOST as OUTCOMES_LIGHT
 from .outcomes import KEY as OUTCOMES_KEY
 from .outcomes import OutcomesCache, panel_view
 from .project import BAND_ENTRY, ProjectCache, band_view
+from .projectstatus import ProjectHistory, approval_log, status_page
 from .ratelimit import RateLimit
 from .sessions import Sessions
-from .store import AlreadySetUp, StoreError
+from .store import AlreadySetUp, Store, StoreError
 
 STALE_AFTER_S = 30
 # The collector that refreshes the lights runs in this app, in bphome's container.
@@ -485,6 +486,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                memory: MemoryCache | None = None,
                codehardener: CodeHardenerCache | None = None,
                agentxdr: AgentXDRCache | None = None,
+               history: ProjectHistory | None = None,
                gate: Gate | None = None, session_key: bytes | None = None,
                placeholders: Iterable[str] = (), hasher=None,
                audit_stream: TextIO | None = None,
@@ -508,7 +510,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     ``codehardener`` is the Code hardener view's cache, filled by its source with its light
     (codehardener.py); None makes an empty one, so the view says "Checking". ``agentxdr`` is
     the AgentXDR panel's cache, filled by its source with its light (agentxdr.py); None makes
-    an empty one, so the panel says "Checking"."""
+    an empty one, so the panel says "Checking". ``history`` is what the band's source recorded
+    of each project (projectstatus.py); None, and the Project view has no recorded days."""
     project = project if project is not None else ProjectCache()
     codehardener = codehardener if codehardener is not None else CodeHardenerCache()
     agentxdr = agentxdr if agentxdr is not None else AgentXDRCache()
@@ -861,12 +864,18 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
     # the same cache as the overview's band (the exporter's summary, never /work): the band
     # itself, then the open decisions and the other runs. Untrusted text throughout.
+    # ``project_status`` is the project status page's data (projectstatus.status_page).
     @route(PROJECT_PATH)
     async def project_view(request: Request) -> HTMLResponse:
         band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
                          BY_NAME["project-state"].fix)
+
+        def status() -> dict:
+            run = band.get("run")
+            recorded = history.view(run["folder"] if run else None) if history else None
+            return status_page(band, recorded, approvals.pending(), approval_log(store), clock())
         return page("project.html", PROJECT_PATH, "Project", request=request, band=band,
-                    band_empty=BAND_EMPTY)
+                    band_empty=BAND_EMPTY, project_status=await asyncio.to_thread(status))
 
     @route(TERMINAL_PATH)
     async def terminal(request: Request) -> HTMLResponse:
@@ -1295,11 +1304,13 @@ def serve() -> int:
     memory_cache = MemoryCache()
     codehardener = CodeHardenerCache()
     agentxdr = AgentXDRCache()
+    history = ProjectHistory(Store())
     collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache,
-                                          codehardener=codehardener, agentxdr=agentxdr),
+                                          codehardener=codehardener, agentxdr=agentxdr,
+                                          history=history),
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
-                     codehardener=codehardener, agentxdr=agentxdr,
+                     codehardener=codehardener, agentxdr=agentxdr, history=history,
                      session_key=key, placeholders=placeholders,
                      docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
                      compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE),

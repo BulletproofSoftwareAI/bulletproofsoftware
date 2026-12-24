@@ -460,7 +460,7 @@ def markdown_for_agents_source(store, host: str = MFA_HEALTH[0],
 
 def default_sources(store, project, outcomes=None, memory=None,
                     codehardener=None, environ: Mapping[str, str] | None = None,
-                    agentxdr=None) -> list[Source]:
+                    agentxdr=None, history=None) -> list[Source]:
     """One source per light: the stores' and the front door's own probes, the Ollama check
     on the stored address (health.py), Code Hardener's own API (codehardener.py, which fills
     ``codehardener``, a CodeHardenerCache), AgentXDR's own health document (agentxdr.py, which
@@ -509,7 +509,8 @@ def default_sources(store, project, outcomes=None, memory=None,
             continue
         host, port = gateway_target(spec.name)
         sources.append(gateway_source(store, spec.name, host, port))
-    sources.append(band_source(store, project))
+    # ``history`` (projectstatus.ProjectHistory) records each summary for the status page.
+    sources.append(band_source(store, project, history=history))
     if OUTCOMES_LIGHT not in absent:
         sources.append(outcomes_source(store, outcomes))
     if memory is not None and MEMORY_LIGHT not in absent:
