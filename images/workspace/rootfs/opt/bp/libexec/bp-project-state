@@ -478,7 +478,9 @@ DOUBT_FIRST = re.compile(
     r"(?:not (?:yet|decided|resolved|final|settled|approved|done|clear|sure)|none yet|partly"
     r"|partially|pending|until|undecided|unresolved|unvalidated|unclear|tb[acd]|tentative\w*"
     r"|to be (?:\w+ed|done|seen)|awaiting|waiting (?:for|on)|on hold|subject to|revisit"
-    r"|under (?:review|discussion))\b|open\s*[.,;:!?]")
+    r"|under (?:review|discussion)|unknown (?:yet|so far|for now)"
+    r"|ask (?!(?:before|after|each|every|for|once|only|when|if|never|always|on|at)\b)\w+)\b"
+    r"|open\s*[.,;:!?]|temporar(?:y|ily)\s*(?:[.,;:!?]|$)")
 REOPENED = re.compile(r"\bre-?open")
 # Texts that stand where an answer will be.
 PLACEHOLDERS = frozenset({"", "tbd", "tba", "tbc", "todo", "none", "pending", "open", "not",
@@ -621,16 +623,18 @@ def take_hours(out: dict, item: dict, notes: Notes) -> None:
 
 
 def task_row(item, state: str | None, notes: Notes) -> dict:
-    """One task of a list. "stand_in" marks a name that is only its id or step, or missing:
-    another entry of the same task may have the real one. "step" tells tasks of one name
+    """One task of a list. "stand_in" marks a name that is only its id or step, or missing, or
+    a `task` without an id, which may be one: another entry of it may have the real one. "step" tells tasks of one name
     apart, and "failed" is when it failed. None of them is sent."""
     if isinstance(item, str):
         return {"name": clean(item) or UNNAMED, "state": state or "todo", "stand_in": True}
     row: dict = {}
     if ident := name_of(item.get("id")) or name_of(item.get("task_id")):
         row["id"] = ident
-    name = next((t for key in TASK_NAMES
-                 if isinstance(item.get(key), str) and (t := clean(item[key]))), None)
+    key, name = next(((key, t) for key in TASK_NAMES
+                      if isinstance(item.get(key), str) and (t := clean(item[key]))), (None, None))
+    if key == "task" and not ident:
+        row["stand_in"] = True
     if name is None:
         number = name_of(item.get("step"))
         name = ident or (f"Step {number}" if number else UNNAMED)

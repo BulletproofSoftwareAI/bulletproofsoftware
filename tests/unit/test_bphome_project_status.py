@@ -377,7 +377,7 @@ def test_a_partial_summary_is_shown_and_marked_and_not_recorded(store):
     live = page(doc)["live"]
     assert live["problems"] == ["why"]
     assert live["partial"] == {"listed": 1, "total": 1200, "text": (
-        "Only 1 of 1200 tasks could be read. The numbers here cover those tasks only.")}
+        "Only 1 of 1,200 tasks could be read. The numbers here cover those tasks only.")}
 
 
 def test_no_percentage_of_a_partial_summary_looks_complete():

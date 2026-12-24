@@ -128,7 +128,7 @@ h1,h2,h3,p{margin:0}
 .track li[data-state="current"] .node{background:var(--band-fill);border-color:var(--band-ink);color:var(--band-ink);box-shadow:0 0 0 5px rgba(37,99,235,.35)}
 @media (prefers-reduced-motion:no-preference){.track li[data-state="current"] .node{animation:beat 2.4s ease-in-out infinite}}
 @keyframes beat{50%{box-shadow:0 0 0 10px rgba(37,99,235,.08)}}
-.track .ms{font-size:11.5px;line-height:1.25;color:var(--band-ink-2);max-width:100%;overflow:hidden;text-overflow:ellipsis}
+.track .ms{font-size:11.5px;line-height:1.25;color:var(--band-ink-2);max-width:100%;overflow-wrap:anywhere}
 /* a track that scrolls starts with the current step in the middle (in a browser without it, at
    the first step) */
 .track li[data-state="current"]{scroll-initial-target:nearest;scroll-snap-align:center}

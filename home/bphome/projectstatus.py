@@ -98,7 +98,7 @@ def percent(done: int, total: int, complete: bool) -> int | None:
 
 
 def plural(n: int, word: str) -> str:
-    return f"{n} {word}{'' if n == 1 else 's'}"
+    return f"{n:,} {word}{'' if n == 1 else 's'}"
 
 
 def cut(text: str) -> str:
@@ -809,7 +809,7 @@ def partial_of(progress: dict) -> dict | None:
     listed, total = len(progress["tasks"]), progress["tasks_total"]
     if total > listed:
         return {"listed": listed, "total": total,
-                "text": f"Only {listed} of {plural(total, 'task')} could be read. The numbers "
+                "text": f"Only {listed:,} of {plural(total, 'task')} could be read. The numbers "
                         "here cover those tasks only."}
     return {"listed": listed, "total": None,
             "text": "Some tasks could not be read or told apart. The numbers here cover the "

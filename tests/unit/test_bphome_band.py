@@ -246,6 +246,13 @@ def test_gates_read_in_plain_words_and_keep_what_is_recorded(home, tmp_path):
     assert 'title="a_&#34;b"' in band
 
 
+def test_a_long_word_of_a_milestone_wraps_and_is_not_cut():
+    css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
+    rule = re.search(r"\.track \.ms\{([^}]*)\}", css)[1]
+    assert "overflow-wrap:anywhere" in rule
+    assert not re.search(r"ellipsis|overflow:hidden|line-clamp|height:\d+px", rule)
+
+
 def test_the_gates_are_below_the_milestones_in_columns():
     css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
     band = re.search(r"\.panel\.band\{([^}]*)\}", css)[1]

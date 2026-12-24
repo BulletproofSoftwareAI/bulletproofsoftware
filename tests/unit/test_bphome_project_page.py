@@ -637,6 +637,15 @@ def test_the_band_and_the_tiles_count_the_same_tasks(tmp_path, more):
     assert f"{label}: {done} done, {blocked} blocked, 0 failed" in top
 
 
+def test_large_counts_have_one_number_format(tmp_path):
+    from test_project_state import load, put
+    put(tmp_path, "p", {"project_name": "p", "task_queue": [
+        {"id": f"q{i}", "status": "completed"} for i in range(1000)]}, mtime=NOW - 60)
+    text = plain(drawn(normalize(load().scan(tmp_path), [])))
+    assert "1,000 of 1,000 tasks" in text and "Tasks: 1,000 done" in text
+    assert "1,000 tasks by state" in text and "Done 1,000" in text and "1000" not in text
+
+
 LONG = "Which of the two providers should take the payments of the first version, and who signs?"
 
 

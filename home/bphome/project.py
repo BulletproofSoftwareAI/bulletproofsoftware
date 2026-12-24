@@ -455,13 +455,13 @@ def tasks_line(run: dict) -> list[str]:
     the lengths of the state file's lists, which miss what its task_queue says."""
     if (progress := run.get("progress")) is not None:
         counts = task_counts(progress["tasks"])
-        return [f"{counts[k]} {k}" for k in ("done", "blocked", "failed")] \
+        return [f"{counts[k]:,} {k}" for k in ("done", "blocked", "failed")] \
             if progress["tasks"] else []
     tasks, parts = run["tasks"], []
     for key, word in (("completed", "done"), ("blocked", "blocked"), ("failed", "failed")):
         t = tasks.get(key)
         if t is not None:
-            parts.append(f"{t['count']}{'+' if t['more'] else ''} {word}")
+            parts.append(f"{t['count']:,}{'+' if t['more'] else ''} {word}")
     return parts
 
 

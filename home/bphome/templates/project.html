@@ -235,7 +235,7 @@
 <ul class="legend">
 {% for s in live.states %}<li><svg class="key box" data-kind="{{ s.key }}" aria-hidden="true" focusable="false"><rect width="10" height="10" rx="3"/></svg>{{ s.label }} {{ s.count }}</li>{% endfor %}
 </ul>
-{% if live.skipped %}<p class="cap">{{ live.skipped }} skipped, not counted.</p>{% endif %}
+{% if live.skipped %}<p class="cap">{{ "{:,}".format(live.skipped) }} skipped, not counted.</p>{% endif %}
 <details class="tbl"><summary>Show as a table</summary>
 <div class="scroll" role="region" aria-label="Completion by area" tabindex="0"><table>
 <caption class="vh">Completion by area</caption>

@@ -797,7 +797,11 @@ def test_a_plain_name_tied_to_one_id_is_not_joined_to_a_second(ps, tmp_path):
     ("resolved: on hold", True), ("approved: under review", True), ("resolved: ?", True),
     ("resolved: open", True), ("resolved: open, ask Ann", True), ("resolved: TBD", True),
     ("resolved: partially", True), ("resolved (see D-3): to be confirmed", True),
-    ("closed 2026-11-14T10:00:30Z: to be confirmed", True), ("resolved - not decided", True)])
+    ("closed 2026-11-14T10:00:30Z: to be confirmed", True), ("resolved - not decided", True),
+    ("closed (temporarily)", True), ("closed: temporarily.", True), ("resolved: ask Ann", True),
+    ("resolved: unknown yet", True), ("closed: temporary tokens only", False),
+    ("resolved: ask before each delete", False), ("resolved: unknown keys are refused", False),
+    ("resolved: Ann will ask Ben", False)])
 def test_only_a_status_that_is_a_finished_word_decides(ps, tmp_path, status, is_open):
     out = progress(ps, tmp_path, {"open_decisions": [
         {"id": "D-1", "question": "A?", "status": status}]})
@@ -810,7 +814,8 @@ def test_only_a_status_that_is_a_finished_word_decides(ps, tmp_path, status, is_
     {"resolved": "2026-11-08", "resolution": "not decided"}, {"resolution": "to be decided"},
     {"resolution": "n/a"}, {"resolution": "waiting for Ann"}, {"choice": "pending legal"},
     {"status": "resolved", "resolution": "to be confirmed"},
-    {"resolved": False, "status": "resolved"}, {"status": "resolved", "resolution": "TBD"}])
+    {"resolved": False, "status": "resolved"}, {"status": "resolved", "resolution": "TBD"},
+    {"resolution": "ask Ann"}, {"resolution": "Ask the owner."}, {"resolution": "unknown yet"}])
 def test_a_placeholder_is_not_a_decision(ps, tmp_path, fields):
     out = progress(ps, tmp_path, {"open_decisions": [{"id": "D-1", "question": "A?", **fields}]})
     assert out["decisions"][0]["open"] is True and "choice" not in out["decisions"][0]
@@ -913,3 +918,10 @@ def test_task_is_a_name_after_the_other_ones(ps, tmp_path):
     assert [(t["name"], t["state"]) for t in out["tasks"]] == [
         ("Plan", "done"), ("Build", "todo"), ("Ship", "todo"), ("Study", "done"),
         ("Fix", "done"), ("unnamed", "done")]
+
+
+@pytest.mark.parametrize("swap", [False, True])
+def test_task_that_is_another_tasks_id_is_that_task(ps, tmp_path, swap):
+    lists = [{"id": "T3", "name": "Build"}, {"task": "T3", "status": "completed"}]
+    out = progress(ps, tmp_path, {"task_queue": lists[::-1] if swap else lists})
+    assert [(t["id"], t["name"], t["state"]) for t in out["tasks"]] == [("T3", "Build", "done")]
