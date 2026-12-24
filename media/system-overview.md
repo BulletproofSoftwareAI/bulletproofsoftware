@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-The **bulletproofsoftware** stack (Release one, `v1.0.0`, published on `2026-11-28`) provides a single Docker Compose execution model for the complete Bulletproof Software toolset. Delivered via public images on `ghcr.io` signed with `cosign` (incorporating `cosign.pub`), the platform installs and orchestrates memory, compliance, governance, event router, metrics, agent-to-agent gateway (`a2a-gateway`), authorization broker (`authz-broker`), runtime security, documentation services, and an embedded browser terminal running Claude Code with Bulletproof plugins.
+The **bulletproofsoftware** stack (first release `v1.0.0`, published on `2026-11-28`) provides a single Docker Compose execution model for the complete Bulletproof Software toolset. Delivered via public images on `ghcr.io` signed with `cosign` (incorporating `cosign.pub`), the platform installs and orchestrates memory, compliance, governance, event router, metrics, agent-to-agent gateway (`a2a-gateway`), authorization broker (`authz-broker`), runtime security, documentation services, and an embedded browser terminal running Claude Code with Bulletproof plugins.
 
 The deployment exposes a single external entrance published strictly on `127.0.0.1:8080` (customizable via `BP_FRONT_PORT`). Access is secured by a single-admin authentication flow combining a minimum 12-character password with time-based one-time password (TOTP) multi-factor authentication. Internal components run in isolated containers named `bulletproofsoftware-*`. The system features native memory integration via Model Context Protocol (MCP), structured approval workflows for governance, embedded documentation management, and automated platform state and health monitoring.
 
@@ -39,7 +39,7 @@ The platform aggregates all core Bulletproof Software tools into a unified micro
 ```
 
 #### Container Layout and Infrastructure Services
-The stack deploys each service into its own container within five designated Docker network address pools (`edge`, `internal`, `work`, `install`, and `agent`):
+The stack deploys each service into its own container on eight Docker networks (`edge`, `internal`, `work`, `install`, `agent`, `xdr`, `web` and `web-health`):
 
 * **Front Door and Application Server**: The ingress is managed by two dedicated containers—`bulletproofsoftware-front` (running Caddy) and `bulletproofsoftware-bphome` (running the home application from the `python-services` image).
 * **Execution Workspace**: `bulletproofsoftware-workspace` hosts the in-browser terminal using the `ghostty-web` engine. It runs bash as non-root user `bp` (UID `7400`) within the `/work` working directory. Outbound network traffic from the workspace container is restricted via `bulletproofsoftware-egress`, which whitelist-filters traffic to Anthropic hosts, Claude Code endpoints, and `pypi.org`. Git host network access is blocked in this release.
@@ -77,7 +77,7 @@ The home application acts as an administrative dashboard behind single sign-in, 
 * **Approvals**: Centralized governance decision interface displaying pending human-in-the-loop review items.
 
 #### Component Integrations
-* **Memory System**: Framed at `/memory/`. Claude Code connects natively to the memory engine through an integrated MCP server (`bulletproof-memory`) executing at path `/opt/bp/libexec/bp-memory-mcp`. The terminal container communicates exclusively via the `memory-mcp` gateway container using a stack-generated security token, constrained by system-managed setting `GOVERNANCE_POLICY_DIR`.
+* **Memory System**: Framed at `/memory/`. Claude Code connects natively to the memory engine through an integrated MCP server (`bulletproof-memory`) executing at path `/opt/bp/libexec/bp-memory-mcp`. The terminal container communicates exclusively via the `memory-mcp` gateway container using a stack-generated security token.
 * **Compliance Portal**: Framed at `/compliance/` (powered by `bpcd`). It exposes API endpoints `/api/compliance/readyz` and `/api/compliance/v1/summary`. Step-up authentication requests within compliance share the administrator's primary TOTP authenticator entry.
 * **Documentation Portal**: Framed at `/docs/`. The portal reads directly from `/work/docs/` to display artifacts produced during conductor runs, including compliance overviews, adversarial reviews, hardening reports, and retrospective documents.
 * **Code Hardener**: Deploys as an independent container stack alongside the primary stack. Provisioned via `sh codehardener-setup.sh` (or `sh bulletproof-install.sh --add codehardener`), it bridges directly to both the terminal conductor and the home dashboard.
@@ -137,7 +137,7 @@ The System interface evaluates components and renders standard status states:
 * **Healthy (Green)**: Component operational and fully functional.
 * **Degraded (Amber)**: Component reachable but experiencing partial functionality issues (e.g., missing specific Ollama models, unauthenticated Claude Code session).
 * **Down (Red)**: Installed component or service container failing health checks or failing to answer.
-* **Not Installed (Grey)**: Optional component deliberately omitted during installation. Displays message: `"Not installed — add it with bulletproofproof-install.sh --add <tool>"`.
+* **Not Installed (Grey)**: Optional component deliberately omitted during installation. Displays message: `"Not installed — add it with bulletproof-install.sh --add <tool>"`.
 
 #### Ollama Integration Light Management
 The System panel includes a dedicated status indicator for external Ollama instances. The home app polls the configured endpoint every 10 seconds.
@@ -216,17 +216,17 @@ The platform provides standardized administrative utilities exposed via dedicate
 
 #### Developmental Roadmap
 * **Immediate Next Features**: Integration of dedicated **PRD** and **Design** tools. Current menu items function as functional placeholders displaying fictional data tagged explicitly as `"Preview · sample data"`.
-* **Release Two Capabilities**: Full release of the **Economics** suite, `markdown-for-agents` toolset, and the background system **scheduler** to re-enable automated memory maintenance tasks.
+* **Release Two Capabilities**: Full release of the **Economics** suite and the background system **scheduler** to re-enable automated memory maintenance tasks.
 
 ---
 
 ## Important Quotes with Context
 
 ### 1. Release Identification and Integrity
-> "Release one, v1.0.0, was published on 2026-11-28."
+> "the first, v1.0.0, was published on 2026-11-28"
 > — *README, Header Section*
 
-**Context**: Defines the exact version baseline and release timestamp of the software. Establishes that all container images hosted on `ghcr.io` are publicly accessible and cryptographically verified using `cosign` key `cosign.pub`.
+**Context**: Gives the date of the first release; the Releases page has the current one. Establishes that all container images hosted on `ghcr.io` are publicly accessible and cryptographically verified using `cosign` key `cosign.pub`.
 
 ### 2. Model Context Protocol (MCP) Integration
 > "bulletproof-memory: /opt/bp/libexec/bp-memory-mcp - ✔ Connected"
@@ -263,7 +263,7 @@ The platform provides standardized administrative utilities exposed via dedicate
 ## Actionable Insights
 
 ### Operational Deployment Checklist
-* Verify that five distinct IP subnet pools are free within Docker's default address pool manager prior to launching setup (`edge`, `internal`, `work`, `install`, `agent`).
+* Verify that Docker's default address pools have eight free networks before launching setup (`edge`, `internal`, `work`, `install`, `agent`, `xdr`, `web`, `web-health`).
 * When running on a Linux host, ensure local Ollama instances are started with `OLLAMA_HOST=0.0.0.0` before setting the endpoint address during configuration.
 * Utilize `docker compose --env-file dev.env up -d --remove-orphans` when upgrading or reconfiguring development stacks to prune deprecated orphan containers (such as legacy `bulletproofsoftware-python-services` or pre-slice workspace containers).
 

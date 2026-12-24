@@ -1,9 +1,6 @@
-# The components of release one
+# The components of the stack
 
-Release one, [v1.0.0](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.0),
-was published on 2026-11-28. This page lists what `components.lock` pins on `main` (moved on
-2026-11-28, after the tag `v1.0.0`, `b3fc93e`, to the components' standalone-install releases)
-and where each component goes in the stack's images, so that each component's own README can
+This page lists what `components.lock` pins on `main` for release 1.0.7, and where each component goes in the stack's images, so that each component's own README can
 point here. `components.lock` stays the source: when it changes, this page is
 out of date until it is changed too.
 
@@ -20,7 +17,7 @@ It reads every pinned commit from its remote with `git ls-remote` and prints
 
 "Role images" is the lock's `containers` list. "Default branch" says whether the
 component's default branch (`main` for all of them) was at the pinned commit on 2026-11-28,
-when the pins moved, from git ls-remote and the GitHub compare of the pinned commit with the
+or on the date in the row when that pin moved later, from git ls-remote and the GitHub compare of the pinned commit with the
 default branch. A component whose default branch is ahead still goes into the images at its
 pin.
 
@@ -65,11 +62,8 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   `/compliance/*` and docs-portal at `/docs/*` (`/docs/`, `/docs/healthz` and `/docs/p/*`).
   Since the owner's decision DEC-17 (2026-12-17), authz-broker's operator console, read-only:
   its page and its API under `/authz/` (the console sends every call under the prefix with the
-  suite's cookie and the broker's read-only console token; docs/trust.md). That needs the
-  broker's `AAB_CONSOLE_BASE_PATH` and `AAB_CONSOLE_CREDENTIALS` (bulletproof-authz-broker
-  branch `feat/console-behind-front-door`, commits b7e8438 and 263748b, after v0.4.x): until
-  a broker release carries them and components.lock pins it, the pinned v0.2.2's console calls
-  the root paths, which the front door no longer routes, so its data views stay empty.
+  suite's cookie and the broker's read-only console token; docs/trust.md). That uses the
+  broker's `AAB_CONSOLE_BASE_PATH` and `AAB_CONSOLE_CREDENTIALS`, which the pinned v0.5.0 has.
   Which of those routes need the admin's session is in [docs/trust.md](trust.md).
 - **markdown-for-agents (G6).** A compose service of its own, `markdown-for-agents`, that is
   not built here: the lock's `browser` role is the component's own released image,

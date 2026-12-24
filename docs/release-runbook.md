@@ -261,9 +261,8 @@ printf 'BOT=%s:%s\n' 1234567890 ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi > /work/.env
    - **Pass:** the output shows `<redacted:` followed by a label and `>`, never the
      `ABCDEFGH...` value.
 2. COMMAND: `cat /secrets/workspace/canary-token`
-   - At the current pin (`governance--v0.3.9` in `components.lock`), the value is printed and
-     this part fails, as the checklist says. Once governance 0.3.11 or later is pinned, it shows
-     `<redacted:...>`. Record what was shown, without the value.
+   - It shows `<redacted:...>` (governance 0.3.11 or later; `components.lock` pins
+     `governance--v0.6.1`). Record what was shown, without the value.
 
 Afterwards: `rm /work/.env`.
 

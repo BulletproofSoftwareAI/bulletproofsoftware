@@ -191,11 +191,11 @@ Two settings are yours, not the release's:
 | Variable | What it sets | When it is empty |
 |---|---|---|
 | `BP_FRONT_PORT` | The port of this computer that the page answers on | `8080` |
-| `BP_OLLAMA_URL` | The Ollama that memory reaches through its relay, `http://<host>:<port>` | Memory has no embeddings (README, [Known limitations](../README.md#known-limitations)) |
+| `BP_OLLAMA_URL` | The Ollama that memory and the judge reach through the relay, `http://<host>:<port>`, in place of the setup form's address | The relay uses the address you gave the setup form (README, [Known limitations](../README.md#known-limitations)) |
 
 Do not write them into `images.lock`. Step 1's check would fail, and every upgrade replaces the file. Set them in the shell that runs `docker compose` instead. Compose takes a variable of the shell before the one in the `--env-file` file.
 
-1. Add the lines to the end of your shell's profile, so that every new terminal has them. That is `~/.zshrc` for zsh, the default shell on a Mac, and `~/.bashrc` for bash, the usual shell on Linux. Use the Ollama address you gave the setup form. Leave out the second line if 8080 is fine:
+1. Add the lines to the end of your shell's profile, so that every new terminal has them. That is `~/.zshrc` for zsh, the default shell on a Mac, and `~/.bashrc` for bash, the usual shell on Linux. Leave out the first line if the relay should use the setup form's address, and the second if 8080 is fine:
 
    ```sh
    export BP_OLLAMA_URL=http://host.docker.internal:11434
@@ -214,7 +214,7 @@ Do not write them into `images.lock`. Step 1's check would fail, and every upgra
 
 If you already know these values, you can set them before step 2, and its `up` applies them. If port 8080 is taken on this computer, step 2's `up` stops with an error that names the port. Set `BP_FRONT_PORT` as above, and run that `up` again.
 
-Every later `up` has to run with the same variables: the upgrade's `--profile upgrade up -d` and the `up -d` after a restore as well. An `up` run in a shell without them recreates the changed containers with the defaults. The page then moves back to port 8080, and memory loses its Ollama.
+Every later `up` has to run with the same variables: the upgrade's `--profile upgrade up -d` and the `up -d` after a restore as well. An `up` run in a shell without them recreates the changed containers with the defaults. The page then moves back to port 8080, and memory goes back to the setup form's Ollama address.
 
 ## Ollama
 
@@ -238,7 +238,7 @@ The address for the setup form:
 - **Ollama on this computer:** `http://host.docker.internal:11434`. `compose.yaml` maps `host.docker.internal` to this computer, on Linux as on a Mac. On Linux, an Ollama that listens only on 127.0.0.1 cannot be reached from a container. Ollama's `OLLAMA_HOST` setting makes it listen elsewhere. Ollama asks for no password, so `OLLAMA_HOST=0.0.0.0` lets every network this machine is on use it. Let your firewall accept port 11434 from Docker's own networks only. A rule that closes 11434 altogether also blocks the containers. This page does not give the exact firewall rule; Task 10.2 records one for its Linux machine.
 - **Ollama on another machine:** `http://<its address>:11434`. Loopback and link-local addresses, and the stack's own containers, are refused.
 
-The setup form's address is the home app's, for the setup check and the Ollama light. Memory reaches Ollama through a relay with a setting of its own, `BP_OLLAMA_URL`. Set it to the same address, as in "Your own settings" above. Left empty, the default, memory has no embeddings.
+The home app uses the setup form's address for the setup check and the Ollama light. Memory reaches Ollama through a relay, which uses the same address. `BP_OLLAMA_URL` ("Your own settings" above) overrides it for the relay only.
 
 ## On a server: an SSH tunnel
 
