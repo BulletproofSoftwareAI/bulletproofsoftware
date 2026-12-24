@@ -516,7 +516,7 @@ h1,h2,h3,p{margin:0}
 .ahead{fill:var(--c-prog)}
 .mark path,.diamond{fill:var(--ink)}
 .gantt ul{list-style:none;margin:0;padding:0}
-.line-row{display:grid;grid-template-columns:150px minmax(0,1fr) 150px;gap:0 16px;align-items:center}
+.line-row{display:grid;grid-template-columns:150px minmax(0,1fr) 184px;gap:0 16px;align-items:center}
 .line-row .n{font-size:13.5px;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .line-row .f{font-size:12.5px;color:var(--ink-2);text-align:right}
 .line-row svg{align-self:stretch}

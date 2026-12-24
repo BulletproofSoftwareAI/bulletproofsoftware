@@ -94,7 +94,7 @@
 <ul class="decisions rows">
 {% for d in view.decisions %}
 <li{% if d.open and d.blocking %} data-blocking="true"{% endif %}><strong>{{ d.text }}</strong>{% if d.id and d.id != d.text %} <span class="cap">({{ d.id }})</span>{% endif %}
-<span class="side"><span class="pill" data-kind="{{ 'you' if d.open else 'ok' }}">{{ "Waits for you" if d.open else "Decided" }}</span>{% if d.when %} {{ d.when }}{% endif %}</span>
+<span class="side"><span class="pill" data-kind="{{ {'you': 'you', 'other': 'other', 'listed': 'other'}[d.who] if d.open else 'ok' }}">{{ {"you": "Waits for you", "other": "Waits for others", "listed": "Listed as open"}[d.who] if d.open else "Decided" }}</span>{% if d.when %} {{ d.when }}{% endif %}</span>
 {% if d.choice %}<p>Choice: <b>{{ d.choice }}</b></p>{% endif %}
 {% if d.status or d.owner or d.decided_by or (d.open and d.blocking) %}<p class="cap">{% if d.status %}Status: {{ d.status }}.{% endif %}{% if d.owner %} Owner: {{ d.owner }}.{% endif %}{% if d.decided_by %} Decided by: {{ d.decided_by }}.{% endif %}{% if d.open and d.blocking %} Blocks the run.{% endif %}</p>{% endif %}</li>
 {% endfor %}
@@ -124,7 +124,7 @@
 {% set at = live.glance %}
 {% if live.partial or live.problems %}
 <section class="panel c12 state-card" data-panel="partial" aria-labelledby="partial-title">
-<h2 id="partial-title">{{ "Not everything could be read" if live.partial else "Problems in the project's files" }}</h2>
+<h2 id="partial-title">{{ live.partial_title if live.partial else "Problems in the project's files" }}</h2>
 {% if live.partial %}<p>{{ live.partial }}</p>{% endif %}
 {% if live.problems %}<ul class="problems">{% for p in live.problems %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}
 </section>
@@ -144,7 +144,7 @@
 {% if live.waits %}
 <ul class="rows">
 {% for w in live.waits %}
-<li><strong>{{ w.title }}</strong><span class="side">{% if w.when %}since {{ w.when }}{% endif %}{% if w.kind == "decision" %}<a href="/terminal">Answer in the terminal</a>{% elif w.kind == "approval" %}<a href="/approvals">Open Approvals</a>{% endif %}</span>
+<li><strong>{{ w.title }}</strong><span class="side">{% if w.when %}since {{ w.when }}{% endif %}{% if w.kind == "decision" and w.who == "you" %}<a href="/terminal">Answer in the terminal</a>{% elif w.kind == "approval" %}<a href="/approvals">Open Approvals</a>{% endif %}</span>
 <p class="cap"><span class="pill" data-kind="{{ w.who }}">{{ {"you": "You", "agent": "Agents", "other": "Others"}[w.who] }}</span> {{ w.text }}</p></li>
 {% endfor %}
 </ul>
@@ -152,6 +152,7 @@
 {% else %}
 <p class="none">{{ live.waits_empty }}</p>
 {% endif %}
+{% if live.partial %}<p class="cap">Only the listed tasks are counted, so this may be incomplete.</p>{% endif %}
 {% if "decisions" in view.unread %}<p class="cap">Some decisions could not be read, so one that waits for you can be missing here.</p>{% endif %}
 </section>
 
@@ -167,8 +168,9 @@
 {% if live.blockers_total > live.blockers|length %}<p class="cap">{{ live.blockers_total - live.blockers|length }} more than shown.</p>{% endif %}
 {% if at.by_you %}<p class="cap">Your open decisions hold up {{ at.by_you }} of these.</p>{% endif %}
 {% else %}
-<p class="none">{{ "None of the tasks that could be read is blocked." if live.partial else "Nothing is blocked." }}</p>
+<p class="none">{{ "None of the listed tasks is blocked." if live.partial else "Nothing is blocked." }}</p>
 {% endif %}
+{% if live.partial %}<p class="cap">Only the listed tasks are counted, so this may be incomplete.</p>{% endif %}
 </section>
 
 {% if view.chart %}
@@ -176,7 +178,7 @@
 {% else %}
 <section class="panel c7" data-panel="progress" id="progress" aria-labelledby="progress-title">
 <header><h2 id="progress-title">Progress</h2></header>
-<div class="empty"><p>The progress line starts with the first tasks of the run.</p></div>
+<div class="empty"><p>{{ "Every task is skipped, so there is no progress to draw." if live.skipped else "The progress line starts with the first tasks of the run." }}</p></div>
 </section>
 {% endif %}
 
@@ -209,7 +211,7 @@
 </tbody>
 </table></div></details>
 {% else %}
-<div class="empty"><p>The areas appear with the first tasks of the run.</p></div>
+<div class="empty"><p>{{ "Every task is skipped, so no area has work to count." if live.skipped else "The areas appear with the first tasks of the run." }}</p></div>
 {% endif %}
 </section>
 
@@ -280,7 +282,7 @@
 {% if live.releases %}
 <ul class="rows">
 {% for r in live.releases %}
-<li><strong>{{ r.version }}</strong><span class="side"><span class="pill"{% if r.when %} data-kind="ok"{% endif %}>{{ "Released" if r.when else "Planned" }}</span>{% if r.when %} {{ r.when }}{% endif %}</span>{% if r.summary %}<p class="cap">{{ r.summary }}</p>{% endif %}</li>
+<li><strong>{{ r.version }}</strong><span class="side"><span class="pill"{% if r.out %} data-kind="ok"{% endif %}>{{ "Released" if r.out else "Planned" }}</span>{% if r.when %} {{ r.when }}{% endif %}</span>{% if r.summary %}<p class="cap">{{ r.summary }}</p>{% endif %}</li>
 {% endfor %}
 </ul>
 {% if live.releases_more %}<p class="cap">{{ live.releases_more }} more than shown.</p>{% endif %}

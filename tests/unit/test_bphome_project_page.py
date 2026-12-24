@@ -205,11 +205,11 @@ def test_a_partial_summary_says_so_before_any_number():
     text = drawn(doc)
     said, glance = plain(text), plain(panel(text, "glance"))
     assert said.index("could be read") < said.index("Complete Not known")
-    assert "Of the tasks that could be read: 80 of 140 estimated hours" in glance
+    assert "Of the listed tasks: 80 of 140 estimated hours" in glance
     assert not re.search(r"\d%", re.sub(r"<svg.*?</svg>", "", panel(text, "glance"), flags=re.S))
     areas = panel(text, "areas")
     assert "Not known" in plain(areas) and "meter-line" not in areas
-    assert "None of the tasks that could be read is blocked" in plain(panel(text, "blockers"))
+    assert "None of the listed tasks is blocked" in plain(panel(text, "blockers"))
 
 
 def test_lists_that_could_not_all_be_read_do_not_look_empty_or_complete():
@@ -493,3 +493,91 @@ def test_the_chart_script_only_moves_a_mark():
     for key in ("ArrowLeft", "ArrowRight", "Home", "End"):
         assert key in code
     assert "aria-valuetext" in code
+
+
+# --- the second review -------------------------------------------------------------------
+
+
+def test_a_doubtful_name_is_not_called_unread():
+    text = drawn(summary(mockup_tasks(), partial=True))
+    assert "Not everything could be read or told apart" in plain(panel(text, "partial"))
+    assert "could not be read or told apart" in plain(panel(text, "glance"))
+    assert not re.search(r"could (not )?be read(?! or told apart)", plain(text))
+
+
+def test_on_a_partial_page_every_number_that_can_be_too_low_says_so():
+    doc = mock(tasks_total=1200, partial=True)
+    glance = panel(drawn(doc), "glance")
+    tiles = {re.search(r'class="lab">([^<]*)', t).group(1): plain(t)
+             for t in glance.split('<div class="tile')[1:]}
+    for name in ("Waiting for you", "Blocked", "Last 7 days"):
+        assert "Listed tasks only, may be incomplete" in tiles[name], name
+    text = drawn(doc)
+    for name in ("waits", "blockers"):
+        assert "may be incomplete" in plain(panel(text, name)), name
+    assert "46 listed tasks by state" in plain(panel(text, "areas"))
+    assert "incomplete" not in plain(drawn(mock()))
+    doc = mock(unread=["decisions"])
+    assert "Some decisions could not be read" in plain(panel(drawn(doc), "glance"))
+
+
+def test_a_decision_of_someone_else_does_not_wait_for_you():
+    doc = summary(mockup_tasks(), decisions=[
+        {"id": "D-1", "text": "Which key?", "open": True, "owner": "Security team"}],
+        decisions_total=1)
+    text = drawn(doc, query={"waits": "other"})
+    said = plain(panel(text, "decisions"))
+    assert "Waits for you" not in said and "Waits for others" in said
+    assert "Owner: Security team" in said
+    glance = plain(panel(text, "glance"))
+    assert "Waiting for you 0" in glance and "1 open decision names another owner" in glance
+    waits = panel(text, "waits")
+    assert "Which key?" in waits and "Owner: Security team" in plain(waits)
+    assert "Answer in the terminal" not in waits
+
+
+def test_decisions_of_an_older_exporter_are_listed_not_assigned():
+    """It sends the entries of open_decisions with any status, so nobody is said to wait."""
+    doc = summary()
+    doc["current"]["progress"] = None
+    doc["current"]["decisions"] = [{"text": "A?", "id": "D-1", "status": "resolved",
+                                    "owner": None, "blocking": True}]
+    said = plain(panel(drawn(doc), "decisions"))
+    assert "Listed as open" in said and "Status: resolved" in said and "Waits for" not in said
+
+
+def test_a_release_dated_in_the_future_is_planned():
+    doc = summary(mockup_tasks(), releases=[{"version": "9.0", "released_at": NOW + 3 * DAY},
+                                            {"version": "0.2", "released_at": NOW - DAY}],
+                  releases_total=2)
+    text = drawn(doc)
+    said = plain(panel(text, "releases"))
+    assert "9.0 Planned 15 Mar" in said and "0.2 Released 11 Mar" in said
+    assert "9.0" not in panel(text, "timeline") and "0.2" in panel(text, "timeline")
+
+
+def test_all_tasks_skipped_is_not_a_run_without_tasks():
+    text = drawn(summary([task("a", "skipped", 2), task("b", "skipped", 1)]))
+    said = plain(text)
+    assert "lists no tasks yet" not in said and "first tasks" not in said
+    assert "All 2 tasks of the run are skipped" in plain(panel(text, "glance"))
+
+
+def test_a_time_in_the_future_is_not_the_start_of_a_wait():
+    late = NOW + 80 * DAY
+    doc = summary([task("Pay", "blocked", 2, blocked_since=late, blocked_reason="No key"),
+                   task("Build", "in_progress", 2, started_at=late)],
+                  decisions=[{"id": "D-1", "text": "A?", "open": True, "date": late},
+                             {"id": "D-2", "text": "B?", "open": False, "date": late}],
+                  decisions_total=2, phases=[{"label": "1", "started_at": late}])
+    text = drawn(doc)
+    assert "No key" in text and "A?" in text
+    for name in ("waits", "blockers", "decisions"):
+        assert "since" not in plain(panel(text, name)) and "31 May" not in panel(text, name), name
+
+
+def test_the_timeline_s_dates_say_which_end_is_a_forecast():
+    said = plain(panel(drawn(mock()), "timeline"))
+    assert "Until 14 Mar (forecast)" in said
+    assert "14 Mar to 18 Mar (forecast)" in said
+    assert "23 Feb to 12 Mar" in said and "23 Feb to 12 Mar (forecast)" not in said

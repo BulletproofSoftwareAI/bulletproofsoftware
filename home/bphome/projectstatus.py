@@ -60,7 +60,7 @@ MAX_AREAS = 24
 MAX_SHOWN = 50
 NO_AREA = "No area"
 OTHER_AREAS = "Other areas"
-OWNER_WORDS = frozenset({"owner", "you", "user", "admin"})
+OWNER_WORDS = frozenset({"owner", "the owner", "you", "user", "the user", "admin"})
 VERSIONS_LINE = ("The project-state exporter sends no task details that this home app can read: "
                  "the two are of different versions.")
 VERSIONS_FIX = "Run docker compose up -d, which starts both from the same release"
@@ -630,11 +630,15 @@ def forecast(total: dict, per_day: list[tuple[int, int]], span: int, partial: bo
     likely = date_for(left, sum(pace), span, now)
     if likely is None:
         return {**out, "state": "no_recent_work"}
-    # The project's own weeks; one younger than a week has none to compare.
+    # The project's own weeks; one younger than a week has none to compare. In 8 to 13 days
+    # no week has the work of both ends, so the whole time can be faster, or slower, than each
+    # of its weeks: it is then the best, or the worst, pace that was kept.
     weeks = [sum(pace[i:i + WEEK]) for i in range(FORECAST_DAYS - span, FORECAST_DAYS - WEEK + 1)]
+    best, worst = (date_for(left, pick(weeks), WEEK, now) if weeks else None
+                   for pick in (max, min))
     return {**out, "likely": likely,
-            "earliest": date_for(left, max(weeks), WEEK, now) if weeks else None,
-            "latest": date_for(left, min(weeks), WEEK, now) if weeks else None,
+            "earliest": min(best or likely, likely) if weeks else None,
+            "latest": None if worst is None else max(worst, likely),
             "hours_per_day": hours(round(sum(pace) / span))}
 
 
@@ -687,9 +691,18 @@ def timeline_of(areas: list[dict], now: float) -> list[dict]:
     return out
 
 
+def asked(decision: dict) -> str | None:
+    """Who an open decision waits for: you, unless it names another owner."""
+    if not decision["open"]:
+        return None
+    owner = (decision["owner"] or "").casefold()
+    return "you" if not owner or owner in OWNER_WORDS else "other"
+
+
 def waits_of(rows: list[dict], decisions: list[dict], approvals: list, by_hours: bool) -> dict:
     """What waits for whom: you (open decisions, approvals, tasks marked so), the agent
-    (tasks in progress) and others (tasks that wait for someone outside)."""
+    (tasks in progress) and others (tasks that wait for someone outside, and decisions that
+    name another owner)."""
     def item(who, kind, title, since, detail=None, held=(), **more) -> dict:
         return {"who": who, "kind": kind, "title": title, "detail": detail, "since": since,
                 "tasks": len(held),
@@ -715,14 +728,15 @@ def waits_of(rows: list[dict], decisions: list[dict], approvals: list, by_hours:
                 row["waiting_for"], **more))
         elif row["state"] == "in_progress":
             agent.append(item("agent", "task", row["name"], row["started_at"], row["area"], **more))
-    asked = [item("you", "decision", d["text"], d["date"], d["owner"],
-                  held.get((d["id"] or "").casefold(), ()), id=d["id"], blocking=d["blocking"])
-             for d in opened]
+    questions = [item(asked(d), "decision", d["text"], d["date"], d["owner"],
+                      held.get((d["id"] or "").casefold(), ()), id=d["id"],
+                      blocking=d["blocking"]) for d in opened]
     for request in approvals:
         at = approval_time(request.created)
-        asked.append(item("you", "approval", request.tool, None if at is None else int(at),
-                          request.summary, id=request.id))
-    you = asked + you
+        questions.append(item("you", "approval", request.tool, None if at is None else int(at),
+                              request.summary, id=request.id))
+    you = [q for q in questions if q["who"] == "you"] + you
+    other = [q for q in questions if q["who"] == "other"] + other
     # Each group is cut on its own, so a long one never hides the next.
     return {"items": [*you[:MAX_SHOWN], *agent[:MAX_SHOWN], *other[:MAX_SHOWN]],
             "counts": {"you": len(you), "agent": len(agent), "other": len(other)}}
@@ -839,7 +853,8 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
         "blockers": blockers_of(rows, now),
         "timeline": timeline_of(areas, now) if end["state"] in ("known", "finished") else None,
         "phases": progress["phases"],
-        "decisions": shown(progress["decisions"], progress["decisions_total"]),
+        "decisions": shown([{**d, "who": asked(d)} for d in progress["decisions"]],
+                           progress["decisions_total"]),
         "events": shown(events[::-1]),
         "releases": shown(progress["releases"], progress["releases_total"])}
 

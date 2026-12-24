@@ -18,7 +18,7 @@ import datetime
 import math
 from collections.abc import Mapping
 
-from .projectstatus import DAY_S, day_of, plural
+from .projectstatus import CLOCKS_S, DAY_S, day_of, plural
 
 PLOT_H = 220
 MAX_MARKS = 130  # days that can be pointed at; the table has every day
@@ -27,6 +27,7 @@ MAX_BACK_DAYS = 400
 DAY_STEPS = (1, 2, 7, 14, 28, 56, 91, 182, 365, 730, 1825)
 MAX_DIAMONDS = 12
 UNKNOWN = "Not known"
+INCOMPLETE = "Listed tasks only, may be incomplete"
 
 # The filters: for each list its choices, the first one the default. A choice is a link, so a
 # filter works without a script.
@@ -65,6 +66,11 @@ def time_text(at: float | None, now: float) -> str:
     if at is None:
         return ""
     return clock(at) if day_of(at) == day_of(now) else day_text(day_of(at), now)
+
+
+def past_text(at: float | None, now: float) -> str:
+    """time_text of something that has happened: nothing for a time in the future."""
+    return "" if at is None or at > now + CLOCKS_S else time_text(at, now)
 
 
 # --- filters -----------------------------------------------------------------------------
@@ -259,16 +265,17 @@ def timeline_chart(status: dict, now: float) -> dict | None:
             ahead = bar(start, finish)
         begin, until = (UNKNOWN if row[k] is None else day_text(row[k], now)
                         for k in ("start", "finish"))
+        until += " (forecast)" if state != "done" and finish else ""
         rows.append({"area": row["area"], "worked": worked, "ahead": ahead,
                      "dates": "Dates not known" if start is None and finish is None else
                      f"Until {until}" if start is None else f"From {begin}" if finish is None
                      else f"{begin} to {until}"})
         table.append([row["area"],
-                      begin + (" (forecast)" if state == "planned" and start else ""),
-                      until + (" (forecast)" if state != "done" and finish else "")])
+                      begin + (" (forecast)" if state == "planned" and start else ""), until])
     diamonds: list[dict] = []
     for release in live["releases"]["items"]:  # the newest first; a name only where it has room
-        if release["released_at"] is None or len(diamonds) == MAX_DIAMONDS:
+        if (release["released_at"] is None or release["released_at"] > now
+                or len(diamonds) == MAX_DIAMONDS):
             continue
         day = ordinal(day_of(release["released_at"]))
         if first <= day <= last:
@@ -278,17 +285,31 @@ def timeline_chart(status: dict, now: float) -> dict | None:
                     abs(x - d["x"]) >= 14 for d in diamonds if d["name"]) else "",
                 "anchor": "end" if x > 90 else "start" if x < 10 else "middle"})
     at = place(today, first, last)
-    return {"rows": rows, "table": table, "ahead": any(r["ahead"] for r in rows), "ticks": day_ticks(first, last, now),
+    return {"rows": rows, "table": table, "ahead": any(r["ahead"] for r in rows),
+            "ticks": day_ticks(first, last, now),
             "today": {"x": at, "anchor": "start" if at < 10 else "end" if at > 90 else "middle"},
             "latest": None if latest <= today else
             {"x": place(latest, first, last), "label": f"Latest {day_text(end['latest'], now)}"},
             "releases": diamonds,
             "phases": [[" ".join(p[k] for k in ("label", "name") if p[k]) or "No name",
-                        *(time_text(p[k], now) or UNKNOWN for k in ("started_at", "completed_at"))]
+                        *(past_text(p[k], now) or UNKNOWN for k in ("started_at", "completed_at"))]
                        for p in live["phases"]]}
 
 
 # --- the sections ------------------------------------------------------------------------
+
+
+def unread_text(live: dict) -> str:
+    """Why a summary is partial. Without a count, a doubtful name can be the only reason."""
+    return "Some tasks could not be read" + (
+        " or told apart" if live["partial"] and live["partial"]["total"] is None else "")
+
+
+def no_tasks_text(live: dict) -> str:
+    skipped = live["task_states"]["skipped"]
+    return "The run lists no tasks yet." if not skipped else \
+        "The only task of the run is skipped." if skipped == 1 else \
+        f"All {plural(skipped, 'task')} of the run are skipped."
 
 
 def finish_of(live: dict, now: float) -> dict:
@@ -303,13 +324,12 @@ def finish_of(live: dict, now: float) -> dict:
         early = day_text(end["earliest"], now)
         return {"value": day_text(end["likely"], now), "note":
                 f"Between {early} and {day_text(end['latest'], now)}, {pace}" if end["latest"] else
-                f"{early} at the earliest, {pace}. A week without finished work leaves the latest "
-                "date open."}
+                f"{early} at the earliest, {pace}. The slowest week leaves the latest date open."}
     worked = any(recent[k]["hours"] for k in ("last_7_days", "7_days_before"))
     return {"value": "Finished" if end["state"] == "finished" else UNKNOWN, "note": {
         "finished": "Every task is done.",
-        "no_tasks": "The run lists no tasks yet.",
-        "partial": "Some tasks could not be read, so a date would be wrong.",
+        "no_tasks": no_tasks_text(live),
+        "partial": f"{unread_text(live)}, so a date would be wrong.",
         "no_estimates": "Needs an hour estimate on every task.",
         "not_enough": "Not enough finished work yet: a forecast needs at least five tasks finished "
                       "on known days of the last 14.",
@@ -322,14 +342,14 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
     done, recent, blocked = live["complete"], live["recent"], live["blockers"]
     tasks = f"{number(done['tasks_done'])} of {plural(done['tasks_total'], 'task')}"
     if not done["tasks_total"]:
-        note = "The run lists no tasks yet."
+        note = no_tasks_text(live)
     elif unit == "hour":
         note = (f"{number(done['hours_done'])} of {number(done['hours_total'])} estimated hours, "
                 f"{tasks}")
     else:
         note = f"{tasks}. Counted by tasks, because some have no hour estimate."
     if done["partial"] and done["tasks_total"]:
-        note = f"Of the tasks that could be read: {note}"
+        note = f"Of the listed tasks: {note}"
     mine = [w for w in live["waits"]["items"] if w["who"] == "you"]
     kinds = [w["kind"] for w in mine]
     opened = {w["id"].casefold() for w in mine if w["kind"] == "decision" and w["id"]}
@@ -340,17 +360,28 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
         parts.append(amount(held, "hour"))
     if by_you:
         parts.append(f"{number(by_you)} by your decisions")
+    others = sum(1 for w in live["waits"]["items"]
+                 if w["who"] == "other" and w["kind"] == "decision")
+    you = [", ".join(plural(kinds.count(k), k) for k in ("decision", "approval", "task")
+                     if k in kinds)] if len(mine) == live["waits"]["counts"]["you"] else []
+    if others:
+        you.append(f"{plural(others, 'open decision')} {'names' if others == 1 else 'name'} "
+                   "another owner")
+    if "decisions" in live["unread"]:
+        you.append("Some decisions could not be read")
+    limits = [INCOMPLETE] if live["partial"] else []
     week, before = (recent[k][f"{unit}s"] or 0 for k in ("last_7_days", "7_days_before"))
     return {
         "percent": done["percent"], "note": note, "finish": finish_of(live, now),
         "you": number(live["waits"]["counts"]["you"]),
-        "you_note": ", ".join(plural(kinds.count(k), k) for k in ("decision", "approval", "task")
-                              if k in kinds) if len(mine) == live["waits"]["counts"]["you"] else "",
-        "blocked": plural(blocked["total"], "task"), "blocked_note": ", ".join(parts),
+        "you_note": ". ".join(filter(None, you + limits)),
+        "blocked": plural(blocked["total"], "task"),
+        "blocked_note": ". ".join(filter(None, [", ".join(parts), *limits])),
         "by_you": by_you, "recent": amount(week, unit),
-        "recent_note": f"finished; {number(before)} in the 7 days before" + (
-            f". Not counted: {plural(recent['undated'], 'finished task')} without a date"
-            if recent["undated"] else "")}
+        "recent_note": ". ".join([
+            f"finished; {number(before)} in the 7 days before",
+            *([f"Not counted: {plural(recent['undated'], 'finished task')} without a date"]
+              if recent["undated"] else []), *limits])}
 
 
 def wait_text(wait: dict, unit: str) -> str:
@@ -361,6 +392,8 @@ def wait_text(wait: dict, unit: str) -> str:
         out.append(f"Decision {wait['id']}" if named else "Decision")
         if wait["blocking"]:
             out.append("Blocks the run")
+        if wait["who"] == "other":
+            out.append(f"Owner: {wait['detail']}")
         if wait["tasks"]:
             size = f", {amount(wait['hours'], 'hour')}" if unit == "hour" and wait["hours"] else ""
             out.append(f"Holds up {plural(wait['tasks'], 'task')}{size}")
@@ -401,17 +434,19 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
            f"{day_text(day_of(until), now)}, {clock(until)}",
            "approvals": f"{plural(waiting, 'approval')} {'waits' if waiting == 1 else 'wait'} "
                         "for you" if waiting else "none waits for you",
-           "unread": live["unread"] if live else [], "decisions": None, "decision_links": None, "decisions_more": 0}
+           "unread": live["unread"] if live else [], "decisions": None, "decision_links": None,
+           "decisions_more": 0}
     found = live["decisions"]["items"] if live else []
     if found:
         out["decisions_more"] = live["decisions"]["total"] - len(found)
     elif band.get("decisions"):  # an exporter of another version
-        found = [{**d, "open": True, "date": None, "choice": None, "decided_by": None}
-                 for d in band["decisions"]]
+        # It sends its open_decisions whatever their status, so nobody is said to wait.
+        found = [{**d, "open": True, "who": "listed", "date": None, "choice": None,
+                  "decided_by": None} for d in band["decisions"]]
         out["decisions_more"] = band["decisions_more"]
     if found:
         wanted = {"all": (True, False), "open": (True,), "decided": (False,)}[choice["decisions"]]
-        out["decisions"] = [{**d, "when": time_text(d["date"], now)} for d in found
+        out["decisions"] = [{**d, "when": past_text(d["date"], now)} for d in found
                             if d["open"] in wanted]
         if len({d["open"] for d in found}) == 2 or choice["decisions"] != "all":
             out["decision_links"] = links("decisions", choice, None)
@@ -426,18 +461,19 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
     in_band = (band.get("run") or {}).get("problems") or []
     out["live"] = {
         "partial": live["partial"]["text"] if live["partial"] else None,
+        "partial_title": "Not everything could be read" + (
+            " or told apart" if live["partial"] and live["partial"]["total"] is None else ""),
         "problems": [p for p in live["problems"] if p not in in_band],
         "changed": live["last_change"]["text"], "read_at": clock(now), "unit": unit,
         "glance": glance_of(live, unit, now), "dated": live["forecast"]["state"] == "known",
-        "waits": [{**w, "when": time_text(w["since"], now), "text": wait_text(w, unit)}
+        "waits": [{**w, "when": past_text(w["since"], now), "text": wait_text(w, unit)}
                   for w in waits],
         "waits_more": counts[choice["waits"]] - len(waits),
         "waits_empty": {"all": "Nothing waits.", "you": "Nothing waits for you.",
                         "agent": "Nothing waits for an agent.",
-                        "other": "Nothing waits for others."}[choice["waits"]] + (
-                            " Only what could be read is counted." if live["partial"] else ""),
+                        "other": "Nothing waits for others."}[choice["waits"]],
         "wait_links": links("waits", choice, counts),
-        "blockers": [{**b, "when": time_text(b["since"], now), "size":
+        "blockers": [{**b, "when": past_text(b["since"], now), "size":
                       amount(b["hours"], "hour") if unit == "hour" and b["hours"] else ""}
                      for b in live["blockers"]["items"]],
         "blockers_total": live["blockers"]["total"],
@@ -445,11 +481,13 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
                    "hours": f"{number(a['hours_done'])} of {number(a['hours_total'])}"
                    if unit == "hour" else None} for a in live["areas"]],
         "states": task_bar(live["task_states"]), "skipped": live["task_states"]["skipped"],
-        "tasks": plural(live["complete"]["tasks_total"], "task"),
+        "tasks": plural(live["complete"]["tasks_total"],
+                        "listed task" if live["partial"] else "task"),
         "events": [{**e, "when": time_text(e["at"], now)} for e in events],
         "events_more": live["events"]["total"] - len(live["events"]["items"]),
         "event_links": links("events", choice, None),
-        "releases": [{**r, "when": time_text(r["released_at"], now)}
+        "releases": [{**r, "when": time_text(r["released_at"], now),
+                      "out": r["released_at"] is not None and r["released_at"] <= now}
                      for r in live["releases"]["items"]],
         "releases_more": live["releases"]["total"] - len(live["releases"]["items"])}
     out["timeline"] = timeline_chart(status, now)

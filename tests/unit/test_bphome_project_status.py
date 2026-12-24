@@ -12,6 +12,7 @@ import asyncio
 import calendar
 import json
 import os
+import random
 import sys
 import threading
 import time
@@ -400,12 +401,15 @@ def test_no_percentage_of_a_partial_summary_looks_complete():
     assert page(summary(rows))["live"]["partial"] is None
 
 
-def test_tasks_that_share_a_name_are_named_on_the_page(tmp_path):
+@pytest.mark.parametrize("field, percent, state", [
+    ("completed_tasks", 100, "finished"), ("task_queue", None, "partial")])
+def test_tasks_that_share_a_name_are_named_on_the_page(tmp_path, field, percent, state):
+    """Finished ones hide no work, so the numbers stay; two that are left can be one or two."""
     exporter = load()
-    put(tmp_path, "p", {"completed_tasks": ["Tests", "Tests"]}, mtime=NOW - 60)
+    put(tmp_path, "p", {field: ["Tests", "Tests"]}, mtime=NOW - 60)
     live = page(normalize(exporter.scan(tmp_path), []))["live"]
-    assert live["complete"]["tasks_total"] == 1 and live["complete"]["percent"] is None
-    assert "share a name" in live["problems"][0]
+    assert live["complete"]["tasks_total"] == 1 and live["complete"]["percent"] == percent
+    assert live["forecast"]["state"] == state and "share a name" in live["problems"][0]
 
 
 @pytest.mark.parametrize("field, value", [
@@ -1118,3 +1122,75 @@ def test_the_days_before_the_history_need_every_task_s_date():
     rows = [task("a", "done", 1, completed_at=NOW - 3 * DAY), task("b", "done", 1),
             task("c", hours=1)]
     assert len(page(summary(rows))["chart"]["days"]) == 1
+
+
+# --- the second review -------------------------------------------------------------------
+
+
+def test_the_likely_finish_is_never_outside_its_own_range():
+    """Work on both ends of 8 to 13 days is in no 7 days in a row as a whole, so the whole time
+    can be faster, or slower, than each of its weeks."""
+    rows = [task("a", "done", 30, completed_at=NOW - 7 * DAY),
+            *(task(f"b{i}", "done", 6, completed_at=NOW) for i in range(5)), task("c", hours=100)]
+    end = page(summary(rows))["live"]["forecast"]
+    assert (end["pace_days"], end["likely"]) == (8, "2026-03-26")
+    assert (end["earliest"], end["latest"]) == ("2026-03-26", "2026-04-05")
+
+
+def test_every_forecast_of_random_histories_is_in_order():
+    rnd, known, open_end, spans = random.Random(20261224), 0, 0, set()
+    for _ in range(1500):
+        age = rnd.randint(1, 30)
+        rows = [task(f"d{i}", "done", rnd.choice((0.25, 1, 3, 8, 40, 400)),
+                     completed_at=NOW - rnd.choice((0, age, rnd.randint(0, age))) * DAY)
+                for i in range(rnd.randint(5, 14))]
+        rows += [task(f"t{i}", hours=rnd.choice((0.5, 2, 30, 900)), area=f"A{i % 3}")
+                 for i in range(rnd.randint(1, 5))]
+        live = page(summary(rows))["live"]
+        end = live["forecast"]
+        if end["state"] != "known":
+            continue
+        known += 1
+        spans.add(end["pace_days"])
+        assert (end["earliest"] is None) == (end["pace_days"] < 7), end
+        assert end["earliest"] is None or end["earliest"] <= end["likely"], end
+        if end["latest"] is None:
+            open_end += 1
+        else:
+            assert end["likely"] <= end["latest"], end
+        assert max(a["likely"] for a in live["areas"] if a["likely"]) == end["likely"]
+    assert known > 1000 and open_end > 50 and spans == set(range(1, 15))
+
+
+def test_a_decision_that_names_another_owner_waits_for_that_owner():
+    asked = [{"id": f"D-{i}", "text": f"Q{i}", "open": True, **({"owner": o} if o else {})}
+             for i, o in enumerate((None, "Owner", "USER", "Security team"))]
+    live = page(summary([task("Pay", "blocked", 2, waiting_for="D-3")], decisions=asked,
+                        decisions_total=4))["live"]
+    assert [(w["who"], w["title"], w["detail"], w["tasks"]) for w in live["waits"]["items"]] == [
+        ("you", "Q0", None, 0), ("you", "Q1", "Owner", 0), ("you", "Q2", "USER", 0),
+        ("other", "Q3", "Security team", 1)]
+    assert live["waits"]["counts"] == {"you": 3, "agent": 0, "other": 1}
+    assert [d["who"] for d in live["decisions"]["items"]] == ["you", "you", "you", "other"]
+
+
+def test_a_history_file_too_large_loses_its_oldest_events_and_nothing_else(monkeypatch):
+    doc = recorded((cur([task("a")]), NOW - DAY), (cur([task("a", "done")]), NOW))
+    doc["events"] = [{"at": NOW - 100 + i, "kind": "done", "text": f"event {i} " + "x" * 200}
+                     for i in range(100)]
+    before = json.loads(json.dumps(doc))
+    monkeypatch.setattr(projectstatus, "MAX_FILE", 12_000)
+    data = projectstatus.encode(doc)
+    kept = json.loads(data)
+    assert len(data) <= 12_000 and 10 < len(kept["events"]) < 100
+    assert kept["events"] == before["events"][-len(kept["events"]):]
+    assert {**kept, "events": None} == {**before, "events": None}
+
+
+@pytest.mark.parametrize("owner, who", [
+    (None, "you"), ("Owner", "you"), ("The owner", "you"), ("the user", "you"),
+    ("Security team", "other"), ("the owner of the shop", "other")])
+def test_an_open_decision_waits_for_the_one_it_names(owner, who):
+    doc = summary([task("Build", "todo", 2)], decisions=[
+        {"id": "D-1", "text": "Which one?", "open": True, "owner": owner}], decisions_total=1)
+    assert [w["who"] for w in page(doc)["live"]["waits"]["items"]] == [who]

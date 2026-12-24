@@ -54,7 +54,16 @@ Sometimes only a name says that two entries are one task, with no id and no step
 - they stand in different lists with different states, or
 - several tasks have the name.
 
-An `id` or a `step` on every entry prevents this.
+Two cases have a line in `problems` but are not partial, because they cannot hide work that is left:
+
+- one name several times among the finished tasks: at worst, finished work is counted too low;
+- a failed and a finished entry, both without an id and a step: this is one task that was tried again, unless a start is later than the finish.
+
+An `id` or a `step` on every entry prevents all of this.
+
+### Open or decided
+
+An entry of `open_decisions` is open, and a record in `decisions` is decided, unless it says something else itself. It is decided with a `choice`, or when its `status` begins with `resolved`, `decided`, `closed`, `answered`, `done`, `completed`, `accepted`, `approved`, `rejected`, `superseded`, `withdrawn` or `cancelled`. It is open when its status begins with `open`, `reopened` or `pending`. Only the first word counts, so `largely resolved` changes nothing; every status is sent and shown. `resolution` is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `raised_at` is the date of an open one only.
 
 ## The plan file
 
@@ -130,10 +139,10 @@ The summary keeps its schema name, `bp-project-state/1`, and every field it had.
 `status_page(band, history, approvals, audit_log, now)` gives the page everything. Rules that show on the page:
 
 - **Completion** counts hours when every task has an estimate, else tasks. Skipped tasks are not counted. It is 100% only when every task is done.
-- **A partial summary** has `live.partial` with a sentence for the page, `complete.partial` true, no percentage, no forecast and no timeline. The chart is then the recorded one.
-- **Forecast:** the hours left at the pace of the last 14 days, today included, or of the days since the first dated work of a younger project (all 14 when a finished task has no date). The earliest and latest dates take the best and the worst 7 days in a row of those; a project younger than a week has neither. There is no forecast with fewer than 5 tasks finished on known days of the 14, without estimates, without hours left on the unfinished tasks, without work in the 14 days, or beyond ten years. After a week without work there is no latest date. How long a decision will take is not predicted.
+- **A partial summary** has `live.partial` with a sentence for the page, `complete.partial` true, no percentage, no forecast and no timeline. The other numbers are marked as those of the listed tasks. The chart is then the recorded one.
+- **Forecast:** the hours left at the pace of the last 14 days, today included, or of the days since the first dated work of a younger project (all 14 when a finished task has no date). The earliest and latest dates take the best and the worst 7 days in a row of those, or the whole time when that was faster or slower than each of its weeks, so the likely date is never outside them; a project younger than a week has neither. There is no forecast with fewer than 5 tasks finished on known days of the 14, without estimates, without hours left on the unfinished tasks, without work in the 14 days, or beyond ten years. After a week without work there is no latest date. How long a decision will take is not predicted.
 - **Areas** are taken one after the other, in the order the tasks name them, for their likely dates.
-- **Waits:** you, for open decisions, approvals and tasks whose `waiting_for` is `owner`, `you`, `user` or `admin`; the agent, for tasks in progress; others, for any other `waiting_for`. A task that waits for an open decision is counted with the decision.
+- **Waits:** you, for approvals, tasks whose `waiting_for` is `owner`, `the owner`, `you`, `user`, `the user` or `admin`, and open decisions whose `owner` is one of these or missing; the agent, for tasks in progress; others, for any other `waiting_for` or `owner`. A task that waits for an open decision is counted with the decision.
 - **Old data:** `live` is null unless the summary is current. `chart` then holds the recorded days, with `recorded_until`.
 
 ## Changes needed in the other repositories

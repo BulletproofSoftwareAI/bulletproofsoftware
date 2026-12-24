@@ -561,3 +561,110 @@ def test_a_plan_that_was_replaced_is_read_again(ps, tmp_path):
     os.utime(other, (2001, 2001))
     other.rename(path)  # another file
     assert tasks() == ["dd"]
+
+
+# --- the second review: finished decisions, repeated names -------------------------------
+
+
+@pytest.mark.parametrize("status", [
+    "resolved", "Resolved: the owner chose the second one", "closed (not needed)", "decided",
+    "answered", "DONE", "superseded by D-9", " - closed"])
+def test_a_finished_decision_among_the_open_ones_is_decided(ps, tmp_path, status):
+    """The files keep an answered question in open_decisions and only change its status."""
+    out = progress(ps, tmp_path, {"open_decisions": [
+        {"id": "D-1", "question": "A?", "status": status, "raised_at": "2026-11-01",
+         "resolved": "2026-11-08", "resolution": "The second"}, {"id": "D-2", "question": "B?"}]})
+    assert [(d["id"], d["open"]) for d in out["decisions"]] == [("D-2", True), ("D-1", False)]
+    assert out["decisions"][1]["choice"] == "The second"
+    assert out["decisions"][1]["date"] == ps.moment("2026-11-08")
+    assert out["decisions"][1]["status"] == ps.clean(status)
+
+
+@pytest.mark.parametrize("status", [
+    "open", "largely resolved (one part left)", "unresolved", "not resolved", "escalated",
+    "partially_resolved", "Text 565", "\u00fcberfl\u00fcssig", "", "?"])
+def test_any_other_status_word_keeps_a_decision_open_and_is_sent(ps, tmp_path, status):
+    out = progress(ps, tmp_path, {"open_decisions": [
+        {"id": "D-1", "question": "A?", "status": status}]})
+    assert out["decisions_total"] == 1 and out["decisions"][0]["open"] is True
+    assert out["decisions"][0].get("status", "") == status
+
+
+def test_a_resolution_without_a_status_decides_and_under_an_open_one_does_not(ps, tmp_path):
+    out = progress(ps, tmp_path, {"open_decisions": [
+        {"id": "D-1", "question": "A?", "resolution": "Yes"},
+        {"id": "D-2", "question": "B?", "resolved": True},
+        {"id": "D-3", "question": "C?", "resolved": "2026-11-08T10:00:00Z"},
+        {"id": "D-4", "question": "D?", "status": "open", "resolution": "Perhaps yes"},
+        {"id": "D-5", "question": "E?", "resolved": False, "resolution": 7}]})
+    assert {d["id"]: (d["open"], d.get("choice")) for d in out["decisions"]} == {
+        "D-1": (False, "Yes"), "D-2": (False, None), "D-3": (False, None),
+        "D-4": (True, None), "D-5": (True, None)}
+
+
+def test_the_day_a_question_was_raised_is_not_the_day_it_was_decided(ps, tmp_path):
+    out = progress(ps, tmp_path, {"open_decisions": [
+        {"id": "D-1", "question": "A?", "status": "resolved", "raised_at": "2026-11-01"}]})
+    assert out["decisions"][0]["open"] is False and "date" not in out["decisions"][0]
+
+
+@pytest.mark.parametrize("status", ["open", "largely resolved", "escalated"])
+def test_a_time_or_a_choice_does_not_settle_what_the_status_leaves_open(ps, tmp_path, status):
+    out = progress(ps, tmp_path, {"open_decisions": [
+        {"id": "D-1", "question": "A?", "status": status, "resolution": "In part",
+         "resolved": "2026-11-08", "raised_at": "2026-11-01"}]})
+    decision = out["decisions"][0]
+    assert decision["open"] is True and decision["status"] == status and "choice" not in decision
+    assert decision["date"] == ps.moment("2026-11-01")
+
+
+def test_an_open_record_among_the_decisions_is_open_by_its_first_word(ps, tmp_path):
+    out = progress(ps, tmp_path, {"decisions": [
+        {"id": "D-1", "question": "A?", "status": "open: asked again"},
+        {"id": "D-2", "question": "B?", "status": "pending"},
+        {"id": "D-3", "question": "C?", "status": "ratified"}]})
+    assert [(d["id"], d["open"], d["status"]) for d in out["decisions"]] == [
+        ("D-1", True, "open: asked again"), ("D-2", True, "pending"), ("D-3", False, "ratified")]
+
+
+@pytest.mark.parametrize("doc, states", [
+    ({"completed_tasks": ["Plan", "Build", "Build"]}, ["done", "done"]),
+    ({"completed_tasks": ["Build", {"step": 3, "name": "Build"}], "task_queue": ["Ship"]},
+     ["todo", "done"]),
+    ({"failed_tasks": ["Build"], "completed_tasks": ["Build"]}, ["done"]),
+    ({"failed_tasks": ["Build", "Build"], "completed_tasks": ["Build"]}, ["done"])])
+def test_a_name_finished_twice_or_after_a_failure_keeps_the_numbers(ps, tmp_path, doc, states):
+    """At worst finished work is counted too low. The doubt is still named."""
+    out = progress(ps, tmp_path, doc)
+    assert [t["state"] for t in out["tasks"]] == states and out["partial"] is False
+    assert len(out["problems"]) == 1 and "name" in out["problems"][0]
+
+
+@pytest.mark.parametrize("doc", [
+    {"task_queue": ["Build", "Build"]},  # two tasks left may be counted as one
+    {"failed_tasks": ["Build", "Build"]},
+    {"completed_tasks": ["Build"], "blocked_tasks": ["Build"]},
+    {"completed_tasks": ["Build"], "task_queue": [{"name": "Build", "status": "pending"}]},
+    # The step of one of them: the other may be another step of the name.
+    {"failed_tasks": [{"step": 2, "name": "Build"}], "completed_tasks": ["Build"]},
+    {"failed_tasks": ["Build"], "completed_tasks": [{"id": "T5", "name": "Build"}]},
+    # Which of the two is meant is not known.
+    {"completed_tasks": [{"id": "T1", "name": "Build"}, {"id": "T2", "name": "Build"}, "Build"]},
+    # It failed after it was finished.
+    {"failed_tasks": [{"name": "Build", "started_at": "2026-12-03"}],
+     "completed_tasks": [{"name": "Build", "completed_at": "2026-12-01"}]}])
+def test_a_name_that_may_hide_work_left_still_makes_the_summary_partial(ps, tmp_path, doc):
+    out = progress(ps, tmp_path, doc)
+    assert out["partial"] is True and out["problems"]
+
+
+def test_a_state_file_renamed_to_the_plan_is_not_read_from_the_cache_as_one(ps, tmp_path):
+    """Its inode, time and size are the same, so the cache's key needs the name."""
+    cache: dict = {}
+    put(tmp_path, "p", {"completed_tasks": ["One"], "schema": "x"}, mtime=1000)
+    ps.scan(tmp_path, cache)
+    (tmp_path / "p" / "conductor-state.json").rename(tmp_path / "p" / PLAN)
+    put(tmp_path, "p", {"completed_tasks": ["Two"]}, mtime=1000)
+    out = ps.scan(tmp_path, cache)["current"]["progress"]
+    assert [t["name"] for t in out["tasks"]] == ["Two"] and out["partial"] is True
+    assert any(PLAN in line for line in out["problems"])
