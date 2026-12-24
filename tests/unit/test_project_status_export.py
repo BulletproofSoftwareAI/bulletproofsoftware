@@ -1,0 +1,416 @@
+"""The status page's part of the project-state exporter (docs/project-status-data.md):
+``current.progress``, the tasks, decisions, releases and phases of the current run, and the
+optional plan file /work/<project>/project-plan.json.
+
+Offline, as tests/unit/test_project_state.py: the shipped script, run over tmp_path. Both
+files are untrusted, so most of these tests are about what a hostile or broken file cannot do.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_project_state import (CONTROLS, FIXTURES, STATE, bounded, load,  # noqa: E402
+                                put, strings)
+
+PLAN = "project-plan.json"
+WIDE = "\U0001F600" * 400
+EMPTY = {"tasks": [], "tasks_total": 0, "partial": False, "decisions": [], "decisions_total": 0,
+         "releases": [], "releases_total": 0, "phases": [], "plan": None, "problems": []}
+
+
+@pytest.fixture(scope="module")
+def ps():
+    return load()
+
+
+def put_plan(root: Path, folder: str, doc, mtime: float | None = None) -> Path:
+    target = root / folder / PLAN
+    target.write_bytes(doc if isinstance(doc, bytes) else json.dumps(doc).encode())
+    if mtime is not None:
+        os.utime(target, (mtime, mtime))
+    return target
+
+
+def plan(*tasks) -> dict:
+    return {"schema": "bp-project-plan/1", "tasks": list(tasks)}
+
+
+def progress(ps, tmp_path, doc, plan_doc=None) -> dict:
+    put(tmp_path, "p", doc, mtime=1000)
+    if plan_doc is not None:
+        put_plan(tmp_path, "p", plan_doc, mtime=2000)
+    return ps.scan(tmp_path)["current"]["progress"]
+
+
+def by_name(progress: dict) -> dict:
+    return {t["name"]: t for t in progress["tasks"]}
+
+
+# --- old state files ---------------------------------------------------------------------
+
+
+def test_a_state_without_the_new_fields_gives_empty_ones(ps, tmp_path):
+    assert progress(ps, tmp_path, {"project_name": "p"}) == EMPTY
+
+
+def test_the_rest_of_the_summary_is_what_it_was(ps, tmp_path):
+    """The new block is one more key: every field an older dashboard reads is untouched, even
+    when the new fields are out of form."""
+    doc = json.loads((FIXTURES / STATE).read_text(encoding="utf-8"))
+    before = ps.summarize(doc)
+    doc["completed_tasks"][0]["estimate_hours"] = "many"
+    doc["releases"], doc["decisions"] = 7, 7
+    put(tmp_path, "p", doc, mtime=1000)
+    put_plan(tmp_path, "p", b"{")
+    out = ps.scan(tmp_path)
+    cur = out["current"]
+    assert out["schema"] == "bp-project-state/1" and cur["updated_at"] == 1000
+    assert {k: cur[k] for k in before} == before
+    assert set(cur) == set(before) | {"folder", "updated_at", "progress"}
+
+
+def test_an_old_state_s_tasks_are_counted_without_estimates(ps, tmp_path):
+    doc = json.loads((FIXTURES / STATE).read_text(encoding="utf-8"))
+    out = progress(ps, tmp_path, doc)
+    assert out["tasks_total"] == len(out["tasks"]) >= len(doc["completed_tasks"])
+    assert not any("estimate_hours" in t or "area" in t for t in out["tasks"])
+    assert out["partial"] is False and out["problems"] == []
+    done = [t for t in out["tasks"] if t["state"] == "done"]
+    assert len(done) >= len(doc["completed_tasks"])
+
+
+# --- tasks of the state ------------------------------------------------------------------
+
+
+def test_a_task_carries_the_new_fields(ps, tmp_path):
+    out = progress(ps, tmp_path, {
+        "task_queue": [{"step": 1, "name": "Pay", "agent": "a", "status": "blocked",
+                        "area": "Payments", "estimate_hours": 5}],
+        "completed_tasks": [{"name": "Sign in", "area": "Accounts", "estimate_hours": 2.5,
+                             "started_at": "2026-12-01T08:00:00Z",
+                             "completed_at": "2026-12-01T12:00:00+02:00"}],
+        "blocked_tasks": [{"step": 1, "name": "Pay", "blocked_reason": "No keys",
+                           "blocked_since": "2026-12-02", "waiting_for": "D-7"}]})
+    assert out["tasks"] == [
+        {"name": "Pay", "state": "blocked", "area": "Payments", "estimate_hours": 5,
+         "blocked_reason": "No keys", "blocked_since": 1796169600, "waiting_for": "D-7"},
+        {"name": "Sign in", "state": "done", "area": "Accounts", "estimate_hours": 2.5,
+         "started_at": 1796112000, "completed_at": 1796119200}]
+
+
+@pytest.mark.parametrize("status, state", [
+    ("pending", "todo"), ("in_progress", "in_progress"), ("completed", "done"),
+    ("blocked", "blocked"), ("failed", "failed"), ("partial", "in_progress"),
+    ("skipped", "skipped"), ("completed_unvalidated", "in_progress"), ("In-Progress", "in_progress"),
+    ("something else", "todo"), (None, "todo"), (7, "todo")])
+def test_a_queue_status_is_one_of_six_states(ps, tmp_path, status, state):
+    out = progress(ps, tmp_path, {"task_queue": [{"step": 1, "name": "t", "agent": "a",
+                                                  "status": status}]})
+    assert out["tasks"] == [{"name": "t", "state": state}]
+
+
+def test_one_task_in_two_lists_is_one_task_in_its_furthest_state(ps, tmp_path):
+    """The queue keeps an entry the conductor has also moved: it is counted once. By id, else
+    by name, whatever the case; a plain string names either."""
+    out = progress(ps, tmp_path, {
+        "task_queue": [{"id": "T1", "description": "One", "status": "in_progress"},
+                       {"id": "T2", "description": "Two", "status": "pending"},
+                       {"step": 3, "name": "Three", "agent": "a", "status": "in_progress"},
+                       {"id": "T4", "description": "Four", "status": "pending"}],
+        "completed_tasks": ["t1", {"name": "THREE"}],
+        "blocked_tasks": [{"name": "Three", "blocked_reason": "old"}, {"id": "T2"}],
+        "failed_tasks": ["Four"]})
+    assert [(t.get("id"), t["name"], t["state"]) for t in out["tasks"]] == [
+        ("T1", "One", "done"), ("T2", "Two", "blocked"), (None, "Three", "done"),
+        ("T4", "Four", "failed")]
+    # A finished task no longer says why it was blocked.
+    assert "blocked_reason" not in out["tasks"][2]
+
+
+def test_two_tasks_with_one_name_and_two_ids_stay_two(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": [{"id": "a", "name": "Tests"},
+                                                      {"id": "b", "name": "Tests"}]})
+    assert out["tasks_total"] == 2
+
+
+def test_tasks_without_a_name_are_still_counted(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": [{}, {"step": 4}, {"x": 1}, "", {"id": "T"}]})
+    assert [t["name"] for t in out["tasks"]] == ["unnamed", "Step 4", "unnamed", "unnamed", "T"]
+
+
+@pytest.mark.parametrize("field", ["task_queue", "completed_tasks", "blocked_tasks",
+                                   "failed_tasks"])
+@pytest.mark.parametrize("value", [{}, "x", 3, [1], [None], [["x"]]])
+def test_a_task_list_out_of_form_makes_the_block_partial(ps, tmp_path, field, value):
+    """The other lists are still read, and the dashboard is told that tasks are missing, so
+    it never takes them for removed."""
+    other = "failed_tasks" if field != "failed_tasks" else "blocked_tasks"
+    out = progress(ps, tmp_path, {field: value, other: ["kept"]})
+    assert out["partial"] is True and [t["name"] for t in out["tasks"]] == ["kept"]
+    assert out["problems"] == [f"{field}: not a list of tasks"]
+
+
+# --- values out of form ------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("raw", ["NaN", "Infinity", "-Infinity", "1e999", "-1", "10001", "true",
+                                 '"5"', "[5]", "{}", "9" * 400])
+def test_an_estimate_that_is_no_number_of_hours_is_left_out(ps, tmp_path, raw):
+    data = '{"completed_tasks": [{"name": "t", "estimate_hours": %s}]}' % raw
+    out = progress(ps, tmp_path, data.encode())
+    assert out["tasks"] == [{"name": "t", "state": "done"}]
+    assert out["problems"] == ["estimate_hours: left out where it is not a number from 0 to "
+                               "10000 (1)"]
+    assert out["partial"] is False
+
+
+def test_the_summary_is_always_plain_json(ps, tmp_path):
+    put(tmp_path, "p", b'{"completed_tasks": [{"name": "t", "estimate_hours": NaN}]}')
+
+    def refuse(word):
+        raise AssertionError(word)
+    json.loads(ps.encode(ps.scan(tmp_path)), parse_constant=refuse)
+
+
+@pytest.mark.parametrize("value", [
+    "yesterday", "", "2026-13-01", "2026-12-01T25:00:00Z", "1999-12-31", "2100-01-01",
+    "0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-14:00", "２０２６-12-01", 1796112000, True,
+    [], {}, "2026-12-01\n", "2026-W49-2", "9" * 5000])
+def test_a_time_out_of_form_is_left_out(ps, tmp_path, value):
+    out = progress(ps, tmp_path, {"completed_tasks": [{"name": "t", "completed_at": value}]})
+    assert out["tasks"] == [{"name": "t", "state": "done"}]
+    assert len(out["problems"]) == 1 and out["problems"][0].startswith("completed_at: ")
+
+
+@pytest.mark.parametrize("value, seconds", [
+    ("2026-12-01T10:00:00Z", 1796119200), ("2026-12-01T10:00:00", 1796119200),
+    ("2026-12-01 10:00", 1796119200), ("2026-12-01T10:00:00.123456Z", 1796119200),
+    ("2026-12-01T05:00:00-0500", 1796119200), ("2026-12-01", 1796083200)])
+def test_the_times_that_are_read(ps, value, seconds):
+    assert ps.moment(value) == seconds
+
+
+def test_null_is_absent_not_a_problem(ps, tmp_path):
+    item = {k: None for k in ("area", "estimate_hours", "started_at", "completed_at",
+                              "blocked_reason", "blocked_since", "waiting_for")}
+    out = progress(ps, tmp_path, {"completed_tasks": [{"name": "t", **item}]})
+    assert out["tasks"] == [{"name": "t", "state": "done"}] and out["problems"] == []
+
+
+def test_new_text_is_cleaned_and_cut(ps, tmp_path):
+    bad = CONTROLS + "x" + CONTROLS + "y" * 5000
+    item = {"id": bad, "name": bad, "area": bad, "blocked_reason": bad, "waiting_for": bad}
+    out = progress(ps, tmp_path, {
+        "blocked_tasks": [item],
+        "decisions": {bad: {"question": bad, "choice": bad, "decided_by": bad}},
+        "releases": [{"version": bad, "summary": bad}],
+        "phase_history": [{"phase": bad, "name": bad}]})
+    for text in strings(out):
+        assert len(text) <= 300 and not set(CONTROLS.replace("[31m", "")) & set(text)
+    assert len(out["tasks"][0]["area"]) == ps.MAX_LABEL == 120
+
+
+@pytest.mark.parametrize("field", ["area", "blocked_reason", "waiting_for"])
+@pytest.mark.parametrize("value", [5, True, ["x"], {"x": "y"}])
+def test_text_that_is_no_text_is_left_out(ps, tmp_path, field, value):
+    out = progress(ps, tmp_path, {"blocked_tasks": [{"name": "t", field: value}]})
+    assert out["tasks"] == [{"name": "t", "state": "blocked"}]
+    assert out["problems"] == [f"{field}: left out where it is not text (1)"]
+
+
+# --- limits ------------------------------------------------------------------------------
+
+
+def test_at_most_1000_tasks_of_a_list_are_read(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": [f"t{i}" for i in range(1200)]})
+    assert ps.MAX_LISTED == 1000
+    assert len(out["tasks"]) == 1000 and out["tasks_total"] == 1200 and out["partial"] is True
+
+
+def test_the_summary_stays_under_its_limit_whatever_the_files_hold(ps, tmp_path):
+    task = {"name": WIDE, "area": WIDE, "blocked_reason": WIDE, "waiting_for": WIDE}
+    notes = {"question": WIDE, "status": WIDE, "owner": WIDE, "choice": WIDE, "decided_by": WIDE}
+    doc = {"project_name": WIDE, "phases_planned": [{"number": WIDE, "name": WIDE}] * 60,
+           "current_step": {"name": WIDE, "status": WIDE},
+           "verification_status": {f"{i}{WIDE}": "pass" for i in range(60)},
+           "open_decisions": [{**notes, "id": f"{i}{WIDE}"} for i in range(40)],
+           "decisions": [{**notes, "id": f"d{i}{WIDE}"} for i in range(60)],
+           "releases": [{"version": f"{i}{WIDE}", "summary": WIDE} for i in range(60)],
+           "phase_history": [{"phase": i, "name": WIDE} for i in range(60)],
+           "blocked_tasks": [{**task, "id": f"{i}{WIDE}"} for i in range(60)]}
+    put(tmp_path, "p", json.dumps(doc, ensure_ascii=False).encode())
+    put_plan(tmp_path, "p", json.dumps(plan(*({**task, "id": f"p{i}{WIDE}"} for i in range(200))),
+                                       ensure_ascii=False).encode())
+    out = ps.scan(tmp_path)
+    body = ps.encode(out)
+    assert "error" not in json.loads(body) and len(body) <= ps.MAX_BODY == 512 * 1024
+    got = out["current"]["progress"]
+    assert got["tasks_total"] == 260 > len(got["tasks"]) > 0 and got["partial"] is True
+    assert len(json.dumps(got, ensure_ascii=False).encode()) < 260 * 1024
+
+
+def test_an_ordinary_project_of_1000_tasks_fits(ps, tmp_path):
+    tasks = [{"id": f"T-{i}", "name": f"Build the part number {i} of the example application",
+              "area": "Foundation", "estimate_hours": 2, "started_at": "2026-12-01T10:00:00Z",
+              "completed_at": "2026-12-02T10:00:00Z"} for i in range(1000)]
+    out = progress(ps, tmp_path, {"completed_tasks": tasks})
+    assert len(out["tasks"]) == 1000 and out["partial"] is False
+
+
+# --- decisions, releases, phases ---------------------------------------------------------
+
+
+def test_decisions_open_first_then_the_newest(ps, tmp_path):
+    out = progress(ps, tmp_path, {
+        "open_decisions": ["Which colour?", {"id": "D-7", "question": "Which provider?",
+                                             "raised_at": "2026-12-01T10:00:00Z", "owner": "me",
+                                             "blocking": True}],
+        "decisions": [{"id": "D-3", "question": "Password?", "choice": "Link",
+                       "date": "2026-11-01", "decided_by": "owner"},
+                      {"id": "D-5", "question": "Texts?", "choice": "No", "date": "2026-11-20"},
+                      {"id": "D-8", "question": "Later?", "status": "open"}]})
+    assert out["decisions"] == [
+        {"text": "Which colour?", "open": True},
+        {"id": "D-7", "text": "Which provider?", "open": True, "owner": "me", "blocking": True,
+         "date": 1796119200},
+        {"id": "D-8", "text": "Later?", "open": True, "status": "open"},
+        {"id": "D-5", "text": "Texts?", "open": False, "choice": "No", "date": 1795132800},
+        {"id": "D-3", "text": "Password?", "open": False, "choice": "Link", "date": 1793491200,
+         "decided_by": "owner"}]
+    assert out["decisions_total"] == 5 and out["problems"] == []
+
+
+def test_a_decision_with_a_choice_is_decided_wherever_it_stands(ps, tmp_path):
+    out = progress(ps, tmp_path, {
+        "open_decisions": [{"id": "D-1", "question": "A?", "choice": "yes"},
+                           {"id": "D-2", "question": "B?"}],
+        "decisions": {"d-2": {"question": "B?", "choice": "no"}, "D-3": "Use one database"}})
+    assert [(d["id"], d["open"], d.get("choice")) for d in out["decisions"]] == [
+        ("D-1", False, "yes"), ("D-2", False, "no"), ("D-3", False, None)]
+    assert out["decisions"][2]["text"] == "Use one database"
+
+
+@pytest.mark.parametrize("value", [5, "x", [1], {"D": 3}])
+def test_decisions_out_of_form_are_a_problem_not_a_crash(ps, tmp_path, value):
+    out = progress(ps, tmp_path, {"decisions": value, "completed_tasks": ["t"]})
+    assert out["decisions"] == [] and len(out["tasks"]) == 1
+    assert out["problems"] == ["decisions: not a list or an object of decisions"]
+
+
+def test_releases_planned_first_then_the_newest(ps, tmp_path):
+    out = progress(ps, tmp_path, {"releases": [
+        {"version": "0.1", "released_at": "2026-12-01", "summary": "Foundation"},
+        {"version": "0.2", "released_at": "2026-12-05T10:00:00Z"}, {"version": "1.0"}, "2.0",
+        {"summary": "no version"}]})
+    assert out["releases"] == [
+        {"version": "1.0"}, {"version": "2.0"}, {"version": "0.2", "released_at": 1796464800},
+        {"version": "0.1", "released_at": 1796083200, "summary": "Foundation"}]
+    assert out["releases_total"] == 4
+    assert out["problems"] == ["releases: an entry without a version is left out (1)"]
+    bad = progress(ps, tmp_path / "b", {"releases": {"1.0": {}}})
+    assert bad["releases"] == [] and bad["problems"] == ["releases: not a list of releases"]
+
+
+def test_phases_carry_their_recorded_times(ps, tmp_path):
+    out = progress(ps, tmp_path, {"phase_history": [
+        {"phase": 1, "name": "Plan", "started_at": "2026-12-01T10:00:00Z",
+         "completed_at": "2026-12-02"},
+        {"phase": "2.5", "started_at": "2026-12-02", "completed_at": None}, {"field": 1}, "text"]})
+    assert out["phases"] == [
+        {"label": "1", "name": "Plan", "started_at": 1796119200, "completed_at": 1796169600},
+        {"label": "2.5", "started_at": 1796169600}]
+    assert out["problems"] == []
+
+
+# --- the plan file -----------------------------------------------------------------------
+
+
+def test_the_plan_adds_tasks_and_fills_gaps_only(ps, tmp_path):
+    """The state wins for every field it has; the plan's status is used only for a task the
+    state does not name."""
+    out = progress(ps, tmp_path, {
+        "task_queue": [{"id": "T1", "description": "One", "status": "in_progress",
+                        "estimate_hours": 3}],
+        "completed_tasks": ["T2"]},
+        plan({"id": "t1", "name": "Another name", "estimate_hours": 9, "area": "Booking",
+              "status": "completed"},
+             {"id": "T2", "name": "Two", "estimate_hours": 4, "status": "pending"},
+             {"name": "Write the manual", "estimate_hours": 6, "area": "Manual"},
+             {"name": "Order the sign", "status": "blocked", "waiting_for": "The sign maker"}))
+    assert out["tasks"] == [
+        {"id": "T1", "name": "One", "state": "in_progress", "area": "Booking",
+         "estimate_hours": 3},
+        {"id": "T2", "name": "Two", "state": "done", "estimate_hours": 4},
+        {"name": "Write the manual", "state": "todo", "area": "Manual", "estimate_hours": 6},
+        {"name": "Order the sign", "state": "blocked", "waiting_for": "The sign maker"}]
+    assert out["plan"] == {"updated_at": 2000} and out["partial"] is False
+
+
+@pytest.mark.parametrize("doc, reason", [
+    (b'{"schema": "bp-project-plan/1", "tas', "not valid JSON"), (b"", "not valid JSON"),
+    (b"\xff\xfe", "not UTF-8"), (b"[]", "not a JSON object"),
+    (b"[" * 200_000, "nested too deeply"),
+    ({"tasks": []}, 'schema is not "bp-project-plan/1"'),
+    ({"schema": "bp-project-plan/2", "tasks": []}, 'schema is not "bp-project-plan/1"'),
+    ({"schema": "bp-project-plan/1"}, "tasks is not a list of tasks"),
+    ({"schema": "bp-project-plan/1", "tasks": [3]}, "tasks is not a list of tasks"),
+    (b" " * (2 * 1024 * 1024 + 1), "larger than 2 MB")])
+def test_a_plan_that_cannot_be_used_is_named_and_the_state_still_shown(ps, tmp_path, doc, reason):
+    out = progress(ps, tmp_path, {"completed_tasks": ["t"]}, doc)
+    assert [t["name"] for t in out["tasks"]] == ["t"]
+    assert out["problems"] == [f"{PLAN}: {reason}; not used"]
+    # Its tasks are missing, not removed: the dashboard records nothing from this summary.
+    assert out["partial"] is True and out["plan"] is None
+
+
+def test_a_plan_that_is_no_plain_file_is_refused(ps, tmp_path):
+    outside = tmp_path / "outside"
+    outside.write_text(json.dumps(plan({"name": "stolen"})))
+    root = tmp_path / "work"
+    kinds = {"link": lambda p: p.symlink_to(outside), "hard": lambda p: os.link(outside, p),
+             "fifo": os.mkfifo, "folder": lambda p: p.mkdir()}
+    want = {"link": "a symbolic link", "hard": "more than one hard link",
+            "fifo": "not a regular file", "folder": "not a regular file"}
+    for kind, make in kinds.items():
+        base = root / kind
+        put(base, "p", {"completed_tasks": ["t"]})
+        make(base / "p" / PLAN)
+        out = bounded(ps.scan, base)["current"]["progress"]
+        assert out["problems"] == [f"{PLAN}: {want[kind]}; not used"], kind
+        assert "stolen" not in json.dumps(out)
+
+
+def test_only_the_current_run_s_plan_is_read(ps, tmp_path):
+    put(tmp_path, "old", {"completed_tasks": ["a"]}, mtime=1000)
+    put_plan(tmp_path, "old", plan({"name": "not this one"}))
+    put(tmp_path, "new", {"completed_tasks": ["b"]}, mtime=2000)
+    out = ps.scan(tmp_path)["current"]
+    assert out["folder"] == "new" and [t["name"] for t in out["progress"]["tasks"]] == ["b"]
+
+
+def test_a_changed_plan_is_read_again_and_the_cache_is_never_altered(ps, tmp_path):
+    cache: dict = {}
+    put(tmp_path, "p", {"completed_tasks": ["t"]}, mtime=1000)
+    put_plan(tmp_path, "p", plan({"name": "t", "area": "A"}, {"name": "one"}), mtime=1000)
+    first = ps.scan(tmp_path, cache)["current"]["progress"]
+    assert ps.scan(tmp_path, cache)["current"]["progress"] == first
+    put_plan(tmp_path, "p", plan({"name": "two"}), mtime=3000)
+    assert [t["name"] for t in ps.scan(tmp_path, cache)["current"]["progress"]["tasks"]] == [
+        "t", "two"]
+    (tmp_path / "p" / PLAN).unlink()
+    assert ps.scan(tmp_path, cache)["current"]["progress"]["tasks"] == [
+        {"name": "t", "state": "done"}]
+
+
+def test_a_half_written_state_file_is_skipped_as_before(ps, tmp_path):
+    put(tmp_path, "p", b'{"completed_tasks": [{"name": "t"')
+    out = ps.scan(tmp_path)
+    assert out["current"] is None and out["skipped"] == [{"folder": "p",
+                                                          "reason": "not valid JSON"}]

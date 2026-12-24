@@ -1,0 +1,129 @@
+# The data behind the project status page
+
+The conductor writes a project's state to `/work/<project>/conductor-state.json`. An optional second file beside it, `project-plan.json`, adds tasks and estimates that are kept outside the conductor. The project-state exporter (`docs/dashboard.md`, "The project-state exporter") reads both and sends them to the home app as one more field of its summary, `current.progress`.
+
+Every field here is optional. A state file without them gives the summary it always gave, plus empty new fields. Both files are untrusted text.
+
+## Fields of the state file
+
+Names already in the kernel's `workflow-state.schema.json` are reused.
+
+| Where | Field | Form | In the kernel schema |
+|---|---|---|---|
+| a task | `area` | text | new |
+| a task | `estimate_hours` | number, 0 to 10000 | new |
+| a task | `started_at`, `completed_at` | time | `completed_at` in a description only |
+| a blocked task | `blocked_reason` | text | yes |
+| a blocked task | `blocked_since` | time | yes |
+| an unfinished task | `waiting_for` | a decision's id, `owner`, or the name of someone outside | new |
+| a decision | `date` | time (an open decision may have `raised_at`) | new |
+| a decision | `choice`, `decided_by` | text | new |
+| the file | `releases` | list of `{version, released_at, summary}`; without `released_at` it is planned | new |
+
+A task is an entry of `task_queue`, `completed_tasks`, `failed_tasks` or `blocked_tasks`: an object, or a plain string that is its id or name. Its name is `name`, else `description`, else `title`. A decision is an entry of `open_decisions`, or of `decisions` (a list, or an object from id to record); its text is `question`, else `decision`, else `detail`. Phases come from `phase_history`: `phase`, `name`, `started_at`, `completed_at`.
+
+A time is an ISO 8601 date (`2026-12-01`, its first second) or date and time (`2026-12-01T10:00:00Z`), in the years 2000 to 2099. Without an offset it is UTC.
+
+```json
+{
+  "task_queue": [
+    {"step": 4, "name": "Pay by card", "agent": "builder", "status": "blocked",
+     "area": "Payments", "estimate_hours": 6}],
+  "completed_tasks": [
+    {"name": "Sign in", "area": "Accounts", "estimate_hours": 3,
+     "started_at": "2026-12-01T08:00:00Z", "completed_at": "2026-12-01T11:30:00Z"}],
+  "blocked_tasks": [
+    {"step": 4, "name": "Pay by card", "blocked_reason": "No provider chosen",
+     "blocked_since": "2026-12-02T09:00:00Z", "waiting_for": "D-7"}],
+  "decisions": {
+    "D-5": {"question": "Send text messages?", "date": "2026-12-01", "choice": "Not in version 1",
+            "decided_by": "owner"}},
+  "releases": [
+    {"version": "0.1", "released_at": "2026-12-01T16:00:00Z", "summary": "Sign in"},
+    {"version": "1.0"}]
+}
+```
+
+### One task, one entry
+
+The same id is the same task. So is the same name, unless both entries have an id. Upper and lower case are alike. A task named in several lists is sent once, in the furthest of these states that a list gives it: `todo`, `in_progress`, `blocked`, `failed`, `skipped`, `done`. The status words `partial` and `completed_unvalidated` count as `in_progress`; a word the exporter does not know counts as `todo`.
+
+## The plan file
+
+`/work/<project>/project-plan.json`:
+
+```json
+{
+  "schema": "bp-project-plan/1",
+  "tasks": [
+    {"id": "T-12", "name": "Pay by card", "estimate_hours": 6, "area": "Payments"},
+    {"name": "Write the manual", "estimate_hours": 8, "area": "Manual", "status": "pending"},
+    {"name": "Order the sign", "status": "blocked", "waiting_for": "The sign maker"}
+  ]
+}
+```
+
+`schema` and `tasks` are required. A task takes the fields of a state file's task and the same status words. It is read for the current project only.
+
+**When both files name the same task, the state file wins** for every field it has, and the plan fills in only what is missing. The plan's `status` is used only for a task that the state file does not have, so a plan can never mark the conductor's task as finished.
+
+A plan file that cannot be used (not JSON, half written, another `schema`, a link, larger than 2 MB) is left out whole. The summary then says why in `progress.problems` and sets `partial`.
+
+## What the exporter sends
+
+`current.progress`:
+
+```json
+{"tasks": [{"id": "T-12", "name": "Pay by card", "state": "blocked", "area": "Payments",
+            "estimate_hours": 6, "blocked_reason": "No provider chosen",
+            "blocked_since": 1796202000, "waiting_for": "D-7"}],
+ "tasks_total": 1, "partial": false,
+ "decisions": [{"id": "D-7", "text": "Which provider?", "open": true, "date": 1796115600}],
+ "decisions_total": 1,
+ "releases": [{"version": "1.0"}], "releases_total": 1,
+ "phases": [{"label": "1", "name": "Plan", "started_at": 1796115600}],
+ "plan": {"updated_at": 1796202000.0},
+ "problems": []}
+```
+
+- Times are Unix seconds. A field without a value is left out, except the ones above that are always there; `plan` is `null` without a usable plan file.
+- Decisions: the open ones first, then the newest. Releases: the planned ones first, then the newest. Phases: the last ones, in the file's order.
+- `blocked_reason` and `blocked_since` are sent only for a blocked task, `completed_at` only for a finished one, `waiting_for` only for one that is neither finished nor skipped.
+- `partial` is true when tasks are missing from the list: more than the limits allow, a task list out of form, or a plan file that could not be used. A reader must not take a missing task for a removed one.
+- A value out of form (a wrong type, NaN, a number or time out of range) is left out alone, with one counted line per field in `problems`.
+
+| Limit | Value |
+|---|---|
+| Each file | 2 MB, a regular file with one link, never reached through a link |
+| Tasks read per list, and sent | 1000 |
+| Decisions, releases, phases sent | 50, 24, 24 |
+| Names, reasons, choices, texts | 300 characters |
+| Ids, areas, `waiting_for`, `decided_by`, owners, versions, phase names | 120 characters |
+| `progress` | 240 KiB; decisions, releases and phases take at most half, and tasks are left out from the end |
+| The whole answer | 512 KiB, as before |
+
+### Different versions
+
+The summary keeps its schema name, `bp-project-state/1`, and every field it had. An older home app ignores `progress`; an older exporter does not send it, so a reader must treat it as optional. A reader must also ignore fields it does not know and take an unknown task state as `todo`.
+
+## Changes needed in the other repositories
+
+Not made here. Until they are, a project gets these fields only when somebody writes them.
+
+**`bulletproof-conductor-kernel`, `schemas/workflow-state.schema.json`.** The schema allows extra fields, so files with them are valid today, with one exception: `open_decisions` allows strings only.
+
+- `task_queue`, in both object forms: `"area": {"type": "string"}`, `"estimate_hours": {"type": "number", "minimum": 0, "maximum": 10000}`, `"started_at"` and `"completed_at"` as `{"type": "string", "format": "date-time"}`, `"waiting_for": {"type": "string"}`. An entry must keep to one form: with both `step`, `name`, `agent`, `status` and `id`, `description`, `status` it matches two and is refused.
+- `completed_tasks`, `failed_tasks`, `blocked_tasks`, objects: the same fields.
+- `open_decisions`: `"items": {"type": ["string", "object"]}`.
+- `decisions`, each record: `date`, `choice`, `decided_by`, `question`, all strings.
+- New at the top: `"releases": {"type": "array", "items": {"type": "object", "required": ["version"], "properties": {"version": {"type": "string"}, "released_at": {"type": "string", "format": "date-time"}, "summary": {"type": "string"}}}}`.
+- `skills/state-management/SKILL.md`: the same fields in its example of a state file.
+
+**`bulletproof-conductor-dev`, `agents/conductor.md`.**
+
+- Planning: give every task an `area` and an `estimate_hours`.
+- Dispatch: write `started_at` when a task starts.
+- Completion: write `completed_at`, and copy `area`, `estimate_hours` and `started_at` along when the task moves to `completed_tasks`.
+- "If Step Fails": write `blocked_reason`, `blocked_since` and `waiting_for` with the entry in `blocked_tasks`.
+- Decisions: when a question is answered, take it out of `open_decisions` and record it in `decisions` under the same id with `question`, `date`, `choice` and `decided_by`.
+- "Phase 6: Deployment & Release": add the version to `releases` with `released_at` and `summary`.

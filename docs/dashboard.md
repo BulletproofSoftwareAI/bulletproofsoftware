@@ -112,6 +112,7 @@ The design treats the Claude agent as untrusted, and says services never read `/
 - It finds each `conductor-state.json` one level under `/work`, validates it against the kernel schema, and serves a fixed, small summary on the internal network behind a generated token.
 - It accepts both shapes of `open_decisions` (strings per the schema, objects in practice) and both task shapes.
 - Limits: files over 2 MB are skipped; every string is cut to 300 characters; at most 20 projects and 200 tasks are returned.
+- For the project status page it also sends the current project's tasks with their areas, estimates and times, its decisions, releases and phases, and reads the optional plan file `project-plan.json` beside the state file: at most 1000 tasks and 240 KiB. The format and its limits are in `docs/project-status-data.md`.
 - The "current" project is the one updated most recently. A switcher lists the others.
 - The home app treats every field as text written by an untrusted agent: escaped on output, never rendered as markup, never turned into a link, never used to build a request.
 

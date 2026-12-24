@@ -13,7 +13,7 @@ fixed, small summary to the home app only:
     {"schema": "bp-project-state/1",
      "current": null | {"folder", "updated_at", "name", "milestones",
                         "milestones_total", "step", "tasks", "gates", "gates_total",
-                        "decisions", "decisions_total", "problems"},
+                        "decisions", "decisions_total", "problems", "progress"},
      "other_runs": n, "more_runs": bool, "skipped": [{"folder", "reason"}],
      "skipped_total": n}
   200 with the summary; 401 without the right token ("bp-project-state: token refused",
@@ -36,6 +36,12 @@ started the run, is left out and not counted.
 "Current" is the run whose state file was modified last; ties go to the folder name
 that sorts first. Its "updated_at" is that modification time.
 
+"progress" is the status page's part (docs/project-status-data.md): every task with its
+area, estimate and times, the decisions with their choices, the releases and the phases.
+It is read from the same state file and, for the current run, the optional plan file
+/work/<project>/project-plan.json. It has its own limits and its own "problems", so the
+fields above are what they were before it existed, and an older home app ignores it.
+
 Validation (call 2): only those fields, each against its definition in the kernel
 schema (bulletproof-conductor-kernel schemas/workflow-state.schema.json at the
 components.lock commit; the definitions are copied in
@@ -53,8 +59,9 @@ untrusted agent wrote: every string is cut to 300 characters and loses its contr
 format characters; the page escapes it again (Jinja2 autoescape). At most 1000
 entries are looked at; state files are read newest first until 20 runs are found, at
 most 100 files per request (with a cache keyed by the file's identity and
-modification time); at most 200 tasks per list are examined; and the body stays
-under 512 KiB.
+modification time), and one plan file under the same rules; at most 200 tasks per list
+are examined (1000 for "progress", which stays under 240 KiB by leaving out tasks from
+the end and saying so); and the body stays under 512 KiB.
 
 Peers (call 19; Milestone 4, slice S8): the exporter listens on its own container's
 loopback only, so the one way to it from another container is the gateway that starts
@@ -96,6 +103,7 @@ import stat
 import sys
 import time
 import unicodedata
+from datetime import datetime, timezone
 from pathlib import Path
 
 # The stack's one secret reader, shipped at /opt/bp/lib/secretfile.py (a byte-identical
@@ -110,6 +118,8 @@ LISTEN = ("127.0.0.1", 8300)
 # declares as the relay probe's marker (tests/unit/test_project_state.py pins the two equal).
 REFUSAL = b"bp-project-state: token refused\n"
 STATE_FILE = "conductor-state.json"
+PLAN_FILE = "project-plan.json"
+PLAN_SCHEMA = "bp-project-plan/1"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TEXT = 300
 MAX_ENTRIES = 1000
@@ -122,6 +132,16 @@ MAX_GATES = 24
 MAX_DECISIONS = 24
 MAX_PROBLEMS = 10
 MAX_BODY = 512 * 1024
+# The limits of "progress". An older home app reads at most 512 KiB, headers included, and
+# the fields before it take up to about 232 KiB, so it gets 240 KiB and never more.
+MAX_LISTED = 1000
+MAX_LABEL = 120
+MAX_HOURS = 10_000
+MAX_CHOICES = 50
+MAX_RELEASES = 24
+MAX_PHASES = 24
+MAX_PROGRESS = 240 * 1024
+MAX_NOTES = MAX_PROGRESS // 2  # of it, for the decisions, releases and phases together
 MAX_TOKEN_BYTES = 8192
 HEADER_LIMIT = 8192
 CONNECTIONS = 16
@@ -166,7 +186,8 @@ GATE_STATUSES = frozenset({
 STATUS_FORMS = frozenset({"passed", "failed", "blocked"})
 STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 MAX_STATUS = 64
-UNNAMED = "unnamed"  # a gate whose key is empty once cleaned
+UNNAMED = "unnamed"  # a gate whose key is empty once cleaned, a task without a name
+NO_FILE = "no state file"
 
 
 class WorkError(Exception):
@@ -184,12 +205,12 @@ def log(msg: str) -> None:
 # --- text ---------------------------------------------------------------------------
 
 
-def clean(value: str) -> str:
+def clean(value: str, limit: int = MAX_TEXT) -> str:
     """Untrusted text, made safe to carry: control, format and line-separator
     characters become spaces, runs of space collapse, at most 300 characters."""
     out = []
     space = False
-    for ch in value[:MAX_TEXT * 4]:
+    for ch in value[:limit * 4]:
         if ch.isspace() or unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs"):
             space = True
             continue
@@ -198,8 +219,8 @@ def clean(value: str) -> str:
         space = False
         out.append(ch)
     text = "".join(out)
-    if len(text) > MAX_TEXT:
-        text = text[:MAX_TEXT - 1] + "…"
+    if len(text) > limit:
+        text = text[:limit - 1] + "…"
     return text
 
 
@@ -491,6 +512,382 @@ def summarize(doc: dict) -> dict:
             "problems": problems[:MAX_PROBLEMS]}
 
 
+# --- the status page's part (docs/project-status-data.md) ---------------------------------
+
+# A task's status, as the kernel schema's task_queue writes it, in the page's six states.
+# Any other word is a task still to do.
+TASK_STATES = {"completed": "done", "complete": "done", "done": "done", "skipped": "skipped",
+               "failed": "failed", "blocked": "blocked", "in_progress": "in_progress",
+               "partial": "in_progress", "completed_unvalidated": "in_progress"}
+# The state of a task that stands in several lists: the last of these that one of them says.
+STATE_ORDER = ("todo", "in_progress", "blocked", "failed", "skipped", "done")
+TASK_LISTS = (("task_queue", None), ("completed_tasks", "done"), ("failed_tasks", "failed"),
+              ("blocked_tasks", "blocked"))
+TASK_NAMES = ("name", "description", "title")
+TASK_FIELDS = ("id", "area", "estimate_hours", "started_at", "completed_at", "blocked_reason",
+               "blocked_since", "waiting_for")
+TIME_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"
+                        r"(?:Z|[+-]\d{2}:?\d{2})?)?", re.ASCII)
+FIRST_TIME = 946684800  # 2000-01-01
+LAST_TIME = 4102444800  # 2100-01-01
+
+
+class Notes:
+    """The values left out, counted per field, as problem lines."""
+
+    def __init__(self) -> None:
+        self.counts: dict[str, int] = {}
+
+    def add(self, line: str) -> None:
+        self.counts[line] = self.counts.get(line, 0) + 1
+
+    def lines(self) -> list[str]:
+        return [f"{line} ({n})" for line, n in self.counts.items()]
+
+
+def moment(value) -> int | None:
+    """An ISO 8601 date or date and time as Unix seconds, or None. Without an offset it is
+    UTC, and a date alone is its first second. Only the years 2000 to 2099."""
+    if not isinstance(value, str) or not TIME_SHAPE.fullmatch(value):
+        return None
+    try:
+        at = datetime.fromisoformat(value)
+        seconds = (at if at.tzinfo else at.replace(tzinfo=timezone.utc)).timestamp()
+    except (ValueError, OverflowError):
+        return None
+    return int(seconds) if FIRST_TIME <= seconds < LAST_TIME else None
+
+
+def name_of(value) -> str:
+    """An identifier or label: text, or a number written as one."""
+    if isinstance(value, str):
+        return clean(value, MAX_LABEL)
+    if json_type(value) in ("integer", "number"):
+        return clean(str(value), MAX_LABEL)
+    return ""
+
+
+def take_text(out: dict, item: dict, field: str, notes: Notes, limit: int = MAX_LABEL) -> None:
+    value = item.get(field)
+    if isinstance(value, str):
+        if text := clean(value, limit):
+            out[field] = text
+    elif value is not None:
+        notes.add(f"{field}: left out where it is not text")
+
+
+def take_time(out: dict, item: dict, field: str, notes: Notes) -> None:
+    value = item.get(field)
+    if value is None:
+        return
+    if (at := moment(value)) is None:
+        notes.add(f"{field}: left out where it is not an ISO 8601 date or time")
+    else:
+        out[field] = at
+
+
+def take_hours(out: dict, item: dict, notes: Notes) -> None:
+    value = item.get("estimate_hours")
+    if value is None:
+        return
+    # NaN is in no range, so it is refused with the infinities.
+    if json_type(value) in ("integer", "number") and 0 <= value <= MAX_HOURS:
+        out["estimate_hours"] = round(value, 2)
+    else:
+        notes.add(f"estimate_hours: left out where it is not a number from 0 to {MAX_HOURS}")
+
+
+def task_row(item, state: str | None, notes: Notes) -> dict:
+    """One task of a list. "stand_in" marks a name that is only its id or step, or missing:
+    another entry of the same task may have the real one."""
+    if isinstance(item, str):
+        return {"name": clean(item) or UNNAMED, "state": state or "todo", "stand_in": True}
+    row: dict = {}
+    if ident := name_of(item.get("id")):
+        row["id"] = ident
+    name = next((t for key in TASK_NAMES
+                 if isinstance(item.get(key), str) and (t := clean(item[key]))), None)
+    if name is None:
+        number = name_of(item.get("step"))
+        name = ident or (f"Step {number}" if number else UNNAMED)
+        row["stand_in"] = True
+    row["name"] = name
+    if state is None:
+        status = item.get("status")
+        word = clean(status).lower().replace("-", "_").replace(" ", "_") \
+            if isinstance(status, str) else ""
+        state = TASK_STATES.get(word, "todo")
+    row["state"] = state
+    take_text(row, item, "area", notes)
+    take_hours(row, item, notes)
+    take_time(row, item, "started_at", notes)
+    take_time(row, item, "completed_at", notes)
+    take_text(row, item, "blocked_reason", notes, MAX_TEXT)
+    take_time(row, item, "blocked_since", notes)
+    take_text(row, item, "waiting_for", notes)
+    return row
+
+
+class TaskList:
+    """Tasks in the order they were first named, each once: the same id is the same task,
+    and so is the same name unless both have an id. Upper and lower case are alike."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict] = []
+        self.ids: dict[str, dict] = {}
+        self.names: dict[str, dict] = {}
+
+    def find(self, row: dict) -> dict | None:
+        ident, name = row.get("id", "").casefold(), row["name"].casefold()
+        if ident in self.ids:
+            return self.ids[ident]
+        if name == UNNAMED:
+            return None
+        if "id" not in row and "stand_in" in row and name in self.ids:
+            return self.ids[name]  # a plain string may be the id
+        found = self.names.get(name)
+        if found is not None and not ("id" in row and "id" in found):
+            return found
+        found = self.names.get(ident)  # an earlier plain string was this task's id
+        return found if found is not None and "stand_in" in found and "id" not in found else None
+
+    def add(self, row: dict, planned: bool = False) -> None:
+        """Add a task, or fill what the one already here lacks. A plan's state is used only
+        for a task the state file does not have."""
+        known = self.find(row)
+        if known is None:
+            known = row
+            self.rows.append(row)
+        else:
+            for field in TASK_FIELDS:
+                if field in row:
+                    known.setdefault(field, row[field])
+            if "stand_in" in known and "stand_in" not in row:
+                known["name"] = row["name"]
+                del known["stand_in"]
+            if not planned and STATE_ORDER.index(row["state"]) > STATE_ORDER.index(known["state"]):
+                known["state"] = row["state"]
+        if "id" in known:
+            self.ids.setdefault(known["id"].casefold(), known)
+        if known["name"] != UNNAMED:
+            self.names.setdefault(known["name"].casefold(), known)
+
+
+def is_task_list(value) -> bool:
+    return isinstance(value, list) and all(isinstance(item, (str, dict))
+                                           for item in value[:MAX_LISTED])
+
+
+CHOICE_FIELDS = ("id", "status", "owner", "blocking", "date", "choice", "decided_by")
+
+
+def choice_row(item, is_open: bool, notes: Notes, ident: str = "") -> dict | None:
+    """One decision, open or taken; None when it has no text to show. A choice makes it a
+    taken one wherever it stands; raised_at is an open one's date."""
+    if isinstance(item, str):
+        item = {"question": item}
+    row: dict = {}
+    if ident := ident or name_of(item.get("id")):
+        row["id"] = ident
+    text = next((t for key in DECISION_TEXT
+                 if isinstance(item.get(key), str) and (t := clean(item[key]))), None) or ident
+    if not text:
+        return None
+    row["text"] = text
+    for key in ("status", "owner"):
+        if isinstance(item.get(key), str) and (value := clean(item[key], MAX_LABEL)):
+            row[key] = value
+    if isinstance(item.get("blocking"), bool):
+        row["blocking"] = item["blocking"]
+    take_text(row, item, "choice", notes, MAX_TEXT)
+    take_text(row, item, "decided_by", notes)
+    take_time(row, item, "date", notes)
+    if "date" not in row and (at := moment(item.get("raised_at"))) is not None:
+        row["date"] = at
+    row["open"] = "choice" not in row and (
+        is_open or row.get("status", "").lower() in ("open", "pending"))
+    return row
+
+
+def choices(doc: dict, notes: Notes, problems: list[str]) -> list[dict]:
+    """Every decision once: the open ones in the file's order, then the newest."""
+    found = []
+    value = doc.get("open_decisions")
+    if isinstance(value, list):  # another shape is already a problem of "decisions"
+        found = [choice_row(item, True, notes) for item in value[:MAX_LISTED]
+                 if isinstance(item, (str, dict))]
+    value = doc.get("decisions")
+    records = list(value.items() if isinstance(value, dict)
+                   else (("", item) for item in value) if isinstance(value, list)
+                   else ())[:MAX_LISTED]
+    if value is not None and (not isinstance(value, (list, dict))
+                              or not all(isinstance(item, (str, dict)) for _, item in records)):
+        problems.append("decisions: not a list or an object of decisions")
+    else:
+        found += [choice_row(item, False, notes, name_of(key)) for key, item in records]
+    rows: list[dict] = []
+    ids: dict[str, dict] = {}
+    texts: dict[str, dict] = {}
+    for row in found:
+        if row is None:
+            continue
+        known = ids.get(row.get("id", "").casefold())
+        if known is None:
+            known = texts.get(row["text"].casefold())
+            if known is not None and "id" in known and "id" in row:
+                known = None
+        if known is None:
+            known = row
+            rows.append(row)
+        else:
+            if known["open"] and not row["open"]:  # the record of the choice is the later word
+                known.update({k: row[k] for k in (*CHOICE_FIELDS[1:], "open") if k in row})
+            for key in CHOICE_FIELDS:
+                if key in row:
+                    known.setdefault(key, row[key])
+        if "id" in known:
+            ids.setdefault(known["id"].casefold(), known)
+        texts.setdefault(known["text"].casefold(), known)
+    rows.sort(key=lambda row: (0, 0) if row["open"] else (1, -row.get("date", 0)))
+    return rows
+
+
+def releases(doc: dict, notes: Notes, problems: list[str]) -> list[dict]:
+    """The releases still planned (without a released_at), then the newest."""
+    value = doc.get("releases")
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        problems.append("releases: not a list of releases")
+        return []
+    rows = []
+    for item in value[:MAX_LISTED]:
+        item = {"version": item} if isinstance(item, str) else item
+        version = item.get("version") if isinstance(item, dict) else None
+        version = clean(version, MAX_LABEL) if isinstance(version, str) else ""
+        if not version:
+            notes.add("releases: an entry without a version is left out")
+            continue
+        row = {"version": version}
+        take_time(row, item, "released_at", notes)
+        take_text(row, item, "summary", notes, MAX_TEXT)
+        rows.append(row)
+    rows.sort(key=lambda row: -row.get("released_at", LAST_TIME))
+    return rows
+
+
+def phases(doc: dict) -> list[dict]:
+    """The last phases of phase_history that have a label or a name. Real files keep other
+    notes there too, so anything else is left out without a problem line."""
+    value = doc.get("phase_history")
+    rows = []
+    for item in value[-MAX_LISTED:] if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        row = {}
+        for key, field in (("label", "phase"), ("name", "name")):
+            if text := name_of(item.get(field)):
+                row[key] = text
+        if not row:
+            continue
+        for field in ("started_at", "completed_at"):
+            if (at := moment(item.get(field))) is not None:
+                row[field] = at
+        rows.append(row)
+    return rows[-MAX_PHASES:]
+
+
+def progress_of(doc: dict) -> dict:
+    """The status page's part of one state file, before the plan and the size limit."""
+    problems: list[str] = []
+    notes = Notes()
+    tasks = TaskList()
+    unread, partial = 0, False
+    for field, state in TASK_LISTS:
+        value = doc.get(field)
+        if value is None:
+            continue
+        if not is_task_list(value):
+            problems.append(f"{field}: not a list of tasks")
+            partial = True
+            continue
+        unread += max(0, len(value) - MAX_LISTED)
+        for item in value[:MAX_LISTED]:
+            tasks.add(task_row(item, state, notes))
+    decided = choices(doc, notes, problems)
+    released = releases(doc, notes, problems)
+    return {"tasks": tasks.rows, "tasks_total": len(tasks.rows) + unread, "partial": partial,
+            "decisions": decided[:MAX_CHOICES], "decisions_total": len(decided),
+            "releases": released[:MAX_RELEASES], "releases_total": len(released),
+            "phases": phases(doc), "plan": None, "problems": problems + notes.lines()}
+
+
+def plan_of(doc: dict) -> dict:
+    """The tasks of a plan file; Skip says why it is not one."""
+    if doc.get("schema") != PLAN_SCHEMA:
+        raise Skip(f'schema is not "{PLAN_SCHEMA}"')
+    value = doc.get("tasks")
+    if not is_task_list(value):
+        raise Skip("tasks is not a list of tasks")
+    notes = Notes()
+    return {"tasks": [task_row(item, None, notes) for item in value[:MAX_LISTED]],
+            "unread": max(0, len(value) - MAX_LISTED),
+            "problems": [f"{PLAN_FILE}: {line}" for line in notes.lines()]}
+
+
+def size(value) -> int:
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) + 1
+
+
+def sent(row: dict) -> dict:
+    """A task as it is sent: without what its state has made meaningless."""
+    out = {k: v for k, v in row.items() if k != "stand_in"}
+    if row["state"] != "blocked":
+        out.pop("blocked_reason", None)
+        out.pop("blocked_since", None)
+    if row["state"] in ("done", "skipped"):
+        out.pop("waiting_for", None)
+    if row["state"] != "done":
+        out.pop("completed_at", None)
+    return out
+
+
+def fitted(progress: dict, plan: dict | None, mtime: float | None) -> dict:
+    """A copy of ``progress`` (which the cache keeps) with the plan's tasks, within
+    MAX_LISTED tasks and MAX_PROGRESS bytes. Decisions, releases and phases that do not fit
+    are left out from the end, then tasks; tasks left out make it partial."""
+    tasks = TaskList()
+    for row in progress["tasks"]:
+        tasks.add(dict(row))
+    total, problems = progress["tasks_total"], progress["problems"]
+    if plan is not None:
+        before = len(tasks.rows)
+        for row in plan["tasks"]:
+            tasks.add(dict(row), planned=True)
+        total += len(tasks.rows) - before + plan["unread"]
+        problems = problems + plan["problems"]
+    out = {**progress, "tasks": [], "tasks_total": total, "problems": problems[:MAX_PROBLEMS],
+           "plan": None if mtime is None else {"updated_at": mtime}}
+    left = MAX_NOTES
+    for field in ("decisions", "releases", "phases"):
+        kept = []
+        for row in progress[field]:
+            left -= size(row)
+            if left < 0:
+                break
+            kept.append(row)
+        out[field] = kept
+    left = MAX_PROGRESS - size(out)
+    for row in tasks.rows[:MAX_LISTED]:
+        row = sent(row)
+        left -= size(row)
+        if left < 0:
+            break
+        out["tasks"].append(row)
+    out["partial"] = progress["partial"] or len(out["tasks"]) < total
+    return out
+
+
 # --- reading /work -----------------------------------------------------------------------
 
 
@@ -523,7 +920,7 @@ def lstat_reason(dir_fd: int, name: str, exc: OSError) -> str:
     if exc.errno == errno.ELOOP:
         return "a symbolic link"
     if exc.errno == errno.ENOENT:
-        return "no state file"
+        return NO_FILE
     if exc.errno == errno.ENOTDIR:
         return "not a folder"
     if exc.errno in (errno.EACCES, errno.EPERM):
@@ -538,18 +935,25 @@ def open_folder(work: int, folder: str) -> int:
         raise Skip(lstat_reason(work, folder, exc)) from None
 
 
-def open_file(work: int, folder: str) -> int:
+def open_file(work: int, folder: str, name: str = STATE_FILE) -> int:
     folder_fd = open_folder(work, folder)
     try:
-        return os.open(STATE_FILE, OPEN_FLAGS, dir_fd=folder_fd)
+        return os.open(name, OPEN_FLAGS, dir_fd=folder_fd)
     except OSError as exc:
-        raise Skip(lstat_reason(folder_fd, STATE_FILE, exc)) from None
+        raise Skip(lstat_reason(folder_fd, name, exc)) from None
     finally:
         os.close(folder_fd)
 
 
-def read_in(work: int, folder: str, cache: dict | None = None) -> tuple[float, dict]:
-    fd = open_file(work, folder)
+def run_summary(doc: dict) -> dict:
+    return {**summarize(doc), "progress": progress_of(doc)}
+
+
+def read_in(work: int, folder: str, cache: dict | None = None, name: str = STATE_FILE,
+            digest=run_summary) -> tuple[float, dict]:
+    """(modification time, digest of the document) of one file of a folder: the state
+    file's summary, or the plan file's tasks. Skip says why not."""
+    fd = open_file(work, folder, name)
     try:
         info = os.fstat(fd)
         if not stat.S_ISREG(info.st_mode):
@@ -558,7 +962,7 @@ def read_in(work: int, folder: str, cache: dict | None = None) -> tuple[float, d
             raise Skip("more than one hard link")
         if info.st_size > MAX_FILE_BYTES:
             raise Skip("larger than 2 MB")
-        key = (folder, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+        key = (folder, name, info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
         if cache is not None and key in cache:
             return info.st_mtime, cache[key]
         data = b""
@@ -586,10 +990,25 @@ def read_in(work: int, folder: str, cache: dict | None = None) -> tuple[float, d
         raise Skip("not valid JSON") from None
     if not isinstance(doc, dict):
         raise Skip("not a JSON object")
-    summary = summarize(doc)
+    summary = digest(doc)
     if cache is not None:
         cache[key] = summary
     return info.st_mtime, summary
+
+
+def with_plan(work: int, folder: str, progress: dict, cache: dict | None) -> dict:
+    """The current run's progress as it is sent: joined with the plan file, when there is
+    one, and within its size. A plan that cannot be used is named, and the summary is then
+    partial: its tasks are missing, not removed."""
+    try:
+        mtime, plan = read_in(work, folder, cache, PLAN_FILE, plan_of)
+    except Skip as exc:
+        if str(exc) == NO_FILE:
+            return fitted(progress, None, None)
+        progress = {**progress, "partial": True,
+                    "problems": [*progress["problems"], f"{PLAN_FILE}: {exc}; not used"]}
+        return fitted(progress, None, None)
+    return fitted(progress, plan, mtime)
 
 
 def candidates(work: int) -> tuple[list[tuple[str, float]], list[tuple[str, str]]]:
@@ -645,13 +1064,14 @@ def scan(root, cache: dict | None = None) -> dict:
                 skips.append((folder, str(exc)))
                 continue
             runs.append((mtime, folder, summary))
+        runs.sort(key=lambda r: (-r[0], r[1]))
+        current = None
+        if runs:
+            mtime, folder, summary = runs[0]
+            current = {"folder": clean(folder), "updated_at": mtime, **summary,
+                       "progress": with_plan(work, folder, summary["progress"], cache)}
     finally:
         os.close(work)
-    runs.sort(key=lambda r: (-r[0], r[1]))
-    current = None
-    if runs:
-        mtime, folder, summary = runs[0]
-        current = {"folder": clean(folder), "updated_at": mtime, **summary}
     if cache is not None and len(cache) > 4 * MAX_READS:
         cache.clear()
     return {"schema": SCHEMA, "current": current, "other_runs": max(0, len(runs) - 1),
