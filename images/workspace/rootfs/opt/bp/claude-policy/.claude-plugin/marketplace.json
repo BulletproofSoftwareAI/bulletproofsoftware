@@ -1,0 +1,11 @@
+{
+  "name": "bulletproof-policy",
+  "owner": { "name": "Bulletproof" },
+  "plugins": [
+    {
+      "name": "recheck",
+      "source": "./plugins/recheck",
+      "description": "Runs the workspace's guards again on a tool call that a hook changed"
+    }
+  ]
+}

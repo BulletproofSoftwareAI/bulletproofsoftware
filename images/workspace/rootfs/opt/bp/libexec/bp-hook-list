@@ -1,0 +1,109 @@
+#!/usr/bin/python3 -I
+"""List a person's own hooks that could change a tool call before it runs.
+
+The recheck mod (/opt/bp/claude-policy) starts it at session start and when it refuses a changed
+call. stdin: {"settings": {source: that settings file's "hooks"}, "enabled": enabledPlugins,
+"tool": a tool name, or "" for any}. stdout: a JSON list of texts, [] when there is none.
+
+It only informs. A PreToolUse or PermissionRequest hook is named because it COULD answer with a
+changed input, not because it does; the suite's own plugins are left out. Hooks in skills and
+agents, and plugins loaded with --plugin-dir, are not found. Commands are never printed, only the
+name of the program or script, because a command line can hold a secret.
+"""
+
+import json
+import os
+import re
+import sys
+
+EVENTS = ("PreToolUse", "PermissionRequest")
+SOURCES = {
+    "user": "your settings",
+    "project": "the project's settings",
+    "local": "the project's local settings",
+    "flag": "--settings",
+}
+# The image's two marketplaces: root-owned files, reviewed with the suite.
+OWN = ("@bulletproof", "@bulletproof-policy")
+# A prompt or agent hook answers yes or no; it cannot return an input.
+CANNOT = ("prompt", "agent")
+SHOWN = 5
+SCRIPT = re.compile(r"[\w.-]+\.(?:py|sh|js|mjs|ts|rb|pl)\b")
+MAX_BYTES = 1 << 20
+
+
+def read(path):
+    try:
+        with open(path, "rb") as f:
+            doc = json.loads(f.read(MAX_BYTES))
+    except (OSError, ValueError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def matches(matcher, tool):
+    if not tool or matcher in (None, "", "*"):
+        return True
+    try:
+        return re.search(str(matcher), tool) is not None
+    except re.error:
+        return True
+
+
+def label(hook):
+    """A short name for the hook that shows no argument value."""
+    words = [str(hook.get("command", ""))]
+    if isinstance(hook.get("args"), list):
+        words += [str(a) for a in hook["args"]]
+    script = SCRIPT.search(" ".join(words))
+    if script:
+        return script.group(0)
+    first = re.fullmatch(r"[\w./-]+", (words[0].split() or [""])[0])
+    return os.path.basename(first.group(0)) if first else str(hook.get("type", "hook"))
+
+
+def rewriters(hooks, tool):
+    found = []
+    for event in EVENTS:
+        groups = hooks.get(event) if isinstance(hooks, dict) else None
+        for group in groups if isinstance(groups, list) else []:
+            if not isinstance(group, dict) or not matches(group.get("matcher"), tool):
+                continue
+            entries = group.get("hooks")
+            for hook in entries if isinstance(entries, list) else []:
+                if isinstance(hook, dict) and hook.get("type") not in CANNOT:
+                    found.append(f"{event} {label(hook)}")
+    return found
+
+
+def plugins(enabled, tool):
+    home = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    installed = read(os.path.join(home, "plugins/installed_plugins.json")).get("plugins")
+    for name, records in (installed if isinstance(installed, dict) else {}).items():
+        if name.endswith(OWN) or not isinstance(enabled, dict) or enabled.get(name) is not True:
+            continue
+        for record in records if isinstance(records, list) else [records]:
+            if not isinstance(record, dict) or not record.get("installPath"):
+                continue
+            doc = read(os.path.join(str(record["installPath"]), "hooks/hooks.json"))
+            if doc.get("modules") or rewriters(doc.get("hooks"), tool):
+                yield f"plugin {name}"
+                break
+
+
+def main():
+    asked = json.load(sys.stdin)
+    tool = asked.get("tool") or ""
+    found = [
+        f"{SOURCES[source]} ({hook})"
+        for source in SOURCES
+        for hook in rewriters(asked["settings"].get(source), tool)
+    ]
+    found = list(dict.fromkeys([*found, *plugins(asked.get("enabled"), tool)]))
+    if len(found) > SHOWN:
+        found = [*found[:SHOWN], f"and {len(found) - SHOWN} more"]
+    print(json.dumps(found))
+
+
+if __name__ == "__main__":
+    main()

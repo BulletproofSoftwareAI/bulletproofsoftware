@@ -1,0 +1,6 @@
+{
+  "name": "recheck",
+  "version": "1.0.0",
+  "description": "Runs the workspace's guards again on a tool call that a hook changed",
+  "author": { "name": "Bulletproof" }
+}

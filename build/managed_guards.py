@@ -39,8 +39,13 @@ Usage:
       - the managed `env` pins each variable of HOOK_ENV to its value (the hook shell's PATH,
         SHELL, CLAUDE_CODE_SHELL and CLAUDE_CODE_SHELL_PREFIX, and the loader and shell
         start-up variables), so no lower settings file can choose, wrap or load the hooks' shell.
-      So none of the image's users (7300, 7400, 7401) can change a guard, the launcher or the
-      directories they are in, a guard copy is byte for byte governance's at the locked commit,
+      - opt/bp/claude-policy holds exactly POLICY_FILES in directories of UID, 0755, each a
+        regular file with one link, owned by UID, 0644, and opt/bp/libexec/bp-hook-list is
+        UID's, 0755; the recheck mod's GUARDS are the managed registrations (name and matcher,
+        in order), its limit is longer than the launcher's, and the managed file allows, adds,
+        enables and prepends that mod, with the built-in sec-default kept after it.
+      So none of the image's users (7300, 7400, 7401) can change a guard, the launcher, the
+      recheck mod or the directories they are in, a guard copy is byte for byte governance's at the locked commit,
       and the managed file starts exactly the launcher on exactly the shipped guards.
 
 Exit codes: 0 done; 1 refused; 2 usage, an unreadable file or a malformed plan.
@@ -107,6 +112,18 @@ HOOK_ENV = {
 DIR_MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
 FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
 LAUNCHER_MODE = 0o755
+# The mod that runs the guards again on a call a person's own hook changed (gap G7), and the
+# program that lists such hooks. The mod counts as the organisation's only from a folder that
+# nobody but root can change, with the managed settings below.
+POLICY_DIR = "/opt/bp/claude-policy"
+POLICY_MARKET = "bulletproof-policy"
+RECHECK = "recheck@" + POLICY_MARKET
+RECHECK_JS = "plugins/recheck/hooks/register.js"
+POLICY_FILES = (".claude-plugin/marketplace.json", "plugins/recheck/.claude-plugin/plugin.json",
+                "plugins/recheck/hooks/hooks.json", RECHECK_JS)
+HOOK_LIST = "/opt/bp/libexec/bp-hook-list"
+# prependPlugins replaces Claude Code's own list, so its built-in guard must be named too.
+PREPENDED = [RECHECK, "sec-default@builtin"]
 MAX_JSON_BYTES = 1024 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -342,6 +359,48 @@ def check_registration(managed: dict, guards: dict, launcher_limit: float,
     return bad
 
 
+def check_recheck(root: Path, managed: dict, launcher_limit: float, owner: int) -> list:
+    """The recheck mod is in place, nobody but OWNER can change it, it runs the same guards as
+    the managed hooks and the managed settings load it as the organisation's."""
+    bad: list = []
+    policy = at(root, POLICY_DIR)
+    dirs = {str(d) for f in POLICY_FILES for d in Path(f).parents}
+    for name in sorted(dirs):
+        check_chain(root, os.path.join(POLICY_DIR, name), owner, bad)
+    for name in POLICY_FILES:
+        check_node(policy / name, owner, "file", FILE_MODE, bad)
+    held = {str(p.relative_to(policy)) for p in policy.rglob("*")}
+    extra = sorted(held - set(POLICY_FILES) - dirs)
+    if extra:
+        bad.append(f"{policy} also holds {extra}")
+    check_node(at(root, HOOK_LIST), owner, "file", LAUNCHER_MODE, bad)
+    if bad:
+        return bad
+    text = (policy / RECHECK_JS).read_text(encoding="utf-8")
+    listed = re.search(r"^const GUARDS = (\[$.*?^\])$", text, re.M | re.S)
+    limit = re.search(r"^const TIMEOUT_MS = (\d+)$", text, re.M)
+    try:
+        guards = json.loads(listed.group(1)) if listed else None
+    except ValueError:
+        guards = None
+    armed = [[e["hooks"][0]["command"].rsplit(" ", 1)[-1], e["matcher"]]
+             for e in managed["hooks"][EVENT]]
+    if guards != armed:
+        bad.append(f"the recheck mod runs {guards}, the managed hooks {armed}")
+    if not limit or int(limit.group(1)) <= launcher_limit * 1000:
+        bad.append("the recheck mod's TIMEOUT_MS is not above the launcher's own limit")
+    source = {"source": "directory", "path": POLICY_DIR}
+    if source not in managed.get("strictKnownMarketplaces", []):
+        bad.append(f"the managed file does not allow the marketplace {POLICY_DIR}")
+    if managed.get("extraKnownMarketplaces") != {POLICY_MARKET: {"source": source}}:
+        bad.append(f"the managed file does not add exactly the marketplace {POLICY_MARKET}")
+    if managed.get("enabledPlugins") != {RECHECK: True}:
+        bad.append(f"the managed file does not enable exactly {RECHECK}")
+    if managed.get("prependPlugins") != PREPENDED:
+        bad.append(f"the managed file does not prepend exactly {PREPENDED}")
+    return bad
+
+
 def positive(value: object) -> bool:
     """A finite int or float above 0 (not a bool, not a string)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) \
@@ -391,8 +450,12 @@ def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
                     bad.append(f"the launcher's {n} ({value!r}) is not a number greater than 0")
             if all(positive(v) for v in limits):
                 timeout_s, reap_s = limits
-                bad += check_registration(managed, guards, timeout_s + 2 * reap_s,
-                                          documented_matchers(staged / "guards" / "README.md"))
+                limit = timeout_s + 2 * reap_s
+                wrong = check_registration(managed, guards, limit,
+                                           documented_matchers(staged / "guards" / "README.md"))
+                bad += wrong
+                if not wrong:  # it reads the registrations just checked
+                    bad += check_recheck(root, managed, limit, owner)
     libraries = documented_libraries(staged / "guards" / "README.md")
     for name in LIBRARIES:
         if name not in libraries:

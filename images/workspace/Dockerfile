@@ -356,10 +356,17 @@ assert isinstance(d, dict) and d, "the managed file is not a JSON object"' "$f";
 # managed hook list that does not start exactly the launcher's guards with the matcher
 # governance's guards/README.md documents for each, and a managed env that does not pin the
 # hooks' shell variables (PATH, SHELL, CLAUDE_CODE_SHELL, CLAUDE_CODE_SHELL_PREFIX, the loader's).
+# /opt/bp/claude-policy: the recheck mod, which runs the same guards again on a tool call that a
+# person's own hook changed (gap G7). Claude Code treats it as the organisation's only from a
+# folder nobody but root can change; verify checks that, and that it runs the managed guards.
 RUN --mount=type=bind,from=bpcomponents,source=governance,target=/tmp/bp-governance \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     set -eu; \
     chown 0:0 /opt/bp/libexec/bp-guard-run; chmod 0755 /opt/bp/libexec/bp-guard-run; \
+    chown 0:0 /opt/bp/libexec/bp-hook-list; chmod 0755 /opt/bp/libexec/bp-hook-list; \
+    chown -R 0:0 /opt/bp/claude-policy; \
+    find /opt/bp/claude-policy -type d -exec chmod 0755 {} +; \
+    find /opt/bp/claude-policy -type f -exec chmod 0644 {} +; \
     python3 -I -B /tmp/bp-build/managed_guards.py install /tmp/bp-governance / \
       /tmp/bp-build/components/claude-seed.json; \
     python3 -I -B /tmp/bp-build/managed_guards.py verify /tmp/bp-governance / \
