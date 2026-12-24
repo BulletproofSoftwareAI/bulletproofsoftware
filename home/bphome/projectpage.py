@@ -27,6 +27,8 @@ MAX_BACK_DAYS = 400
 DAY_STEPS = (1, 2, 7, 14, 28, 56, 91, 182, 365, 730, 1825)
 MAX_DIAMONDS = 12
 UNKNOWN = "Not known"
+MAX_LINE = 70  # characters that fit in two lines on a phone; a longer text can be opened
+MAX_DECIDED = 5  # the decided ones that are listed before "Show more"
 MAX_PILL = 24  # characters of a name beside a title; the line below has all of it
 INCOMPLETE = "Listed tasks only, may be incomplete"
 
@@ -150,6 +152,17 @@ def lines(points: list[tuple[float, float] | None], stairs: bool) -> str:
             out.append(f"L{x * 10:.1f} {y:.1f}")
         pen = True
     return "".join(out)
+
+
+def progress_line(chart: dict, now: float) -> str:
+    """The chart of less than two days, as a sentence."""
+    day, unit = chart["days"][-1], chart["unit"][:-1]
+    said = "What is done is not known" if None in (day["done"], day["planned"]) else \
+        f"{number(day['done'])} of {amount(day['planned'], unit)} done"
+    since = "Nothing is recorded yet" if chart["since"] is None else \
+        f"Recorded since {day_text(chart['since'], now)}"
+    more = "" if chart["recorded_until"] else "; the chart starts with the second day"
+    return f"{said}. {since}{more}."
 
 
 def progress_chart(status: dict, now: float) -> dict | None:
@@ -316,6 +329,8 @@ def no_tasks_text(live: dict) -> str:
 def finish_of(live: dict, now: float) -> dict:
     """The "Likely finish" tile: a date, or why there is none."""
     end, recent = live["forecast"], live["recent"]
+    if end["state"] == "no_estimates" and not live["estimated"]:
+        return {"value": "No forecast", "note": "Tasks have no hour estimates."}
     if end["state"] == "known":
         days = end["pace_days"]
         pace = f"at the pace of the last {days} days" if days > 1 else "at the pace of today"
@@ -348,7 +363,8 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
         note = (f"{number(done['hours_done'])} of {number(done['hours_total'])} estimated hours, "
                 f"{tasks}")
     else:
-        note = f"{tasks}. Counted by tasks, because some have no hour estimate."
+        note = f"{tasks}. Counted by tasks, because some have no hour estimate." \
+            if live["estimated"] else tasks
     if done["partial"] and done["tasks_total"]:
         note = f"Of the listed tasks: {note}"
     mine = [w for w in live["waits"]["items"] if w["who"] == "you"]
@@ -372,7 +388,7 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
         "you": number(live["waits"]["counts"]["you"]),
         "you_note": ". ".join(filter(None, you + limits)),
         "named": named_text(live["waits"]["named"], more=live["waits"]["counts"]["you"] > 0),
-        "blocked": plural(blocked["total"], "task"),
+        "blocked": plural(live["task_states"]["blocked"], "task"),
         "blocked_note": ". ".join(filter(None, [", ".join(parts), *limits])),
         "by_you": by_you, "recent": amount(week, unit),
         "recent_note": ". ".join([
@@ -418,6 +434,22 @@ def wait_text(wait: dict, unit: str) -> str:
     return ". ".join(out)
 
 
+def decision_notes(decision: dict) -> str:
+    """The small line of a decision. The template writes it as text."""
+    out = [f"{label}: {decision[key]}." for key, label in
+           (("status", "Status"), ("owner", "Owner"), ("decided_by", "Decided by"))
+           if decision[key]]
+    if decision["open"] and decision["blocking"]:
+        out.append("Blocks the run.")
+    return " ".join(out)
+
+
+def is_long(*texts: str) -> bool:
+    """Whether one of an entry's texts may take more than two lines, so that the entry gets a
+    "Show all". The server does not know the width; project.js takes it back where all fits."""
+    return any(len(text) > MAX_LINE for text in texts)
+
+
 def task_bar(states: dict[str, int]) -> list[dict]:
     """The tasks by state as parts of one bar. Skipped tasks are no work and not in it."""
     total, x, out = sum(states[k] for k, _ in STATES), 0.0, []
@@ -435,15 +467,18 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
     """Everything templates/project.html draws below the band. "live" is None whenever the
     data's is; the decisions come from the band when an older exporter sends no details."""
     live, waiting = status["live"], status["approvals_waiting"]
-    chart = progress_chart(status, now)
-    until = status["chart"]["recorded_until"] if chart else None
-    out = {"live": None, "chart": chart, "timeline": None, "plot_h": PLOT_H,
+    known = status["chart"]
+    chart = progress_chart(status, now) if known and len(known["days"]) > 1 else None
+    until = known["recorded_until"] if known else None
+    out = {"live": None, "chart": chart,
+           "progress": progress_line(known, now) if known and not chart else None,
+           "timeline": None, "plot_h": PLOT_H,
            "recorded_until": None if until is None else
            f"{day_text(day_of(until), now)}, {clock(until)}",
            "approvals": f"{plural(waiting, 'approval')} {'waits' if waiting == 1 else 'wait'} "
                         "for you" if waiting else "none waits for you",
            "unread": live["unread"] if live else [], "decisions": None, "decision_links": None,
-           "decisions_more": 0}
+           "decided_more": [], "decisions_more": 0}
     found = live["decisions"]["items"] if live else []
     if found:
         out["decisions_more"] = live["decisions"]["total"] - len(found)
@@ -454,9 +489,14 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
         out["decisions_more"] = band["decisions_more"]
     if found:
         wanted = {"all": (True, False), "open": (True,), "decided": (False,)}[choice["decisions"]]
-        out["decisions"] = [{**d, "when": past_text(d["date"], now),
-                             "waits_for": short_name(d["owner"] or "")} for d in found
-                            if d["open"] in wanted]
+        rows = [{**d, "when": past_text(d["date"], now),
+                 "waits_for": short_name(d["owner"] or ""),
+                 "notes": (notes := decision_notes(d)),
+                 "long": is_long(d["text"], f"Choice: {d['choice'] or ''}", notes)}
+                for d in found if d["open"] in wanted]
+        opened, taken = ([d for d in rows if d["open"] is state] for state in (True, False))
+        out["decisions"] = opened + taken[:MAX_DECIDED]
+        out["decided_more"] = taken[MAX_DECIDED:]
         if len({d["open"] for d in found}) == 2 or choice["decisions"] != "all":
             out["decision_links"] = links("decisions", choice, None)
     if live is None:
@@ -476,8 +516,8 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
         "problems": [p for p in live["problems"] if p not in in_band],
         "changed": live["last_change"]["text"], "read_at": clock(now), "unit": unit,
         "glance": glance_of(live, unit, now), "dated": live["forecast"]["state"] == "known",
-        "waits": [{**w, "when": past_text(w["since"], now), "text": wait_text(w, unit)}
-                  for w in waits],
+        "waits": [{**w, "when": past_text(w["since"], now), "text": (line := wait_text(w, unit)),
+                   "long": is_long(w["title"], f"Agents {line}")} for w in waits],
         "waits_more": counts[choice["waits"]] - len(waits),
         "waits_empty": {"all": "Nothing waits.", "you": "Nothing waits for you." if not named else
                         f"Nothing is marked as waiting for you. {named}.",

@@ -460,7 +460,7 @@ def gates(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
 # kernel schema says strings; real state files write objects, with any of these keys. The
 # text shown is the first non-empty one of DECISION_TEXT; id, status and owner are carried
 # as text; blocking only as a boolean. Nothing else of an object is read.
-DECISION_TEXT = ("question", "decision", "detail")
+DECISION_TEXT = ("question", "decision", "detail", "topic", "text", "ruling")
 DECISION_NOTES = ("id", "status", "owner")
 # A status that settles a question is one of these words, alone or with a date or an id; real
 # files explain it after a colon or in brackets ("resolved: Ann chose ...").
@@ -627,7 +627,7 @@ def task_row(item, state: str | None, notes: Notes) -> dict:
     if isinstance(item, str):
         return {"name": clean(item) or UNNAMED, "state": state or "todo", "stand_in": True}
     row: dict = {}
-    if ident := name_of(item.get("id")):
+    if ident := name_of(item.get("id")) or name_of(item.get("task_id")):
         row["id"] = ident
     name = next((t for key in TASK_NAMES
                  if isinstance(item.get(key), str) and (t := clean(item[key]))), None)
@@ -831,8 +831,9 @@ def choice_row(item, is_open: bool, notes: Notes, ident: str = "") -> dict | Non
     row: dict = {}
     if ident := ident or name_of(item.get("id")):
         row["id"] = ident
-    text = next((t for key in DECISION_TEXT
-                 if isinstance(item.get(key), str) and (t := clean(item[key]))), None) or ident
+    field, text = next(((key, t) for key in DECISION_TEXT
+                        if isinstance(item.get(key), str) and (t := clean(item[key]))),
+                       (None, ident))
     if not text:
         return None
     row["text"] = text
@@ -853,9 +854,10 @@ def choice_row(item, is_open: bool, notes: Notes, ident: str = "") -> dict | Non
     if "choice" in row and undecided(row["choice"]):
         del row["choice"]
         waiting = True
-    if "choice" not in row and (settled or not status) \
-            and isinstance(item.get("resolution"), str) \
-            and (value := clean(item["resolution"], MAX_TEXT)):
+    # A ruling is the answer to the text above it, unless it is that text itself.
+    value = next((t for key in ("resolution", "ruling") if key != field
+                  and isinstance(item.get(key), str) and (t := clean(item[key], MAX_TEXT))), None)
+    if "choice" not in row and (settled or not status) and value:
         if undecided(value):
             waiting = True
         elif not waiting:

@@ -117,9 +117,11 @@ h1,h2,h3,p{margin:0}
 .band-main{min-width:0}
 .band .eyebrow{font-size:12.5px;font-weight:600;letter-spacing:.06em;text-transform:uppercase;color:var(--band-ink-2);margin:0 0 6px}
 .panel.band h2{overflow-wrap:anywhere;min-width:0}
-.track{list-style:none;margin:28px 0 0;padding:0;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);position:relative}
-.track::before{content:"";position:absolute;left:0;right:0;top:13px;height:2px;background:var(--band-line)}
-.track li{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;position:relative;z-index:1;min-width:0;padding:0 2px}
+/* the track scrolls inside itself when its steps have no room; the padding is for the current
+   node's ring, which the scroll box would cut */
+.track-box{position:relative;margin-top:18px}
+.track{list-style:none;margin:0;padding:10px 0 6px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(88px,1fr);overflow-x:auto;background:linear-gradient(var(--band-line),var(--band-line)) 0 23px/100% 2px no-repeat}
+.track li{display:flex;flex-direction:column;align-items:center;gap:8px;text-align:center;min-width:0;padding:0 4px}
 .track .node{width:28px;height:28px;border-radius:50%;border:2px solid var(--band-line);background:var(--band);display:grid;place-items:center;font:600 12px var(--fig);color:var(--band-ink-2);overflow:hidden}
 .track li[data-state="done"] .node{background:var(--band-fill);border-color:var(--band-fill);color:var(--band-ink)}
 /* the check of a done milestone, drawn, so it never depends on a font's glyphs */
@@ -127,7 +129,13 @@ h1,h2,h3,p{margin:0}
 .track li[data-state="current"] .node{background:var(--band-fill);border-color:var(--band-ink);color:var(--band-ink);box-shadow:0 0 0 5px rgba(37,99,235,.35)}
 @media (prefers-reduced-motion:no-preference){.track li[data-state="current"] .node{animation:beat 2.4s ease-in-out infinite}}
 @keyframes beat{50%{box-shadow:0 0 0 10px rgba(37,99,235,.08)}}
-.track .ms{font-size:11.5px;line-height:1.25;color:var(--band-ink-2);overflow-wrap:anywhere;min-width:0}
+.track .ms{font-size:11.5px;line-height:1.25;color:var(--band-ink-2);max-width:100%;overflow:hidden;text-overflow:ellipsis}
+/* a track that scrolls starts with the current step in the middle (in a browser without it, at
+   the first step) */
+.track li[data-state="current"]{scroll-initial-target:nearest;scroll-snap-align:center}
+/* the full name of a shortened one: for screen readers always, and below the track for its step */
+.track .full{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+.track li:hover .full,.track li:focus .full{left:0;top:100%;z-index:2;width:max-content;max-width:100%;height:auto;clip-path:none;padding:8px 12px;border:1px solid var(--band-line);border-radius:8px;background:var(--band);color:var(--band-ink);font-size:13px;line-height:1.4;text-align:left;overflow-wrap:anywhere}
 .track li[data-state="done"] .ms,.track li[data-state="current"] .ms{color:var(--band-ink)}
 .track li[data-state="current"] .ms{font-weight:600}
 .band .counts{margin:22px 0 0;font:600 15px var(--fig);color:var(--band-ink)}
@@ -317,7 +325,6 @@ h1,h2,h3,p{margin:0}
   .page{padding:16px}
   .panel.band{padding:22px 18px}
   .panel.band h2{font-size:24px}
-  .track{grid-auto-columns:64px;overflow-x:auto;padding-bottom:6px}
   /* W24: a mocked view's row labels give the text more room, and a row wraps its figure under the text */
   .preview .rows .src{width:84px}
   .preview .rows li{flex-wrap:wrap}
@@ -429,7 +436,9 @@ h1,h2,h3,p{margin:0}
 .status > .panel > .cap{margin-top:10px}
 .status h3{margin:20px 0 8px;font-size:13px;font-weight:650;color:var(--ink-2)}
 .status .none{font-size:14px;color:var(--ink-2)}
-.cell{display:grid;min-width:0}
+/* the panels keep their own height, and short ones share a column */
+.grid.status{align-items:start}
+.col{display:flex;flex-direction:column;gap:18px;min-width:0}
 .status .view{min-height:0}
 .status .view .empty{min-height:104px;font-size:13.5px}
 .state-card{border-left:4px solid var(--hold)}
@@ -466,6 +475,13 @@ h1,h2,h3,p{margin:0}
 .status .rows p.cap{color:var(--ink-3)}
 .status .rows .side{grid-column:2;grid-row:1 / span 3;display:flex;flex-direction:column;align-items:flex-end;gap:3px;font-size:13px;color:var(--ink-2);text-align:right}
 .status .rows .side a{font-weight:600;padding:3px 0}
+/* a long entry: two lines of each of its texts until it is opened */
+.long summary{list-style:none;cursor:pointer;overflow-wrap:anywhere}
+.long summary::-webkit-details-marker{display:none}
+details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
+.long .all,.more > summary{color:var(--blue-deep);font-size:13px;font-weight:600}
+.long[open] .shut,.long:not([open]) .opened,.long[data-fits] .all{display:none}
+.more > summary{cursor:pointer;padding:9px 0;border-top:1px solid var(--line-2)}
 .status .areas{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,auto) minmax(60px,1fr) auto;gap:11px 14px;align-items:center;font-size:14px}
 .status .areas li{display:contents}
 .status .areas .n{max-width:16em;overflow-wrap:anywhere}
@@ -544,5 +560,8 @@ h1,h2,h3,p{margin:0}
   .asof{padding:10px 16px}
   .picks{margin-left:0;flex-basis:100%}
   .status .rows .side{max-width:112px}
+  /* who a thing waits for: a line of its own under the title */
+  [data-panel="waits"] .rows li,[data-panel="decisions"] .rows li{grid-template-columns:minmax(0,1fr)}
+  [data-panel="waits"] .rows .side,[data-panel="decisions"] .rows .side{grid-column:1;grid-row:auto;max-width:none;flex-flow:row wrap;align-items:center;gap:2px 10px;text-align:left}
   .chart .minor{display:none}
 }

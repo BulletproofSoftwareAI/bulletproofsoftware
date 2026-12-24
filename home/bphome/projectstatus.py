@@ -38,7 +38,7 @@ from .approvals import _when as approval_time
 from .audit import (APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED, LOG_FILE, ROTATE_BYTES,
                     SERVICE)
 from .collector import describe, log
-from .project import MAX_TIME, TASK_STATES, age
+from .project import MAX_TIME, TASK_STATES, age, task_counts
 from .store import Store, StoreError
 
 SCHEMA = "bp-project-history/1"
@@ -168,11 +168,12 @@ def with_times(tasks: list[dict], history: dict | None, now: float
 def totals(rows: list[dict]) -> dict:
     """What is done and what there is, without the skipped tasks. The hours only when every
     task has an estimate and they are not all zero."""
+    counts = task_counts(rows)
     counted = [r for r in rows if r["state"] != "skipped"]
     done = [r for r in counted if r["state"] == "done"]
     total = sum(cents(r["hours"]) for r in counted)
     known = total > 0 and all(r["hours"] is not None for r in counted)
-    return {"tasks_done": len(done), "tasks_total": len(counted),
+    return {"tasks_done": counts["done"], "tasks_total": sum(counts.values()) - counts["skipped"],
             "hours_done": hours(sum(cents(r["hours"]) for r in done)) if known else None,
             "hours_total": hours(total) if known else None}
 
@@ -795,6 +796,8 @@ def chart_of(history: dict | None, rows: list[dict], total: dict | None, now: fl
                        "planned": known[f"{unit}_total"]})
         day = day_after(day, 1)
     return {"unit": unit, "days": points,
+            "since": min((d["day"] for d in history["days"] if d["day"] <= last), default=None)
+            if history else None,
             "recorded_until": None if total is not None else
             min(int(now), history.get("seen_at", history["recorded_at"]))}
 
@@ -850,11 +853,12 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
         "complete": {"percent": None if partial else by_basis,
                      "percent_by_tasks": None if partial else by_tasks, **total,
                      "partial": partial is not None},
+        "estimated": any(r["hours"] is not None for r in rows if r["state"] != "skipped"),
         "forecast": end,
         "recent": {"last_7_days": week(per_day[WEEK:]), "7_days_before": week(per_day[:WEEK]),
                    "undated": sum(r["state"] == "done" and r["done_at"] is None for r in rows)},
         "areas": areas,
-        "task_states": {s: sum(1 for r in rows if r["state"] == s) for s in TASK_STATES},
+        "task_states": task_counts(rows),
         "waits": waits_of(rows, progress["decisions"], approvals, by_hours),
         "blockers": blockers_of(rows, now),
         "timeline": timeline_of(areas, now) if end["state"] in ("known", "finished") else None,

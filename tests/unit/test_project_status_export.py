@@ -860,3 +860,44 @@ def test_a_state_file_renamed_to_the_plan_is_not_read_from_the_cache_as_one(ps, 
     out = ps.scan(tmp_path, cache)["current"]["progress"]
     assert [t["name"] for t in out["tasks"]] == ["Two"] and out["partial"] is True
     assert any(PLAN in line for line in out["problems"])
+
+
+# --- the first run on real projects ------------------------------------------------------
+
+
+@pytest.mark.parametrize("item, text, choice", [
+    ({"id": "R-1", "topic": "Bot", "ruling": "Reuse the old one"}, "Bot", "Reuse the old one"),
+    ({"id": "R-2", "ruling": "Accept the risk"}, "Accept the risk", None),
+    ({"id": "R-3", "text": "Fix the path"}, "Fix the path", None),
+    ({"id": "R-4", "topic": "Bot", "text": "Which bot?"}, "Bot", None),
+    ({"id": "R-5", "text": "Which bot?", "ruling": "The old one"}, "Which bot?", "The old one"),
+    ({"id": "R-6", "question": "Which?", "topic": "Bot", "choice": "B", "ruling": "A"},
+     "Which?", "B"),
+    ({"id": "R-7", "detail": "Why", "topic": "Bot"}, "Why", None),
+    ({"id": "R-8", "topic": " ", "text": 7, "ruling": "Yes"}, "Yes", None),
+    ({"id": "R-9"}, "R-9", None)])
+def test_a_decision_is_never_only_its_id_when_it_has_a_text(ps, tmp_path, item, text, choice):
+    doc = {"decisions": [item]}
+    row, = progress(ps, tmp_path, doc)["decisions"]
+    assert (row["text"], row.get("choice"), row["open"]) == (text, choice, False)
+    row, = ps.summarize({"open_decisions": [item]})["decisions"]  # the band's own list
+    assert row["text"] == text
+
+
+def test_a_ruling_that_only_says_there_is_none_leaves_the_decision_open(ps, tmp_path):
+    rows = progress(ps, tmp_path, {"decisions": [
+        {"id": "R-1", "topic": "Bot", "ruling": "TBD"},
+        {"id": "R-2", "topic": "Key", "ruling": "Rotate it"}]})["decisions"]
+    assert {r["id"]: (r["open"], r.get("choice")) for r in rows} == \
+        {"R-1": (True, None), "R-2": (False, "Rotate it")}
+
+
+def test_task_id_is_an_id(ps, tmp_path):
+    out = progress(ps, tmp_path, {
+        "task_queue": [{"id": "T-1", "name": "Build", "status": "pending"},
+                       {"id": "T-3", "task_id": "other", "name": "Ship", "status": "pending"}],
+        "completed_tasks": [{"task_id": "T-1", "name": "Build it"}, {"task_id": "T-2"},
+                            {"task_id": 7, "name": "Test"}]})
+    assert [(t.get("id"), t["name"], t["state"]) for t in out["tasks"]] == [
+        ("T-1", "Build", "done"), ("T-3", "Ship", "todo"), ("T-2", "T-2", "done"),
+        ("7", "Test", "done")]

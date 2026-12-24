@@ -20,7 +20,7 @@ Names already in the kernel's `workflow-state.schema.json` are reused.
 | a decision | `choice`, `decided_by` | text | new |
 | the file | `releases` | list of `{version, released_at, summary}`; without `released_at` it is planned | new |
 
-A task is an entry of `task_queue`, `completed_tasks`, `failed_tasks` or `blocked_tasks`: an object, or a plain string that is its id or name. Its name is `name`, else `description`, else `title`. A decision is an entry of `open_decisions`, or of `decisions` (a list, or an object from id to record); its text is `question`, else `decision`, else `detail`. Phases come from `phase_history`: `phase`, `name`, `started_at`, `completed_at`.
+A task is an entry of `task_queue`, `completed_tasks`, `failed_tasks` or `blocked_tasks`: an object, or a plain string that is its id or name. Its id is `id`, else `task_id`; its name is `name`, else `description`, else `title`. A decision is an entry of `open_decisions`, or of `decisions` (a list, or an object from id to record); its text is the first of `question`, `decision`, `detail`, `topic`, `text` and `ruling` that has any, and its id only when none has. Phases come from `phase_history`: `phase`, `name`, `started_at`, `completed_at`.
 
 A time is an ISO 8601 date (`2026-12-01`, its first second) or date and time (`2026-12-01T10:00:00Z`), in the years 2000 to 2099. Without an offset it is UTC.
 
@@ -70,7 +70,7 @@ An entry of `open_decisions` is open, and a record in `decisions` is decided, un
 
 Any other status, such as `closed for now`, `resolved by Ann` or `largely resolved`, leaves the entry what its list makes it: open in `open_decisions`, decided in `decisions`. A record in `decisions` is open when its status begins with `open`, `reopened`, `pending` or one of those doubts, or when it begins with a finished word and has a doubt before the explanation (`approved pending legal`) or at its beginning. Every status is sent and shown.
 
-`resolution` is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `resolved: false` keeps an entry without a `choice` open. So does a choice or a resolution that is only a placeholder (`TBD`, `none`, `n/a`, `unknown`) or begins with one of the doubts above (`to be decided`, `pending legal`); `None of the two` is a choice. `raised_at` is the date of an open one only.
+`resolution`, else a `ruling` that is not already the text, is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `resolved: false` keeps an entry without a `choice` open. So does a choice or a resolution that is only a placeholder (`TBD`, `none`, `n/a`, `unknown`) or begins with one of the doubts above (`to be decided`, `pending legal`); `None of the two` is a choice. `raised_at` is the date of an open one only.
 
 ## The plan file
 

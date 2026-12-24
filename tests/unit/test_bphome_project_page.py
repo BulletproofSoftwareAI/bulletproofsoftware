@@ -22,7 +22,7 @@ from test_bphome_project_status import (DAY, NOW, at, finished, mockup_tasks, pa
                                         recorded, request, summary, task)
 
 from bphome import projectpage  # noqa: E402
-from bphome.project import band_view  # noqa: E402
+from bphome.project import band_view, normalize  # noqa: E402
 from bphome.projectpage import page_view, picked  # noqa: E402
 
 TEMPLATE = Path(home_app.STATIC_DIR).with_name("templates") / "project.html"
@@ -141,8 +141,11 @@ def test_an_older_exporter_keeps_the_decisions_and_says_why_the_rest_is_missing(
 def test_without_estimates_everything_is_counted_by_tasks():
     text = drawn(summary(mockup_tasks(estimates=False), **MOCK))
     glance = plain(panel(text, "glance"))
-    assert "61%" in glance and "28 of 46 tasks" in glance and "no hour estimate" in glance
-    assert "Likely finish Not known" in glance and "timeline" not in panels(text)
+    assert "61%" in glance and "28 of 46 tasks" in glance and "timeline" not in panels(text)
+    assert "Likely finish No forecast Tasks have no hour estimates." in glance
+    assert plain(text).count("hour estimate") == 1, "said once"
+    some = plain(panel(drawn(summary([*mockup_tasks(), task("new")])), "glance"))
+    assert "some have no hour estimate" in some and "Needs an hour estimate on every task" in some
     assert "forecast" not in plain(panel(text, "progress")).lower()
     for name in panels(text) - {"project"}:
         assert not re.search(r"\d hours?\b", plain(panel(text, name))), name
@@ -606,3 +609,109 @@ def test_the_timeline_s_dates_say_which_end_is_a_forecast():
     assert "Until 14 Mar (forecast)" in said
     assert "14 Mar to 18 Mar (forecast)" in said
     assert "23 Feb to 12 Mar" in said and "23 Feb to 12 Mar (forecast)" not in said
+
+
+# --- the first run on real projects ------------------------------------------------------
+
+
+@pytest.mark.parametrize("more", [{}, {"partial": True}])
+def test_the_band_and_the_tiles_count_the_same_tasks(tmp_path, more):
+    """A task_queue holds finished and blocked tasks that no other list has."""
+    from test_project_state import load, put
+    put(tmp_path, "p", {
+        "project_name": "p", "completed_tasks": [{"id": f"c{i}", "name": f"c{i}"} for i in range(25)],
+        "blocked_tasks": [], "failed_tasks": [], "task_queue": [
+            *({"id": f"q{i}", "name": f"q{i}", "status": "completed"} for i in range(6)),
+            {"id": "q7", "name": "q7", "status": "blocked"},
+            {"id": "q8", "name": "q8", "status": "skipped"},
+            {"id": "q9", "name": "q9", "status": "pending"}]}, mtime=NOW - 60)
+    raw = load().scan(tmp_path)
+    raw["current"]["progress"].update(more)
+    text = drawn(normalize(raw, []))
+    glance, top = plain(panel(text, "glance")), plain(panel(text, "project"))
+    done, total = re.search(r"(\d+) of (\d+) tasks", glance).groups()
+    assert (done, total) == ("31", "33")
+    blocked = re.search(r"Blocked (\d+) task", glance).group(1)
+    assert blocked == "1"
+    label = "Listed tasks" if more else "Tasks"
+    assert f"{label}: {done} done, {blocked} blocked, 0 failed" in top
+
+
+LONG = "Which of the two providers should take the payments of the first version, and who signs?"
+
+
+def decided(n: int) -> list[dict]:
+    return [{"id": f"D-{i}", "text": f"Decided {i}?", "open": False} for i in range(n)]
+
+
+def test_open_decisions_come_first_and_only_five_decided_ones_are_shown():
+    rows = [*decided(8), {"id": "O-1", "text": "Still open?", "open": True}]
+    doc = summary(mockup_tasks(), decisions=rows, decisions_total=9)
+    part = panel(drawn(doc), "decisions")
+    shown, rest = part.split('<details class="more">')
+    assert shown.index("Still open?") < shown.index("Decided 0?")
+    assert shown.count("<strong>Decided ") == 5
+    assert "<summary>Show 3 more</summary>" in rest
+    assert all(f"Decided {i}?" in rest for i in (5, 6, 7))
+    doc = summary(mockup_tasks(), decisions=decided(5), decisions_total=5)
+    assert 'class="more"' not in drawn(doc)
+    many = [{"id": f"O-{i}", "text": f"Open {i}?", "open": True} for i in range(8)]
+    assert 'class="more"' not in drawn(summary(decisions=many, decisions_total=8)), "all open"
+
+
+def test_a_long_title_takes_two_lines_and_opens_without_a_script():
+    doc = summary([task(LONG, "in_progress"), task("Short", "in_progress")], decisions=[
+        {"id": "D-1", "text": LONG, "open": True},
+        {"id": "D-2", "text": "Short?", "open": False, "choice": "Yes. " + LONG},
+        {"id": "D-3", "text": "Shorter?", "open": False, "choice": "No"}], decisions_total=3)
+    text = drawn(doc)
+    for name, count in (("decisions", 2), ("waits", 2)):
+        part = panel(text, name)
+        assert part.count('<details class="long">') == count, name
+        assert part.count("Show all") == part.count("Show less") == count
+        assert LONG in html.unescape(part)
+    css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
+    assert re.search(r"details\.long:not\(\[open\]\)[^{]*\{[^}]*-webkit-line-clamp:2", css)
+
+
+def test_less_than_two_days_of_history_is_a_sentence_and_no_chart():
+    doc = summary([task("a", "done"), task("b")])
+    text = drawn(doc, recorded((doc["current"], NOW - 60)))
+    part = panel(text, "progress")
+    assert "<svg" not in part and "<table" not in part
+    assert "1 of 2 tasks done. Recorded since 12 Mar; the chart starts with the second day." \
+        in plain(part)
+    text = drawn(doc, recorded((doc["current"], NOW - DAY), (doc["current"], NOW - 60)))
+    assert "<svg" in panel(text, "progress")
+    # Nothing recorded, such as a volume that cannot be written: no date that is not true.
+    said = plain(panel(drawn(doc), "progress"))
+    assert "1 of 2 tasks done. Nothing is recorded yet" in said and "since" not in said
+
+
+def test_one_recorded_day_of_a_project_that_does_not_answer():
+    bare = summary([task("a", "done", 3), task("b", hours=4)])
+    text = drawn(bare, recorded((bare["current"], NOW - 200)), checked=NOW - 200,
+                 fetched=NOW - 200)
+    part = panel(text, "progress")
+    assert "<svg" not in part and "3 of 7 hours done. Recorded since 12 Mar" in plain(part)
+    assert "second day" not in part
+
+
+def columns(text):
+    split = re.split(r'<div class="col c([57])">', text)
+    return [(width, re.findall(r'<section class="panel[^"]*"[^>]* data-panel="([a-z]+)"', part))
+            for width, part in zip(split[1::2], split[2::2])]
+
+
+def test_the_short_panels_share_a_column():
+    assert columns(drawn(mock())) == [
+        ("7", ["waits", "progress"]), ("5", ["blockers", "areas", "timeline"]),
+        ("7", ["decisions"]), ("5", ["events", "releases"])]
+    # Without a timeline between them there is one pair, so a short column leaves no hole.
+    bare = drawn(summary([task("a", "done"), task("b")]))
+    assert 'data-panel="timeline"' not in bare
+    assert columns(bare) == [
+        ("7", ["waits", "decisions"]),
+        ("5", ["blockers", "progress", "areas", "events", "releases"])]
+    css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
+    assert re.search(r"\.grid\.status\{[^}]*align-items:start", css)

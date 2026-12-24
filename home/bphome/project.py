@@ -56,6 +56,8 @@ MAX_TIME = 4102444800  # 2100-01-01
 TASK_STATES = ("done", "in_progress", "blocked", "failed", "todo", "skipped")
 RECORD_WAIT_S = 1  # the longest the band waits for the history to be written
 STALE_AFTER_S = 30
+RUN_LIVE_S = 86400  # a run that was last updated longer ago is not called live
+MAX_STEP = 24  # characters of a milestone's name on the track
 STALE_FIX = ("The band has not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
 TOKEN_FIX = ("The home app and the exporter hold different tokens. Run docker compose up -d "
@@ -443,13 +445,34 @@ def gate_kind(value: str) -> str:
     return next((kind for kind, words in GATE_KINDS.items() if root in words), "idle")
 
 
-def tasks_line(tasks: dict) -> list[str]:
-    parts = []
+def task_counts(tasks: list[dict]) -> dict[str, int]:
+    """How many tasks are in each state: the numbers of the band and of the status page."""
+    return {state: sum(1 for t in tasks if t["state"] == state) for state in TASK_STATES}
+
+
+def tasks_line(run: dict) -> list[str]:
+    """The band's counts, from the tasks the status page counts. An older exporter sends only
+    the lengths of the state file's lists, which miss what its task_queue says."""
+    if (progress := run.get("progress")) is not None:
+        counts = task_counts(progress["tasks"])
+        return [f"{counts[k]} {k}" for k in ("done", "blocked", "failed")] \
+            if progress["tasks"] else []
+    tasks, parts = run["tasks"], []
     for key, word in (("completed", "done"), ("blocked", "blocked"), ("failed", "failed")):
         t = tasks.get(key)
         if t is not None:
             parts.append(f"{t['count']}{'+' if t['more'] else ''} {word}")
     return parts
+
+
+def short_milestone(name: str) -> str:
+    """A milestone's name as the track has room for: up to its first bracket or semicolon, and
+    whole words of at most MAX_STEP characters."""
+    short = re.split(r"[(\[{;]", name, maxsplit=1)[0].strip() or name
+    if len(short) <= MAX_STEP:
+        return short
+    cut = short[:MAX_STEP]
+    return (cut.rsplit(" ", 1)[0] if " " in cut else cut[:-1]).rstrip(" ,.:-") + "\u2026"
 
 
 def band_view(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> dict:
@@ -486,9 +509,14 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
     if cur is None:
         return {**view, "state": "empty", "word": "No run yet"}
     gates = [{**g, "kind": gate_kind(g["value"])} for g in cur["gates"] or []]
-    return {**view, "state": "run", "word": "Live", "run": cur,
-            "title": cur["name"] or cur["folder"],
-            "age": age(now - cur["updated_at"]), "gates": gates,
+    since = now - cur["updated_at"]
+    old = since > RUN_LIVE_S
+    partial = cur.get("progress") is not None and cur["progress"]["partial"]
+    return {**view, "state": "run", "word": f"Last update {age(since)}" if old else "Live",
+            "run": cur, "title": cur["name"] or cur["folder"],
+            "age": None if old else age(since), "gates": gates,
+            "milestones": [{**m, "short": short_milestone(m["name"])}
+                           for m in cur["milestones"] or []],
             "gates_more": max(0, cur["gates_total"] - len(gates)),
             "milestones_more": max(0, cur["milestones_total"] - len(cur["milestones"] or [])),
             "decisions": cur["decisions"],
@@ -497,4 +525,4 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
             "decisions_unreadable": cur["decisions"] is None and any(
                 p.startswith("open_decisions:") for p in cur["problems"]),
             "decisions_more": max(0, cur["decisions_total"] - len(cur["decisions"] or [])),
-            "tasks": tasks_line(cur["tasks"])}
+            "tasks": tasks_line(cur), "tasks_label": "Listed tasks" if partial else "Tasks"}
