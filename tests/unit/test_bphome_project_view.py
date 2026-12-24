@@ -70,13 +70,15 @@ def test_without_a_run_the_view_says_where_decisions_come_from(home):
 
 
 def test_more_decisions_than_shown_are_counted(home, tmp_path):
+    """50 are shown: since the page became the project status page (1.0.8) it takes them from
+    the summary's progress, and from the band's 24 only with an older exporter."""
     client, collector, clock, _ = home
-    run_with(tmp_path, clock, open_decisions=[f"decision {i}" for i in range(30)])
+    run_with(tmp_path, clock, open_decisions=[f"decision {i}" for i in range(56)])
     seed(home, scan(tmp_path))
     run_round(collector)
     panel = decisions_of(client.get("/project").text)
-    assert panel.count("<li") == 24
-    assert "records 6 more open decisions than shown" in panel
+    assert panel.count("<li") == 50
+    assert "records 6 more decisions than shown" in panel
 
 
 def test_decisions_are_untrusted_text(home, tmp_path, secrets_dir):

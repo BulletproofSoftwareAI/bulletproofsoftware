@@ -1,28 +1,325 @@
-{# The Project view (the owner's ruling W12, 2026-11-23): the current run in full. The band is the
-   overview's own (milestones, step, tasks, every gate, problems, other runs, skipped); below it,
-   the run's open decisions. Every value from the run is untrusted text: autoescaped, never a
-   link, class or request. #}
+{# The project status page (docs/project-status-data.md). The band is the overview's own
+   (milestones, step, tasks, every gate, problems, other runs, skipped); below it, in the order a
+   reader asks: how far, when, what waits for me, what is stuck; then the details. The numbers are
+   projectstatus.status_page's, the words and the charts' geometry projectpage.page_view's.
+   Every text from the run is untrusted: autoescaped, only ever between tags, never in an
+   attribute, link, class or request. The page only shows; it changes nothing. #}
 {% extends "base.html" %}
-{% block main %}
-{% include "band.html" %}
-<section class="panel view" data-view="/project" data-panel="decisions" aria-labelledby="decisions-title">
-<header><span class="dot" data-state="{{ 'green' if band.state == 'run' else 'none' }}" aria-hidden="true"></span><h2 id="decisions-title">Open decisions</h2></header>
-{% if band.state == "run" and band.decisions %}
-<ul class="decisions">
-{% for d in band.decisions %}
-<li{% if d.blocking %} data-blocking="true"{% endif %}><strong>{{ d.text }}</strong>{% if d.id and d.id != d.text %} <span class="cap">({{ d.id }})</span>{% endif %}
-{% if d.status or d.owner or d.blocking %}<p class="cap">{% if d.status %}Status: {{ d.status }}.{% endif %}{% if d.owner %} Owner: {{ d.owner }}.{% endif %}{% if d.blocking %} Blocks the run.{% endif %}</p>{% endif %}</li>
+{% block head %}<script src="/static/project.js" defer></script>{% endblock %}
+
+{% macro picks(links, what) %}
+<nav class="picks" aria-label="Show {{ what }}">
+{% for l in links %}
+<a href="{{ l.href }}"{% if l.on %} aria-current="true"{% endif %}>{{ l.label }}</a>
+{% endfor %}
+</nav>
+{% endmacro %}
+
+{% macro table(caption, heads, rows, figures=true) %}
+<details class="tbl"><summary>Show as a table</summary>
+<div class="scroll" role="region" aria-label="{{ caption }}" tabindex="0"><table>
+<caption class="vh">{{ caption }}</caption>
+<thead><tr>{% for h in heads %}<th scope="col"{% if figures and not loop.first %} class="num"{% endif %}>{{ h }}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for row in rows %}
+<tr>{% for cell in row %}{% if loop.first %}<th scope="row">{{ cell }}</th>{% else %}<td{% if figures %} class="num"{% endif %}>{{ cell }}</td>{% endif %}{% endfor %}</tr>
+{% endfor %}
+</tbody>
+</table></div></details>
+{% endmacro %}
+
+{% macro meter(percent) %}
+<svg class="meter-line" aria-hidden="true" focusable="false"><rect class="back" width="100%" height="8"/><rect class="fill" width="{{ percent }}%" height="8" rx="4"/></svg>
+{% endmacro %}
+
+{% macro ticks(list, y) %}
+{% for t in list %}<text class="tick{% if t.minor %} minor{% endif %}" x="{{ t.x }}%" y="{{ y }}" text-anchor="{{ t.anchor }}">{{ t.label }}</text>{% endfor %}
+{% endmacro %}
+
+{% macro progress(c, title, live) %}
+{% set units = c.unit ~ "s" %}
+<section class="panel c7" data-panel="progress" id="progress" aria-labelledby="progress-title">
+<header><h2 id="progress-title">{{ title }}</h2><span class="sub">{{ units }}</span></header>
+<div class="chart plot" role="img" aria-label="{{ units|capitalize }} done and planned per day, from {{ c.first_day }}. {{ c.reading }}.{% if c.forecast %} {{ c.forecast.likely.label }}.{% endif %}">
+<svg height="{{ view.plot_h + 56 }}" aria-hidden="true" focusable="false">
+<svg class="area" y="32" height="{{ view.plot_h + 24 }}">
+{% for r in c.rows %}<line class="gridline" x1="0" x2="100%" y1="{{ r.y }}" y2="{{ r.y }}"/><text class="tick" x="0" dx="-8" y="{{ r.y + 4 }}" text-anchor="end">{{ r.label }}</text>{% endfor %}
+{{ ticks(c.ticks, view.plot_h + 20) }}
+<svg width="100%" height="{{ view.plot_h }}" viewBox="0 0 1000 {{ view.plot_h }}" preserveAspectRatio="none">
+{% if c.forecast %}
+{% if c.forecast.fan %}<path class="fan" d="{{ c.forecast.fan }}"/>{% endif %}
+<path class="line planned" d="{{ c.forecast.goal }}"/>
+<path class="line done dashed" d="{{ c.forecast.line }}"/>
+{% endif %}
+<path class="line planned" d="{{ c.planned }}"/>
+<path class="line done" d="{{ c.done }}"/>
+</svg>
+{% if c.forecast %}
+<line class="now" x1="{{ c.today }}%" x2="{{ c.today }}%" y1="0" y2="{{ view.plot_h }}"/>
+<text class="tick" x="{{ c.today }}%" y="-6" text-anchor="{{ 'start' if c.today < 6 else 'middle' }}">Today</text>
+{% endif %}
+<g class="days">
+{% for m in c.marks %}
+<g class="day{% if loop.last %} last{% endif %}"><rect class="hit" x="{{ m.from }}%" width="{{ m.width }}%" y="0" height="{{ view.plot_h }}"/><line class="cross" x1="{{ m.x }}%" x2="{{ m.x }}%" y1="0" y2="{{ view.plot_h }}"/>{% if m.y is not none %}<circle class="on" cx="{{ m.x }}%" cy="{{ m.y }}" r="4"/>{% endif %}<text class="reading" x="0" y="-22">{{ m.reading }}</text></g>
+{% endfor %}
+</g>
+{% if c.end %}
+<circle class="dot-end" cx="{{ c.today }}%" cy="{{ c.end.y }}" r="5"/>
+<text class="strong" x="{{ c.end.x }}%" dx="{{ c.end.dx }}" y="{{ c.end.y + c.end.dy }}" text-anchor="{{ c.end.anchor }}">{{ c.end.label }}</text>
+{% endif %}
+{% if c.forecast %}
+<circle class="dot-likely" cx="{{ c.forecast.likely.x }}%" cy="{{ c.forecast.likely.y }}" r="5"/>
+<text class="strong" x="{{ c.forecast.likely.x }}%" y="{{ c.forecast.likely.y - 11 }}" text-anchor="{{ c.forecast.likely.anchor }}">{{ c.forecast.likely.label }}</text>
+{% endif %}
+</svg>
+</svg>
+</div>
+<ul class="legend">
+<li><svg class="key" aria-hidden="true" focusable="false"><path class="line done" d="M0 6H18"/></svg>{{ units|capitalize }} done</li>
+<li><svg class="key" aria-hidden="true" focusable="false"><path class="line planned" d="M0 6H18"/></svg>{{ units|capitalize }} planned</li>
+{% if c.forecast %}
+<li><svg class="key" aria-hidden="true" focusable="false"><path class="line done dashed" d="M0 6H18"/></svg>Forecast, likely</li>
+{% if c.forecast.fan %}<li><svg class="key" aria-hidden="true" focusable="false"><rect class="fan" width="18" height="12" rx="3"/></svg>Earliest to latest</li>{% endif %}
+{% endif %}
+</ul>
+{% if live and live.dated %}<p class="cap">Time spent waiting for decisions is not predicted, so open decisions can move the date.</p>{% endif %}
+{{ table(units|capitalize ~ " done and planned per day, the newest first", ["Day", units|capitalize ~ " done", units|capitalize ~ " planned"], c.table) }}
+</section>
+{% endmacro %}
+
+{% macro decisions() %}
+<div class="cell c7"><section class="panel view" data-view="/project" data-panel="decisions" id="decisions" aria-labelledby="decisions-title">
+<header><span class="dot" data-state="{{ 'green' if band.state == 'run' else 'none' }}" aria-hidden="true"></span><h2 id="decisions-title">Decisions</h2>{% if view.decision_links %}{{ picks(view.decision_links, "decisions") }}{% endif %}</header>
+{% if view.decisions %}
+<ul class="decisions rows">
+{% for d in view.decisions %}
+<li{% if d.open and d.blocking %} data-blocking="true"{% endif %}><strong>{{ d.text }}</strong>{% if d.id and d.id != d.text %} <span class="cap">({{ d.id }})</span>{% endif %}
+<span class="side"><span class="pill" data-kind="{{ 'you' if d.open else 'ok' }}">{{ "Waits for you" if d.open else "Decided" }}</span>{% if d.when %} {{ d.when }}{% endif %}</span>
+{% if d.choice %}<p>Choice: <b>{{ d.choice }}</b></p>{% endif %}
+{% if d.status or d.owner or d.decided_by or (d.open and d.blocking) %}<p class="cap">{% if d.status %}Status: {{ d.status }}.{% endif %}{% if d.owner %} Owner: {{ d.owner }}.{% endif %}{% if d.decided_by %} Decided by: {{ d.decided_by }}.{% endif %}{% if d.open and d.blocking %} Blocks the run.{% endif %}</p>{% endif %}</li>
 {% endfor %}
 </ul>
-{% if band.decisions_more %}<p class="cap">The state file records {{ band.decisions_more }} more open decisions than shown.</p>{% endif %}
-{% elif band.state == "run" and band.decisions_unreadable %}
+{% elif view.decisions is not none %}
+<p class="none">No decisions of this kind.</p>
+{% elif band.state == "run" and (band.decisions_unreadable or "decisions" in view.unread) %}
 <div class="empty"><span class="word" data-state="none">Not readable</span><p>The run's state file has open decisions in a form this page cannot read; the problem is listed above.</p></div>
 {% elif band.state == "run" and band.decisions is none %}
 <div class="empty"><span class="word" data-state="none">None recorded</span><p>The run's state file has no open decisions.</p></div>
 {% elif band.state == "run" %}
 <div class="empty"><span class="word" data-state="empty">Nothing open</span><p>The run lists no open decisions.</p></div>
 {% else %}
-<div class="empty"><span class="word" data-state="none">No run</span><p>The open decisions of the current run appear here with the run.</p></div>
+<div class="empty"><span class="word" data-state="none">{{ "No run" if band.state == "empty" else "Not known" }}</span><p>The open decisions of the current run appear here with the run.</p></div>
+{% endif %}
+{% if view.decisions and "decisions" in view.unread %}<p class="cap">Some decisions could not be read, so this list is not complete.</p>{% endif %}
+{% if view.decisions_more %}<p class="cap">The state file records {{ view.decisions_more }} more decisions than shown.</p>{% endif %}
+{% if view.decisions %}<p class="cap">Decisions are answered in the terminal, where the agent asked.</p>{% endif %}
+</section></div>
+{% endmacro %}
+
+{% block main %}
+{% include "band.html" %}
+<div class="grid status">
+{% if view.live %}
+{% set live = view.live %}
+{% set at = live.glance %}
+{% if live.partial or live.problems %}
+<section class="panel c12 state-card" data-panel="partial" aria-labelledby="partial-title">
+<h2 id="partial-title">{{ "Not everything could be read" if live.partial else "Problems in the project's files" }}</h2>
+{% if live.partial %}<p>{{ live.partial }}</p>{% endif %}
+{% if live.problems %}<ul class="problems">{% for p in live.problems %}<li>{{ p }}</li>{% endfor %}</ul>{% endif %}
+</section>
+{% endif %}
+
+<section class="panel tiles" data-panel="glance" aria-label="At a glance">
+<div class="tile hero"><h2 class="lab">Complete</h2><p class="val">{% if at.percent is none %}Not known{% else %}{{ at.percent }}%{% endif %}</p>{% if at.percent is not none %}{{ meter(at.percent) }}{% endif %}<p class="note">{{ at.note }}</p></div>
+<div class="tile fin"><h2 class="lab">Likely finish</h2><p class="val">{{ at.finish.value }}</p><p class="note">{{ at.finish.note }}</p></div>
+<div class="tile"><h2 class="lab">Waiting for you</h2><p class="val">{{ at.you }}</p><p class="note">{{ at.you_note }}</p>{% if at.you != "0" %}<a href="/project?waits=you#waits">See them<span class="vh"> (what waits for you)</span></a>{% endif %}</div>
+<div class="tile"><h2 class="lab">Blocked</h2><p class="val">{{ at.blocked }}</p><p class="note">{{ at.blocked_note }}</p>{% if live.blockers %}<a href="/project#blockers">See them<span class="vh"> (what is blocked)</span></a>{% endif %}</div>
+<div class="tile"><h2 class="lab">Last 7 days</h2><p class="val">{{ at.recent }}</p><p class="note">{{ at.recent_note }}</p></div>
+<p class="asof">{{ live.changed }}. Page read at {{ live.read_at }}. All times are UTC.</p>
+</section>
+
+<section class="panel c7" data-panel="waits" id="waits" aria-labelledby="waits-title">
+<header><h2 id="waits-title">What waits for whom</h2>{{ picks(live.wait_links, "what waits for") }}</header>
+{% if live.waits %}
+<ul class="rows">
+{% for w in live.waits %}
+<li><strong>{{ w.title }}</strong><span class="side">{% if w.when %}since {{ w.when }}{% endif %}{% if w.kind == "decision" %}<a href="/terminal">Answer in the terminal</a>{% elif w.kind == "approval" %}<a href="/approvals">Open Approvals</a>{% endif %}</span>
+<p class="cap"><span class="pill" data-kind="{{ w.who }}">{{ {"you": "You", "agent": "Agents", "other": "Others"}[w.who] }}</span> {{ w.text }}</p></li>
+{% endfor %}
+</ul>
+{% if live.waits_more %}<p class="cap">{{ live.waits_more }} more than shown.</p>{% endif %}
+{% else %}
+<p class="none">{{ live.waits_empty }}</p>
+{% endif %}
+{% if "decisions" in view.unread %}<p class="cap">Some decisions could not be read, so one that waits for you can be missing here.</p>{% endif %}
+</section>
+
+<section class="panel c5" data-panel="blockers" id="blockers" aria-labelledby="blockers-title">
+<header><h2 id="blockers-title">Blockers</h2><span class="sub">{{ at.blocked }}</span></header>
+{% if live.blockers %}
+<ul class="rows">
+{% for b in live.blockers %}
+<li><strong>{{ b.title }}</strong><span class="side">{% if b.size %}<span>{{ b.size }}</span>{% endif %}{% if b.when %}<span>since {{ b.when }}</span>{% endif %}</span>
+<p class="cap">{{ b.reason or "No reason recorded" }}{% if b.waiting_for %}. Waits for {{ b.waiting_for }}{% endif %}{% if b.area %}. Area: {{ b.area }}{% endif %}</p></li>
+{% endfor %}
+</ul>
+{% if live.blockers_total > live.blockers|length %}<p class="cap">{{ live.blockers_total - live.blockers|length }} more than shown.</p>{% endif %}
+{% if at.by_you %}<p class="cap">Your open decisions hold up {{ at.by_you }} of these.</p>{% endif %}
+{% else %}
+<p class="none">{{ "None of the tasks that could be read is blocked." if live.partial else "Nothing is blocked." }}</p>
 {% endif %}
 </section>
+
+{% if view.chart %}
+{{ progress(view.chart, "Progress, recorded until " ~ view.recorded_until if view.recorded_until else "Progress and forecast" if view.chart.forecast else "Progress", live) }}
+{% else %}
+<section class="panel c7" data-panel="progress" id="progress" aria-labelledby="progress-title">
+<header><h2 id="progress-title">Progress</h2></header>
+<div class="empty"><p>The progress line starts with the first tasks of the run.</p></div>
+</section>
+{% endif %}
+
+<section class="panel c5" data-panel="areas" id="areas" aria-labelledby="areas-title">
+<header><h2 id="areas-title">By area</h2><span class="sub">percent of {{ live.unit }}s</span></header>
+{% if live.areas %}
+<ul class="areas">
+{% for a in live.areas %}
+<li><span class="n">{{ a.name }}</span>{% if a.percent is none %}<span></span>{% else %}{{ meter(a.percent) }}{% endif %}<span class="f">{% if a.percent is none %}Not known{% else %}{{ a.percent }}%{% endif %}</span></li>
+{% endfor %}
+</ul>
+<h3>{{ live.tasks }} by state</h3>
+<div class="chart" role="img" aria-label="{% for s in live.states %}{{ s.count }} {{ s.label|lower }}{% if not loop.last %}, {% endif %}{% endfor %}">
+<svg class="bar-states" height="28" aria-hidden="true" focusable="false">
+{% for s in live.states %}<g data-kind="{{ s.key }}"><title>{{ s.label }}: {{ s.count }}</title><rect x="{{ s.x }}%" width="{{ s.width }}%" height="28"/>{% if s.wide %}<text x="{{ s.middle }}%" y="19" text-anchor="middle">{{ s.count }}</text>{% endif %}</g>{% endfor %}
+{% for s in live.states[1:] %}<line class="gap" x1="{{ s.x }}%" x2="{{ s.x }}%" y1="0" y2="28"/>{% endfor %}
+</svg></div>
+<ul class="legend">
+{% for s in live.states %}<li><svg class="key box" data-kind="{{ s.key }}" aria-hidden="true" focusable="false"><rect width="10" height="10" rx="3"/></svg>{{ s.label }} {{ s.count }}</li>{% endfor %}
+</ul>
+{% if live.skipped %}<p class="cap">{{ live.skipped }} skipped, not counted.</p>{% endif %}
+<details class="tbl"><summary>Show as a table</summary>
+<div class="scroll" role="region" aria-label="Completion by area" tabindex="0"><table>
+<caption class="vh">Completion by area</caption>
+<thead><tr><th scope="col">Area</th><th scope="col" class="num">Complete</th>{% if live.unit == "hour" %}<th scope="col" class="num">Hours</th>{% endif %}<th scope="col" class="num">Tasks</th><th scope="col" class="num">Blocked</th></tr></thead>
+<tbody>
+{% for a in live.areas %}
+<tr><th scope="row">{{ a.name }}</th><td class="num">{% if a.percent is none %}Not known{% else %}{{ a.percent }}%{% endif %}</td>{% if live.unit == "hour" %}<td class="num">{{ a.hours }}</td>{% endif %}<td class="num">{{ a.tasks }}</td><td class="num">{{ a.blocked }}</td></tr>
+{% endfor %}
+</tbody>
+</table></div></details>
+{% else %}
+<div class="empty"><p>The areas appear with the first tasks of the run.</p></div>
+{% endif %}
+</section>
+
+{% if view.timeline %}
+{% set t = view.timeline %}
+<section class="panel c12" data-panel="timeline" id="timeline" aria-labelledby="timeline-title">
+<header><h2 id="timeline-title">Timeline</h2></header>
+<div class="chart gantt">
+<div class="line-row head" aria-hidden="true"><span></span><svg height="22" focusable="false">
+<text class="tick" x="{{ t.today.x }}%" y="14" text-anchor="{{ t.today.anchor }}">Today</text>
+{% if t.latest and t.latest.x - t.today.x > 24 %}<text class="tick" x="{{ t.latest.x }}%" y="14" text-anchor="end">{{ t.latest.label }}</text>{% endif %}
+</svg><span></span></div>
+{% macro back() %}
+{% for k in t.ticks %}<line class="gridline{% if k.minor %} minor{% endif %}" x1="{{ k.x }}%" x2="{{ k.x }}%" y1="0" y2="100%"/>{% endfor %}
+<line class="now" x1="{{ t.today.x }}%" x2="{{ t.today.x }}%" y1="0" y2="100%"/>
+{% if t.latest %}<line class="latest" x1="{{ t.latest.x }}%" x2="{{ t.latest.x }}%" y1="0" y2="100%"/>{% endif %}
+{% endmacro %}
+<ul aria-label="Each area with its start and finish, worked on or forecast">
+{% for r in t.rows %}
+<li class="line-row"><span class="n">{{ r.area }}</span><svg height="34" aria-hidden="true" focusable="false">{{ back() }}
+{% if r.worked %}<rect class="worked" x="{{ r.worked.x }}%" width="{{ r.worked.width }}%" y="10" height="14" rx="4"/>{% endif %}
+{% if r.ahead %}<rect class="ahead" x="{{ r.ahead.x }}%" width="{{ r.ahead.width }}%" y="10" height="14" rx="4"/>{% endif %}
+{% if r.worked and r.ahead %}<line class="gap" x1="{{ r.ahead.x }}%" x2="{{ r.ahead.x }}%" y1="10" y2="24"/>{% endif %}
+</svg><span class="f">{{ r.dates }}</span></li>
+{% endfor %}
+</ul>
+{% if t.releases %}
+<div class="line-row" aria-hidden="true"><span class="n">Releases</span><svg height="44" focusable="false">{{ back() }}
+{% for d in t.releases %}<svg class="mark" x="{{ d.x }}%" y="14"><path d="M0-7 7 0 0 7-7 0Z"/></svg>{% if d.name %}<text class="strong" x="{{ d.x }}%" y="37" text-anchor="{{ d.anchor }}">{{ d.name }}</text>{% endif %}{% endfor %}
+</svg><span></span></div>
+{% endif %}
+<div class="line-row head" aria-hidden="true"><span></span><svg height="22" focusable="false">{{ ticks(t.ticks, 15) }}</svg><span></span></div>
+</div>
+<ul class="legend">
+<li><svg class="key box" aria-hidden="true" focusable="false"><rect class="worked" width="10" height="10" rx="3"/></svg>Worked on</li>
+{% if t.ahead %}<li><svg class="key box" aria-hidden="true" focusable="false"><rect class="ahead" width="10" height="10" rx="3"/></svg>Forecast, likely</li>{% endif %}
+{% if t.releases %}<li><svg class="key box" aria-hidden="true" focusable="false"><path class="diamond" d="M5 0 10 5 5 10 0 5Z"/></svg>Released</li>{% endif %}
+</ul>
+{% if t.ahead %}<p class="cap">The forecast takes the areas one after the other. Time spent waiting for decisions is not predicted.</p>{% endif %}
+{{ table("Start and finish of each area", ["Area", "Start", "Finish"], t.table, false) }}
+{% if t.phases %}<details class="tbl"><summary>Phases of the run, with their recorded times</summary>
+<div class="scroll" role="region" aria-label="Phases of the run" tabindex="0"><table>
+<caption class="vh">Phases of the run</caption>
+<thead><tr><th scope="col">Phase</th><th scope="col">Started</th><th scope="col">Completed</th></tr></thead>
+<tbody>{% for row in t.phases %}<tr><th scope="row">{{ row[0] }}</th><td>{{ row[1] }}</td><td>{{ row[2] }}</td></tr>{% endfor %}</tbody>
+</table></div></details>{% endif %}
+</section>
+{% endif %}
+
+{{ decisions() }}
+
+<section class="panel c5" data-panel="events" id="events" aria-labelledby="events-title">
+<header><h2 id="events-title">Recent events</h2>{{ picks(live.event_links, "events") }}</header>
+{% if live.events %}
+<div class="scroll tall" role="region" aria-label="Recent events, the newest first" tabindex="0"><ul class="rows">
+{% for e in live.events %}
+<li><span class="t">{{ e.text }}</span><span class="side">{{ e.when }}</span><p class="cap">{{ e.kind|capitalize }}</p></li>
+{% endfor %}
+</ul></div>
+{% if live.events_more %}<p class="cap">{{ live.events_more }} older ones are not shown.</p>{% endif %}
+{% else %}
+<p class="none">No events of this kind yet. Events are recorded from the day this dashboard first saw the project.</p>
+{% endif %}
+</section>
+
+<section class="panel c12" data-panel="releases" id="releases" aria-labelledby="releases-title">
+<header><h2 id="releases-title">Releases</h2></header>
+{% if live.releases %}
+<ul class="rows">
+{% for r in live.releases %}
+<li><strong>{{ r.version }}</strong><span class="side"><span class="pill"{% if r.when %} data-kind="ok"{% endif %}>{{ "Released" if r.when else "Planned" }}</span>{% if r.when %} {{ r.when }}{% endif %}</span>{% if r.summary %}<p class="cap">{{ r.summary }}</p>{% endif %}</li>
+{% endfor %}
+</ul>
+{% if live.releases_more %}<p class="cap">{{ live.releases_more }} more than shown.</p>{% endif %}
+{% elif "releases" not in view.unread %}
+<p class="none">The run records no releases yet.</p>
+{% endif %}
+{% if "releases" in view.unread %}<p class="cap">Some releases could not be read, so this list is not complete.</p>{% endif %}
+</section>
+
+{% elif band.state == "empty" %}
+<section class="panel c12" data-panel="next" aria-labelledby="next-title">
+<header><h2 id="next-title">No run yet</h2></header>
+<div class="empty"><p>Start one with <code>/conductor-dev:conduct</code> in <a href="/terminal">the terminal</a>, in a project folder of the workspace.</p><p>Completion, a likely finish date, what waits for whom, blockers, progress by area, a timeline, decisions, events and releases fill in by themselves once a project runs. The progress line starts on the first day. The date needs an hour estimate on every task and at least five finished tasks.</p></div>
+</section>
+{{ decisions() }}
+
+{% elif band.state == "checking" %}
+<section class="panel c12 state-card" data-panel="state" aria-labelledby="state-title">
+<h2 id="state-title">Asking for the current status</h2>
+<p>The page fills in when the project-state exporter has answered. Reload it in a few seconds.</p>
+</section>
+{{ decisions() }}
+
+{% elif band.state == "run" %}
+<section class="panel c12 state-card" data-panel="state" aria-labelledby="state-title">
+<h2 id="state-title">The details cannot be read</h2>
+<p>{{ project_status.line }}</p>
+<p>Fix: {{ project_status.fix }}</p>
+</section>
+{% if view.chart %}{{ progress(view.chart, "Progress, recorded until " ~ view.recorded_until, none) }}{% endif %}
+{{ decisions() }}
+
+{% else %}
+<section class="panel c12 state-card" data-panel="state" data-state="{{ band.state }}" aria-labelledby="state-title">
+<h2 id="state-title">{{ "The current status is not known" if band.state == "stale" else "The project cannot be read" }}</h2>
+<p>Completion, blockers and decisions are hidden, because they may have changed since the last good answer. {% if view.chart %}Below is only what this dashboard has recorded itself.{% else %}This dashboard has not recorded any progress yet.{% endif %}</p>
+<p>Approvals come from another place and still work: {{ view.approvals }}. <a href="/approvals">Open Approvals</a></p>
+</section>
+{% if view.chart %}{{ progress(view.chart, "Progress, recorded until " ~ view.recorded_until, none) }}{% endif %}
+{% endif %}
+</div>
 {% endblock %}

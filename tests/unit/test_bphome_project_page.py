@@ -1,0 +1,495 @@
+"""The project status page, /project (home/bphome/projectpage.py, templates/project.html): what
+the reader sees in each state, the charts' geometry and their tables, and that the workspace's
+text stays text. The numbers behind it: test_bphome_project_status.py.
+
+Offline: the page is rendered by the app from a normalized summary and a recorded history.
+"""
+
+from __future__ import annotations
+
+import html
+import re
+import sys
+from html.parser import HTMLParser
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from test_bphome import home, home_app, run_round, secrets_dir  # noqa: E402,F401
+from test_bphome_band import CONTROL, HOSTILE  # noqa: E402
+from test_bphome_project_status import (DAY, NOW, at, finished, mockup_tasks, page,  # noqa: E402
+                                        recorded, request, summary, task)
+
+from bphome import projectpage  # noqa: E402
+from bphome.project import band_view  # noqa: E402
+from bphome.projectpage import page_view, picked  # noqa: E402
+
+TEMPLATE = Path(home_app.STATIC_DIR).with_name("templates") / "project.html"
+
+
+def drawn(doc, history=None, query=None, now=NOW, approvals=(), **kwargs) -> str:
+    """The page's own part, rendered from a summary as the app renders it."""
+    from test_bphome_project_status import band
+    b = band(doc, now, **kwargs)
+    status = page(doc, history, now, approvals, **kwargs)
+    return home_app._TEMPLATES.get_template("project.html").render(
+        nav=home_app.NAV, current="/project", title="Project", lights=[], healthy=1, total=1,
+        overall="green", sign_out=None, band=b, band_empty=home_app.BAND_EMPTY, project_status=status,
+        view=page_view(status, b, picked(query or {}), now))
+
+
+def plain(text: str) -> str:
+    return re.sub(r"\s+", " ", html.unescape(re.sub(r"<[^>]*>", " ", text)))
+
+
+def panel(text: str, name: str) -> str:
+    m = re.search(rf'<section class="panel[^"]*"[^>]* data-panel="{name}".*?</section>', text, re.S)
+    assert m, (name, re.findall(r'data-panel="([^"]*)"', text))
+    return m.group(0)
+
+
+def panels(text: str) -> set[str]:
+    return set(re.findall(r'<section class="panel[^"]*"[^>]* data-panel="([a-z-]+)"', text))
+
+
+LIVE = {"project", "glance", "waits", "blockers", "progress", "areas", "timeline", "decisions",
+        "events", "releases"}
+MOCK = {"decisions": [{"id": "D-7", "text": "Which provider?", "open": True, "blocking": True,
+                       "date": at("2026-03-10")},
+                      {"id": "D-6", "text": "Add reports?", "open": False,
+                       "date": at("2026-03-09"), "choice": "Yes, a small set",
+                       "decided_by": "the owner"}],
+        "decisions_total": 2,
+        "releases": [{"version": "1.0"}, {"version": "0.2", "released_at": at("2026-03-07"),
+                                          "summary": "Accounts"}],
+        "releases_total": 2}
+
+
+def mock(**more) -> dict:
+    tasks = mockup_tasks()
+    tasks[-1].update(state="blocked", blocked_reason="No keys yet", waiting_for="D-7",
+                     blocked_since=at("2026-03-10"))
+    return summary(tasks, **{**MOCK, **more})
+
+
+# --- the states --------------------------------------------------------------------------
+
+
+def test_a_run_shows_every_section():
+    text = drawn(mock(), approvals=[request(1)])
+    assert panels(text) == LIVE
+    glance = plain(panel(text, "glance"))
+    assert "Complete 57%" in glance and "80 of 140 estimated hours, 28 of 46 tasks" in glance
+    assert "Likely finish 24 Mar" not in glance or "Between" in glance
+    assert "at the pace of the last 14 days" in glance
+    assert "Waiting for you 2" in glance and "1 decision, 1 approval" in glance
+    assert "Blocked 1 task" in glance
+    assert "not predicted" in plain(panel(text, "progress"))
+    assert "Last change" in plain(text) and "UTC" in plain(text)
+
+
+def test_no_project_says_how_to_start_one_and_what_will_appear():
+    text = drawn(summary() | {"current": None})
+    assert panels(text) == {"project", "next", "decisions"}
+    said = plain(text)
+    assert "No run yet" in said and "/conductor-dev:conduct" in said
+    assert "at least five finished tasks" in said and 'href="/terminal"' in panel(text, "next")
+
+
+@pytest.mark.parametrize("kwargs, title", [
+    ({"checked": NOW - 200, "fetched": NOW - 200}, "The current status is not known"),
+    ({"state": "red", "reason": "project-state: no answer", "fetched": NOW - 200},
+     "The project cannot be read")])
+def test_old_data_is_never_drawn_as_live(kwargs, title):
+    doc = mock()
+    text = drawn(doc, recorded((doc["current"], NOW - DAY), (doc["current"], NOW - 200)),
+                 approvals=[request(1)], **kwargs)
+    assert panels(text) == {"project", "state", "progress"}
+    said = plain(text)
+    assert title in said and "Last good:" in said and "Fix:" in said
+    assert "Progress, recorded until 12 Mar, 14:08" in said
+    assert "1 approval waits for you" in said and 'href="/approvals"' in panel(text, "state")
+    for hidden in ("Likely", "Waiting for you", "Which provider", "Booking", "%", "forecast"):
+        assert hidden not in plain(panel(text, "state") + panel(text, "progress")), hidden
+
+
+def test_down_before_anything_was_recorded_has_no_empty_chart():
+    text = drawn(None, state="red", reason="no answer")
+    assert panels(text) == {"project", "state"}
+    assert "has not recorded any progress yet" in plain(text)
+
+
+def test_checking_promises_nothing():
+    text = drawn(None)
+    assert "Asking for the current status" in text
+    assert "progress" not in panels(text) and "glance" not in panels(text)
+    assert "%" not in plain(panel(text, "project"))
+    assert "Not known" in panel(text, "decisions") and "No run" not in panel(text, "decisions")
+
+
+def test_an_older_exporter_keeps_the_decisions_and_says_why_the_rest_is_missing():
+    doc = summary()
+    doc["current"].update(progress=None, decisions_total=1, decisions=[
+        {"text": "Pick a database", "id": None, "status": None, "owner": None, "blocking": False}])
+    text = drawn(doc)
+    assert panels(text) == {"project", "state", "decisions"}
+    assert "different versions" in plain(panel(text, "state"))
+    assert "Pick a database" in panel(text, "decisions")
+
+
+def test_without_estimates_everything_is_counted_by_tasks():
+    text = drawn(summary(mockup_tasks(estimates=False), **MOCK))
+    glance = plain(panel(text, "glance"))
+    assert "61%" in glance and "28 of 46 tasks" in glance and "no hour estimate" in glance
+    assert "Likely finish Not known" in glance and "timeline" not in panels(text)
+    assert "forecast" not in plain(panel(text, "progress")).lower()
+    for name in panels(text) - {"project"}:
+        assert not re.search(r"\d hours?\b", plain(panel(text, name))), name
+
+
+def test_too_little_finished_work_says_so():
+    text = drawn(summary([*finished(4, 1), task("open", hours=3)]))
+    glance = plain(panel(text, "glance"))
+    assert "Not known" in glance and "Not enough finished work yet" in glance
+    assert "timeline" not in panels(text)
+
+
+def test_no_date_says_whether_there_is_no_pace_or_too_much_left():
+    idle = plain(panel(drawn(summary([*finished(6, 30), task("o", hours=3)])), "glance"))
+    assert "No finished hours are recorded for the last 14 days" in idle
+    far = plain(panel(drawn(summary([*finished(6, 1, 0.01), task("o", hours=9000)])),
+                      "glance"))
+    assert "more than ten years" in far
+
+
+def test_a_week_without_work_leaves_the_latest_date_open_in_words():
+    text = drawn(summary([*finished(1, 20), *finished(6, 1), task("o", hours=30)]))
+    glance = plain(panel(text, "glance"))
+    assert "at the earliest" in glance
+    assert "None" not in plain(text).replace("None recorded", "")
+
+
+def test_a_project_younger_than_a_week_gets_a_date_without_a_range():
+    text = drawn(summary([*finished(6, 1), task("o", hours=30)]))
+    glance = plain(panel(text, "glance"))
+    assert "At the pace of the last 2 days" in glance and "need a week of work" in glance
+    chart = panel(text, "progress")
+    assert "Likely" in chart and "Earliest to latest" not in chart and 'class="fan"' not in chart
+    assert "None" not in plain(text).replace("None recorded", "")
+
+
+def test_finished_work_without_a_date_is_named_beside_the_recent_work():
+    old = [{**t, "completed_at": None} for t in finished(3, 1)]
+    glance = plain(panel(drawn(summary([*old, task("o", hours=3)])), "glance"))
+    assert "0 hours finished" in glance and "3 finished tasks without a date" in glance
+
+
+def test_unfinished_tasks_without_hours_left_get_no_date():
+    glance = plain(panel(drawn(summary([*finished(6, 1), task("o", hours=0)])), "glance"))
+    assert "Likely finish Not known" in glance and "no hours to count" in glance
+
+
+def test_a_finished_project():
+    text = drawn(summary(finished(6, 1)))
+    glance = plain(panel(text, "glance"))
+    assert "Complete 100%" in glance and "Likely finish Finished" in glance
+    assert "Nothing waits" in plain(panel(text, "waits"))
+    assert "Nothing is blocked" in plain(panel(text, "blockers"))
+    assert "timeline" in panels(text)
+    assert "predicted" not in text and "Forecast" not in panel(text, "timeline")
+
+
+def test_a_partial_summary_says_so_before_any_number():
+    doc = summary(mockup_tasks(), tasks_total=1200, partial=True)
+    text = drawn(doc)
+    said, glance = plain(text), plain(panel(text, "glance"))
+    assert said.index("could be read") < said.index("Complete Not known")
+    assert "Of the tasks that could be read: 80 of 140 estimated hours" in glance
+    assert not re.search(r"\d%", re.sub(r"<svg.*?</svg>", "", panel(text, "glance"), flags=re.S))
+    areas = panel(text, "areas")
+    assert "Not known" in plain(areas) and "meter-line" not in areas
+    assert "None of the tasks that could be read is blocked" in plain(panel(text, "blockers"))
+
+
+def test_lists_that_could_not_all_be_read_do_not_look_empty_or_complete():
+    doc = summary(mockup_tasks())
+    doc["current"]["progress"]["unread"] = ["decisions", "releases"]
+    text = drawn(doc)
+    assert "Not readable" in panel(text, "decisions")
+    assert "no releases" not in panel(text, "releases")
+    for name in ("waits", "releases"):
+        assert "could not be read" in plain(panel(text, name)), name
+    doc = mock()
+    doc["current"]["progress"]["unread"] = ["decisions"]
+    decisions = plain(panel(drawn(doc), "decisions"))
+    assert "Which provider?" in decisions and "not complete" in decisions
+
+
+def test_a_run_without_tasks():
+    text = drawn(summary())
+    assert "Complete Not known" in plain(panel(text, "glance"))
+    assert "None" not in plain(text).replace("None recorded", "")
+
+
+def test_an_unchanged_project_names_the_days():
+    text = drawn(summary(mockup_tasks(), updated=NOW - 5 * DAY))
+    assert "Last change 5 days ago" in plain(text) and "glance" in panels(text)
+
+
+# --- the charts --------------------------------------------------------------------------
+
+
+def tables(text: str) -> list[list[list[str]]]:
+    return [[[plain(c).strip() for c in re.findall(r"<t[hd][^>]*>(.*?)</t[hd]>", row, re.S)]
+             for row in re.findall(r"<tr>(.*?)</tr>", t, re.S)]
+            for t in re.findall(r"<table.*?</table>", text, re.S)]
+
+
+def test_every_chart_has_a_table_and_a_name():
+    text = drawn(mock())
+    for name in ("progress", "areas", "timeline"):
+        part = panel(text, name)
+        assert "<details" in part and "Show as a table" in part and tables(part), name
+        # The timeline is a list with its names and dates as text; only its bars are a drawing.
+        name_of = r'<ul aria-label="[^"]{20,}"' if name == "timeline" else \
+            r'role="img" aria-label="[^"]{20,}"'
+        assert re.search(name_of, part), name
+        assert 'role="region"' in part and "<caption" in part, name
+    progress = tables(panel(text, "progress"))[0]
+    assert progress[0] == ["Day", "Hours done", "Hours planned"]
+    assert progress[1] == ["12 Mar", "80", "140"], "the newest day first"
+    assert len(progress) == 1 + len(page(mock())["chart"]["days"])
+    areas = tables(panel(text, "areas"))[0]
+    assert areas[0] == ["Area", "Complete", "Hours", "Tasks", "Blocked"]
+    assert areas[1][:4] == ["Accounts", "100%", "80 of 80", "28 of 28"]
+    timeline = tables(panel(text, "timeline"))[0]
+    assert timeline[0] == ["Area", "Start", "Finish"]
+    assert timeline[1] == ["Accounts", "23 Feb", "12 Mar"]
+    assert timeline[2] == ["Booking", "Not known", "14 Mar (forecast)"], "started, but not when"
+    assert timeline[3] == ["Payments", "14 Mar (forecast)", "18 Mar (forecast)"]
+
+
+def numbers(value) -> list[float]:
+    """Every coordinate in a chart's geometry."""
+    if isinstance(value, dict):
+        return [n for v in value.values() for n in numbers(v)]
+    if isinstance(value, list):
+        return [n for v in value for n in numbers(v)]
+    if isinstance(value, float):
+        return [value]
+    if isinstance(value, str) and re.fullmatch(r"[MLHVZ0-9. -]+", value):
+        return [float(n) for n in re.findall(r"-?[0-9.]+", value)]
+    return []
+
+
+def chart(doc, history=None, now=NOW, **kwargs):
+    status = page(doc, history, now, **kwargs)
+    return projectpage.progress_chart(status, now), projectpage.timeline_chart(status, now)
+
+
+def test_the_progress_chart_ends_at_the_latest_date():
+    c, _ = chart(mock())
+    assert c["forecast"]["fan"] and c["today"] < c["forecast"]["likely"]["x"] <= 100
+    assert c["marks"][-1]["reading"] == "12 Mar: 80 hours done, 140 planned"
+    assert c["ticks"][0]["label"] and 3 <= len(c["ticks"]) <= 8
+    assert c["rows"][0]["label"] == "0" and 3 <= len(c["rows"]) <= 7
+
+
+@pytest.mark.parametrize("tasks, history", [
+    ([task("one", "done", 0.01, completed_at=NOW - 5)], None),
+    ([task("big", "todo", 9000)] * 3, None),
+    ([*finished(6, 1), task("o", hours=9000)], None),          # years ahead
+    ([*finished(6, 390), *finished(6, 1), task("o", hours=5)], None),
+    ([task("old", "in_progress", 5, started_at=1), *finished(6, 1)], None),
+    ([task("future", "done", 5, completed_at=NOW + 900 * DAY), *finished(6, 1)], None),
+    (mockup_tasks(), None), (mockup_tasks(False), None)])
+def test_the_geometry_stays_inside_the_chart(tasks, history):
+    for drawing in chart(summary([dict(t) for t in tasks]), history):
+        if drawing is None:
+            continue
+        found = numbers(drawing)
+        assert found and all(-0.01 <= n <= 1000.01 for n in found), sorted(found)[:3] + sorted(found)[-3:]
+        for tick in (drawing["ticks"], [r for r in drawing["rows"] if "label" in r]):
+            assert len(tick) <= 9 and len({t["label"] for t in tick}) == len(tick), tick
+
+
+def test_a_single_known_day_is_a_dash_and_not_nothing():
+    assert projectpage.lines([None, (50.0, 9.0), None, (100.0, 5.0)], True) == \
+        "M485.0 9.0H515.0M985.0 5.0H1000.0"
+
+
+def test_the_label_of_the_last_day_is_clear_of_a_planned_line_close_to_it():
+    end = chart(summary(finished(6, 1)))[0]["end"]
+    assert end["dy"] == -10
+    end = chart(summary([*finished(1, 1, 95), task("o", hours=5)]))[0]["end"]
+    assert -30 < end["dy"] < -10
+
+
+def test_a_long_history_keeps_every_day_in_the_table_and_bounds_the_marks():
+    doc = summary([*finished(6, 399), task("o", hours=5)])
+    c, _ = chart(doc)
+    assert len(c["table"]) == 400 and len(c["marks"]) <= projectpage.MAX_MARKS
+    assert c["marks"][-1]["reading"].startswith("12 Mar:")
+
+
+def test_a_day_without_an_estimate_breaks_the_line_and_says_not_known():
+    a = summary(mockup_tasks())["current"]
+    mixed = summary([*mockup_tasks(), task("new")])["current"]
+    history = recorded((a, NOW - 2 * DAY), (mixed, NOW - DAY), (a, NOW - 60))
+    c, _ = chart(mock(), history)
+    assert ["11 Mar", "Not known", "Not known"] in c["table"]
+    assert "None" not in str(c["done"]) + str(c["planned"])
+
+
+# --- filters -----------------------------------------------------------------------------
+
+
+def test_the_filters_are_plain_links_and_only_known_choices_count():
+    text = drawn(mock(), approvals=[request(1)], query={"waits": "you", "decisions": "open"})
+    waits = panel(text, "waits")
+    assert "Which provider?" in waits and "Booking 0" not in waits
+    assert re.search(r'<a [^>]*href="/project\?waits=you&amp;decisions=open#waits"[^>]*'
+                     r'aria-current="true"', waits), waits[:900]
+    assert 'href="/project?decisions=open#waits"' in waits
+    decisions = panel(text, "decisions")
+    assert "Which provider?" in decisions and "Add reports?" not in decisions
+    wild = '"><script>alert(1)</script>'
+    text = drawn(mock(), query={"waits": wild, "events": "none", "decisions": wild, wild: "x"})
+    assert "alert(1)" not in text and "Booking 0" in panel(text, "waits")
+
+
+def test_the_events_filter_tells_tasks_from_the_rest():
+    rows = [task("a", hours=2), task("b", hours=2)]
+    later = [task("a", "blocked", 2), task("b", hours=2), task("c", hours=1)]
+    releases = {"releases": [{"version": "0.2", "released_at": NOW - 90}], "releases_total": 1}
+    history = recorded(
+        (summary(rows, gates={"Review": "pending"})["current"], NOW - DAY),
+        (summary(later, gates={"Review": "passed"}, **releases)["current"], NOW - 60))
+    assert {e["kind"] for e in history["events"]} >= {"plan", "blocked", "gate", "release"}
+    shown = {k: panel(drawn(mock(), history, {"events": k}), "events") for k in ("tasks", "rest")}
+    assert ">Blocked</p>" in shown["tasks"] and ">Plan</p>" in shown["tasks"]
+    assert ">Release</p>" in shown["rest"] and ">Gate</p>" in shown["rest"]
+    assert not re.search(">(Release|Gate|Decision)</p>", shown["tasks"])
+    assert not re.search(">(Blocked|Plan|Done)</p>", shown["rest"])
+
+
+def test_every_kind_of_task_event_is_in_the_tasks_filter():
+    from bphome import projectstatus
+    assert set(projectstatus.WORDS) | {"plan"} == set(projectpage.TASK_EVENTS)
+
+
+def test_a_filter_with_nothing_in_it_says_so():
+    text = drawn(summary(mockup_tasks()), query={"waits": "other", "events": "tasks",
+                                                 "decisions": "decided"})
+    assert "Nothing waits for others" in plain(panel(text, "waits"))
+
+
+# --- the workspace's text ----------------------------------------------------------------
+
+
+class Tags(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.found: list[tuple[str, dict]] = []
+
+    def handle_starttag(self, tag, attrs):
+        self.found.append((tag, dict(attrs)))
+
+    handle_startendtag = handle_starttag
+
+
+MARK = "HOSTILE-MARK"
+WILD = f'{MARK}" onfocus=x autofocus x="{HOSTILE}{{{{7*7}}}}</section></svg>&#34;'
+
+
+def hostile() -> dict:
+    tasks = [task(f"{WILD}{i}", state, 2, area=f"{i % 3}{WILD}", id=f"{i}{WILD}",
+                  started_at=NOW - 3 * DAY, blocked_reason=WILD, waiting_for=who,
+                  blocked_since=NOW - DAY)
+             for i, (state, who) in enumerate([("in_progress", None), ("blocked", WILD),
+                                               ("blocked", "owner"), ("todo", None)])]
+    return summary([*finished(6, 1), *tasks], name=WILD, gates={WILD: WILD},
+                   decisions=[{"id": WILD, "text": WILD, "open": o, "blocking": True,
+                               "status": WILD, "owner": WILD, "choice": None if o else WILD,
+                               "decided_by": WILD, "date": NOW - DAY} for o in (True, False)],
+                   decisions_total=2,
+                   releases=[{"version": WILD, "summary": WILD, "released_at": NOW - DAY},
+                             {"version": WILD}], releases_total=2,
+                   phases=[{"label": WILD, "name": WILD, "started_at": NOW - DAY}],
+                   problems=[WILD])
+
+
+def test_hostile_text_is_text_everywhere():
+    doc = hostile()
+    history = recorded((summary(name="x")["current"], NOW - DAY), (doc["current"], NOW - 60))
+    text = drawn(doc, history, approvals=[request(1)])
+    for name in LIVE - {"project", "glance", "progress"}:
+        assert MARK in panel(text, name), name
+    assert "49" not in re.findall(r"\{\{.*?\}\}|onfocus=x autofocus x=.{0,3}49", text)
+    ours = Tags()
+    ours.feed(text)
+    base = Tags()
+    base.feed(drawn(mock(), history, approvals=[request(1)]))
+    assert {t for t, _ in ours.found} <= {t for t, _ in base.found}, "a tag from the workspace"
+    for tag, attrs in ours.found:
+        assert not {k for k in attrs if k.startswith("on")} and "style" not in attrs, (tag, attrs)
+        assert "autofocus" not in attrs
+        for key, value in attrs.items():
+            assert MARK not in (value or ""), (tag, key)
+        if "href" in attrs:
+            assert re.fullmatch(r"(/[a-z.-]*)+(\?[a-z=&]+)?(#[a-z]+)?|#main", attrs["href"]), attrs
+
+
+def test_control_and_direction_characters_do_not_reach_the_page():
+    text = drawn(summary([task(f"name{CONTROL}", "in_progress", 1, area=f"area{CONTROL}")]))
+    assert not re.search("[\x00-\x08\x1b\x85\u2028\u202e]", text)
+
+
+def test_the_page_has_no_inline_style_or_script():
+    text = TEMPLATE.read_text()
+    assert not re.search(r"<style\b|\sstyle\s*=|\son[a-z]+\s*=", text, re.I)
+    assert "|safe" not in text.replace(" ", "") and "Markup" not in text
+    ids = re.findall(r'\sid="([^"]*)"', drawn(mock()))
+    assert len(ids) == len(set(ids)), "an id twice"
+
+
+def test_the_page_is_read_only():
+    text = drawn(mock(), approvals=[request(1)])
+    main = text[text.index('<main'):]
+    assert "<form" not in main and "<input" not in main and "<button" not in main
+
+
+# --- through the app ---------------------------------------------------------------------
+
+
+def test_the_app_serves_the_page_with_its_filters(home, tmp_path):
+    client, collector, clock, _ = home
+    collector.project.next = {"schema": "bp-project-state/1", "other_runs": 0,
+                              "more_runs": False, "skipped": [], "skipped_total": 0,
+                              "current": {"folder": "p", "updated_at": clock.t, "name": "Demo",
+                                          "tasks": {}, "progress": {
+                                              "tasks": [{"name": "Write it", "state": "in_progress"},
+                                                        {"name": "Ask", "state": "blocked",
+                                                         "waiting_for": "the bank"}],
+                                              "tasks_total": 2, "partial": False}}}
+    run_round(collector)
+    answer = client.get("/project")
+    assert answer.status_code == 200
+    assert answer.headers["content-security-policy"] == home_app.CSP
+    assert "Write it" in panel(answer.text, "waits")
+    other = client.get("/project?waits=other&waits=you&x=%00").text
+    assert "/project?waits=" in other
+    only = panel(client.get("/project?waits=other").text, "waits")
+    assert "Ask" in only and "Write it" not in only
+
+
+def test_the_chart_script_only_moves_a_mark():
+    js = (Path(home_app.STATIC_DIR) / "project.js").read_text()
+    code = re.sub(r"/\*.*?\*/|//[^\n]*", "", js, flags=re.S)
+    for banned in ("innerHTML", "eval(", "fetch(", "XMLHttpRequest", "localStorage", "cookie",
+                   "document.write", ".style", "http:", "https:", "new Function", "href"):
+        assert banned not in code, banned
+    for key in ("ArrowLeft", "ArrowRight", "Home", "End"):
+        assert key in code
+    assert "aria-valuetext" in code

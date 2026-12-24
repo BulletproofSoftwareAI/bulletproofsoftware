@@ -121,6 +121,7 @@ from .outcomes import HOST as OUTCOMES_LIGHT
 from .outcomes import KEY as OUTCOMES_KEY
 from .outcomes import OutcomesCache, panel_view
 from .project import BAND_ENTRY, ProjectCache, band_view
+from .projectpage import page_view, picked
 from .projectstatus import ProjectHistory, approval_log, status_page
 from .ratelimit import RateLimit
 from .sessions import Sessions
@@ -863,8 +864,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
     # the same cache as the overview's band (the exporter's summary, never /work): the band
-    # itself, then the open decisions and the other runs. Untrusted text throughout.
-    # ``project_status`` is the project status page's data (projectstatus.status_page).
+    # itself, then the project's status (projectstatus.status_page has the data,
+    # projectpage.page_view what is drawn of it). Untrusted text throughout. The query only
+    # chooses among the lists' known filters.
     @route(PROJECT_PATH)
     async def project_view(request: Request) -> HTMLResponse:
         band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
@@ -874,8 +876,10 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             run = band.get("run")
             recorded = history.view(run["folder"] if run else None, clock()) if history else None
             return status_page(band, recorded, approvals.pending(), approval_log(store), clock())
+        project_status = await asyncio.to_thread(status)
         return page("project.html", PROJECT_PATH, "Project", request=request, band=band,
-                    band_empty=BAND_EMPTY, project_status=await asyncio.to_thread(status))
+                    band_empty=BAND_EMPTY, project_status=project_status,
+                    view=page_view(project_status, band, picked(request.query_params), clock()))
 
     @route(TERMINAL_PATH)
     async def terminal(request: Request) -> HTMLResponse:

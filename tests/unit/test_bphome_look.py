@@ -35,6 +35,9 @@ TEXT_PAIRS = [
     # Task 1.8: the milestone track's numbers on its filled nodes, and the gate stamps.
     ("band-ink", "band-fill"), ("band-pass", "band"), ("band-pass", "band-2"),
     ("band-hold", "band"), ("band-hold", "band-2"), ("band-fail", "band"), ("band-fail", "band-2"),
+    # The Project page: the numbers on the parts of its bar of tasks by state.
+    ("on-done", "c-done"), ("on-prog", "c-prog"), ("on-block", "c-block"), ("on-fail", "c-fail"),
+    ("on-todo", "c-todo"),
 ]
 
 
@@ -268,15 +271,17 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
     allt = "".join(p.read_text() for p in TEMPLATES.glob("*.html"))
     # The theme script in base.html; Task 5.2: approvals.js, the live approvals list, on the
     # two pages that show it (overview.html, approvals.html); the Terminal page (M4 slice S9)
-    # adds its own script, an ES module that imports ghostty-web (the owner's ruling W2). Every
+    # adds its own script, an ES module that imports ghostty-web (the owner's ruling W2); the
+    # Project page adds project.js, the keyboard for its progress chart. Every
     # one a file of /static, the added ones deferred (a module is deferred by itself); no other
     # script file, no inline one.
     assert re.findall(r"<script\b[^>]*>", base, re.I) == ['<script src="/static/theme.js">']
     assert sorted(re.findall(r"<script\b[^>]*>", allt, re.I)) == sorted(
         ['<script src="/static/theme.js">'] + ['<script src="/static/approvals.js" defer>'] * 2
+        + ['<script src="/static/project.js" defer>']
         + ['<script type="module" src="/static/terminal.js">'])
     assert (len(re.findall(r"<script\b", allt, re.I))
-            == len(re.findall(r"</script>", allt, re.I)) == 4)
+            == len(re.findall(r"</script>", allt, re.I)) == 5)
     assert not re.search(r"<script\b[^>]*>[^<]", allt, re.I), "an inline script"
     found = {}
     buttons_in_forms = 0

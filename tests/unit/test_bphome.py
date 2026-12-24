@@ -664,6 +664,8 @@ THEME_SCRIPT = '<script src="/static/theme.js"></script>'
 # Task 5.2: the pages that show the approvals list keep it live with their own script file.
 APPROVALS_SCRIPT = '<script src="/static/approvals.js" defer></script>'
 LIVE_LIST_PAGES = ("/", "/approvals")
+# The Project page's own script file: the keyboard for its progress chart.
+PROJECT_SCRIPT = '<script src="/static/project.js" defer></script>'
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 # Task 3.2: the one form on a signed-in page is the sign-out control in the rail, with its
 # token and its button; nothing else posts.
@@ -696,6 +698,8 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
         scripts = [THEME_SCRIPT, APPROVALS_SCRIPT] if path in LIVE_LIST_PAGES else [THEME_SCRIPT]
         if path == home_app.TERMINAL_PATH:
             scripts += TERMINAL_SCRIPTS
+        if path == home_app.PROJECT_PATH:
+            scripts.append(PROJECT_SCRIPT)
         assert re.findall(r"<script\b[^>]*>.*?</script\b[^>]*>", html, re.S | re.I) == scripts, path
         assert html.index(THEME_SCRIPT) < html.index("</head>"), path
         assert "<style" not in lower, path
