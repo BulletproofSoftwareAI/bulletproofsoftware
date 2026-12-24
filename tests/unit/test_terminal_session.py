@@ -395,7 +395,7 @@ def test_a_killed_holders_socket_is_replaced(folder):
 
 def test_a_folder_that_is_not_ours_alone_gives_a_plain_shell_and_says_so(folder):
     os.mkdir(folder)
-    os.chmod(folder, 0o755)
+    os.chmod(folder, 0o710)
     one = Tab(folder)
     one.until(rb"bp-terminal-session: the lasting session cannot be opened")
     one.type("echo up=$((40+2)); exit\r")
