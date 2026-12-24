@@ -462,12 +462,18 @@ def gates(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
 # as text; blocking only as a boolean. Nothing else of an object is read.
 DECISION_TEXT = ("question", "decision", "detail")
 DECISION_NOTES = ("id", "status", "owner")
-# The first word of a status that says the question is settled, or is not. Real files write
-# "resolved: ..." and "closed (...)", but also "largely resolved", which is not finished: only
-# the first word counts, and any other one leaves the decision as its list has it.
-SETTLED_WORDS = frozenset({"resolved", "decided", "closed", "answered", "done", "completed",
-                           "accepted", "approved", "rejected", "superseded", "withdrawn",
-                           "cancelled", "canceled"})
+# A status that settles a question is one of these words, alone or with a date or an id; real
+# files explain it after a colon ("resolved: Ann chose ..."). Any doubt leaves it open.
+SETTLED = re.compile(
+    r"[\W_]*(?:resolved|decided|closed|answered|done|completed|accepted|approved|rejected"
+    r"|superseded|withdrawn|cancelled|canceled)"
+    r"(?:\s+(?:(?:by|on)\s+)?(?:\d{4}-\d\d-\d\d\S*?|[a-z]{1,8}-?\d+))?\s*(?:[.!]?|[:(].*)")
+DOUBT = re.compile(r"\?|\b(?:re-?open\w*|open|pending|part|parts|partly|partial\w*|until"
+                   r"|not(?!\s+(?:needed|required|applicable|relevant)\b)"
+                   r"|unresolved|undecided|unvalidated|tbd)\b")
+# Texts that stand where an answer will be.
+PLACEHOLDERS = frozenset({"", "tbd", "tba", "tbc", "todo", "none", "pending", "open", "not",
+                          "unknown", "undecided", "unresolved"})
 UNSETTLED_WORDS = frozenset({"open", "reopened", "pending"})
 
 
@@ -608,7 +614,7 @@ def take_hours(out: dict, item: dict, notes: Notes) -> None:
 def task_row(item, state: str | None, notes: Notes) -> dict:
     """One task of a list. "stand_in" marks a name that is only its id or step, or missing:
     another entry of the same task may have the real one. "step" tells tasks of one name
-    apart. Neither is sent."""
+    apart, and "failed" is when it failed. None of them is sent."""
     if isinstance(item, str):
         return {"name": clean(item) or UNNAMED, "state": state or "todo", "stand_in": True}
     row: dict = {}
@@ -629,6 +635,10 @@ def task_row(item, state: str | None, notes: Notes) -> dict:
             if isinstance(status, str) else ""
         state = TASK_STATES.get(word, "todo")
     row["state"] = state
+    if state == "failed":
+        times = [moment(item.get(key)) for key in ("failed_at", "completed_at", "started_at")]
+        if times[0] is not None or times[1] is not None:
+            row["failed"] = max(at for at in times if at is not None)
     take_text(row, item, "area", notes)
     take_hours(row, item, notes)
     take_time(row, item, "started_at", notes)
@@ -644,7 +654,8 @@ class TaskList:
     and so is the same name unless both have an id, or a step and not the same one. Upper and
     lower case are alike. "unsure" is set when only a name says that two entries are one task
     and work that is left could be hidden by it: another state, several tasks of the name, or
-    one name twice in a list. Finished work counted once too often as one hides nothing."""
+    one name twice in a list. Finished work counted once too often as one hides nothing. A
+    failed task joins a finished one only when the files show that it was tried again."""
 
     def __init__(self, rows=()) -> None:
         """``rows``: tasks already joined, which are not joined again."""
@@ -677,11 +688,31 @@ class TaskList:
         the total is then too low. A problem line names every doubt."""
         here: set[int] = set()
         for row in rows:
+            known, matches = self.find(row)
+            finish = None
+            if known is not None and not planned and {row["state"], known["state"]} == {
+                    "done", "failed"}:
+                done, failed = (row, known) if row["state"] == "done" else (known, row)
+                order = self.order(done, failed)
+                if matches and not (matches == 1 and order == "retried" and self.alike(row, known)):
+                    # One of them could be hidden behind the other, so both stay.
+                    self.rows.append(row)
+                    self.index(row)
+                    self.unsure = True
+                    notes.add(f"{source}: a failed and a finished task are alike by name alone and "
+                              "count as two, as nothing shows that it was tried again")
+                    continue
+                if order == "failed":  # the same id: it failed after it was finished
+                    done["state"] = "failed"
+                elif order == "retried":
+                    finish = done["completed_at"]
             known, matches = self.add(row)
             both = {row["state"], known["state"]}
-            if matches == 1 and both == {"done", "failed"} and self.retried(row, known):
-                notes.add(f"{source}: a failed and a finished task share a name and count as one "
-                          "that was tried again")
+            if finish is not None:
+                known["completed_at"] = finish
+                if matches:
+                    notes.add(f"{source}: a failed and a finished task share a name and count as "
+                              "one that was tried again")
             elif matches and id(known) in here:
                 self.unsure = self.unsure or matches > 1 or both != {"done"}
                 notes.add(f"{source}: tasks without an id that share a name count as one, so "
@@ -696,12 +727,19 @@ class TaskList:
                 known["state"] = row["state"]
 
     @staticmethod
-    def retried(row: dict, known: dict) -> bool:
-        """Whether a failed and a finished entry can only be one task: neither has an id or a
-        step (``known`` has the row's by now), and no start is later than the finish."""
-        started = max(row.get("started_at", 0), known.get("started_at", 0))
-        return "id" not in known and "step" not in known \
-            and started <= known.get("completed_at", LAST_TIME)
+    def order(done: dict, failed: dict) -> str | None:
+        """"retried" when the finish is later than the failure, "failed" when it is earlier;
+        None when the files do not say."""
+        finish, failure = done.get("completed_at"), failed.get("failed")
+        if finish is None or failure is None or finish == failure:
+            return None
+        return "retried" if finish > failure else "failed"
+
+    @staticmethod
+    def alike(row: dict, known: dict) -> bool:
+        """Whether two entries of one name differ in nothing that tells tasks apart."""
+        return not ({"id", "step"} & {*row, *known}) \
+            and row.get("area", "").casefold() == known.get("area", "").casefold()
 
     def find(self, row: dict) -> tuple[dict | None, int]:
         """(the same task, 0) by its id or its step and name, or (it, how many it could be)
@@ -746,13 +784,15 @@ def is_task_list(value) -> bool:
                                            for item in value[:MAX_LISTED])
 
 
+MAX_SETTLED = 4096  # characters of a status that are looked at for a doubt
 CHOICE_FIELDS = ("id", "status", "owner", "blocking", "date", "choice", "decided_by")
 
 
 def choice_row(item, is_open: bool, notes: Notes, ident: str = "") -> dict | None:
     """One decision, open or taken; None when it has no text to show. A choice or a settled
     status makes it a taken one wherever it stands, and so does "resolved" or a resolution
-    when no status says otherwise. raised_at is an open one's date, resolved a taken one's."""
+    when no status says otherwise; a placeholder for one of them does not.
+    raised_at is an open one's date, resolved a taken one's."""
     if isinstance(item, str):
         item = {"question": item}
     row: dict = {}
@@ -771,16 +811,28 @@ def choice_row(item, is_open: bool, notes: Notes, ident: str = "") -> dict | Non
     take_text(row, item, "choice", notes, MAX_TEXT)
     take_text(row, item, "decided_by", notes)
     take_time(row, item, "date", notes)
-    word = re.match(r"[\W_]*([^\W_]*)", row.get("status", "")).group(1).lower()
+    status = clean(item["status"], MAX_SETTLED).casefold() if "status" in row else ""
+    settled = bool(SETTLED.fullmatch(status)) and not DOUBT.search(status)
     resolved = item.get("resolved")
     resolved_at = moment(resolved)
-    if "choice" not in row and (word in SETTLED_WORDS or not word) \
+    waiting = resolved is False
+    if "choice" in row and row["choice"].casefold().strip(" .-?") in PLACEHOLDERS:
+        del row["choice"]
+        waiting = True
+    if "choice" not in row and (settled or not status) \
             and isinstance(item.get("resolution"), str) \
             and (value := clean(item["resolution"], MAX_TEXT)):
-        row["choice"] = value
-    settled = "choice" in row or word in SETTLED_WORDS or (
-        not word and (resolved is True or resolved_at is not None))
-    row["open"] = not settled and (is_open or word in UNSETTLED_WORDS)
+        # "Not needed" is an answer when the status says so, and none without one.
+        told = value.casefold().strip(" .-?")
+        if (told if settled else re.match(r"\w*", told).group()) in PLACEHOLDERS:
+            waiting = True
+        elif not waiting:
+            row["choice"] = value
+    settled = "choice" in row or (not waiting and (settled or (
+        not status and (resolved is True or resolved_at is not None))))
+    first = re.match(r"[\W_]*([^\W_]*)", status).group(1)
+    row["open"] = not settled and (
+        is_open or waiting or first in UNSETTLED_WORDS or bool(DOUBT.search(status)))
     if not row["open"] and resolved_at is not None:
         row["date"] = resolved_at
     elif row["open"] and "date" not in row \
@@ -930,7 +982,7 @@ def size(value) -> int:
 
 def sent(row: dict) -> dict:
     """A task as it is sent: without what its state has made meaningless."""
-    out = {k: v for k, v in row.items() if k not in ("stand_in", "step")}
+    out = {k: v for k, v in row.items() if k not in ("stand_in", "step", "failed")}
     if row["state"] != "blocked":
         out.pop("blocked_reason", None)
         out.pop("blocked_since", None)

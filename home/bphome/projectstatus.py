@@ -62,6 +62,8 @@ NO_AREA = "No area"
 OTHER_AREAS = "Other areas"
 OWNER_WORDS = frozenset({"you", "owner", "the owner", "user", "the user", "operator",
                          "the operator", "admin", "the admin"})
+# Written where an owner's name would stand; the decision then has none.
+NO_OWNER = frozenset({"", "tbd", "tba", "none", "nobody", "unknown", "agent", "the agent"})
 VERSIONS_LINE = ("The project-state exporter sends no task details that this home app can read: "
                  "the two are of different versions.")
 VERSIONS_FIX = "Run docker compose up -d, which starts both from the same release"
@@ -697,8 +699,8 @@ def asked(decision: dict) -> str | None:
     can still be the reader, whose name nobody tells the home app: the page shows the name."""
     if not decision["open"]:
         return None
-    owner = (decision["owner"] or "").casefold()
-    return "you" if not owner or owner in OWNER_WORDS else "other"
+    owner = (decision["owner"] or "").casefold().strip(" .,:;?!-")
+    return "you" if owner in NO_OWNER or owner in OWNER_WORDS else "other"
 
 
 def waits_of(rows: list[dict], decisions: list[dict], approvals: list, by_hours: bool) -> dict:

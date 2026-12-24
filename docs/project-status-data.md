@@ -54,16 +54,17 @@ Sometimes only a name says that two entries are one task, with no id and no step
 - they stand in different lists with different states, or
 - several tasks have the name.
 
-Two cases have a line in `problems` but are not partial, because they cannot hide work that is left:
+One name several times among the finished tasks has a line in `problems` but is not partial: at worst, finished work is counted too low.
 
-- one name several times among the finished tasks: at worst, finished work is counted too low;
-- a failed and a finished entry, both without an id and a step: this is one task that was tried again, unless a start is later than the finish.
+A failed and a finished entry that only share a name count as one task that was tried again when the files show it: neither has an id or a step, the `area` is the same, and `completed_at` of the finished one is later than every time of the failed one (`failed_at`, or its `completed_at`; and `started_at`). That is not partial either. Otherwise both stay, the failed one is visible, and the summary is partial. With the same id they are one task, which is failed when the failure is the later one.
 
 An `id` or a `step` on every entry prevents all of this.
 
 ### Open or decided
 
-An entry of `open_decisions` is open, and a record in `decisions` is decided, unless it says something else itself. It is decided with a `choice`, or when its `status` begins with `resolved`, `decided`, `closed`, `answered`, `done`, `completed`, `accepted`, `approved`, `rejected`, `superseded`, `withdrawn` or `cancelled`. It is open when its status begins with `open`, `reopened` or `pending`. Only the first word counts, so `largely resolved` changes nothing; every status is sent and shown. `resolution` is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `raised_at` is the date of an open one only.
+An entry of `open_decisions` is open, and a record in `decisions` is decided, unless it says something else itself. It is decided with a `choice`, or when its `status` is one of these words: `resolved`, `decided`, `closed`, `answered`, `done`, `completed`, `accepted`, `approved`, `rejected`, `superseded`, `withdrawn` or `cancelled`. A date or an id may follow the word, and an explanation after a colon or in brackets (`closed 2026-11-14: delivered`). A doubt anywhere in the status keeps it open: a question mark, or a word such as `reopened`, `open`, `pending`, `partly`, `not` or `until`. So does any other text, such as `closed for now` or `largely resolved`. Every status is sent and shown.
+
+`resolution` is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `resolved: false` does not, nor does a placeholder such as `TBD`, `none` or `pending` as the choice or the resolution. `raised_at` is the date of an open one only.
 
 ## The plan file
 
@@ -142,7 +143,7 @@ The summary keeps its schema name, `bp-project-state/1`, and every field it had.
 - **A partial summary** has `live.partial` with a sentence for the page, `complete.partial` true, no percentage, no forecast and no timeline. The other numbers are marked as those of the listed tasks. The chart is then the recorded one.
 - **Forecast:** the hours left at the pace of the last 14 days, today included, or of the days since the first dated work of a younger project (all 14 when a finished task has no date). The earliest and latest dates take the best and the worst 7 days in a row of those, or the whole time when that was faster or slower than each of its weeks, so the likely date is never outside them; a project younger than a week has neither. There is no forecast with fewer than 5 tasks finished on known days of the 14, without estimates, without hours left on the unfinished tasks, without work in the 14 days, or beyond ten years. After a week without work there is no latest date. How long a decision will take is not predicted.
 - **Areas** are taken one after the other, in the order the tasks name them, for their likely dates.
-- **Waits:** you, for approvals, tasks whose `waiting_for` is a word for the project's owner, and open decisions whose `owner` is one or missing; the agent, for tasks in progress; `other`, for any other `waiting_for` or `owner`. The words, in upper or lower case, are `you`, `owner`, `user`, `operator` and `admin`, the last four also with `the`. The home app does not know who reads the page, so a name can be the reader's: the page shows it ("Waits for Ann", under "Named"), and `waits.named` counts these decisions beside your own. A task that waits for an open decision is counted with the decision.
+- **Waits:** you, for approvals, tasks whose `waiting_for` is a word for the project's owner, and open decisions whose `owner` is one or missing; the agent, for tasks in progress; `other`, for any other `waiting_for` or `owner`. The words, in upper or lower case, are `you`, `owner`, `user`, `operator` and `admin`, the last four also with `the`. The home app does not know who reads the page, so a name can be the reader's (`TBD`, `none`, `nobody`, `unknown` and `agent` are no names, and count as no owner): the page shows it ("Waits for Ann", under "Named"), and `waits.named` counts these decisions beside your own. A task that waits for an open decision is counted with the decision.
 - **Old data:** `live` is null unless the summary is current. `chart` then holds the recorded days, with `recorded_until`.
 
 ## Changes needed in the other repositories

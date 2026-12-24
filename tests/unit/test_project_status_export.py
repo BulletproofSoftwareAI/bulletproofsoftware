@@ -8,6 +8,7 @@ files are untrusted, so most of these tests are about what a hostile or broken f
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import sys
@@ -631,8 +632,11 @@ def test_an_open_record_among_the_decisions_is_open_by_its_first_word(ps, tmp_pa
     ({"completed_tasks": ["Plan", "Build", "Build"]}, ["done", "done"]),
     ({"completed_tasks": ["Build", {"step": 3, "name": "Build"}], "task_queue": ["Ship"]},
      ["todo", "done"]),
-    ({"failed_tasks": ["Build"], "completed_tasks": ["Build"]}, ["done"]),
-    ({"failed_tasks": ["Build", "Build"], "completed_tasks": ["Build"]}, ["done"])])
+    ({"failed_tasks": [{"name": "Build", "area": "api", "failed_at": "2026-12-01"}],
+      "completed_tasks": [{"name": "Build", "area": "API", "completed_at": "2026-12-03"}]},
+     ["done"]),
+    ({"failed_tasks": [{"name": "Build", "completed_at": "2026-12-01"}],
+      "completed_tasks": [{"name": "Build", "completed_at": "2026-12-03"}]}, ["done"])])
 def test_a_name_finished_twice_or_after_a_failure_keeps_the_numbers(ps, tmp_path, doc, states):
     """At worst finished work is counted too low. The doubt is still named."""
     out = progress(ps, tmp_path, doc)
@@ -656,6 +660,102 @@ def test_a_name_finished_twice_or_after_a_failure_keeps_the_numbers(ps, tmp_path
 def test_a_name_that_may_hide_work_left_still_makes_the_summary_partial(ps, tmp_path, doc):
     out = progress(ps, tmp_path, doc)
     assert out["partial"] is True and out["problems"]
+
+
+FAILED = {"name": "Build", "area": "api", "failed_at": "2026-12-01"}
+FINISHED = {"name": "Build", "area": "api", "completed_at": "2026-12-03"}
+
+
+@pytest.mark.parametrize("failed, finished", [
+    ("Build", "Build"),  # nothing says which came first
+    ({**FAILED, "area": "web"}, FINISHED), ({**FAILED, "area": None}, FINISHED),
+    ({**FAILED, "failed_at": "2026-12-05"}, FINISHED),
+    ({**FAILED, "failed_at": "2026-12-03"}, FINISHED),
+    ({**FAILED, "started_at": "2026-12-04"}, FINISHED),
+    ({**FAILED, "failed_at": None}, FINISHED),
+    (FAILED, {**FINISHED, "completed_at": None}),
+    ({**FAILED, "step": 2}, FINISHED), (FAILED, {**FINISHED, "id": "T5"})])
+def test_a_failed_task_is_not_hidden_by_a_finished_one_of_its_name(ps, tmp_path, failed, finished):
+    out = progress(ps, tmp_path, {"failed_tasks": [failed], "completed_tasks": [finished]})
+    assert sorted(t["state"] for t in out["tasks"]) == ["done", "failed"]
+    assert out["tasks_total"] == 2 and out["partial"] is True and "name" in out["problems"][0]
+    assert not {"failed_at", "failed"} & {key for t in out["tasks"] for key in t}
+
+
+def test_a_retry_keeps_the_time_it_was_finished(ps, tmp_path):
+    out = progress(ps, tmp_path, {
+        "task_queue": [{**FAILED, "status": "failed", "completed_at": "2026-12-01"}],
+        "completed_tasks": [FINISHED]})
+    assert [t["completed_at"] for t in out["tasks"]] == [ps.moment("2026-12-03")]
+
+
+@pytest.mark.parametrize("day, state", [("2026-12-05", "failed"), ("2026-12-03", "done"),
+                                        ("2026-12-01", "done")])
+def test_a_task_with_an_id_that_failed_after_its_finish_is_failed(ps, tmp_path, day, state):
+    out = progress(ps, tmp_path, {
+        "failed_tasks": [{**FAILED, "id": "T1", "failed_at": day}],
+        "completed_tasks": [{**FINISHED, "id": "T1"}]})
+    assert [t["state"] for t in out["tasks"]] == [state] and out["partial"] is False
+
+
+def test_a_plain_name_tied_to_one_id_is_not_joined_to_a_second(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": [
+        "T1", {"id": "T9", "name": "T1"}, {"id": "T1", "name": "Other"}]})
+    assert sorted((t["id"], t["name"]) for t in out["tasks"]) == [("T1", "Other"), ("T9", "T1")]
+
+
+@pytest.mark.parametrize("status, is_open", [
+    ("resolved", False), (" Closed. ", False), ("closed 2026-11-14: delivered, suite green", False),
+    ("resolved: Ann 2026-11-10 kept the source build (Recommended)", False),
+    ("superseded by D-006", False), ("resolved (see D-3)", False), ("closed 2026-11-14", False),
+    ("closed for now, reopen", True), ("closed -> reopened", True), ("done?", True),
+    ("answered partly, one part open", True), ("approved pending legal", True),
+    ("completed_unvalidated", True), ("closed: reopened by Ann", True),
+    ("resolved: partly", True), ("resolved: not yet", True), ("not resolved", True),
+    ("closed: " + "x" * 300 + " reopened", True)])
+def test_only_a_status_that_is_a_finished_word_decides(ps, tmp_path, status, is_open):
+    out = progress(ps, tmp_path, {"open_decisions": [
+        {"id": "D-1", "question": "A?", "status": status}]})
+    assert out["decisions"][0]["open"] is is_open
+
+
+@pytest.mark.parametrize("fields", [
+    {"resolution": "TBD"}, {"resolution": "pending"}, {"resolution": "none yet"},
+    {"resolution": "-"}, {"resolved": False, "resolution": "Yes"}, {"choice": "TBD"},
+    {"resolved": "2026-11-08", "resolution": "not decided"},
+    {"resolved": False, "status": "resolved"}, {"status": "resolved", "resolution": "TBD"}])
+def test_a_placeholder_is_not_a_decision(ps, tmp_path, fields):
+    out = progress(ps, tmp_path, {"open_decisions": [{"id": "D-1", "question": "A?", **fields}]})
+    assert out["decisions"][0]["open"] is True and "choice" not in out["decisions"][0]
+
+
+@pytest.mark.parametrize("fields, is_open", [
+    ({}, False), ({"status": "active"}, False), ({"resolved": False}, True),
+    ({"choice": "TBD"}, True), ({"status": "approved pending legal"}, True)])
+def test_a_record_among_the_decisions_is_taken_unless_it_says_otherwise(
+        ps, tmp_path, fields, is_open):
+    out = progress(ps, tmp_path, {"decisions": [{"id": "D-1", "question": "A?", **fields}]})
+    assert out["decisions"][0]["open"] is is_open
+
+
+def test_a_failed_task_is_not_joined_when_several_have_its_name(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": [FINISHED], "failed_tasks": [
+        {**FAILED, "failed_at": "2026-12-05"}, FAILED]})
+    assert [t["state"] for t in out["tasks"]] == ["done", "failed", "failed"]
+
+
+def test_the_kept_plan_is_not_changed_by_a_summary(ps):
+    plan = ps.plan_of({"schema": ps.PLAN_SCHEMA, "tasks": [
+        "T1", {"id": "T1", "name": "Build", "area": "api"}]})
+    before = copy.deepcopy(plan)
+    ps.fitted(ps.progress_of({}), plan, None)
+    assert plan == before
+
+
+def test_a_real_choice_may_begin_like_a_placeholder(ps, tmp_path):
+    out = progress(ps, tmp_path, {"open_decisions": [
+        {"id": "D-1", "question": "A?", "choice": "None of the two"}]})
+    assert out["decisions"][0]["choice"] == "None of the two"
 
 
 def test_a_state_file_renamed_to_the_plan_is_not_read_from_the_cache_as_one(ps, tmp_path):
