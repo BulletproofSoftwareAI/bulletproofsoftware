@@ -31,3 +31,13 @@ docs/INSTALL.md
 docs/OVERVIEW.md
 docs/SBOM.md
 docs/scan
+docs/UNATTENDED.md
+# Left out on purpose; a file that is neither above nor here stops the build.
+!.github
+!.gitignore
+!.gitleaks.toml
+!CONTRIBUTING.md
+!contracts
+!docs/media
+!media
+!tests

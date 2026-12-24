@@ -12,6 +12,11 @@ build mounts DIR as the named context "bpcomponents" and its
 build/components/NAME.sh refuses a COMMIT that differs from the commit pinned in
 the Dockerfile (tests/build/test_event_router_build.py ties that pin to the lock).
 
+A file list may also name what it leaves out on purpose, one path per line after a "!".
+Once it has such a line, every file of the checkout must be listed or left out by name:
+a new file that is neither stops the build, so a component's new run-time file cannot
+be missing from the image unnoticed (the plugins' lists do this).
+
 The export replaces DIR/NAME only after the fetch and copy succeed, so a failed
 or refused fetch never leaves a half-staged tree.
 
@@ -34,7 +39,7 @@ sys.path.insert(0, str(HERE))
 import fetch_components as fc  # noqa: E402
 
 
-def read_file_list(path: Path) -> list[str]:
+def _read_lines(path: Path, left_out: bool) -> list[str]:
     if not path.is_file():
         raise fc.LockError(f"file list {path} is missing")
     out = []
@@ -42,13 +47,43 @@ def read_file_list(path: Path) -> list[str]:
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
+        if line.startswith("!") != left_out:
+            continue
+        line = line.removeprefix("!")
         parts = Path(line).parts
-        if line.startswith("/") or ".." in parts or line in (".", ".git") or parts[0] == ".git":
+        if not parts or line.startswith("/") or ".." in parts or line == ".git" or parts[0] == ".git":
             raise fc.LockError(f"{path}: unsafe path {line!r}")
         out.append(line)
+    return out
+
+
+def read_file_list(path: Path) -> list[str]:
+    out = _read_lines(path, left_out=False)
     if not out:
         raise fc.LockError(f"{path} lists no paths")
     return out
+
+
+def read_left_out(path: Path) -> list[str]:
+    """The paths the list leaves out on purpose ("!path"); empty when it names none."""
+    return _read_lines(path, left_out=True)
+
+
+def refuse_unaccounted(src: Path, paths: list[str], left_out: list[str]) -> None:
+    """Refuses a checkout with a file that is neither exported nor left out by name."""
+    known = [Path(p).parts for p in [*paths, *left_out]]
+    new = []
+    for root, dirs, files in os.walk(src, followlinks=False):
+        here = Path(root).relative_to(src)
+        if here == Path("."):
+            dirs[:] = [d for d in dirs if d != ".git"]
+        links = [d for d in dirs if (Path(root) / d).is_symlink()]
+        for name in files + links:
+            parts = (here / name).parts
+            if not any(parts[:len(k)] == k for k in known):
+                new.append("/".join(parts))
+    if new:
+        raise fc.ResolveError("the file list neither exports nor leaves out: " + ", ".join(sorted(new)))
 
 
 def export(src: Path, dest: Path, paths: list[str], commit: str) -> None:
@@ -79,12 +114,15 @@ def stage(name: str, lock: Path, out: Path, base: str, env: dict[str, str]) -> P
     if name not in comps:
         raise fc.LockError(f"unknown component {name!r}")
     comp = comps[name]
-    paths = read_file_list(HERE / "components" / f"{name}.files")
+    listing = HERE / "components" / f"{name}.files"
+    paths, left_out = read_file_list(listing), read_left_out(listing)
     out.mkdir(parents=True, exist_ok=True)
     final = out / name
     with tempfile.TemporaryDirectory(prefix=f".{name}-", dir=out) as tmp:
         checkout = Path(tmp) / "checkout"
         fc.fetch_component(comp, base, checkout, env)
+        if left_out:
+            refuse_unaccounted(checkout, paths, left_out)
         staged = Path(tmp) / "staged"
         staged.mkdir()
         export(checkout, staged, paths, comp.commit)

@@ -11,3 +11,7 @@ README.md
 CHANGELOG.md
 SECURITY.md
 LICENSE
+# Left out on purpose; a file that is neither above nor here stops the build.
+!.github
+!.gitignore
+!tests
