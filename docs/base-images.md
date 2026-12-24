@@ -114,8 +114,9 @@ memory's native addon (Task 2.2, conductor's ruling of 2026-11-17). memory's pro
 SQLite through `better-sqlite3`, a native addon, and the image carries no compiler and no Node
 headers (Wolfi ships no `nodejs-26-dev`) to build one. From 13.0.0 the addon publishes no GitHub
 release assets: its npm package itself carries Node-API prebuilds (`prebuilds/linux-x64.node`,
-`prebuilds/linux-arm64.node`, glibc 2.34 or later, one binary for every Node version) and has no
-install script, so `npm ci --ignore-scripts` installs a working package. The pin in
+`prebuilds/linux-arm64.node`, glibc 2.34 or later, one binary for every Node version) and its
+`package.json` names no install script (memory's `package-lock.json` still marks it
+`hasInstallScript`), so `npm ci --ignore-scripts` installs a working package. The pin in
 `build/third-party.lock` is that package's registry tarball, by URL, size and sha256, one archive
 for both architectures (13.2.0, published 2026-11-14). The build refuses a pin whose version is not
 the one memory's `package-lock.json` locks, or that is not the registry tarball of that version,
@@ -255,7 +256,7 @@ differs from v0.3.6's only in portalocker, 4.4.2 since v0.3.13 and unchanged in 
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
 httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
 x86_64, unchanged apart from portalocker, kept at 3.2.0 (`governance.overrides`: v0.3.13's 4.4.2 is a
-major bump, which needs Marc). Every wheel was uploaded on or before the
+major bump, which needs the owner). Every wheel was uploaded on or before the
 cutoff 2026-11-04, the newest on 2026-10-22; `governance.wheels.json` is the record
 `build/lock_pypi.py --verify` checks. The final stage copies it to `/opt/bp/governance/venv`, links
 `/usr/local/governance-venv` to it (the interpreter governance's hooks look for when no variable

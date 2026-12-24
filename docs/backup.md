@@ -52,7 +52,7 @@ The manifest also records the format (`bp-backup/1`), the version of the data (`
 
 | Not saved | Why |
 |---|---|
-| `valkey-data` | Nothing built so far keeps data in Valkey that a restore needs. Which service will is not settled. Needs Marc. |
+| `valkey-data` | Nothing built so far keeps data in Valkey that a restore needs. Which service will is not settled. Needs the owner. |
 | `state` (the first-start markers, the data's version) | First start runs again on the restored stores and its steps are safe to repeat. It then records the image's version as the data's (Task 8.1), so a restore takes only an archive of its own version, or the archive its own release wrote of older data before an upgrade, whose version the restore records itself (below, "Go back"). |
 | `postgres-data`, `qdrant-data` as raw folders | The dumps and snapshots cover them. A raw copy under a running store is not consistent. |
 | `a2a-gateway`, `front` | They keep nothing on disk. |
@@ -65,7 +65,7 @@ The manifest also records the format (`bp-backup/1`), the version of the data (`
 | `egress` | It keeps nothing on disk. Its allow-list is in the image. |
 | `markdown-for-agents` | It keeps nothing on disk: no volume, its cache is in memory and its settings are in `compose.yaml`. |
 | `claude-code` (the installed Claude Code) | `claude-install` downloads the pinned release again, from the image's lock, when it finds the volume empty. |
-| `claude-config` (Claude Code's own directory, `/data/claude`, row `workspace-claude`) | The terminal writes its settings and plugins again on every start (`bp-claude-seed`, `bp-claude-plugins`), and you sign in again after a restore. Lost by a restore: Claude Code's sign-in, its history, its per-project memory, and governance's audit trail (`governance/audit.db`: since governance 0.5.0 prompts, tool inputs and results, with secrets masked by pattern; nothing removes old entries). Whether an archive should carry the sign-in and Claude Code's history is not settled. Needs Marc. |
+| `claude-config` (Claude Code's own directory, `/data/claude`, row `workspace-claude`) | The terminal writes its settings and plugins again on every start (`bp-claude-seed`, `bp-claude-plugins`), and you sign in again after a restore. Lost by a restore: Claude Code's sign-in, its history, its per-project memory, and governance's audit trail (`governance/audit.db`: since governance 0.5.0 prompts, tool inputs and results, with secrets masked by pattern; nothing removes old entries). Whether an archive should carry the sign-in and Claude Code's history is not settled. Needs the owner. |
 | `workspace-home` (bp's home, `/home/bp`, row `workspace-home`) | What the shell and its tools make there. Your projects are in `work`, which the `workspace` row saves. Lost by a restore: `~/.gitconfig`, SSH keys made in the terminal, git credential helpers and the shell's history. After a restore, sign in to Claude Code again and make your git and SSH settings in `/home/bp` again. |
 | `approval-requests` (the governance hook's requests, row `workspace-approvals`) | A request is the hook's question while it waits, and no hook waits on one after a restore. |
 | `approval-decisions` (the governance decisions, row `bphome-approvals`) | A decision answers a request that the workspace's governance hook waits on, and no hook waits on one after a restore. Each decision's line is in the home app's audit log, which the `bphome` row saves. |
@@ -442,8 +442,8 @@ Each of these gets a row in `backup-table`, and, when it brings a volume, a `bac
 
 | Service | Volume | Still to decide |
 |---|---|---|
-| Claude Code (the terminal, `workspace`) | `claude-config` (`/data/claude`; its row `workspace-claude` is `none` until this is decided) | which files are the sign-in and session cookies and stay out of the archive, and whether Claude Code's history is saved. Needs Marc. |
-| Valkey | `valkey-data` | whether any service keeps data there that a restore needs. Needs Marc. |
+| Claude Code (the terminal, `workspace`) | `claude-config` (`/data/claude`; its row `workspace-claude` is `none` until this is decided) | which files are the sign-in and session cookies and stay out of the archive, and whether Claude Code's history is saved. Needs the owner. |
+| Valkey | `valkey-data` | whether any service keeps data there that a restore needs. Needs the owner. |
 
 A new secret group must also be added to `restore-init`'s `group_add` in `compose.yaml`; `tests/unit/test_backup_compose.py` fails until it is.
 

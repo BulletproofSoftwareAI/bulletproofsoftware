@@ -10,8 +10,12 @@ docs-portal.
 - **Superseded by W12 (2026-11-23, next section): both are routed now.** As first written:
   **bpcd's portal and the memory dashboard are not routed** in release one, by the owner's
   ruling of 2026-11-20 (below), so release one has no second sign-in to remove for either.
-- **The memory dashboard's trusted-header mode is locked and off:** `components.lock` pins
-  memory v1.1.22, and the stack never turns its mode on (pull request 64).
+- **The memory dashboard's trusted-header mode is on since W12**
+  (`images/python-services/rootfs/opt/bp/libexec/memory-dashboard-serve` sets
+  `DASHBOARD_TRUSTED_HEADER_FILE`). When this was first written the mode was locked and off,
+  with memory pinned at v1.1.22 (pull request 64). The sections "Per service" and after it
+  that say so, or that call the portal and the dashboard not routed, are that record; for both,
+  the W12 section holds.
 
 Line numbers are those of this branch.
 
@@ -74,7 +78,7 @@ The owner's rulings of 2026-11-20 (relayed by the coordinating session):
 
 - Q1, "Skip for release one": no compliance v0.1.0.dev12. bpcd's identity header is out of
   Task 3.4.
-  - Marc's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
+  - The owner's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
     cut; v0.1.0.dev12 as released (5dee791) carries only the Code Hardener fixes, and
     components.lock pins it.
 - Q2, "Not in release one": the front door routes neither the memory dashboard's UI nor
@@ -260,8 +264,10 @@ read files by path, polarity-*, are not imported by the server; v1.1.31 adds one
 signer's key file `AAB_AGENT_KEY_FILE`, read only when that variable is set, which the stack
 does not set; v3.1.0 adds two policy files, read only when `BPM_ACCESS_POLICY` or
 `BPM_GUARD_POLICY` names one, which the stack does not do, the journal's anchor file
-(`MEMORY_JOURNAL_ANCHOR_FILE`), and the session files under `/sessions` when
-`compose.sessions.yaml` mounts them); that needs the TRUST HEADER
+(`MEMORY_JOURNAL_ANCHOR_FILE`), the authorization broker's token file
+(`AAB_PEP_TOKEN_FILE`), used only with `BPM_AUTHZ=broker`, which the stack does not set, and the
+session files under `/sessions` when `compose.sessions.yaml` mounts them. The proof engine
+reads its own key pair, in v1.1.31 as in v3.1.0); that needs the TRUST HEADER
 GATE's separate security review. Tests:
 `tests/unit/test_memory_mcp.py` and `tests/unit/test_managed_settings.py::test_mcp_servers_listed`
 offline; `tests/container/test_workspace_memory_mcp.py` through the stack.
@@ -358,9 +364,8 @@ one, so a key and a way to the gateway would serve nothing.
 
 - **No client can send a header that only Caddy sets.** `request_header -X-Bp-*` is the first
   statement of the one `route` block (`Caddyfile:173`). Caddy then sets `X-Bp-Client-Ip`
-  itself on every request it sends to the home app. When bpcd's portal or the memory dashboard
-  is routed (release two), its trust header must also be removed before its route's question,
-  as docs-portal's two are.
+  itself on every request it sends to the home app. The trust headers of bpcd's portal and the
+  memory dashboard, routed since W12, are `X-Bp-*` names, so the same statement removes them.
 - **`/auth/*` is not routable from outside.** `@auth path /auth/*` answers 404 in Caddy
   (`Caddyfile:195`); the home app answers `/auth/check`, `/auth/ready` and `/auth/docs-portal`
   only as Caddy's `forward_auth` sub-requests. Container test
@@ -382,7 +387,8 @@ one, so a key and a way to the gateway would serve nothing.
 
 ## What does not hold, and must not be assumed
 
-- **bpcd's portal and the memory dashboard are not routed in release one, by the owner's
+- **Superseded by W12 (above): both are routed, each behind the session gate.** As first
+  written: **bpcd's portal and the memory dashboard are not routed in release one, by the owner's
   ruling (Q2, 2026-11-20), so neither has front-door trust.** bpcd's two routed paths ask
   `/auth/check` and then need bpcd's own token; its portal is not routed. The memory dashboard
   is not routed at all. Home's panels cover both; each link leads to that service's own login
@@ -397,7 +403,7 @@ one, so a key and a way to the gateway would serve nothing.
   `/api/a2a-gateway/` routes, which ask `/auth/ready` and rely on the service's own token or
   `X-API-Key` (by design, for machine clients; `SECURITY.md`, "Service APIs and the sign-in").
   `/api/runtime-security/*`, `/api/metrics-engine/*` and compliance's two paths ask
-  `/auth/check` and then need the service's own token; `/api/docs-portal/*` asks
+  `/auth/check` and then need the service's own token; `/docs/*` asks
   `/auth/docs-portal` and needs nothing more. A new service route must ask `/auth/check`, as
   runtime-security, metrics-engine and compliance do, or be routed under the final
   `forward_auth /auth/check` block. It must not be copied from the two token-only blocks if
@@ -405,11 +411,12 @@ one, so a key and a way to the gateway would serve nothing.
   docs-portal's token to its upstream. Since the G4 security review the broker's console is
   not a token-only route: every `/authz` path, its API included, asks `/auth/check` ("The
   operator console behind the front door, read-only", above).
-- **No identity header exists in release one.** `/auth/check` answers 204 with no identity, and
+- **Superseded by W12 (above): `X-Bp-User` and `X-Bp-Identity` exist, on the memory and
+  compliance routes only.** As first written: **No identity header exists in release one.** `/auth/check` answers 204 with no identity, and
   docs-portal's token says only "the front door sent this", not who is signed in. Memory
   v1.1.22's trusted header stays off, and compliance v0.1.0.dev12 is skipped (owner's ruling
   Q1, 2026-11-20); the first identity header comes when a portal is routed, in release two.
-  Marc's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
+  The owner's ruling of 2026-11-23, "Pin dev12": the identity-header dev12 Q1 skipped was never
   cut; v0.1.0.dev12 as released (5dee791) carries only the Code Hardener fixes, and
   components.lock pins it.
 - **The terminal's container is a client of the front door.** `workspace` and `front` share the
