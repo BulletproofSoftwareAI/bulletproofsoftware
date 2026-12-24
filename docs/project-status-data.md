@@ -46,7 +46,15 @@ A time is an ISO 8601 date (`2026-12-01`, its first second) or date and time (`2
 
 ### One task, one entry
 
-The same id is the same task. So is the same name, unless both entries have an id. Upper and lower case are alike. Two different tasks with the same name and no id in one list therefore count as one, which makes the total too low; `progress.problems` then says so, and an `id` for each prevents it. A task named in several lists is sent once, in the furthest of these states that a list gives it: `todo`, `in_progress`, `blocked`, `failed`, `skipped`, `done`. The status words `partial` and `completed_unvalidated` count as `in_progress`; a word the exporter does not know counts as `todo`.
+The same id is the same task. So is the same name, unless both entries have an id, or a `step` and not the same one: "Code review" of step 2 and "Code review" of step 5 are two tasks. Upper and lower case are alike. A task named in several lists is sent once, in the furthest of these states that a list gives it: `todo`, `in_progress`, `blocked`, `failed`, `skipped`, `done`. The status words `partial` and `completed_unvalidated` count as `in_progress`; a word the exporter does not know counts as `todo`.
+
+Sometimes only a name says that two entries are one task, with no id and no step on both sides to confirm it. The exporter joins them, but the counts can then be wrong, so it says so in `progress.problems` and sets `partial` when:
+
+- they stand in one list, or
+- they stand in different lists with different states, or
+- several tasks have the name.
+
+An `id` or a `step` on every entry prevents this.
 
 ## The plan file
 
@@ -65,7 +73,7 @@ The same id is the same task. So is the same name, unless both entries have an i
 
 `schema` and `tasks` are required. A task takes the fields of a state file's task and the same status words. It is read for the current project only.
 
-**When both files name the same task, the state file wins** for every field it has, and the plan fills in only what is missing. The plan's `status` is used only for a task that the state file does not have, so a plan can never mark the conductor's task as finished.
+**When both files name the same task, the state file wins** for every field it has, and the plan fills in only what is missing. The plan's `status` is used only for a task that the state file does not have, so a plan can never mark the conductor's task as finished. A name alone is enough to find the task when only one has it.
 
 A plan file that cannot be used (not JSON, half written, another `schema`, a link, larger than 2 MB) is left out whole. The summary then says why in `progress.problems` and sets `partial`.
 
@@ -83,13 +91,15 @@ A plan file that cannot be used (not JSON, half written, another `schema`, a lin
  "releases": [{"version": "1.0"}], "releases_total": 1,
  "phases": [{"label": "1", "name": "Plan", "started_at": 1796115600}],
  "plan": {"updated_at": 1796202000.0},
+ "unread": [],
  "problems": []}
 ```
 
 - Times are Unix seconds. A field without a value is left out, except the ones above that are always there; `plan` is `null` without a usable plan file.
 - Decisions: the open ones first, then the newest. Releases: the planned ones first, then the newest. Phases: the last ones, in the file's order.
 - `blocked_reason` and `blocked_since` are sent only for a blocked task, `completed_at` only for a finished one, `waiting_for` only for one that is neither finished nor skipped.
-- `partial` is true when tasks are missing from the list: more than the limits allow, a task list out of form, or a plan file that could not be used. A reader must not take a missing task for a removed one.
+- `unread` names `decisions` or `releases` when some of them could not be read: an entry that is missing is then not a gone one.
+- `partial` is true when tasks are missing from the list or cannot be told apart: more than the limits allow, a task list out of form, a plan file that could not be used, or a match by name alone (above). A reader must not take a missing task for a removed one.
 - A value out of form (a wrong type, NaN, a number or time out of range) is left out alone, with one counted line per field in `problems`.
 
 | Limit | Value |
@@ -111,16 +121,17 @@ The summary keeps its schema name, `bp-project-state/1`, and every field it had.
 `home/bphome/projectstatus.py`. The collector compares each summary with the last one and writes what changed to `project-history-0.json` to `-7.json` in the volume `bphome-data`, one file per project (`bp-project-history/1`, 0600).
 
 - **Kept:** per UTC day the tasks and hours done and planned (400 days), the last 200 events, and the tasks, decisions, gates and releases of the last summary. A file is at most 2 MiB. A ninth project takes the file of the one that changed longest ago.
-- **Written** only when something changed or a new day began, atomically: a crash leaves the old file. A failed write is one line in the log, and the next summary is compared with the same last one. A file that cannot be read is named in the log and kept while another is free.
-- **Not recorded:** a partial summary, because a task missing from it is not a removed one.
+- **Written** only when something changed or a new day began, atomically: a crash leaves the old file. A failed write is one line in the log, and the next summary is compared with the same last one. A file with other content is named in the log and kept while another is free. One that cannot be read is tried again each time, and for a day no new project begins, because its history may be in that file. Of two files of one project the newest counts.
+- **A wrong clock:** a time before the last recorded change is not believed for a day, so a moment with an early clock costs no recorded day. After that the history goes on from the earlier time, without the days after it.
+- **Not recorded:** a partial summary, because a task missing from it is not a removed one. Decisions or releases in `unread` stay as they were.
 - **Backup and versions:** a backup saves the files with the volume. A way back to an older version restores the archive made before the upgrade, so the history made since then is gone; an older home app ignores the files. A file of a newer schema is never read or replaced.
-- **When a task was finished:** `completed_at`; without it, the time the dashboard first saw the task done; unknown for a task that was done before the history began.
+- **When a task was finished:** `completed_at`; without it, the time the dashboard saw a task it knew as unfinished become done. It is unknown for a task that was already done when the dashboard first saw it, such as old work that a plan file adds. Such a task counts in the percentage, but in no day, no recent work and no forecast, and makes no "Finished" event. So does a task that was added and finished between two summaries. `recent.undated` counts them all.
 
 `status_page(band, history, approvals, audit_log, now)` gives the page everything. Rules that show on the page:
 
 - **Completion** counts hours when every task has an estimate, else tasks. Skipped tasks are not counted. It is 100% only when every task is done.
-- **A partial summary** has `live.partial` with a sentence for the page, `complete.partial` true, no percentage above 99, no forecast and no timeline. The chart is then the recorded one.
-- **Forecast:** the hours left at the pace of the last 14 days, today included; the earliest and latest dates take the best and the worst 7 days in a row of those. There is none with fewer than 5 finished tasks, without estimates, without work in the 14 days, or beyond ten years. After a week without work there is no latest date. How long a decision will take is not predicted.
+- **A partial summary** has `live.partial` with a sentence for the page, `complete.partial` true, no percentage, no forecast and no timeline. The chart is then the recorded one.
+- **Forecast:** the hours left at the pace of the last 14 days, today included, or of the days since the first dated work of a younger project (all 14 when a finished task has no date). The earliest and latest dates take the best and the worst 7 days in a row of those; a project younger than a week has neither. There is no forecast with fewer than 5 tasks finished on known days of the 14, without estimates, without hours left on the unfinished tasks, without work in the 14 days, or beyond ten years. After a week without work there is no latest date. How long a decision will take is not predicted.
 - **Areas** are taken one after the other, in the order the tasks name them, for their likely dates.
 - **Waits:** you, for open decisions, approvals and tasks whose `waiting_for` is `owner`, `you`, `user` or `admin`; the agent, for tasks in progress; others, for any other `waiting_for`. A task that waits for an open decision is counted with the decision.
 - **Old data:** `live` is null unless the summary is current. `chart` then holds the recorded days, with `recorded_until`.

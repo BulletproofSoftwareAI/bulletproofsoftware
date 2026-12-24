@@ -13,6 +13,7 @@ import calendar
 import json
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -22,7 +23,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "home"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from bphome import probes, projectstatus  # noqa: E402
+from bphome import probes, project, projectstatus  # noqa: E402
 from bphome.approvals import Request  # noqa: E402
 from bphome.collector import Entry  # noqa: E402
 from bphome.project import BAND_ENTRY, ProjectCache, band_source, band_view, normalize  # noqa: E402
@@ -56,7 +57,7 @@ def summary(tasks=(), folder="p", name="Example", updated=NOW - 60, gates=None, 
         "gates_total": len(gates or {}),
         "progress": {"tasks": tasks, "tasks_total": len(tasks), "partial": False,
                      "decisions": [], "decisions_total": 0, "releases": [], "releases_total": 0,
-                     "phases": [], "plan": None, "problems": [], **progress}}}, list(secrets))
+                     "phases": [], "plan": None, "unread": [], "problems": [], **progress}}}, list(secrets))
 
 
 def cur(*args, **kwargs) -> dict:
@@ -134,10 +135,11 @@ def test_the_approved_mock_up_s_numbers():
                                 "hours_total": 140, "tasks_done": 28, "tasks_total": 46,
                                 "partial": False}
     assert live["forecast"] == {"state": "known", "likely": "2026-03-24", "earliest": "2026-03-21",
-                                "latest": "2026-04-01", "hours_left": 60, "hours_per_day": 5}
+                                "latest": "2026-04-01", "hours_left": 60, "hours_per_day": 5,
+                                "pace_days": 14}
     assert live["recent"] == {"last_7_days": {"hours": 49, "tasks": 7},
                               "7_days_before": {"hours": 21, "tasks": live["recent"][
-                                  "7_days_before"]["tasks"]}}
+                                  "7_days_before"]["tasks"]}, "undated": 0}
     assert [(a["name"], a["likely"]) for a in live["areas"]] == [
         ("Accounts", None), ("Booking", "2026-03-14"), ("Payments", "2026-03-18"),
         ("Reminders", "2026-03-20"), ("Reports", "2026-03-24")]
@@ -170,7 +172,8 @@ def test_one_missing_estimate_counts_by_tasks_and_forecasts_nothing():
         assert live["basis"] == "tasks" and live["complete"]["percent"] == 61
         assert live["complete"]["hours_total"] is None and live["complete"]["hours_done"] is None
         assert live["forecast"] == {"state": "no_estimates", "likely": None, "earliest": None,
-                                    "latest": None, "hours_left": None, "hours_per_day": None}
+                                    "latest": None, "hours_left": None, "hours_per_day": None,
+                                    "pace_days": 14}
         assert live["timeline"] is None and all(a["likely"] is None for a in live["areas"])
         assert got["chart"]["unit"] == "tasks" and got["chart"]["days"][-1]["done"] == 28
 
@@ -230,7 +233,7 @@ def test_no_finished_work_in_14_days_gives_no_date():
 
 def test_a_week_without_work_leaves_the_latest_date_open():
     # 10 h in the last days: 14 h left at 10/14 a day; the best 7 days had all 10.
-    got = page(summary([*finished(5, 2), task("left", hours=14)]))["live"]["forecast"]
+    got = page(summary([*finished(5, 2), *finished(1, 20), task("left", hours=14)]))["live"]["forecast"]
     assert (got["likely"], got["earliest"], got["latest"]) == ("2026-04-01", "2026-03-22", None)
 
 
@@ -382,10 +385,12 @@ def test_no_percentage_of_a_partial_summary_looks_complete():
     got = page(summary(rows, partial=True), recorded((cur(rows), NOW - 60)))
     live = got["live"]
     assert live["partial"] == {"listed": 46, "total": None, "text": (
-        "Some tasks could not be read. The numbers here cover the 46 that could.")}
+        "Some tasks could not be read or told apart. The numbers here cover the 46 tasks "
+        "listed.")}
     assert live["complete"]["partial"] is True
-    assert live["complete"]["percent"] == live["complete"]["percent_by_tasks"] == 99
-    assert {a["percent"] for a in live["areas"]} == {99}
+    assert live["complete"]["percent"] is live["complete"]["percent_by_tasks"] is None
+    assert live["complete"]["tasks_done"] == 46
+    assert {a["percent"] for a in live["areas"]} == {None}
     assert {a["state"] for a in live["areas"]} == {"started"}
     # Hours that are missing would make any date too early.
     assert (live["forecast"]["state"], live["forecast"]["likely"]) == ("partial", None)
@@ -399,7 +404,7 @@ def test_tasks_that_share_a_name_are_named_on_the_page(tmp_path):
     exporter = load()
     put(tmp_path, "p", {"completed_tasks": ["Tests", "Tests"]}, mtime=NOW - 60)
     live = page(normalize(exporter.scan(tmp_path), []))["live"]
-    assert live["complete"]["tasks_total"] == 1
+    assert live["complete"]["tasks_total"] == 1 and live["complete"]["percent"] is None
     assert "share a name" in live["problems"][0]
 
 
@@ -526,7 +531,7 @@ def test_the_time_a_task_was_finished():
     assert done == {"old": None, "a": NOW - 3600, "b": NOW - 7200, "c": NOW - 3600}
 
 
-def test_a_clock_that_went_back_drops_the_future():
+def test_the_history_after_a_clock_that_went_back_holds_no_future():
     doc = recorded((cur([task("a")]), NOW + 5 * DAY), (cur([task("a")]), NOW))
     assert [d["day"] for d in doc["days"]] == ["2026-03-12"]
 
@@ -712,6 +717,7 @@ def source(monkeypatch, tmp_path, store):
     def run(doc, now):
         box.update(doc=doc, now=now)
         return asyncio.run(fetch.fn())[BAND_ENTRY]
+    run.fetch, run.box = fetch.fn, box
     return run, history, cache
 
 
@@ -807,3 +813,308 @@ def test_serve_records_the_history_the_page_reads():
     source = (REPO / "home" / "bphome" / "app.py").read_text()
     assert "history = ProjectHistory(Store())" in source
     assert source.count("history=history") == 2  # the band's source and the app
+
+
+# --- after the review of 2026-12-24: never more than the data supports -------------------
+
+
+def test_old_finished_work_without_a_date_is_not_today_s():
+    """A plan file adds 50 finished tasks of 8 h: they count as done, and in no day's pace, no
+    recent work and no "Finished" event."""
+    before = [*finished(5, 3), *finished(1, 20), task("left", hours=40)]
+    old = [task(f"old {i}", "done", 8) for i in range(50)]
+    history = recorded((cur(before), NOW - 60), (cur([*before, *old]), NOW))
+    assert texts(history) == ["50 finished tasks added (452 h planned, before 52 h)"]
+    live = page(summary([*before, *old]), history)["live"]
+    assert live["complete"]["hours_done"] == 412 and live["complete"]["percent"] == 91
+    assert live["recent"]["last_7_days"] == {"hours": 10, "tasks": 5}
+    assert live["forecast"]["hours_per_day"] == 0.71
+
+
+def test_a_task_first_seen_at_work_has_no_time_and_no_event():
+    history = recorded((cur([task("a")]), NOW - 60),
+                       (cur([task("a"), task("b", "in_progress"), task("c", "done")]), NOW))
+    assert texts(history) == ["1 task added, 1 finished task added (3 planned, before 1)"]
+    assert [(t["started_at"], t["done_at"]) for t in history["tasks"]] == [(None, None)] * 3
+
+
+@pytest.mark.parametrize("lost", [{"decisions": [], "decisions_total": 0},
+                                  {"releases": [], "releases_total": 0}])
+def test_a_list_out_of_form_for_one_summary_makes_no_events(lost):
+    full = {"decisions": [{"id": "D-1", "text": "Which?", "open": True}], "decisions_total": 1,
+            "releases": [{"version": "0.1", "released_at": NOW - DAY}], "releases_total": 1}
+    good, bad = cur([task("a")], **full), cur([task("a")], **{**full, **lost, "unread": [
+        next(iter(lost))]})
+    assert texts(recorded((good, NOW - 60), (bad, NOW - 30), (good, NOW))) == []
+    # Nor when the first summary of all is the one that could not be read.
+    assert texts(recorded((bad, NOW - 30), (good, NOW))) == []
+    assert page({**BASE, "current": bad})["live"]["unread"] == [next(iter(lost))]
+
+
+def test_a_clock_that_is_early_for_a_moment_costs_no_day(store, capsys):
+    history = ProjectHistory(store)
+    history.record(cur([task("a")]), NOW - 2 * DAY)
+    history.record(cur([task("b")]), NOW)
+    before = files(store), history.view("p")["days"]
+    for i in range(3):
+        history.record(cur([task("c")]), at("2020-01-01") + i)
+    assert (files(store), history.view("p")["days"]) == before
+    assert capsys.readouterr().err.count("clock") == 1
+    history.record(cur([task("c")]), NOW + 60)
+    assert len(ProjectHistory(store).view("p")["days"]) == 2
+
+
+def test_a_clock_that_was_ahead_is_left_after_a_day(store):
+    """Until then nothing is recorded, and no day or event of the future is shown."""
+    history = ProjectHistory(store)
+    history.record(cur([task("a")]), NOW - DAY)
+    history.record(cur([task("a", "done")]), NOW + 900 * DAY)
+    now = [task("a", "done"), task("b")]
+    got = page(summary(now), history.view("p", NOW))
+    assert [d["day"] for d in got["chart"]["days"]] == ["2026-03-11", "2026-03-12"]
+    assert got["live"]["events"]["items"] == []
+    stale = page(None, history.view("p", NOW), state="red")
+    assert stale["chart"]["recorded_until"] <= NOW
+    history.record(cur(now), NOW)
+    assert history.view("p")["days"][-1]["day"] > "2028"
+    history.record(cur(now), NOW + DAY)
+    doc = ProjectHistory(store).view("p")
+    assert [d["day"] for d in doc["days"]] == ["2026-03-11", "2026-03-13"]
+    assert all(e["at"] <= NOW + DAY for e in doc["events"])
+
+
+def test_a_project_of_the_future_makes_room_first_and_is_not_the_last_one(store):
+    history = ProjectHistory(store)
+    for i in range(SLOTS):
+        history.record(cur([task("a")], folder=f"p{i}"), NOW + (900 * DAY if i == 3 else i - 60))
+    assert history.view(None, NOW)["folder"] == "p7"
+    history.record(cur([task("a")], folder="new"), NOW)
+    assert history.view("p3") is None and history.view("p0") is not None
+
+
+def test_only_dated_work_of_the_14_days_counts_as_five_finished_tasks():
+    rows = [*[task(f"old {i}", "done", 2) for i in range(4)], *finished(1, 0),
+            task("left", hours=8)]
+    end = page(summary(rows))["live"]["forecast"]
+    assert (end["state"], end["likely"], end["hours_left"]) == ("not_enough", None, 8)
+
+
+def test_a_young_project_is_divided_by_its_own_days():
+    # 10 h on the first of 10 days: 1 h a day, not 10/14.
+    rows = [*finished(5, 9), task("left", hours=10, area="A")]
+    live = page(summary(rows))["live"]
+    assert live["forecast"] == {"state": "known", "likely": "2026-03-22", "earliest": "2026-03-19",
+                                "latest": None, "hours_left": 10, "hours_per_day": 1,
+                                "pace_days": 10}
+    assert live["areas"][-1]["likely"] == "2026-03-22"
+
+
+def test_a_project_younger_than_a_week_has_no_earliest_or_latest_date():
+    end = page(summary([*finished(5, 1), task("left", hours=10)]))["live"]["forecast"]
+    assert (end["likely"], end["earliest"], end["latest"]) == ("2026-03-14", None, None)
+
+
+def test_finished_work_without_a_date_leaves_the_age_of_a_project_open():
+    """The project is older than its dates say, so its pace is not called faster."""
+    rows = [*finished(5, 1), task("undated", "done", 1), task("left", hours=10)]
+    end = page(summary(rows))["live"]["forecast"]
+    assert end["likely"] == "2026-03-26" and end["hours_per_day"] == 0.71
+
+
+def test_unfinished_tasks_without_hours_left_have_no_date():
+    end = page(summary([*finished(5, 1), task("left", "blocked", 0)]))["live"]["forecast"]
+    assert (end["state"], end["likely"]) == ("no_hours_left", None)
+
+
+def test_a_file_dated_in_the_future_is_not_just_now():
+    last = page(summary([task("a")], updated=NOW + DAY))["live"]["last_change"]
+    assert last["text"] == "The project's files are dated in the future"
+    # The other file's time is believed.
+    got = page(summary([task("a")], updated=NOW + DAY, plan={"updated_at": NOW - DAY}))
+    assert got["live"]["last_change"]["text"] == "Last change 1 day ago"
+
+
+# The files, when reading them fails.
+
+
+def test_a_read_error_that_passes_does_not_start_a_project_again(store, capsys):
+    ProjectHistory(store).record(cur([task("a")]), NOW - DAY)
+    path = store.root / "project-history-0.json"
+    path.chmod(0o604)  # refused by the reader's rule, as an I/O error would be
+    history = ProjectHistory(store)
+    assert history.view("p") is None
+    for i in range(3):
+        history.record(cur([task("a", "done")]), NOW - 90 + i)
+    assert files(store) == ["project-history-0.json"]
+    assert capsys.readouterr().err.count("tried again") == 1
+    path.chmod(0o600)
+    history.record(cur([task("a", "done")]), NOW)
+    assert files(store) == ["project-history-0.json"]
+    assert len(history.view("p")["days"]) == 2 and texts(history.view("p")) == ["Finished: a"]
+
+
+def test_a_file_that_stays_unreadable_is_not_waited_for_longer_than_a_day(store):
+    (store.root / "project-history-0.json").symlink_to("/dev/null")
+    history = ProjectHistory(store)
+    history.record(cur([task("a")]), NOW)
+    assert history.view("p") is None
+    history.record(cur([task("a")]), NOW + DAY)
+    assert files(store) == ["project-history-0.json", "project-history-1.json"]
+    assert (store.root / "project-history-0.json").is_symlink()
+
+
+def test_of_two_files_of_one_project_the_newest_is_kept(store):
+    old, new = (recorded((cur([task("a")], name=n), t))
+                for n, t in (("old", NOW - 9 * DAY), ("new", NOW - DAY)))
+    for slot, doc in ((0, old), (5, new)):
+        store.write(f"project-history-{slot}.json", json.dumps(doc).encode())
+    history = ProjectHistory(store)
+    history.record(cur([task("a", "done")], name="new"), NOW)
+    assert history.view("p")["began_at"] == NOW - DAY
+    assert json.loads((store.root / "project-history-0.json").read_text())["title"] == "old"
+    assert ProjectHistory(store).view("p")["days"] == history.view("p")["days"]
+
+
+def bounded_call(call, seconds=5):
+    """The answer of ``call`` in a thread that must end: a lock that waits would hang."""
+    out = []
+    thread = threading.Thread(target=lambda: out.append(call()), daemon=True)
+    thread.start()
+    thread.join(seconds)
+    assert not thread.is_alive(), "still waiting"
+    return out[0]
+
+
+def test_neither_the_page_nor_the_collector_waits_for_the_files(store):
+    ProjectHistory(store).record(cur([task("a")]), NOW - 60)
+    history = ProjectHistory(store)
+    with history._lock:
+        assert bounded_call(lambda: history.view("p")) is None
+        bounded_call(lambda: history.record(cur([task("a", "done")]), NOW))
+    assert history.view("p")["events"] == []
+
+
+def test_an_unexpected_error_leaves_the_page_without_a_history(store, monkeypatch, capsys):
+    def broken(*args):
+        raise RuntimeError("unexpected")
+    monkeypatch.setattr(store, "read", broken)
+    assert ProjectHistory(store).view("p") is None
+    assert "RuntimeError" in capsys.readouterr().err
+
+
+# Behaviour that no test noticed when it was changed.
+
+
+def test_a_new_project_takes_nothing_of_the_one_it_replaces(store):
+    history = ProjectHistory(store)
+    for i in range(SLOTS):
+        history.record(cur([task("a")], folder=f"p{i}"), NOW - 2 * DAY + i)
+    history.record(cur([task("a")], folder="new"), NOW)
+    doc = history.view("new")
+    assert (doc["began_at"], len(doc["days"]), doc["events"]) == (NOW, 1, [])
+
+
+def test_a_damaged_file_that_is_replaced_is_a_good_one(store):
+    store.write("project-history-0.json", b"{")
+    history = ProjectHistory(store)
+    for i in range(SLOTS):  # the last of them takes the damaged file
+        history.record(cur([task("a")], folder=f"p{i}"), NOW - 60 + i)
+    history.record(cur([task("a")], folder="new"), NOW)
+    assert history.view(f"p{SLOTS - 1}") is not None and history.view("p0") is None
+
+
+def test_the_band_waits_a_second_at_most_for_the_history(source, monkeypatch):
+    _, history, cache = source
+    assert project.RECORD_WAIT_S == 1
+    monkeypatch.setattr(project, "RECORD_WAIT_S", 0.05)
+    release, done = threading.Event(), []
+
+    def slow(*args):
+        release.wait(10)
+        done.append(True)
+    monkeypatch.setattr(history, "record", slow)
+    fetch = source[0].fetch
+
+    async def one_round():
+        try:
+            return (await asyncio.wait_for(fetch(), 5))[BAND_ENTRY].state, list(done)
+        finally:
+            release.set()
+    source[0].box.update(doc={**BASE, "current": {
+        "folder": "p", "updated_at": NOW, "tasks": {}, "name": "E",
+        "progress": {"tasks": [], "tasks_total": 0}}}, now=NOW)
+    assert asyncio.run(one_round()) == ("green", [])
+
+
+def test_a_total_above_the_tasks_sent_is_partial_whatever_the_exporter_says():
+    assert cur([task("a")], tasks_total=2)["progress"]["partial"] is True
+    assert cur([task("a")], tasks_total=1)["progress"]["partial"] is False
+
+
+def test_a_release_is_news_on_its_day_not_before():
+    release = {"releases": [{"version": "1.0", "released_at": NOW}], "releases_total": 1}
+    before = recorded((cur([task("a")]), NOW - 120), (cur([task("a")], **release), NOW - 60))
+    assert before["events"] == [] and before["releases"] == []
+    assert texts(advance(before, cur([task("a")], **release), NOW)) == ["Released: 1.0"]
+
+
+def test_gates_out_of_form_are_kept_from_the_summary_before():
+    good = cur([task("a")], gates={"tests": "pass"})
+    doc = recorded((good, NOW - 60), (cur([task("a")]), NOW - 30))
+    assert doc["gates"] == {"tests": "pass"}
+    assert texts(advance(doc, good, NOW)) == []
+
+
+def test_a_decision_missing_from_a_cut_list_is_not_closed():
+    first = [{"id": f"D-{i}", "text": f"Question {i}?", "open": True} for i in range(2)]
+    doc = recorded((cur([task("a")], decisions=first, decisions_total=2), NOW - 60),
+                   (cur([task("a")], decisions=first[1:], decisions_total=70), NOW))
+    assert texts(doc) == []
+
+
+def test_two_ids_with_one_name_are_two_tasks_for_the_history_too():
+    doc = recorded((cur([task("Tests", id="a")]), NOW - 60),
+                   (cur([task("Tests", "done", id="b")]), NOW))
+    assert texts(doc, "done") == [] and doc["tasks"][0]["done_at"] is None
+
+
+def test_a_start_in_the_future_is_not_believed():
+    doc = recorded((cur([task("a", "in_progress", started_at=NOW + DAY)]), NOW))
+    assert doc["tasks"][0]["started_at"] is None
+
+
+def test_a_history_too_large_without_events_is_an_error_not_an_endless_loop(monkeypatch):
+    doc = recorded((cur([task("a")]), NOW - 60), (cur([task("a", "done")]), NOW))
+    assert len(doc["events"]) == 1
+    monkeypatch.setattr(projectstatus, "MAX_FILE", 10)
+    with pytest.raises(StoreError):
+        bounded_error(lambda: projectstatus.encode(doc))
+
+
+def bounded_error(call):
+    """As bounded_call, for a call that must raise."""
+    def caught():
+        try:
+            return call()
+        except StoreError as exc:
+            return exc
+    if isinstance(got := bounded_call(caught), StoreError):
+        raise got
+
+
+def test_the_chart_has_400_days_at_most_and_starts_with_what_was_done_before():
+    """Older work is in the first day's number, not lost."""
+    history = recorded((cur([task("a", "done", 1), task("b", hours=1)]), NOW - 600 * DAY),
+                       (cur([task("a", "done", 1), task("b", hours=1)]), NOW - DAY))
+    chart = page(summary([task("a", "done", 1), task("b", hours=1)]), history)["chart"]
+    assert len(chart["days"]) == MAX_DAYS and chart["days"][0]["done"] == 1
+    rows = [task("a", "done", 1, completed_at=NOW - 600 * DAY),
+            task("b", "done", 2, completed_at=NOW - 3 * DAY), task("c", hours=1)]
+    days = page(summary(rows))["chart"]["days"]
+    assert len(days) == MAX_DAYS and (days[0]["done"], days[-1]["done"]) == (1, 3)
+
+
+def test_the_days_before_the_history_need_every_task_s_date():
+    rows = [task("a", "done", 1, completed_at=NOW - 3 * DAY), task("b", "done", 1),
+            task("c", hours=1)]
+    assert len(page(summary(rows))["chart"]["days"]) == 1

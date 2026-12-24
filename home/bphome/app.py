@@ -872,7 +872,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
         def status() -> dict:
             run = band.get("run")
-            recorded = history.view(run["folder"] if run else None) if history else None
+            recorded = history.view(run["folder"] if run else None, clock()) if history else None
             return status_page(band, recorded, approvals.pending(), approval_log(store), clock())
         return page("project.html", PROJECT_PATH, "Project", request=request, band=band,
                     band_empty=BAND_EMPTY, project_status=await asyncio.to_thread(status))

@@ -10,9 +10,14 @@ summary's tasks to compare the next one with. Rules:
   by Store.write (atomic: a crash leaves the old file) and only when something changed or a new
   day began. A ninth project takes the file of the one that changed longest ago.
 - Bounded: MAX_DAYS days, MAX_EVENTS events, the summary's own limit of tasks, MAX_FILE bytes.
-- A file that cannot be read is named in the log, kept, and used again only when no other is
-  free. A file of a newer schema (left by a newer version) is never read or replaced.
-- A partial summary is not recorded: a task missing from it is not a removed one.
+- A file with other content is named in the log, kept, and used again only when no other is
+  free. One that cannot be read is tried again each time; for a day no new project begins, as
+  its history may be in that file. A file of a newer schema (left by a newer version) is never
+  read or replaced. Of two files of one project the newest counts.
+- A partial summary is not recorded: a task missing from it is not a removed one. Decisions or
+  releases that could not be read stay as they were.
+- A clock behind the last recorded change is not believed for a day: a moment with a wrong
+  clock must not cost the days after it. Then the history goes on from the earlier time.
 - Days are UTC days, as every time the dashboard shows.
 - The summary's texts are already redacted (project.normalize), so no secret value is stored.
 
@@ -24,6 +29,7 @@ from __future__ import annotations
 
 import calendar
 import json
+import math
 import re
 import threading
 import time
@@ -43,6 +49,8 @@ MAX_EVENTS = 200
 MAX_ALIKE = 10  # of one kind at one time, listed one by one; the rest is one event
 MAX_TEXT = 300
 DAY_S = 86400
+CLOCKS_S = 600  # two clocks may differ by this much
+PATIENCE_S = DAY_S  # for a clock that is behind and a file that cannot be read
 
 FORECAST_DAYS = 14
 WEEK = 7
@@ -131,8 +139,8 @@ def matched(before: list[dict], now: list[dict], name: str = "name") -> list[dic
 def with_times(tasks: list[dict], history: dict | None, now: float
                ) -> tuple[list[dict], list[dict | None]]:
     """(tasks, the recorded task of each): every task with done_at and started_at, the time
-    in the state file, else the time the home app saw it happen, else None (it happened
-    before the history began). A time in the future is not believed."""
+    in the state file, else the time the home app saw it happen, else None: it was so when the
+    home app first saw the task. A time in the future is not believed."""
     known = matched(history["tasks"], tasks) if history else [None] * len(tasks)
     rows = []
     for task, old in zip(tasks, known):
@@ -140,10 +148,8 @@ def with_times(tasks: list[dict], history: dict | None, now: float
         if task["state"] == "done":
             if task["completed_at"] is not None and task["completed_at"] <= now:
                 done_at = task["completed_at"]
-            elif old is not None and old["state"] == "done":
-                done_at = old["done_at"]
-            elif history:
-                done_at = int(now)
+            elif old is not None:
+                done_at = old["done_at"] if old["state"] == "done" else int(now)
         if task["started_at"] is not None and task["started_at"] <= now:
             started_at = task["started_at"]
         elif old is not None:
@@ -202,6 +208,8 @@ def task_events(rows: list[dict], known: list[dict | None], now: int) -> list[di
         if kind == "blocked" and row["blocked_reason"]:
             text = f"{sentence(text)} {row['blocked_reason']}"
         at = {"done": row["done_at"], "started": row["started_at"]}.get(kind)
+        if at is None and old is None and kind in ("done", "started"):
+            continue  # when it happened is not known, only that it was not today's news
         found.setdefault(kind, []).append({"at": now if at is None else at, "kind": kind,
                                            "text": cut(text)})
     out = []
@@ -224,7 +232,10 @@ def plan_event(before: dict, rows: list[dict], known: list[dict | None], total: 
     removed = sum(1 for old in gone if old["state"] not in OVER)
     changed = sum(1 for row, old in zip(rows, known)
                   if old is not None and row["hours"] != old["hours"])
+    undated = sum(1 for row, old in zip(rows, known)
+                  if old is None and row["state"] == "done" and row["done_at"] is None)
     parts = [text for n, text in ((added, f"{plural(added, 'task')} added"),
+                                  (undated, f"{plural(undated, 'finished task')} added"),
                                   (removed, f"{plural(removed, 'task')} removed"),
                                   (changed, f"{plural(changed, 'estimate')} changed")) if n]
     if not parts:
@@ -246,6 +257,8 @@ def plan_event(before: dict, rows: list[dict], known: list[dict | None], total: 
 
 def decision_events(before: dict, progress: dict, now: int) -> list[dict]:
     listed = progress["decisions"]
+    if before["decisions"] is None or "decisions" in progress["unread"]:
+        return []  # nothing to compare with
     # With more decisions than the summary lists, one that comes or goes proves nothing.
     whole = progress["decisions_total"] <= len(listed) and len(before["decisions"]) < MAX_SHOWN
     known = matched(before["decisions"], listed, "text")
@@ -274,6 +287,13 @@ def advance(before: dict | None, current: dict, now: float) -> dict:
     total, today = totals(rows), day_of(now)
     released = {r["version"]: r["released_at"] for r in progress["releases"]
                 if r["released_at"] is not None and r["released_at"] <= now}
+    decisions = [{k: d[k] for k in ("id", "text", "open")} for d in progress["decisions"]]
+    versions = list(released)
+    # What could not be read stays as it was; None is not known yet.
+    if "decisions" in progress["unread"]:
+        decisions = before["decisions"] if before else None
+    if "releases" in progress["unread"]:
+        released, versions = {}, before["releases"] if before else None
     gates = {g["name"]: g["value"] for g in current["gates"] or []}
     if before is None:
         events, days = [], []
@@ -287,18 +307,18 @@ def advance(before: dict | None, current: dict, now: float) -> dict:
                 events.append({"at": now, "kind": "gate", "text": cut(
                     f"Gate {name}: {value}" + (f", before {old}" if old else ""))})
         events += [{"at": at, "kind": "release", "text": cut(f"Released: {version}")}
-                   for version, at in released.items() if version not in before["releases"]]
-        events = sorted([*before["events"], *events], key=lambda e: e["at"])[-MAX_EVENTS:]
-        # A clock that went back: days after today did not happen.
+                   for version, at in released.items()
+                   if before["releases"] is not None and version not in before["releases"]]
+        # A clock that went back: what is after today did not happen.
+        events += [e for e in before["events"] if e["at"] <= now]
+        events = sorted(events, key=lambda e: e["at"])[-MAX_EVENTS:]
         days = [d for d in before["days"] if d["day"] < today]
     return {"schema": SCHEMA, "folder": current["folder"],
             "title": current["name"] or current["folder"],
             "began_at": before["began_at"] if before else now, "recorded_at": now,
             "days": [*days, {"day": today, **total}][-MAX_DAYS:], "events": events,
             "tasks": [{k: r[k] for k in TASK_KEYS} for r in rows],
-            "decisions": [{k: d[k] for k in ("id", "text", "open")}
-                          for d in progress["decisions"]],
-            "gates": gates, "releases": list(released)}
+            "decisions": decisions, "gates": gates, "releases": versions}
 
 
 # --- the files ---------------------------------------------------------------------------
@@ -349,10 +369,10 @@ FORM = {
     "tasks": is_list_of({"id": optional(is_text), "name": is_text, "area": optional(is_text),
                          "state": lambda v: v in TASK_STATES, "hours": optional(is_number),
                          "started_at": optional(is_time), "done_at": optional(is_time)}),
-    "decisions": is_list_of({"id": optional(is_text), "text": is_text,
-                             "open": lambda v: type(v) is bool}),
+    "decisions": optional(is_list_of({"id": optional(is_text), "text": is_text,
+                                      "open": lambda v: type(v) is bool})),
     "gates": lambda v: isinstance(v, dict) and all(is_text(x) for x in v.values()),
-    "releases": lambda v: isinstance(v, list) and all(is_text(x) for x in v),
+    "releases": optional(lambda v: isinstance(v, list) and all(is_text(x) for x in v)),
 }
 
 
@@ -372,6 +392,11 @@ def encode(doc: dict) -> bytes:
         doc["events"] = doc["events"][len(doc["events"]) // 2 + 1:]
 
 
+def changed_at(doc: dict, now: float) -> int:
+    """When a project last changed; a time in the future is the oldest, not the newest."""
+    return doc["recorded_at"] if doc["recorded_at"] <= now else -1
+
+
 class ProjectHistory:
     """The history files of one data directory. record() runs in a thread of the band's
     source, view() in one of a page's; a history once made is replaced, never altered."""
@@ -381,6 +406,8 @@ class ProjectHistory:
         self.docs: dict[int, dict] | None = None  # by slot; None until the files are read
         self.damaged: set[int] = set()
         self.free: set[int] = set()
+        self.unread: set[int] = set()  # refused or failed: tried again
+        self.waits: dict[str | None, float] = {}  # by folder (None: the files): since when
         self.seen: dict[str, int] = {}  # by folder: when it was last found up to date
         self.logged: str | None = None
         self._lock = threading.Lock()
@@ -390,21 +417,30 @@ class ProjectHistory:
             log(line)
             self.logged = line
 
+    def _waited(self, key: str | None, now: float) -> bool:
+        """Whether the trouble of ``key`` has lasted for PATIENCE_S."""
+        self.waits[key] = min(self.waits.get(key, now), now)
+        return now - self.waits[key] >= PATIENCE_S
+
     def _load(self) -> dict[int, dict]:
-        if self.docs is not None:
-            return self.docs
-        docs: dict[int, dict] = {}
-        for slot in range(SLOTS):
+        """The files, read once; one that could not be read is tried again."""
+        first = self.docs is None
+        docs = dict(self.docs or {})
+        for slot in range(SLOTS) if first else sorted(self.unread):
             name = f"project-history-{slot}.json"
             doc, why = None, f"not a {SCHEMA} document"
             try:
                 data = self.store.read(name, MAX_FILE)
+                self.unread.discard(slot)
                 if data is None:
                     self.free.add(slot)
                     continue
                 doc = json.loads(data.decode("utf-8"))
             except StoreError as exc:
-                why = exc.reason
+                if slot not in self.unread:
+                    log(f"{name} cannot be read: {exc.reason}; it is tried again")
+                self.unread.add(slot)
+                continue
             except (ValueError, RecursionError):
                 why = "not JSON"
             schema = doc.get("schema") if isinstance(doc, dict) else None
@@ -415,42 +451,60 @@ class ProjectHistory:
             else:
                 self.damaged.add(slot)
                 log(f"{name} cannot be used: {why}; that project's history starts again")
+        for slot, doc in list(docs.items()):
+            if any(d["folder"] == doc["folder"] and (d["recorded_at"], -n) >
+                   (doc["recorded_at"], -slot) for n, d in docs.items()):
+                del docs[slot]
+                self.damaged.add(slot)
+                log(f"project-history-{slot}.json is an older one of the same project; not used")
+        if not self.unread:
+            self.waits.pop(None, None)
         self.docs = docs
         return docs
 
-    def _slot(self, docs: dict[int, dict], folder: str) -> int | None:
+    def _slot(self, docs: dict[int, dict], folder: str, now: float) -> int | None:
         """The project's own file, else an unused one, a damaged one, or the one of the
-        project that changed longest ago."""
+        project that changed longest ago; None when there is none to take, or not yet."""
         own = next((slot for slot, doc in docs.items() if doc["folder"] == folder), None)
         if own is not None:
             return own
-        if self.free or self.damaged:
-            return min(self.free or self.damaged)
-        return min(docs, key=lambda slot: docs[slot]["recorded_at"], default=None)
+        if self.unread and not self._waited(None, now):
+            return None  # the project's history may be in the file that cannot be read
+        if spare := self.free or self.damaged or self.unread:
+            return min(spare)
+        if not docs:
+            self._log("no project history is kept: every file is of another version")
+            return None
+        return min(docs, key=lambda slot: changed_at(docs[slot], now))
 
     def record(self, current: dict, now: float) -> None:
         """Compare a checked summary with the last one and keep what changed. A problem is a
         line in the log, never an error: the next summary is compared with the same last
         one, so nothing is lost."""
-        progress = current.get("progress")
+        progress, folder = current.get("progress"), current["folder"]
         if progress is None or progress["partial"] or not self._lock.acquire(blocking=False):
             return
         try:
             docs = self._load()
-            slot = self._slot(docs, current["folder"])
+            slot = self._slot(docs, folder, now)
             if slot is None:
-                self._log("no project history is kept: every file is of another version")
                 return
             before = docs.get(slot)
-            if before is not None and before["folder"] != current["folder"]:
+            if before is not None and before["folder"] != folder:
                 before = None
+            if before is not None and int(now) < before["recorded_at"] \
+                    and not self._waited(folder, now):
+                self._log("the project history waits: the clock is behind its last change")
+                return
+            self.waits.pop(folder, None)
             doc = advance(before, current, now)
             if before is None or {**doc, "recorded_at": 0} != {**before, "recorded_at": 0}:
                 self.store.write(f"project-history-{slot}.json", encode(doc))
                 self.docs = {**docs, slot: doc}
-                self.free.discard(slot)
-                self.damaged.discard(slot)
-            self.seen[current["folder"]] = int(now)
+                for spare in (self.free, self.damaged, self.unread):
+                    spare.discard(slot)
+            kept = {d["folder"] for d in self.docs.values()}
+            self.seen = {f: at for f, at in {**self.seen, folder: int(now)}.items() if f in kept}
             self.logged = None
         except StoreError as exc:
             self._log(f"the project history is not kept: {exc.reason}")
@@ -459,16 +513,22 @@ class ProjectHistory:
         finally:
             self._lock.release()
 
-    def view(self, folder: str | None) -> dict | None:
+    def view(self, folder: str | None, now: float = math.inf) -> dict | None:
         """The history of ``folder``, or of the project that changed last, with seen_at, the
-        last time it was found up to date; None when there is none."""
-        if self.docs is None:
-            with self._lock:
+        last time it was found up to date; None when there is none, or none yet: a page
+        neither waits for the files nor fails because of them."""
+        if self.docs is None and self._lock.acquire(blocking=False):
+            try:
                 self._load()
-        docs = [d for d in self.docs.values() if folder is None or d["folder"] == folder]
+            except Exception as exc:
+                self._log(f"the project history cannot be read: {type(exc).__name__}: "
+                          f"{describe(exc)}")
+            finally:
+                self._lock.release()
+        docs = [d for d in (self.docs or {}).values() if folder is None or d["folder"] == folder]
         if not docs:
             return None
-        doc = max(docs, key=lambda d: d["recorded_at"])
+        doc = max(docs, key=lambda d: changed_at(d, now))
         return {**doc, "seen_at": max(doc["recorded_at"], self.seen.get(doc["folder"], 0))}
 
 
@@ -537,9 +597,21 @@ def date_for(left: int, done: int, days: int, now: float) -> str | None:
     return day_after(day_of(now), ahead) if ahead <= MAX_FORECAST_DAYS else None
 
 
-def forecast(rows: list[dict], total: dict, pace: list[int], partial: bool, now: float) -> dict:
+def days_of_work(rows: list[dict], now: float) -> int:
+    """How many of the last 14 days the project has existed: from its first dated work, or all
+    of them when a finished task has no date, as the work is then older than the dates say."""
+    if any(r["state"] == "done" and r["done_at"] is None for r in rows):
+        return FORECAST_DAYS
+    first = min((t for r in rows for t in (r["started_at"], r["done_at"]) if t is not None),
+                default=0)
+    return min(FORECAST_DAYS, max(0, int(now) // DAY_S - first // DAY_S) + 1)
+
+
+def forecast(total: dict, per_day: list[tuple[int, int]], span: int, partial: bool,
+             now: float) -> dict:
+    """``per_day``: finished_per_day's; ``span``: days_of_work's."""
     out = {"state": "known", "likely": None, "earliest": None, "latest": None,
-           "hours_left": None, "hours_per_day": None}
+           "hours_left": None, "hours_per_day": None, "pace_days": span}
     if not total["tasks_total"]:
         return {**out, "state": "no_tasks"}
     if partial:
@@ -550,18 +622,23 @@ def forecast(rows: list[dict], total: dict, pace: list[int], partial: bool, now:
         return {**out, "state": "no_estimates"}
     left = cents(total["hours_total"]) - cents(total["hours_done"])
     out["hours_left"] = hours(left)
-    if total["tasks_done"] < MIN_FINISHED:
+    if not left:
+        return {**out, "state": "no_hours_left"}
+    pace, counted = [h for h, _ in per_day], sum(n for _, n in per_day)
+    if total["tasks_done"] < MIN_FINISHED or 0 < counted < MIN_FINISHED:
         return {**out, "state": "not_enough"}
-    likely = date_for(left, sum(pace), FORECAST_DAYS, now)
+    likely = date_for(left, sum(pace), span, now)
     if likely is None:
         return {**out, "state": "no_recent_work"}
-    weeks = [sum(pace[i:i + WEEK]) for i in range(FORECAST_DAYS - WEEK + 1)]
-    return {**out, "likely": likely, "earliest": date_for(left, max(weeks), WEEK, now),
-            "latest": date_for(left, min(weeks), WEEK, now),
-            "hours_per_day": hours(round(sum(pace) / FORECAST_DAYS))}
+    # The project's own weeks; one younger than a week has none to compare.
+    weeks = [sum(pace[i:i + WEEK]) for i in range(FORECAST_DAYS - span, FORECAST_DAYS - WEEK + 1)]
+    return {**out, "likely": likely,
+            "earliest": date_for(left, max(weeks), WEEK, now) if weeks else None,
+            "latest": date_for(left, min(weeks), WEEK, now) if weeks else None,
+            "hours_per_day": hours(round(sum(pace) / span))}
 
 
-def areas_of(rows: list[dict], by_hours: bool, known: bool, pace: int, partial: bool,
+def areas_of(rows: list[dict], by_hours: bool, known: bool, pace: int, span: int, partial: bool,
              now: float) -> list[dict]:
     """The areas in the order the tasks name them, the last one standing for the rest when
     there are more than MAX_AREAS. Their dates take the areas one after the other."""
@@ -584,8 +661,8 @@ def areas_of(rows: list[dict], by_hours: bool, known: bool, pace: int, partial: 
         ends = [r["done_at"] for r in done]
         out.append({
             "name": name,
-            "percent": percent(done_h, all_h, complete) if by_hours and all_h
-            else percent(len(done), len(tasks), complete),
+            "percent": None if partial else percent(done_h, all_h, complete)
+            if by_hours and all_h else percent(len(done), len(tasks), complete),
             "hours_done": hours(done_h) if by_hours else None,
             "hours_total": hours(all_h) if by_hours else None,
             "tasks_done": len(done), "tasks_total": len(tasks),
@@ -594,7 +671,7 @@ def areas_of(rows: list[dict], by_hours: bool, known: bool, pace: int, partial: 
             "planned" if all(r["state"] == "todo" for r in tasks) else "started",
             "started": day_of(min(begun)) if begun else None,
             "finished": day_of(max(ends)) if complete and None not in ends else None,
-            "likely": date_for(ahead, pace, FORECAST_DAYS, now) if known and not complete
+            "likely": date_for(ahead, pace, span, now) if known and not complete
             else None})
     return out
 
@@ -669,7 +746,7 @@ def chart_of(history: dict | None, rows: list[dict], total: dict | None, now: fl
     recorded one and says until when. Days before the history are filled from the times of the
     finished tasks when all of them have one ("planned" is not known for those days). A day the
     home app did not run repeats the day before."""
-    days = {d["day"]: d for d in history["days"]} if history else {}
+    days = {d["day"]: d for d in history["days"] if d["day"] <= day_of(now)} if history else {}
     if total is not None:
         days[day_of(now)] = total
     if not days or not any(d["tasks_total"] for d in days.values()):
@@ -699,11 +776,11 @@ def chart_of(history: dict | None, rows: list[dict], total: dict | None, now: fl
         day = day_after(day, 1)
     return {"unit": unit, "days": points,
             "recorded_until": None if total is not None else
-            history.get("seen_at", history["recorded_at"])}
+            min(int(now), history.get("seen_at", history["recorded_at"]))}
 
 
 def partial_of(progress: dict) -> dict | None:
-    """What a page with a percentage must say first when tasks are missing from it."""
+    """What the page must say first when tasks are missing from the summary."""
     if not progress["partial"]:
         return None
     listed, total = len(progress["tasks"]), progress["tasks_total"]
@@ -712,8 +789,8 @@ def partial_of(progress: dict) -> dict | None:
                 "text": f"Only {listed} of {plural(total, 'task')} could be read. The numbers "
                         "here cover those tasks only."}
     return {"listed": listed, "total": None,
-            "text": "Some tasks could not be read. The numbers here cover the "
-                    f"{listed} that could."}
+            "text": "Some tasks could not be read or told apart. The numbers here cover the "
+                    f"{plural(listed, 'task')} listed."}
 
 
 def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, approvals: list,
@@ -722,31 +799,40 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     partial = partial_of(progress)
     by_hours = total["hours_total"] is not None
     per_day = finished_per_day(rows, now)
-    pace = [h for h, _ in per_day]
-    end = forecast(rows, total, pace, partial is not None, now)
-    areas = areas_of(rows, by_hours, end["state"] == "known", sum(pace), partial is not None, now)
+    span = days_of_work(rows, now)
+    end = forecast(total, per_day, span, partial is not None, now)
+    areas = areas_of(rows, by_hours, end["state"] == "known", sum(h for h, _ in per_day), span,
+                     partial is not None, now)
 
     def week(days: list[tuple[int, int]]) -> dict:
         return {"hours": hours(sum(h for h, _ in days)) if by_hours else None,
                 "tasks": sum(n for _, n in days)}
 
-    complete = total["tasks_done"] == total["tasks_total"] and partial is None
+    complete = total["tasks_done"] == total["tasks_total"]
     by_tasks = percent(total["tasks_done"], total["tasks_total"], complete)
-    changed = max(run["updated_at"], (progress["plan"] or run)["updated_at"])
-    changed = int(min(max(changed, 0), MAX_TIME))
-    events = [*(history["events"] if history else []), *approval_events(audit_log)]
+    by_basis = percent(cents(total["hours_done"]), cents(total["hours_total"]), complete) \
+        if by_hours else by_tasks
+    times = [run["updated_at"], (progress["plan"] or run)["updated_at"]]
+    changed = max([t for t in times if t <= now + CLOCKS_S], default=None)
+    changed = max(0, int(now if changed is None else changed))
+    events = [*(e for e in (history["events"] if history else []) if e["at"] <= now),
+              *approval_events(audit_log)]
     events.sort(key=lambda e: e["at"])
     return {
         "last_change": {"at": changed, "days": max(0, int(now - changed)) // DAY_S,
-                        "text": f"Last change {age(now - changed)}"},
+                        "text": f"Last change {age(now - changed)}" if min(times) <= now + CLOCKS_S else
+                        "The project's files are dated in the future"},
         "partial": partial,
+        "unread": progress["unread"],
         "problems": list(dict.fromkeys([*run["problems"], *progress["problems"]])),
         "basis": None if by_tasks is None else "hours" if by_hours else "tasks",
-        "complete": {"percent": percent(cents(total["hours_done"]), cents(total["hours_total"]),
-                                        complete) if by_hours else by_tasks,
-                     "percent_by_tasks": by_tasks, **total, "partial": partial is not None},
+        # A share of the tasks that were read is not one of the project.
+        "complete": {"percent": None if partial else by_basis,
+                     "percent_by_tasks": None if partial else by_tasks, **total,
+                     "partial": partial is not None},
         "forecast": end,
-        "recent": {"last_7_days": week(per_day[WEEK:]), "7_days_before": week(per_day[:WEEK])},
+        "recent": {"last_7_days": week(per_day[WEEK:]), "7_days_before": week(per_day[:WEEK]),
+                   "undated": sum(r["state"] == "done" and r["done_at"] is None for r in rows)},
         "areas": areas,
         "task_states": {s: sum(1 for r in rows if r["state"] == s) for s in TASK_STATES},
         "waits": waits_of(rows, progress["decisions"], approvals, by_hours),

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,8 @@ from test_project_state import (CONTROLS, FIXTURES, STATE, bounded, load,  # noq
 PLAN = "project-plan.json"
 WIDE = "\U0001F600" * 400
 EMPTY = {"tasks": [], "tasks_total": 0, "partial": False, "decisions": [], "decisions_total": 0,
-         "releases": [], "releases_total": 0, "phases": [], "plan": None, "problems": []}
+         "releases": [], "releases_total": 0, "phases": [], "plan": None, "unread": [],
+         "problems": []}
 
 
 @pytest.fixture(scope="module")
@@ -123,15 +125,84 @@ def test_one_task_in_two_lists_is_one_task_in_its_furthest_state(ps, tmp_path):
         "task_queue": [{"id": "T1", "description": "One", "status": "in_progress"},
                        {"id": "T2", "description": "Two", "status": "pending"},
                        {"step": 3, "name": "Three", "agent": "a", "status": "in_progress"},
-                       {"id": "T4", "description": "Four", "status": "pending"}],
-        "completed_tasks": ["t1", {"name": "THREE"}],
-        "blocked_tasks": [{"name": "Three", "blocked_reason": "old"}, {"id": "T2"}],
+                       {"id": "T4", "description": "Four", "status": "failed"}],
+        "completed_tasks": ["t1", {"step": 3, "name": "THREE"}],
+        "blocked_tasks": [{"step": 3, "name": "Three", "blocked_reason": "old"}, {"id": "T2"}],
         "failed_tasks": ["Four"]})
     assert [(t.get("id"), t["name"], t["state"]) for t in out["tasks"]] == [
         ("T1", "One", "done"), ("T2", "Two", "blocked"), (None, "Three", "done"),
         ("T4", "Four", "failed")]
     # A finished task no longer says why it was blocked.
     assert "blocked_reason" not in out["tasks"][2]
+    assert out["partial"] is False and out["problems"] == []
+
+
+def test_tasks_of_different_steps_are_never_one(ps, tmp_path):
+    """"Code review" of step 2 is done, that of step 5 is not: 1 of 2, not 1 of 1."""
+    out = progress(ps, tmp_path, {
+        "task_queue": [{"step": 5, "name": "Code review", "agent": "a", "status": "pending"}],
+        "completed_tasks": [{"step": 2, "name": "Code review"}]})
+    assert out["tasks"] == [{"name": "Code review", "state": "todo"},
+                            {"name": "Code review", "state": "done"}]
+    assert out["tasks_total"] == 2 and out["partial"] is False and out["problems"] == []
+
+
+def test_the_steps_of_one_list_and_of_the_plan_are_kept_apart(ps, tmp_path):
+    out = progress(ps, tmp_path, {
+        "completed_tasks": [{"step": 2, "name": "Tests"}, {"step": "4", "name": "tests"},
+                            {"step": 4, "name": "Tests"}]},
+        plan({"step": 4, "name": "Tests", "estimate_hours": 3},
+             {"step": 6, "name": "Tests", "estimate_hours": 5}))
+    assert [(t["state"], t.get("estimate_hours")) for t in out["tasks"]] == [
+        ("done", None), ("done", 3), ("todo", 5)]
+    assert out["partial"] is False and out["problems"] == []
+
+
+@pytest.mark.parametrize("doc", [
+    # One name, two states, and no id or step on both sides to say whether it is one task.
+    {"task_queue": [{"step": 5, "name": "Review", "agent": "a", "status": "pending"}],
+     "completed_tasks": ["Review"]},
+    {"task_queue": ["Review"], "completed_tasks": ["Review"]},
+    {"task_queue": [{"id": "a", "description": "Review", "status": "pending"}],
+     "blocked_tasks": [{"step": 1, "name": "Review"}]},
+    # Two tasks it could be.
+    {"task_queue": [{"step": 2, "name": "Review", "agent": "a", "status": "completed"},
+                    {"step": 5, "name": "Review", "agent": "a", "status": "pending"}],
+     "completed_tasks": ["Review"]},
+    {"completed_tasks": [{"id": "a", "name": "Review"}, {"id": "b", "name": "Review"}],
+     "failed_tasks": ["Review"]}])
+def test_a_match_that_only_a_name_makes_marks_the_summary_partial(ps, tmp_path, doc):
+    out = progress(ps, tmp_path, doc)
+    assert out["partial"] is True
+    assert len(out["problems"]) == 1 and "by name alone" in out["problems"][0]
+
+
+def test_a_plan_s_name_alone_is_enough_when_only_one_task_has_it(ps, tmp_path):
+    """The plan's status is not used, so nothing is claimed; with two tasks of the name it is
+    not known whose estimate it is."""
+    one = {"completed_tasks": [{"step": 2, "name": "Review"}]}
+    out = progress(ps, tmp_path, one, plan({"name": "review", "estimate_hours": 2}))
+    assert out["tasks"] == [{"name": "Review", "state": "done", "estimate_hours": 2}]
+    assert out["partial"] is False
+    one["completed_tasks"].append({"step": 5, "name": "Review"})
+    out = progress(ps, tmp_path, one, plan({"name": "review", "estimate_hours": 2}))
+    assert out["tasks_total"] == 2 and out["partial"] is True
+
+
+def test_tasks_already_joined_are_not_joined_again(ps, tmp_path):
+    out = progress(ps, tmp_path, {"task_queue": ["b"], "blocked_tasks": ["2", {"id": "2",
+                                                                               "name": "b"}]})
+    assert len(out["tasks"]) == out["tasks_total"]
+
+
+def test_many_tasks_of_one_name_are_read_quickly(ps, tmp_path):
+    rows = [{"step": i, "name": "x"} for i in range(1000)]
+    doc = {"task_queue": rows, "completed_tasks": [{**r, "id": f"i{r['step']}"} for r in rows],
+           "failed_tasks": [{"step": 5000 + i, "name": "x"} for i in range(1000)],
+           "blocked_tasks": [{"id": f"b{i}", "name": "x"} for i in range(1000)]}
+    start = time.perf_counter()
+    progress(ps, tmp_path, doc, plan(*({"step": 9000 + i, "name": "x"} for i in range(1000))))
+    assert time.perf_counter() - start < 2
 
 
 def test_two_tasks_with_one_name_and_two_ids_stay_two(ps, tmp_path):
@@ -429,16 +500,64 @@ def test_tasks_that_share_a_name_in_one_list_are_named_as_a_problem(ps, tmp_path
         "completed_tasks": ["Tests", "tests", {"name": "Tests"}, "Other"],
         "failed_tasks": [{"id": "T1", "name": "x"}, {"id": "t1", "name": "y"}]})
     assert [t["name"] for t in out["tasks"]] == ["Tests", "Deploy", "Other", "x"]
-    assert out["problems"] == [f"completed_tasks: {SHARED} (2)"] and out["partial"] is False
+    assert f"completed_tasks: {SHARED} (2)" in out["problems"] and out["partial"] is True
 
 
 def test_tasks_that_share_a_name_in_the_plan_are_named_too(ps, tmp_path):
     out = progress(ps, tmp_path, {"completed_tasks": ["Tests"]},
                    plan({"name": "Tests"}, {"name": "Manual"}, {"name": "manual"}))
     assert out["tasks_total"] == 2 and out["problems"] == [f"{PLAN}: {SHARED} (1)"]
+    assert out["partial"] is True
 
 
 def test_two_ids_or_no_name_are_not_a_shared_name(ps, tmp_path):
     out = progress(ps, tmp_path, {"completed_tasks": [
         {"id": "a", "name": "Tests"}, {"id": "b", "name": "Tests"}, {}, {}, ""]})
     assert out["tasks_total"] == 5 and out["problems"] == []
+
+
+# --- after the review of 2026-12-24 -------------------------------------------------------
+
+
+@pytest.mark.parametrize("doc, unread", [
+    ({"open_decisions": 7}, ["decisions"]), ({"open_decisions": ["Which?", 7]}, ["decisions"]),
+    ({"decisions": "x"}, ["decisions"]), ({"decisions": [7]}, ["decisions"]),
+    ({"releases": {}}, ["releases"]), ({"releases": [{"summary": "x"}]}, ["releases"]),
+    ({"open_decisions": [], "decisions": {}, "releases": []}, [])])
+def test_a_list_out_of_form_is_named_as_unread(ps, tmp_path, doc, unread):
+    """Empty and unreadable are not the same: the dashboard must not take the entries for gone."""
+    assert progress(ps, tmp_path, doc)["unread"] == unread
+
+
+@pytest.mark.parametrize("mtime, sent", [(-86400, 0), (5_000_000_000, 4102444800)])
+def test_the_plan_s_time_is_kept_within_what_the_dashboard_reads(ps, tmp_path, mtime, sent):
+    put(tmp_path, "p", {}, mtime=1000)
+    put_plan(tmp_path, "p", plan({"name": "a"}), mtime=mtime)
+    current = ps.scan(tmp_path)["current"]
+    assert current["progress"]["plan"] == {"updated_at": sent}
+
+
+def test_plan_tasks_that_were_not_read_are_counted(ps, tmp_path):
+    out = progress(ps, tmp_path, {"completed_tasks": ["a"]},
+                   plan(*({"name": f"t{i}"} for i in range(1005))))
+    assert out["tasks_total"] == 1006 and out["partial"] is True
+
+
+def test_a_plan_that_was_replaced_is_read_again(ps, tmp_path):
+    """The cache knows a file by its inode, time and size: one of them is enough."""
+    cache: dict = {}
+
+    def tasks():
+        return [t["name"] for t in ps.scan(tmp_path, cache)["current"]["progress"]["tasks"]]
+    put(tmp_path, "p", {}, mtime=1000)
+    path = put_plan(tmp_path, "p", plan({"name": "a"}), mtime=2000)
+    assert tasks() == ["a"]
+    put_plan(tmp_path, "p", plan({"name": "b"}), mtime=2001)  # another time
+    assert tasks() == ["b"]
+    put_plan(tmp_path, "p", plan({"name": "cc"}), mtime=2001)  # another size
+    assert tasks() == ["cc"]
+    other = tmp_path / "other"
+    other.write_text(json.dumps(plan({"name": "dd"})))
+    os.utime(other, (2001, 2001))
+    other.rename(path)  # another file
+    assert tasks() == ["dd"]
