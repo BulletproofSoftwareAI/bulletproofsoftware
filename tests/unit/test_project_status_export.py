@@ -901,3 +901,15 @@ def test_task_id_is_an_id(ps, tmp_path):
     assert [(t.get("id"), t["name"], t["state"]) for t in out["tasks"]] == [
         ("T-1", "Build", "done"), ("T-3", "Ship", "todo"), ("T-2", "T-2", "done"),
         ("7", "Test", "done")]
+
+
+def test_task_is_a_name_after_the_other_ones(ps, tmp_path):
+    out = progress(ps, tmp_path, {
+        "task_queue": ["Plan", {"id": "T-1", "task": "Build", "status": "pending"},
+                       {"task": 3, "title": "Ship"}],
+        "completed_tasks": [{"task": "Plan"}, {"task": "Read", "name": "Study"},
+                            {"task": "Fix", "commit": "a"}, {"task": "Fix", "commit": "b"},
+                            {"task": 4}]})
+    assert [(t["name"], t["state"]) for t in out["tasks"]] == [
+        ("Plan", "done"), ("Build", "todo"), ("Ship", "todo"), ("Study", "done"),
+        ("Fix", "done"), ("unnamed", "done")]

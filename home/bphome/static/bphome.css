@@ -95,7 +95,7 @@ h1,h2,h3,p{margin:0}
 .page{padding:26px 28px 56px;max-width:1440px}
 
 /* the current-project band: the one bold element */
-.panel.band{background:linear-gradient(160deg,var(--band) 0%,var(--band-2) 100%);color:var(--band-ink);border:0;border-radius:16px;padding:28px 30px 26px;display:grid;grid-template-columns:minmax(0,1fr) 300px;gap:34px;position:relative;overflow:hidden}
+.panel.band{background:linear-gradient(160deg,var(--band) 0%,var(--band-2) 100%);color:var(--band-ink);border:0;border-radius:16px;padding:28px 30px 26px;display:grid;grid-template-columns:minmax(0,1fr);gap:22px;position:relative;overflow:hidden}
 .band::before{content:"";position:absolute;inset:0;background:
   linear-gradient(var(--band-line) 1px,transparent 1px) 0 0/100% 34px,
   linear-gradient(90deg,var(--band-line) 1px,transparent 1px) 0 0/34px 100%;opacity:.28;mask-image:radial-gradient(120% 90% at 100% 0%,#000 0%,transparent 62%);pointer-events:none}
@@ -107,11 +107,10 @@ h1,h2,h3,p{margin:0}
 .band .open{color:var(--band-ink);font-size:13px;font-weight:600;text-decoration:underline;text-underline-offset:3px}
 .band .now{margin:12px 0 0;color:var(--band-ink-2);font-size:15px;max-width:62ch}
 .band .rule{margin:30px 0 0;height:2px;background:var(--band-line);border-radius:1px}
-.band .gates{border-left:1px solid var(--band-line);padding-left:28px;display:flex;flex-direction:column;gap:2px}
-.band .gates h3{font-size:14px;margin:0 0 8px;font-weight:600;color:var(--band-ink-2)}
-.band .gates li{padding:9px 0;border-bottom:1px solid var(--band-line);font-size:14.5px;color:var(--band-ink)}
-.band .gates li:last-child{border-bottom:0}
-.band .gates ul{list-style:none;margin:0;padding:0}
+.band .gates{border-top:1px solid var(--band-line);padding-top:16px;min-width:0}
+.band .gates h3{font-size:14px;margin:0 0 4px;font-weight:600;color:var(--band-ink-2)}
+.band .gates li{padding:6px 0;font-size:14.5px;color:var(--band-ink);min-width:0}
+.band .gates ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(min(290px,100%),1fr));gap:0 34px}
 /* the band with a run (Task 1.8): the run's name, its step, the milestone track, the task
    counts and the gates; every value is text from the state file */
 .band-main{min-width:0}
@@ -133,6 +132,19 @@ h1,h2,h3,p{margin:0}
 /* a track that scrolls starts with the current step in the middle (in a browser without it, at
    the first step) */
 .track li[data-state="current"]{scroll-initial-target:nearest;scroll-snap-align:center}
+/* more steps than fit: a scroll bar that stays, and an arrow on each side that has more (drawn
+   by the scroll position; where a browser has no scroll timelines there is the bar alone) */
+.track::-webkit-scrollbar{height:6px}
+.track::-webkit-scrollbar-thumb{background:var(--band-line);border-radius:3px}
+@supports not selector(::-webkit-scrollbar){.track{scrollbar-width:thin;scrollbar-color:var(--band-line) transparent}}
+@supports (animation-timeline:--track){
+  .track{scroll-timeline:--track inline}
+  .track-box{timeline-scope:--track}
+  .track-box::before,.track-box::after{position:absolute;top:0;bottom:8px;width:44px;z-index:1;display:flex;align-items:center;font-size:26px;line-height:1;color:var(--band-ink);pointer-events:none;opacity:0;animation:more linear both;animation-timeline:--track}
+  .track-box::before{content:"\2039";left:0;background:linear-gradient(90deg,color-mix(in srgb,var(--band) 75%,var(--band-2)) 35%,transparent)}
+  .track-box::after{content:"\203a";right:0;justify-content:flex-end;background:linear-gradient(270deg,color-mix(in srgb,var(--band) 50%,var(--band-2)) 35%,transparent);animation-direction:reverse}
+}
+@keyframes more{0%{opacity:0}4%,100%{opacity:1}}
 /* the full name of a shortened one: for screen readers always, and below the track for its step */
 .track .full{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .track li:hover .full,.track li:focus .full{left:0;top:100%;z-index:2;width:max-content;max-width:100%;height:auto;clip-path:none;padding:8px 12px;border:1px solid var(--band-line);border-radius:8px;background:var(--band);color:var(--band-ink);font-size:13px;line-height:1.4;text-align:left;overflow-wrap:anywhere}
@@ -144,7 +156,7 @@ h1,h2,h3,p{margin:0}
 .band .fix{margin:10px 0 0;font-size:14px;color:var(--band-ink);border-left:3px solid var(--band-hold);padding-left:10px;overflow-wrap:anywhere}
 .band .gates li{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .band .gname{min-width:0;overflow-wrap:anywhere}
-.stamp{flex:none;max-width:55%;font-size:12.5px;font-weight:700;border-radius:5px;padding:1px 8px;border:1.5px solid currentColor;overflow-wrap:anywhere;text-align:right;color:var(--band-ink-2);border-style:dashed}
+.stamp{flex:none;max-width:72%;font-size:12.5px;font-weight:700;border-radius:5px;padding:1px 8px;border:1.5px solid currentColor;overflow-wrap:anywhere;text-align:right;color:var(--band-ink-2);border-style:dashed}
 .stamp[data-kind="ok"]{color:var(--band-pass);border-style:solid;transform:rotate(-2deg)}
 .stamp[data-kind="wait"]{color:var(--band-hold);border-style:solid;transform:rotate(-2deg)}
 .stamp[data-kind="fail"]{color:var(--band-fail);border-style:solid;transform:rotate(-2deg)}
@@ -293,9 +305,7 @@ h1,h2,h3,p{margin:0}
 .again{margin:18px 0 0}
 
 @media (max-width:1100px){
-  .panel.band{grid-template-columns:1fr}
   .band .rule{display:none}
-  .band .gates{border-left:0;padding-left:0;border-top:1px solid var(--band-line);margin-top:22px;padding-top:18px}
   .c4,.c5,.c6,.c7,.c8{grid-column:span 12}
   /* W24: the Design view's screens, two to a row */
   .frames{grid-template-columns:repeat(2,minmax(0,1fr))}

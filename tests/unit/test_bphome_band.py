@@ -90,9 +90,9 @@ def test_band_shows_latest_run(home, tmp_path):
     assert band.count('<span class="vh"> (to come)</span>') == 9
     # 23 in completed_tasks and 7 finished ones that only task_queue has.
     assert "Tasks: 30 done, 0 blocked, 0 failed" in band
-    gates = re.findall(r'<li><span class="gname">([^<]*)</span> <span class="stamp" '
-                       r'data-kind="([a-z]+)">([^<]*)</span></li>', band)
-    assert ("spec_alignment", "ok", "pass") in gates and ("post_qa", "wait", "pending") in gates
+    gates = re.findall(r'<li><span class="gname"[^>]*>([^<]*)</span> <span class="stamp" '
+                       r'data-kind="([a-z]+)"[^>]*>([^<]*)</span>', band)
+    assert ("spec alignment", "ok", "pass") in gates and ("post qa", "wait", "pending") in gates
     # workflow_initiator holds free text, not a status: it is not a gate, and no chip stands
     # in for its text.
     assert "workflow_initiator" not in band and "Text 325" not in band
@@ -207,7 +207,10 @@ def test_a_run_is_live_for_a_day_after_its_last_update(home, tmp_path, ago, word
     ("(all) of it", None),
     ("x" * 40, "x" * 23 + "…"),
     ("Exactly twenty-four chars", "Exactly twenty-four…"),
-    ("Exactly twenty-four char", None)])
+    ("Exactly twenty-four char", None),
+    ("Milestone 0: decisions and repo (three rulings)", "decisions and repo"),
+    ("Phase 12b: image", "image"), ("STEP 3 : Ship it", "Ship it"),
+    ("Phase 2:", None), ("Milestone reached: ship", None), ("Phase two", None)])
 def test_a_long_milestone_shows_its_short_name_and_keeps_the_full_one(home, tmp_path, name, short):
     client, collector, clock, _ = home
     put(tmp_path, "p", {"project_name": "p", "milestones": [
@@ -224,6 +227,30 @@ def test_a_long_milestone_shows_its_short_name_and_keeps_the_full_one(home, tmp_
         assert f'<span class="ms" aria-hidden="true">{short}</span>' in band
         assert f'<span class="full">{name}</span>' in band
         assert re.search(r'<li [^>]*tabindex="0"', band)
+
+
+def test_gates_read_in_plain_words_and_keep_what_is_recorded(home, tmp_path):
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "p", "verification_status": {
+        "post_ciso": "advisory_pass_with_findings", "tests": "pass",
+        "a_\"b": "pass"}}, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    band = band_of(client.get("/").text)[1]
+    assert ('<li><span class="gname" title="post_ciso">post ciso</span> '
+            '<span class="stamp" data-kind="ok" title="advisory_pass_with_findings">'
+            'advisory pass with findings</span><span class="vh"> (recorded as post_ciso: '
+            'advisory_pass_with_findings)</span></li>') in band
+    assert ('<li><span class="gname">tests</span> <span class="stamp" data-kind="ok">pass</span>'
+            '</li>') in band
+    assert 'title="a_&#34;b"' in band
+
+
+def test_the_gates_are_below_the_milestones_in_columns():
+    css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
+    band = re.search(r"\.panel\.band\{([^}]*)\}", css)[1]
+    assert "grid-template-columns:minmax(0,1fr);" in band
+    assert re.search(r"\.band \.gates ul\{[^}]*grid-template-columns:repeat\(auto-fill,", css)
 
 
 def test_band_checking_before_the_first_answer(home):

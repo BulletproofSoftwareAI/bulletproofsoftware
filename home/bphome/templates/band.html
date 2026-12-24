@@ -62,7 +62,7 @@
 {% if band.state == "run" and band.gates %}
 <ul>
 {% for g in band.gates %}
-<li><span class="gname">{{ g.name }}</span> <span class="stamp" data-kind="{{ g.kind }}">{{ g.value }}</span></li>
+<li><span class="gname"{% if g.says != g.name %} title="{{ g.name }}"{% endif %}>{{ g.says }}</span> <span class="stamp" data-kind="{{ g.kind }}"{% if g.result != g.value %} title="{{ g.value }}"{% endif %}>{{ g.result }}</span>{% if g.says != g.name or g.result != g.value %}<span class="vh"> (recorded as {{ g.name }}: {{ g.value }})</span>{% endif %}</li>
 {% endfor %}
 </ul>
 {% if band.gates_more %}<p class="cap">The state file records {{ band.gates_more }} more gates than shown.</p>{% endif %}

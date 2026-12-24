@@ -42,8 +42,8 @@ Until today the design described a home page with one light per service and a li
 |           +--------------------------------------------------------------+
 | Overview  |  CURRENT PROJECT (dark band, the one bold element)           |
 | Project   |  name, tier, gate mode, what it is doing now                 |
-| Memory    |  milestone track o--O--o--o--o ...     | gates on this step   |
-| Code hard.|  steps in this milestone ====----      | passed / waiting     |
+| Memory    |  milestone track o--O--o--o--o ...                           |
+| Code hard.|  gates, in columns: name passed / name waiting               |
 | Compliance+------------------------------+-------------------------------+
 | Docs      |  Needs you                   |  Activity (whole suite)       |
 | Economics +--------------------+---------+-----------+---------------------+

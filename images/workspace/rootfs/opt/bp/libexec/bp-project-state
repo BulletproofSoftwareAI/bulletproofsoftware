@@ -546,7 +546,7 @@ TASK_STATES = {"completed": "done", "complete": "done", "done": "done", "skipped
 STATE_ORDER = ("todo", "in_progress", "blocked", "failed", "skipped", "done")
 TASK_LISTS = (("task_queue", None), ("completed_tasks", "done"), ("failed_tasks", "failed"),
               ("blocked_tasks", "blocked"))
-TASK_NAMES = ("name", "description", "title")
+TASK_NAMES = ("name", "description", "title", "task")
 TASK_FIELDS = ("id", "area", "estimate_hours", "started_at", "completed_at", "blocked_reason",
                "blocked_since", "waiting_for")
 TIME_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"

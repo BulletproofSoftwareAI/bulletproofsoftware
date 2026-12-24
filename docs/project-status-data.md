@@ -20,7 +20,7 @@ Names already in the kernel's `workflow-state.schema.json` are reused.
 | a decision | `choice`, `decided_by` | text | new |
 | the file | `releases` | list of `{version, released_at, summary}`; without `released_at` it is planned | new |
 
-A task is an entry of `task_queue`, `completed_tasks`, `failed_tasks` or `blocked_tasks`: an object, or a plain string that is its id or name. Its id is `id`, else `task_id`; its name is `name`, else `description`, else `title`. A decision is an entry of `open_decisions`, or of `decisions` (a list, or an object from id to record); its text is the first of `question`, `decision`, `detail`, `topic`, `text` and `ruling` that has any, and its id only when none has. Phases come from `phase_history`: `phase`, `name`, `started_at`, `completed_at`.
+A task is an entry of `task_queue`, `completed_tasks`, `failed_tasks` or `blocked_tasks`: an object, or a plain string that is its id or name. Its id is `id`, else `task_id`; its name is `name`, else `description`, else `title`, else `task` when that is text. A decision is an entry of `open_decisions`, or of `decisions` (a list, or an object from id to record); its text is the first of `question`, `decision`, `detail`, `topic`, `text` and `ruling` that has any, and its id only when none has. Phases come from `phase_history`: `phase`, `name`, `started_at`, `completed_at`.
 
 A time is an ISO 8601 date (`2026-12-01`, its first second) or date and time (`2026-12-01T10:00:00Z`), in the years 2000 to 2099. Without an offset it is UTC.
 

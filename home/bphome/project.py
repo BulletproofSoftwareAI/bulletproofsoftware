@@ -466,9 +466,10 @@ def tasks_line(run: dict) -> list[str]:
 
 
 def short_milestone(name: str) -> str:
-    """A milestone's name as the track has room for: up to its first bracket or semicolon, and
-    whole words of at most MAX_STEP characters."""
-    short = re.split(r"[(\[{;]", name, maxsplit=1)[0].strip() or name
+    """A milestone's name as the track has room for: without a leading "Milestone 2:", up to
+    its first bracket or semicolon, and whole words of at most MAX_STEP characters."""
+    rest = re.sub(r"(?i)^\s*(?:milestone|phase|step)\s+\d\w*\s*:\s*", "", name)
+    short = re.split(r"[(\[{;]", rest, maxsplit=1)[0].strip() or name
     if len(short) <= MAX_STEP:
         return short
     cut = short[:MAX_STEP]
@@ -508,7 +509,9 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
     cur = summary["current"]
     if cur is None:
         return {**view, "state": "empty", "word": "No run yet"}
-    gates = [{**g, "kind": gate_kind(g["value"])} for g in cur["gates"] or []]
+    # Drawn in plain words; what the state file records stays beside them.
+    gates = [{**g, "kind": gate_kind(g["value"]), "says": g["name"].replace("_", " "),
+              "result": g["value"].replace("_", " ")} for g in cur["gates"] or []]
     since = now - cur["updated_at"]
     old = since > RUN_LIVE_S
     partial = cur.get("progress") is not None and cur["progress"]["partial"]
