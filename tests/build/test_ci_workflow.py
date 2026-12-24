@@ -41,8 +41,12 @@ TESTS_STEP = ["      - name: Tests",
               "group-enforcement",
               "        # tests demand (the owner's runner user has one); with two groups it is a "
               "plain exec.",
+              "        # -rs prints every skipped test's reason: the tests that need the pinned "
+              "Claude Code",
+              "        # (tests/unit/test_personal_hooks.py) are skipped here, which has no copy "
+              "of it.",
               "        run: |",
-              '          sh build/ci_two_groups.sh python -m pytest -q -m "not container"']
+              '          sh build/ci_two_groups.sh python -m pytest -q -rs -m "not container"']
 
 # A key that could skip the job or a step, or let a failure pass: plain, single- or
 # double-quoted, in block or flow style. Not anchored to an indentation on purpose.

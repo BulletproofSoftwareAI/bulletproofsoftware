@@ -362,7 +362,7 @@ from S0 facts claim 2:
 
 | Key | Value | Why |
 |---|---|---|
-| `strictKnownMarketplaces` | one `directory` source, `/opt/bp/claude-seed/marketplace` | The seeded Bulletproof marketplace only (S5). Managed-only. An empty list would block it too; leaving the key out would allow every marketplace. |
+| `strictKnownMarketplaces` | one `directory` source, `/opt/bp/claude-seed/marketplace` (since 1.0.8 also `/opt/bp/claude-policy`, see "The recheck mod") | The seeded Bulletproof marketplace only (S5). Managed-only. An empty list would block it too; leaving the key out would allow every marketplace. |
 | `allowedMcpServers` | `[]` | No server a user, project or plugin adds. Leaving the key out would allow every server. |
 | `allowManagedMcpServersOnly` | `true` | Without it, the allow-lists of every scope merge, so bp's own settings could widen the empty list (managed-mcp page). |
 | `permissions.disableBypassPermissionsMode` | `"disable"` | Nested, as claim 2 corrects. `--dangerously-skip-permissions` is then rejected. |
@@ -633,8 +633,9 @@ the command makes it allow.
   force-enabling. So the plugins' own hooks (context-guard, conductor, validation-gate,
   governance) would stop, and the status line would narrow to managed settings. The cost: bp can
   add its own hooks. It cannot remove the managed ones (claim 2), and a deny wins over an allow.
-  Not documented: what runs when a user hook's `updatedInput` rewrites a call that a managed
-  guard passed. That is row G7 of Task 4.6.
+  When a user hook's `updatedInput` rewrites a call that a managed guard passed, the new command
+  runs (row G7 of Task 4.6). Since 1.0.8 the recheck mod has the guards judge it first: see "The
+  recheck mod" at the end of this file.
 - **Shell form, not exec form.** The facts file confirms `command` hooks. The hooks page also
   has `args` (exec form, no shell), but the facts file does not, so it is not used. The shell's
   inputs are pinned in managed `env` instead. Not documented: whether Claude Code finds `sh`
@@ -3298,3 +3299,45 @@ reason's suffix). Run again with `parse_gate_log`'s new check taken out, all fif
 so each test's own assertion catches them. With no usable approver the miss is `registry-miss`
 with no field, and the dispatch test's expectation holds. The container tests were collected
 (`--collect-only -m container`), not run.
+
+## The recheck mod: a call that a personal hook changed (gap G7, 1.0.8, 2026-12-24)
+
+The owner's ruling: people's own hooks and plugins keep working, so `allowManagedHooksOnly` stays
+unset, and the guards judge the final input as well. `/opt/bp/claude-policy` holds a small
+marketplace with one plugin, `recheck`, which is a Claude Code mod. SECURITY.md (row G7) has what it
+does and what it does not cover.
+
+### Rules
+
+- `register.js` keeps its `GUARDS` equal to the managed `PreToolUse` registrations, in order. A new
+  guard goes into both; `build/managed_guards.py verify` fails the image build otherwise. It also
+  checks the folder's exact files, owner and modes, the mod's time limit and the four managed keys.
+- `prependPlugins` replaces Claude Code's own list, so `sec-default@builtin` stays named in it.
+- Any failure in the mod refuses the call. A test that makes it pass one is a bug.
+- An unchanged call is not judged twice. Web and tool server calls (`WebFetch`, `WebSearch`,
+  `mcp__*`) are the exception: a `tool.call` hook would change how Claude Code runs them, so the
+  mod does not know their first input and runs the one guard that matches them again.
+- The secret-output guard's own rewrite is not somebody's change. The mod asks that guard again
+  for the original command and accepts exactly its answer.
+- Seen on Claude Code 2.1.317 and to be checked again when the pin moves: the order of the events,
+  and that `tool.check` refuses a mod's change to its input.
+
+### Tests
+
+| Where | What | Runs |
+|---|---|---|
+| `tests/unit/test_personal_hooks.py` | the pinned Claude Code, a fake API, stand-in guards: Bash, Write, Edit, Monitor, tool server and subagent calls; a missing, crashing and slow guard; masking; an unchanged call judged once | with `BP_TEST_CLAUDE`; CI has no copy of the program, so it prints them as skipped with the reason (`-rs`) |
+| `tests/unit/test_recheck_mod.py` | the answer to a PermissionRequest hook, run by node with a stand-in for Claude Code; the list of hooks | offline (the first part needs node) |
+| `tests/unit/test_managed_guards_build.py` | what the image build refuses | offline |
+| `tests/container/test_recheck_mod.py` | loading as the organisation's, the real guards, a PermissionRequest hook's change, user settings, `--bare` and `--safe-mode`, the folder's permissions | **not run yet** |
+
+Run the container tests with the workspace images built from the same commit:
+`python3 -m pytest -q -m container tests/container/test_recheck_mod.py -p no:cacheprovider`. They
+download the pinned Claude Code through the stack's egress and need no sign-in.
+
+### Time per call
+
+Measured on a busy Mac with stand-in guards, four or five calls each, from the model's answer to the
+next request (median): an unchanged Bash call 350 ms without the mod and 392 ms with it; a changed one
+459 ms and 720 ms; a tool server call 486 ms and 469 ms, so its one extra guard run is within the
+noise. The real guards took 51 to 143 ms each on that Mac. Not measured in the container.

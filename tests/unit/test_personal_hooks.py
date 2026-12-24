@@ -16,15 +16,16 @@ instead of the real ones. That it loads as the organisation's, with the real gua
 hears a PermissionRequest hook's change, only tests/container/test_recheck_mod.py can show.
 """
 
-import http.server
 import json
 import os
 import pathlib
 import shutil
-import subprocess
-import threading
+import sys
 
 import pytest
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from fake_claude_api import run_claude  # noqa: E402
 
 ROOTFS = pathlib.Path(__file__).resolve().parents[2] / "images/workspace/rootfs"
 MANAGED = ROOTFS / "etc/claude-code/managed-settings.json"
@@ -83,64 +84,6 @@ def test_the_managed_settings_leave_personal_hooks_on():
     assert "disableAllHooks" not in managed
 
 
-class FakeApi(http.server.BaseHTTPRequestHandler):
-    """Asks for the calls of server.calls, one a request, then ends the turn; keeps the results."""
-
-    def log_message(self, *args):
-        pass
-
-    def do_POST(self):
-        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
-        blocks = [
-            block
-            for message in body.get("messages", [])
-            if isinstance(message.get("content"), list)
-            for block in message["content"]
-        ]
-        results = [block for block in blocks if block.get("type") == "tool_result"]
-        self.server.results.extend(
-            json.dumps(block.get("content")) for block in results
-        )
-        call = not results and body.get("tools") and self.server.calls
-        if call:
-            name, given = self.server.calls.pop(0)
-            number = f"toolu_{len(self.server.calls)}"
-            block = {"type": "tool_use", "id": number, "name": name, "input": {}}
-            text = json.dumps(given)
-            delta = {"type": "input_json_delta", "partial_json": text}
-        else:
-            block = {"type": "text", "text": ""}
-            delta = {"type": "text_delta", "text": "hello"}
-        message = {
-            "id": "msg_1",
-            "type": "message",
-            "role": "assistant",
-            "model": body.get("model"),
-            "content": [],
-            "stop_reason": None,
-            "stop_sequence": None,
-            "usage": {"input_tokens": 1, "output_tokens": 1},
-        }
-        stop = {
-            "stop_reason": "tool_use" if call else "end_turn",
-            "stop_sequence": None,
-        }
-        self.send_response(200)
-        self.send_header("content-type", "text/event-stream")
-        self.end_headers()
-        for event in (
-            {"type": "message_start", "message": message},
-            {"type": "content_block_start", "index": 0, "content_block": block},
-            {"type": "content_block_delta", "index": 0, "delta": delta},
-            {"type": "content_block_stop", "index": 0},
-            {"type": "message_delta", "delta": stop, "usage": {"output_tokens": 1}},
-            {"type": "message_stop"},
-        ):
-            self.wfile.write(
-                f"event: {event['type']}\ndata: {json.dumps(event)}\n\n".encode()
-            )
-
-
 def run(tmp_path, change=None, calls=(ECHO,), guard=GUARD, wait=None):
     """Run the calls; a personal hook makes `change` to each input. `guard` is what the mod
     starts (None: nothing is there), `wait` its limit in ms. Returns the first result Claude is
@@ -192,35 +135,18 @@ def run(tmp_path, change=None, calls=(ECHO,), guard=GUARD, wait=None):
     local = {"command": "/usr/bin/python3", "args": ["-I", str(tools)]}
     servers = tmp_path / "servers.json"
     servers.write_text(json.dumps({"mcpServers": {"local": local}}))
-    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeApi)
-    server.results, server.calls = [], list(calls)
-    threading.Thread(target=server.serve_forever, daemon=True).start()
-    try:
-        done = subprocess.run(
-            [CLAUDE, "-p", "go", "--model", "claude-sonnet-4-5"]
-            + ["--mcp-config", str(servers), "--plugin-dir", str(copy)],
-            cwd=tmp_path / "project",
-            env={
-                "PATH": "/usr/bin:/bin",
-                "HOME": str(tmp_path / "home"),
-                "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
-                "ANTHROPIC_BASE_URL": f"http://127.0.0.1:{server.server_port}",
-                "ANTHROPIC_API_KEY": "dummy",
-                "DISABLE_AUTOUPDATER": "1",
-                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
-            },
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    finally:
-        server.shutdown()
-        server.server_close()
-    assert server.results, (
-        f"no tool result; exit {done.returncode}: {(done.stdout + done.stderr)[-500:]}"
+    results, printed = run_claude(
+        [CLAUDE, "--mcp-config", str(servers), "--plugin-dir", str(copy)],
+        cwd=tmp_path / "project",
+        env={
+            "PATH": "/usr/bin:/bin",
+            "HOME": str(tmp_path / "home"),
+            "CLAUDE_CONFIG_DIR": str(tmp_path / "config"),
+        },
+        calls=calls,
     )
-    return server.results[0], log.read_text().splitlines()
+    assert results, f"no tool result: {printed[-500:]}"
+    return results[0], log.read_text().splitlines()
 
 
 @needs_claude

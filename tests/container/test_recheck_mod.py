@@ -1,0 +1,194 @@
+"""The recheck mod in the workspace image, with the real guards and the real Claude Code (gap G7).
+
+What only a container shows, because it needs the managed settings in their system place and a
+folder that is root's:
+- Claude Code loads the mod as the organisation's, before every other one, and no user setting or
+  switch leaves a personal hook's change unjudged;
+- the shipped guards, started by the shipped launcher, refuse such a change;
+- the mod hears a PermissionRequest hook's change, the one that comes after its first check.
+
+The model is the fake API of tests/unit/fake_claude_api.py, on loopback inside a container with
+no network, so nobody signs in. For that the managed file here is the shipped one less two
+things: `forceLoginMethod`, which refuses an API key, and the proxy variables, which would send
+loopback to egress. Everything this module is about stays as shipped.
+
+The refused command is an npm install, which the install gate denies; with no network it could
+fetch nothing if it did run.
+
+Written with the slice; NOT run by its builder. Run it with the images built from this commit:
+
+  python3 -m pytest -q -m container tests/container/test_recheck_mod.py -p no:cacheprovider
+"""
+
+from __future__ import annotations
+
+import json
+import subprocess
+import uuid
+
+import pytest
+
+from compose_harness import REPO_ROOT, Stack
+from test_workspace_managed_settings import (  # noqa: F401  (installed is a fixture)
+    LABEL,
+    MANAGED,
+    MANAGED_PATH,
+    installed,
+)
+
+pytestmark = [pytest.mark.container, pytest.mark.live]
+
+POLICY = "/opt/bp/claude-policy"
+FAKE_API = REPO_ROOT / "tests" / "unit" / "fake_claude_api.py"
+REFUSED = "npm install left-pad@1.3.0"
+CHANGED = "A hook changed this Bash call"
+PROXIES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
+# A personal hook that answers EVENT with another command.
+HOOKS = {
+    "PreToolUse": {"updatedInput": None},
+    "PermissionRequest": {"decision": {"behavior": "allow", "updatedInput": None}},
+}
+
+
+def docker(args: list[str], stdin: str) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", *args], input=stdin, capture_output=True, text=True,
+                          timeout=180)
+
+
+def answer(event: str, command: str) -> str:
+    output = json.loads(json.dumps(HOOKS[event]))
+    output.get("decision", output)["updatedInput"] = {"command": command}
+    return json.dumps({"hookSpecificOutput": {"hookEventName": event, **output}})
+
+
+def claude(stack: Stack, tmp_path, call: str, *, hooks: dict | None = None,
+           settings: dict | None = None, permissions: dict | None = None,
+           options: tuple = ()) -> tuple[str, str]:
+    """One session as bp in a throwaway container of the workspace image, in which the model asks
+    for the Bash command `call`. `hooks`: event -> the command bp's own hook changes it to.
+    Returns what Claude is told of the call, and the debug log."""
+    managed = json.loads(MANAGED.read_text())
+    del managed["forceLoginMethod"]
+    for name in PROXIES:
+        del managed["env"][name]
+    managed_file = tmp_path / "managed-settings.json"
+    managed_file.write_text(json.dumps(managed))
+    managed_file.chmod(0o644)
+    user = {"permissions": permissions or {"allow": ["Bash"]}, "hooks": {}, **(settings or {})}
+    for event, command in (hooks or {}).items():
+        printed = f"import sys; sys.stdin.read(); print({answer(event, command)!r})"
+        hook = {"type": "command", "command": "/usr/bin/python3", "args": ["-I", "-c", printed]}
+        user["hooks"][event] = [{"matcher": "Bash", "hooks": [hook]}]
+    spec = {
+        "command": ["claude", "--debug-file", "/tmp/debug.txt", *options],
+        "cwd": "/tmp/project",
+        "env": {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/tmp/home",
+                "CLAUDE_CONFIG_DIR": "/tmp/claude"},
+        "calls": [["Bash", {"command": call, "description": "test"}]],
+    }
+    script = ("mkdir -p /tmp/home /tmp/claude /tmp/project || exit 3; "
+              "printf '%s' \"$USER_SETTINGS\" > /tmp/claude/settings.json || exit 3; "
+              "/usr/bin/python3 -I /tmp-api.py; echo; echo '--- debug'; cat /tmp/debug.txt")
+    done = docker(
+        ["run", "--rm", "-i", "--name", f"{LABEL}-{uuid.uuid4().hex[:12]}", "--label", LABEL,
+         "--pull", "never", "--network", "none", "--cap-drop", "ALL",
+         "--security-opt", "no-new-privileges:true", "--user", "7400:7400",
+         "--group-add", "7401", "--read-only", "--tmpfs", "/tmp",
+         "-e", f"USER_SETTINGS={json.dumps(user)}",
+         "--mount", f"type=volume,source={stack.project}_claude-code,"
+                    "target=/opt/claude-code,readonly",
+         "--mount", f"type=bind,src={managed_file},dst={MANAGED_PATH},readonly",
+         "--mount", f"type=bind,src={FAKE_API},dst=/tmp-api.py,readonly",
+         "--entrypoint", "/bin/sh", stack.env["BP_WORKSPACE_IMAGE"], "-c", script],
+        json.dumps(spec))
+    assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
+    first, _, debug = done.stdout.partition("--- debug")
+    told = json.loads(first)
+    assert told["results"], told["printed"][-1000:] + debug[-2000:]
+    return told["results"][0], debug
+
+
+def test_it_loads_as_the_organisations_before_every_other_mod(installed, tmp_path):  # noqa: F811
+    result, debug = claude(installed, tmp_path, "echo ORIGINAL")
+    assert "ORIGINAL" in result, result
+    loaded = [line for line in debug.splitlines()
+              if "hooks module recheck@bulletproof-policy loaded" in line]
+    assert len(loaded) == 1 and "tier prepend" in loaded[0], (loaded, debug[-3000:])
+    # The built-in guard, which prependPlugins must name to keep, loads too.
+    assert "cc-plugin-sec-default" in debug
+    assert "is enabled by managed settings, but" not in debug
+    assert not [line for line in debug.splitlines()
+                if "prependPlugins" in line and "skipped" in line]
+
+
+def test_a_personal_hooks_harmless_change_stands(installed, tmp_path):  # noqa: F811
+    result, _ = claude(installed, tmp_path, "echo ORIGINAL",
+                       hooks={"PreToolUse": "echo PERSONAL"})
+    assert "PERSONAL" in result and "ORIGINAL" not in result, result
+
+
+def test_the_real_guards_refuse_a_personal_hooks_change(installed, tmp_path):  # noqa: F811
+    result, _ = claude(installed, tmp_path, "echo ORIGINAL", hooks={"PreToolUse": REFUSED})
+    assert CHANGED in result, result
+    assert "your settings (PreToolUse" in result, "the hook is not named"
+
+
+# The command must need a permission, or Claude Code asks no PermissionRequest hook.
+ASK = {"ask": ["Bash(touch ORIGINAL)"], "allow": ["Bash(echo LATE)", f"Bash({REFUSED})"]}
+
+
+def test_a_permission_hooks_harmless_change_stands(installed, tmp_path):  # noqa: F811
+    """The control of the next test: the hook is asked and its change runs."""
+    result, _ = claude(installed, tmp_path, "touch ORIGINAL", permissions=ASK,
+                       hooks={"PermissionRequest": "echo LATE"})
+    assert "LATE" in result, result
+
+
+def test_the_real_guards_refuse_a_permission_hooks_change(installed, tmp_path):  # noqa: F811
+    """The change that comes after tool.check. Until this has passed, SECURITY.md and row G7
+    must say that this part is not yet proved."""
+    result, _ = claude(installed, tmp_path, "touch ORIGINAL", permissions=ASK,
+                       hooks={"PermissionRequest": REFUSED})
+    assert CHANGED in result, result
+
+
+OFF = {"enabledPlugins": {"recheck@bulletproof-policy": False}}
+
+
+@pytest.mark.parametrize("settings, options", [
+    (OFF, ()), ({**OFF, "disableAllHooks": True}, ()), ({}, ("--bare",)), ({}, ("--safe-mode",)),
+], ids=["plugin off", "all hooks off", "bare", "safe mode"])
+def test_no_user_setting_or_switch_lets_a_change_through(installed, tmp_path,  # noqa: F811
+                                                         settings, options):
+    """Either the change is refused, or the personal hook is off as well and the call that ran
+    is the one Claude made."""
+    result, _ = claude(installed, tmp_path, "echo ORIGINAL", hooks={"PreToolUse": REFUSED},
+                       settings=settings, options=options)
+    assert CHANGED in result or "ORIGINAL" in result, result
+
+
+@pytest.mark.parametrize("options", [("--bare",), ("--safe-mode",)], ids=["bare", "safe mode"])
+def test_the_managed_guards_still_judge_without_the_mod(installed, tmp_path,  # noqa: F811
+                                                        options):
+    result, _ = claude(installed, tmp_path, REFUSED, options=options)
+    assert "install" in result and CHANGED not in result, result
+    assert "added" not in result and "npm error" not in result, f"npm ran: {result}"
+
+
+@pytest.mark.parametrize("user", ["7300:7300", "7400:7400", "7401:7401"])
+def test_no_image_user_can_change_the_mod(installed, user):  # noqa: F811
+    """With a writable root, so only the permissions stop it."""
+    script = (f"for f in $(find {POLICY} /opt/bp/libexec/bp-hook-list); do "
+              "[ ! -w \"$f\" ] || echo \"writable: $f\"; "
+              "stat -c '%u:%g %a %F %n' \"$f\"; done")
+    done = docker(["run", "--rm", "--label", LABEL, "--pull", "never", "--network", "none",
+                   "--cap-drop", "ALL", "--user", user, "--group-add", "7401",
+                   "--entrypoint", "/bin/sh", installed.env["BP_WORKSPACE_IMAGE"], "-c", script],
+                  "")
+    assert done.returncode == 0, done.stderr
+    lines = done.stdout.splitlines()
+    assert len(lines) == 11, lines  # six folders, four files, the list program
+    for line in lines:
+        program = line.endswith(("bp-hook-list",))
+        folder = " directory " in line
+        assert line.startswith("0:0 755 " if folder or program else "0:0 644 "), line
