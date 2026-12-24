@@ -98,7 +98,7 @@ def test_every_seed_component_has_a_file_list_of_runtime_paths_only():
     assert ".mcp.json" in sc.read_file_list(BUILD / "components" / "context-guard.files")
 
 
-def test_the_plugins_lists_name_every_file_of_the_repository_shipped_or_left_out(tmp_path):
+def test_a_plugins_list_names_what_it_leaves_out_and_a_file_in_neither_is_refused(tmp_path):
     # conductor-kernel 0.2.16 added gates.yaml, its list did not, and the code gates could not
     # run in the image. With a "!" line, a list is complete or the build stops.
     for name in SEED_COMPONENTS:
@@ -120,6 +120,11 @@ def test_the_plugins_lists_name_every_file_of_the_repository_shipped_or_left_out
         (src / rel).write_text("x")
     with pytest.raises(fc.ResolveError, match=r": docs/NEW\.md, gates\.yaml, hooks2/c\.sh$"):
         sc.refuse_unaccounted(src, paths, left_out)
+    for bad in ("hooks/a", "hooks", "hooks/a/b.sh"):
+        with pytest.raises(fc.LockError, match=f"both exports and leaves out: {bad}$"):
+            sc.refuse_unaccounted(src, paths, [*left_out, bad])
+    with pytest.raises(fc.LockError, match="does not have: gone.md$"):
+        sc.refuse_unaccounted(src, paths, [*left_out, "gone.md"])
 
 
 @pytest.mark.parametrize("line", ["!", "!/etc", "!../x", "!.git", "!.git/config"])

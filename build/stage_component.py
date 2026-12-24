@@ -14,8 +14,9 @@ the Dockerfile (tests/build/test_event_router_build.py ties that pin to the lock
 
 A file list may also name what it leaves out on purpose, one path per line after a "!".
 Once it has such a line, every file of the checkout must be listed or left out by name:
-a new file that is neither stops the build, so a component's new run-time file cannot
-be missing from the image unnoticed (the plugins' lists do this).
+a new file that is neither stops the build (the plugins' lists do this). A new file in a
+directory left out as a whole still passes. A path cannot be both, and a "!" line that names
+nothing in the checkout stops the build too.
 
 The export replaces DIR/NAME only after the fetch and copy succeed, so a failed
 or refused fetch never leaves a half-staged tree.
@@ -70,8 +71,17 @@ def read_left_out(path: Path) -> list[str]:
 
 
 def refuse_unaccounted(src: Path, paths: list[str], left_out: list[str]) -> None:
-    """Refuses a checkout with a file that is neither exported nor left out by name."""
-    known = [Path(p).parts for p in [*paths, *left_out]]
+    """Refuses a checkout with a file that is neither exported nor left out by name, a path
+    that is both, and a left-out path that is not there."""
+    listed = [Path(p).parts for p in paths]
+    out = [Path(p).parts for p in left_out]
+    both = ["/".join(o) for o in out if any(o[:len(k)] == k or k[:len(o)] == o for k in listed)]
+    if both:
+        raise fc.LockError("the file list both exports and leaves out: " + ", ".join(sorted(both)))
+    gone = [p for p in left_out if not os.path.lexists(src / p)]
+    if gone:
+        raise fc.LockError("the file list leaves out what the checkout does not have: " + ", ".join(sorted(gone)))
+    known = listed + out
     new = []
     for root, dirs, files in os.walk(src, followlinks=False):
         here = Path(root).relative_to(src)
