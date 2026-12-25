@@ -48,8 +48,8 @@
  * bracketed paste, keyboard modes) are cleared before that. Terminal.reset() is not used: in 0.4.0 it
  * frees the engine and makes a new one, but the selection manager keeps the freed one
  * (docs/base-images.md, "ghostty-web for the Terminal page").
- * ghostty-web 0.4.0 ends a selection only on a click, so a marked text stayed marked while the
- * user typed on. onData therefore clears it when the user types or pastes. The engine's own
+ * ghostty-web 0.4.0 does not end a selection when the user types, so a marked text stayed
+ * marked. onData therefore clears it when the user types or pastes. The engine's own
  * answers to a program's queries leave through onData too, inside term.write: `writing` tells
  * them apart, so a program's output never takes away what the user is about to copy.
  * FitAddon.fit() ignores every call within 50 ms of its last resize, so the last size of a

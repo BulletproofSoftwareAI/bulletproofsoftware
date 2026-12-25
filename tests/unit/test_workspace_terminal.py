@@ -21,6 +21,7 @@ import importlib.util
 import json
 import os
 import re
+import shutil
 import signal
 import stat
 import subprocess
@@ -957,13 +958,104 @@ def test_reconnect_resets_the_screen_the_last_program_left():
 
 
 def test_typing_ends_a_selection_and_the_engine_s_own_answers_do_not():
-    """ghostty-web ends a selection only on a click. onData clears it for keys and pastes, but
+    """ghostty-web does not end a selection when the user types. onData clears it for keys and pastes, but
     not for what the engine itself answers inside term.write (the flag `writing`)."""
     code = js_code()
     assert ("  function show(output) {\n    writing = true;\n    try {\n      term.write(output);\n"
             "    } finally {\n      writing = false;\n    }\n  }\n") in code
     assert ("term.onData(function (data) {\n    if (!writing && term.hasSelection()) {\n"
             "      term.clearSelection();\n    }\n") in code
+
+
+# terminal.js itself, run in node with stand-ins for the page and for ghostty-web 0.4.0. The
+# engine's stand-in does what the real one does with a selection, a paste and a query
+# (ghostty-web.js, 0.4.0): write() answers a query through onData before it returns, paste()
+# adds the brackets in mode 2004, and the wheel on the alternate screen is arrow keys.
+TERMINAL_HARNESS = r"""
+import { writeFileSync } from "node:fs";
+const seen = { sent: [] };
+const screen = { addEventListener(type, handler) { screen[type] = handler; } };
+const element = { addEventListener() {}, hidden: true, disabled: false, textContent: "" };
+globalThis.document = { getElementById: (id) => (id === "terminal-screen" ? screen : element) };
+let socket;
+class WebSocket {
+  constructor() { socket = this; this.readyState = 1; }
+  send(m) { if (typeof m !== "string") seen.sent.push(new TextDecoder().decode(m)); }
+}
+WebSocket.OPEN = 1;
+globalThis.window = { WebSocket, location: { host: "localhost" }, console, addEventListener() {},
+                      setTimeout, clearTimeout };
+let term;
+globalThis.engineParts = {
+  Ghostty: { load: async () => ({}) },
+  FitAddon: class { fit() {} },
+  Terminal: class {
+    constructor() { term = this; this.cols = 80; this.rows = 24; this.marked = false; }
+    loadAddon() {} open() {} focus() {} onResize() {}
+    onData(handler) { this.fire = handler; }
+    hasSelection() { return this.marked; }
+    clearSelection() { this.marked = false; }
+    paste(text) { this.fire("\x1b[200~" + text + "\x1b[201~"); }
+    write(bytes) {
+      const text = typeof bytes === "string" ? bytes : new TextDecoder().decode(bytes);
+      if (text.includes("\x1b[6n")) this.fire("\x1b[1;1R");
+      if (text === "broken") throw new Error("broken");
+    }
+  },
+};
+await import(TERMINAL);
+await new Promise((done) => setTimeout(done, 50));
+socket.onopen();
+const output = (text) => socket.onmessage({ data: new TextEncoder().encode("0" + text).buffer });
+const paste = (text) => screen.paste({ preventDefault() {}, stopImmediatePropagation() {},
+                                       clipboardData: { getData: () => text } });
+const steps = {
+  key: () => term.fire("x"),
+  wheel: () => { term.fire("\x1b[A"); term.fire("\x1b[A"); },
+  paste: () => paste("one\ntwo\x1b[201~"),
+  "empty paste": () => paste(""),
+  output: () => output("text"),
+  query: () => output("\x1b[6n"),
+  "key after a failed write": () => { try { output("broken"); } catch (e) { /* the engine's */ } term.fire("x"); },
+};
+seen.sent.length = 0;
+term.marked = true;
+steps[STEP]();
+writeFileSync(OUT, JSON.stringify({ sent: seen.sent, marked: term.marked }));
+process.exit(0);
+"""
+
+
+@pytest.mark.parametrize("step, sent, marked", [
+    ("key", ["0x"], False),
+    # In a full-screen program the wheel is arrow keys: the program moves the text away from
+    # under the mark, so the mark ends as it does for a typed arrow key.
+    ("wheel", ["0\x1b[A", "0\x1b[A"], False),
+    ("paste", ["0\x1b[200~one\rtwo\x1b[201~"], False),
+    ("empty paste", [], True),
+    ("output", [], True),
+    ("query", ["0\x1b[1;1R"], True),
+    ("key after a failed write", ["0x"], False),
+])
+def test_what_ends_a_selection_when_the_script_runs(tmp_path, step, sent, marked):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node here to run terminal.js")
+    engine = tmp_path / "engine.mjs"
+    engine.write_text("export const { Terminal, FitAddon, Ghostty } = globalThis.engineParts;\n")
+    code = TERMINAL_JS.read_text()
+    path = 'var MODULE_PATH = "/static/ghostty/ghostty-web.js";'
+    assert code.count(path) == 1
+    script = tmp_path / "terminal.mjs"
+    script.write_text(code.replace(path, f"var MODULE_PATH = {json.dumps(engine.as_uri())};"))
+    out = tmp_path / "out.json"
+    harness = tmp_path / "harness.mjs"
+    harness.write_text(TERMINAL_HARNESS.replace("import(TERMINAL)", f"import({json.dumps(script.as_uri())})")
+                       .replace("steps[STEP]", f"steps[{json.dumps(step)}]")
+                       .replace("writeFileSync(OUT", f"writeFileSync({json.dumps(str(out))}"))
+    done = subprocess.run([node, harness], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+    assert json.loads(out.read_text()) == {"sent": sent, "marked": marked}
 
 
 def test_the_screen_follows_its_box_down_as_well_as_up():

@@ -1204,13 +1204,21 @@ Chromium at 05327e3 (the W2 trial's run 5, 2026-11-22), and the trial's paste ch
 Playwright Chromium and the Playwright Firefox and WebKit builds (run 6). Real Firefox and Safari
 are still to be checked by hand.
 
-**Typing ends a selection.** 0.4.0 clears a selection only on a mouse button (the selection
-manager's mousedown and its click outside), so a marked text stayed marked, over whatever came to
-stand there, while the user typed on. terminal.js calls `term.clearSelection()` in `onData` when
+**Typing ends a selection.** 0.4.0 clears a selection when the left button goes down on the
+screen, on a click outside it, and when the font changes (this page never changes it), but not
+when the user types, so a marked text stayed marked, over whatever came to stand there, while the
+user typed on. terminal.js calls `term.clearSelection()` in `onData` when
 `hasSelection()` says there is one. The engine's own answers to a program's queries go through
 `onData` too, during `term.write`; a flag set around `term.write` leaves them out, so a program's
 output does not take away what the user is about to copy (the mouse button's release has already
 copied it). A key that sends nothing, such as Shift, keeps the selection.
+In a full-screen program the wheel ends it too: there 0.4.0 sends the wheel as arrow keys, and the
+program moves the text away from under the mark. Elsewhere the wheel only scrolls and the
+selection stays. A key pressed while the mouse drags outside the window ends that drag, and the
+automatic scrolling with it (its timer stops at its next tick). Measured on 2026-12-25 in Google
+Chrome with the page's own script, the real engine and a stand-in for the socket;
+tests/unit/test_workspace_terminal.py runs the script for keys, the wheel, pastes and answers with
+a stand-in for the engine.
 
 **The screen follows its box.** `.terminal .screen` has a flex basis of `0px`. `flex:1` means a
 basis of 0%, and in a panel that has only a minimum height a percentage counts as the content's
