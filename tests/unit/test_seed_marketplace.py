@@ -9,7 +9,7 @@ These tests build seeds from small staged trees made here (each component: COMMI
 manifest, a script, a README, under the plan's "subdir" for compliance's plugin, whose
 component also holds a file outside it that must stay out of the seed; the marketplace: the
 real catalogue of the locked commit,
-tests/unit/fixtures/claude-seed/marketplace-7ce5ccc.json, a byte copy of git blob 7505a677376d),
+tests/unit/fixtures/claude-seed/marketplace-622a177.json, a byte copy of git blob 4b7ddffa4bcb),
 then break them one way at a time: a wrong version, an extra or a missing plugin, a catalogue
 that pins another tag, commit, repository or directory, a file writable by the terminal's user, a file
 owned by someone else, a symbolic link escaping the seed, special files and hard links. Every
@@ -35,11 +35,12 @@ BUILD = REPO_ROOT / "build"
 SCRIPT = BUILD / "seed_marketplace.py"
 PLAN_FILE = BUILD / "components" / "claude-seed.json"
 LOCK = REPO_ROOT / "components.lock"
-UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-7ce5ccc.json"
-# `git ls-tree 7ce5ccc .claude-plugin/marketplace.json` in bulletproof-marketplace
-# (conductor-kernel 0.2.17, conductor-dev 1.6.1, context-guard 3.10.0, governance 0.6.1,
-# bulletproof-orchestrator 0.3.0, validation-gate 0.5.0, bulletproof-compliance 0.3.0; 468e199's,
-# the catalogue locked before it, pinned conductor-kernel 0.2.13, conductor-dev 1.2.14, context-guard 3.9.0, governance 0.4.1,
+UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-622a177.json"
+# `git ls-tree 622a177 .claude-plugin/marketplace.json` in bulletproof-marketplace
+# (conductor-kernel 0.3.0, conductor-dev 1.7.0, context-guard 3.10.0, governance 0.6.1,
+# bulletproof-orchestrator 0.3.0, validation-gate 0.5.0, bulletproof-compliance 0.3.0; 7ce5ccc's,
+# the catalogue locked before it, pinned conductor-kernel 0.2.17 and conductor-dev 1.6.1; 468e199's,
+# before that, pinned conductor-kernel 0.2.13, conductor-dev 1.2.14, context-guard 3.9.0, governance 0.4.1,
 # bulletproof-orchestrator 0.3.0, validation-gate 0.4.0; 18a2ab0's, the catalogue locked before
 # it, pinned conductor-kernel 0.2.12, conductor-dev 1.2.13 and governance 0.4.0; afd705d's,
 # before that, pinned conductor-kernel 0.2.11, context-guard 3.8.3, governance 0.3.16,
@@ -47,7 +48,7 @@ UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marke
 # conductor-dev 1.2.11; f104e6b's, before that, pinned
 # conductor-kernel 0.2.10, conductor-dev 1.2.10 and governance 0.3.15; 021c5fc's, before that,
 # pinned governance 0.3.14 and had no bulletproof-compliance entry).
-UPSTREAM_BLOB = "7505a677376da92756b0ace21175c18c8dedf665"
+UPSTREAM_BLOB = "4b7ddffa4bcbf039c50d4787493f38761eb2c467"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(BUILD))
 import fetch_components as fc  # noqa: E402
@@ -55,7 +56,7 @@ import seed_marketplace as sm  # noqa: E402
 
 # The seed's plugins by component and by plugin name, in install order: the six release-one
 # plugins (docs/plan.md, Task 4.2), then compliance's (the owner's ruling of 2026-11-29, "Teach
-# seed builder": marketplace 7ce5ccc lists it as the seventh).
+# seed builder": marketplace 622a177 lists it as the seventh).
 PLUGINS = [("conductor-kernel", "conductor-kernel"), ("conductor-dev", "conductor-dev"),
            ("context-guard", "context-guard"), ("governance", "governance"),
            ("orchestrator", "bulletproof-orchestrator"), ("validation-gate", "validation-gate"),
@@ -152,7 +153,7 @@ def test_seed_marketplace_pins_equal_components_lock():
             assert p["tag"] == f"{p['name']}--v{p['version']}" and "subdir" not in p
         assert "workspace" in comp.containers
     assert {p["name"]: p["version"] for p in the_plan["plugins"]} == {
-        "conductor-kernel": "0.2.17", "conductor-dev": "1.6.1", "context-guard": "3.10.0",
+        "conductor-kernel": "0.3.0", "conductor-dev": "1.7.0", "context-guard": "3.10.0",
         "governance": "0.6.1", "bulletproof-orchestrator": "0.3.0", "validation-gate": "0.5.0",
         "bulletproof-compliance": "0.3.0"}
 
