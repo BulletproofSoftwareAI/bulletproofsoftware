@@ -101,6 +101,8 @@ PROGRAMS: dict[str, object] = {
     f"{NODE}/services/memory-mcp/data/check": LOOPBACK,
     f"{NODE}/services/memory-mcp/run": via(GATEWAY, "it execs memory-mcp-serve"),
     f"{WORKSPACE}/libexec/bp-memory-mcp": CLEARS,
+    # v1.0.8: it sends the terminal's token counts to the cost service by name.
+    f"{WORKSPACE}/libexec/bp-usage-report": CLEARS,
     # v1.0.8: the cost service. The launcher listens on loopback and gives the component's API
     # an environment of constants, and so does the migrations' launcher; the check opens the two
     # stores by name, without a credential, after clearing the variables.

@@ -12,7 +12,9 @@
 #      Claude Code; bp-claude-mcp registers memory's MCP server, F3); a failure of any is the
 #      light's amber reason, with the program's stderr line, and the terminal still starts:
 #      the user can see and repair it from there;
-#   4. exec ttyd with a constant argv and a fixed environment (env -i): its command is
+#   4. bp-usage-report in the background (v1.0.8): it sends the token counts Claude Code
+#      records to agent-economics, writes to the log, and the terminal does not wait for it;
+#   5. exec ttyd with a constant argv and a fixed environment (env -i): its command is
 #      bp-login-shell, which sets SIGPIPE back to its default (ttyd ignores it, and the shell
 #      would inherit that) and joins or starts the one session, a login bash that
 #      outlives the socket (bp-terminal-session, the owner's ruling 46). bp's passwd shell is nologin, so SHELL
@@ -33,6 +35,7 @@ CHECK=/opt/bp/services/workspace/data/check
 SEED=/opt/bp/libexec/bp-claude-seed
 PLUGINS=/opt/bp/libexec/bp-claude-plugins
 MCP=/opt/bp/libexec/bp-claude-mcp
+USAGE=/opt/bp/libexec/bp-usage-report
 TTYD=/opt/bp/libexec/ttyd
 LOGIN=/opt/bp/libexec/bp-login-shell
 WORK=/work
@@ -87,6 +90,8 @@ else
 	printf 'skipped: Claude Code is not installed\n' >"$STATE/plugins"
 	printf 'skipped: Claude Code is not installed\n' >"$STATE/mcp"
 fi
+
+/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$USAGE" </dev/null >&2 &
 
 cd "$WORK" || hold "cannot enter $WORK"
 printf 'ready\n' >"$STATE/phase"

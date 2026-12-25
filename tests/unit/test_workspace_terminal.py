@@ -52,8 +52,8 @@ TTYD_ENV = {"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
             "SHELL": "/bin/bash"}
 STEP_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 # The constants of the run script, each on a line of its own; a test copy replaces them.
-RUN_CONSTANTS = ("BP_UID", "BP_GID", "STATE", "CHECK", "SEED", "PLUGINS", "MCP", "TTYD",
-                 "WORK")
+RUN_CONSTANTS = ("BP_UID", "BP_GID", "STATE", "CHECK", "SEED", "PLUGINS", "MCP", "USAGE",
+                 "TTYD", "WORK")
 
 
 def load(path: Path, name: str):
@@ -99,12 +99,13 @@ def staged(tmp_path):
         recorder(fakes / "seed", "seed", out, *seed)
         recorder(fakes / "plugins", "plugins", out, *plugins)
         recorder(fakes / "mcp", "mcp", out, *mcp)
+        recorder(fakes / "usage", "usage", out)
         recorder(fakes / "ttyd", "ttyd", out)
         values = {"BP_UID": str(os.getuid() if uid is None else uid),
                   "BP_GID": str(os.getgid() if gid is None else gid),
                   "STATE": str(tmp_path / "state"), "CHECK": str(fakes / "check"),
                   "SEED": str(fakes / "seed"), "PLUGINS": str(fakes / "plugins"),
-                  "MCP": str(fakes / "mcp"), "TTYD": str(fakes / "ttyd"), "WORK": str(work)}
+                  "MCP": str(fakes / "mcp"), "USAGE": str(fakes / "usage"), "TTYD": str(fakes / "ttyd"), "WORK": str(work)}
         text = RUN.read_text()
         for key in RUN_CONSTANTS:
             line = re.search(rf"^{key}=(\S+)$", text, re.M)
@@ -178,6 +179,26 @@ def test_run_checks_seeds_installs_then_execs_ttyd_with_a_constant_argv_and_envi
     # The order: the check, the seed, the plugins, memory's MCP server (F3), ttyd.
     times = [(out / n).stat().st_mtime_ns for n in ("check", "seed", "plugins", "mcp", "ttyd")]
     assert times == sorted(times)
+
+
+def test_run_starts_the_usage_report_beside_the_terminal(staged):
+    """v1.0.8: bp-usage-report runs in the background with the steps' constant environment;
+    ttyd starts while it still runs."""
+    script, out, state = staged()
+    usage = Path(script).parent / "fakes" / "usage"
+    usage.write_text(usage.read_text().replace("import json, os, sys\n",
+                                               "import json, os, sys, time\n", 1)
+                     .replace("sys.exit(0)", "time.sleep(1.5)\n"
+                              f"open({str(out / 'usage-end')!r}, 'w').close()\nsys.exit(0)"))
+    proc = subprocess.Popen([str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"})
+    assert proc.wait(timeout=30) == 0
+    assert recorded(out, "ttyd") is not None and not (out / "usage-end").exists()
+    deadline = time.monotonic() + 10
+    while not (out / "usage-end").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert recorded(out, "usage")["argv"] == [] and recorded(out, "usage")["env"] == STEP_ENV
 
 
 def test_run_makes_its_state_fresh_at_every_start(staged):
