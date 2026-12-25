@@ -27,14 +27,14 @@ pin.
 | agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
 | compliance | bulletproof-compliance | `v0.3.0` | `0dfac1b` | python-services, workspace | 2 commits ahead (2026-12-22) |
-| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.7.0` | `28c7cf6` | workspace | 1 commit ahead (2026-12-25) |
-| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.3.0` | `60fb6bb` | workspace | 1 commit ahead (2026-12-25) |
+| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.8.0` | `cf60e90` | workspace | at the pin (2026-12-25) |
+| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.4.0` | `0e51b9c` | workspace | at the pin (2026-12-25) |
 | context-guard | bulletproof-context-guard | `context-guard--v3.10.0` | `80b7a97` | workspace | at the pin (2026-12-22) |
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
 | governance | bulletproof-governance-plugin | `governance--v0.6.1` | `3bd79a4` | workspace | at the pin (2026-12-22) |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |
-| marketplace | bulletproof-marketplace | no tag; `main` | `622a177` | workspace | at the pin (2026-12-25) |
+| marketplace | bulletproof-marketplace | no tag; `main` | `12ab36a` | workspace | at the pin (2026-12-25) |
 | memory | bulletproof-memory | `v3.1.1` | `eddc037` | workspace, node-services, python-services | 2 commits ahead (2026-12-25) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
