@@ -8,6 +8,7 @@
 <p class="crumb"><a href="/codehardener">All scans</a></p>
 <p class="vh" role="status" id="scan-said"></p>
 <div id="scan-live" data-active="{{ 'true' if s.active else 'false' }}" data-busy="{{ 'true' if s.busy else 'false' }}" data-said="{{ s.project }}: {{ s.status }}">
+<div class="live stale" data-state="amber" id="scan-stale" hidden><p class="fix"></p></div>
 {% if s.unread %}
 <section class="panel" data-panel="ch-scan" aria-labelledby="scan-title">
 <header><h2 id="scan-title">Scan result too large to show</h2></header>
@@ -25,7 +26,7 @@
 {% if s.active %}
 <p class="hint">Code hardener reports the step, not how much is left. This page refreshes itself. <a id="scan-refresh" href="{{ s.here }}">Refresh now</a></p>
 {% if s.late %}
-<div class="live" data-state="amber"><p class="reason">This scan has waited longer than usual.</p><p class="fix">{{ s.waiting_fix }}</p></div>
+<div class="live" data-state="amber"><p class="reason">{{ s.late.line }}</p><p class="fix">{{ s.late.fix }}</p></div>
 {% endif %}
 {% endif %}
 {% if s.failure %}
@@ -67,7 +68,7 @@
 {% if s.status_filter == "all" and not s.unread %}<p class="hint">The numbers count open findings only. The list below also has the closed ones.</p>{% endif %}
 <p class="which"><span>Show</span> <a href="{{ s.open_href }}"{% if s.status_filter == "open" %} aria-current="true"{% endif %}>Open findings</a> <a href="{{ s.all_href }}"{% if s.status_filter == "all" %} aria-current="true"{% endif %}>Open and closed</a>{% if s.severity %} <a href="{{ s.every_href }}">Every severity</a>{% endif %}</p>
 {% if s.findings_trouble %}
-<div class="live"><p class="reason">The findings cannot be read. {{ s.findings_trouble.line }}</p><p class="fix">Fix: {{ s.findings_trouble.fix }}</p></div>
+<div class="live"><p class="reason">The findings cannot be read. {{ s.findings_trouble.line }}</p><p class="fix">{% if s.busy %}This page asks again by itself. {% endif %}Fix: {{ s.findings_trouble.fix }}</p></div>
 {% elif s.findings.rows %}
 <ul class="ledger">
 {% for f in s.findings.rows %}
@@ -75,7 +76,7 @@
 {% endfor %}
 </ul>
 {% else %}
-<p>{% if s.findings.total %}There is no finding on this page.{% elif s.unread %}Code hardener lists no finding here.{% elif not s.measured %}The findings of this scan were not measured: no tool finished, or Code hardener gave no count.{% elif s.severity %}No {{ "open " if s.status_filter == "open" }}finding of this severity.{% elif s.status_filter == "open" %}No open finding. The tools that ran found nothing that is still open.{% else %}No finding.{% endif %}</p>
+<p>{% if s.findings.total %}There is no finding on this page.{% elif s.unread %}Code hardener lists no finding here.{% elif not s.over %}The scan did not finish, so its findings are not measured.{% elif not s.measured %}The findings of this scan were not measured: no tool finished, or Code hardener gave no count.{% elif s.severity %}No {{ "open " if s.status_filter == "open" }}finding of this severity.{% elif s.status_filter == "open" %}No open finding. The tools that ran found nothing that is still open.{% else %}No finding.{% endif %}</p>
 {% endif %}
 {% if s.findings %}{% set pages = s.findings.pages %}{% set pages_of = "Pages of findings" %}{% include "codehardener_pages.html" %}{% endif %}
 </section>

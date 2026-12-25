@@ -76,6 +76,7 @@ SEVERITIES = (("critical", "Critical", "crit"), ("high", "High", "high"),
 # score that assessed nothing, which is shown as not assessed, never as a number.
 LEVELS = {"excellent": "excellent", "good": "good", "moderate": "moderate", "poor": "poor",
           "critical": "critical", "unknown": None}
+NOT_MEASURED = "not measured"
 INSTALL_COMMAND = "sh codehardener-setup.sh"
 NOT_INSTALLED = (f"{LIGHT}: not installed: there is no read key from Code hardener's pairing "
                  f"({KEY_FILE})")
@@ -154,6 +155,17 @@ def plural(n: int, one: str, many: str) -> str:
     return f"{n} {one if n == 1 else many}"
 
 
+def scan_findings(item: dict, open_: int) -> str:
+    """What the summary says of a scan's findings: "" unless it completed. Code Hardener sends
+    0 for every scan, so 0 counts only with a verdict: "unknown" (or none) means that no tool
+    of the scan finished."""
+    if item.get("status") != "completed":
+        return ""
+    if not open_ and LEVELS.get(item.get("qualityLevel")) is None:
+        return f"findings {NOT_MEASURED}"
+    return plural(open_, "open finding", "open findings")
+
+
 def normalize(doc, secrets: list[str]) -> dict:
     """The parts of the summary this app shows, each checked; Shape for anything else."""
     if not isinstance(doc, dict) or doc.get("success") is not True \
@@ -189,9 +201,13 @@ def normalize(doc, secrets: list[str]) -> dict:
             "project": word(item.get("projectName"), secrets),
             "status": word(item.get("status"), secrets),
             "when": moment(item["createdAt"]),
-            "findings": plural(open_, "open finding", "open findings")}))
+            "findings": scan_findings(item, open_)}))
     scans.sort(key=lambda s: s[0], reverse=True)
     rated = LEVELS[level]
+    # 0 open findings says something only when a scan measured: see scan_findings.
+    measured = total > 0 or rated is not None
+    open_line = plural(total, "open finding", "open findings") if measured \
+        else f"findings {NOT_MEASURED}"
     projects, this_month = count(data.get("projectCount")), count(data.get("scansThisMonth"))
     return {
         "score": f"{round(score)} of {SCORE_MAX}" if rated else "not assessed",
@@ -199,10 +215,12 @@ def normalize(doc, secrets: list[str]) -> dict:
         "projects": projects,
         "scans_this_month": this_month,
         "open_total": total,
+        "measured": measured,
+        "open_line": open_line,
         "info": info,
         "totals": [plural(projects, "project", "projects"),
                    plural(this_month, "scan this month", "scans this month"),
-                   plural(total, "open finding", "open findings")],
+                   open_line],
         "severities": severities,
         "scans": [scan for _, scan in scans[:MAX_SCANS]],
         # The same scans with their times as numbers, for the activity feed (activity.py).
@@ -267,7 +285,7 @@ def codehardener_source(store, cache: CodeHardenerCache, clock=time.time, host: 
         cache.view, cache.fetched_at = view, clock()
         return Result("green", f"{LIGHT}: ok: Code hardener answers; "
                                f"{plural(view['projects'], 'project', 'projects')}, "
-                               f"{plural(view['open_total'], 'open finding', 'open findings')}")
+                               f"{view['open_line']}")
 
     async def probe() -> dict[str, Result]:
         try:

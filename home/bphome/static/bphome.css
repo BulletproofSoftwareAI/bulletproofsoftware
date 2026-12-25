@@ -463,6 +463,7 @@ h1,h2,h3,p{margin:0}
 .filter a:hover{text-decoration:none;border-color:var(--line)}
 .filter b{display:block;font:600 22px/1.15 var(--fig);font-variant-numeric:tabular-nums;color:var(--ink)}
 .filter + .hint{margin-top:10px}
+#scan-live > .stale{margin-bottom:14px}
 .filter b.uncounted{font-size:13px;line-height:25px;color:var(--ink-2)}
 .filter a[data-kind="crit"]{background:var(--fail-wash)}
 .filter a[data-kind="crit"] b:not(.uncounted){color:var(--fail)}

@@ -16,7 +16,7 @@
 <div><dt>Quality score</dt><dd><b>{{ ch.score }}</b>{% if ch.level %} <span>{{ ch.level }}</span>{% endif %}</dd></div>
 <div><dt>Projects</dt><dd><b>{{ ch.projects }}</b></dd></div>
 <div><dt>Scans this month</dt><dd><b>{{ ch.scans_this_month }}</b></dd></div>
-<div><dt>Open findings</dt><dd><b>{{ ch.open_total }}</b>{% if ch.info %} <span>{{ ch.info }} informational</span>{% endif %}</dd></div>
+<div><dt>Open findings</dt><dd><b>{{ ch.open_total if ch.measured else "not measured" }}</b>{% if ch.info %} <span>{{ ch.info }} informational</span>{% endif %}</dd></div>
 </dl>
 {% include "codehardener_severities.html" %}
 <p class="checked">Checked: {{ ch.checked }}</p>
@@ -67,7 +67,7 @@
 <p class="hint">The newest ones, from the summary:</p>
 <ul class="scans">
 {% for scan in ch.scans %}
-<li class="scan"><strong>{{ scan.project }}</strong> <span class="cap">{{ scan.status }}, {{ scan.when }}, {{ scan.findings }}</span></li>
+<li class="scan"><strong>{{ scan.project }}</strong> <span class="cap">{{ scan.status }}, {{ scan.when }}{% if scan.findings %}, {{ scan.findings }}{% endif %}</span></li>
 {% endfor %}
 </ul>
 {% endif %}
@@ -81,6 +81,7 @@
 {% else %}
 <p>{% if work.scans.pages %}There is no scan on this page.{% else %}Code hardener has no scan yet. Start one here.{% endif %}</p>
 {% endif %}
+{% if work.scans and work.scans.unlisted %}<p class="hint">{{ work.scans.unlisted }}</p>{% endif %}
 {% if work.scans %}{% set pages = work.scans.pages %}{% set pages_of = "Pages of scans" %}{% include "codehardener_pages.html" %}{% endif %}
 </section>
 {% elif ch.state == "live" %}
@@ -89,7 +90,7 @@
 {% if ch.scans %}
 <ul class="scans">
 {% for scan in ch.scans %}
-<li class="scan"><strong>{{ scan.project }}</strong> <span class="cap">{{ scan.status }} · {{ scan.when }} · {{ scan.findings }}</span></li>
+<li class="scan"><strong>{{ scan.project }}</strong> <span class="cap">{{ scan.status }} · {{ scan.when }}{% if scan.findings %} · {{ scan.findings }}{% endif %}</span></li>
 {% endfor %}
 </ul>
 {% else %}

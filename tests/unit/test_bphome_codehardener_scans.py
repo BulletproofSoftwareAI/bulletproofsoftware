@@ -153,6 +153,9 @@ class Api:
         self.override: dict[str, tuple[int, object]] = {}   # GET path -> answer
         self.create: tuple[int, dict] | None = None
         self.delay_post = 0.0
+        self.recent = [{"id": S_DONE, "projectName": "cached-name", "status": "completed",
+                        "qualityLevel": "good", "findingsCount": NONE,
+                        "createdAt": "2026-11-30T08:50:00.000Z"}]
 
     def posts(self) -> list:
         return [entry for entry in self.seen if entry[0] == "POST"]
@@ -189,9 +192,7 @@ class Api:
             return 200, {"success": True, "data": {
                 "qualityScore": 612, "qualityScoreLevel": "moderate", "projectCount": 2,
                 "openFindings": {**NONE, "critical": 1, "total": 1}, "scansThisMonth": 3,
-                "recentScans": [{"id": S_DONE, "projectName": "cached-name",
-                                 "status": "completed", "findingsCount": NONE,
-                                 "createdAt": "2026-11-30T08:50:00.000Z"}]}}
+                "recentScans": self.recent}}
         if path == "/api/v1/projects":
             return self.listed(self.projects, query)
         if path == "/api/v1/scans":
@@ -388,6 +389,17 @@ def test_a_list_that_cannot_be_read_is_said_and_the_rest_still_shows(site, api):
     assert "cached-name" in page and "did not answer the expected" in words(page)
 
 
+def test_the_summary_s_scans_have_a_count_only_when_completed(site, api):
+    api.override["/api/v1/scans"] = (429, error("RATE_LIMITED", "Too many requests"))
+    api.recent = [{**api.recent[0], "status": status, "projectName": f"was-{status}"}
+                  for status in ("running", "failed", "completed")]
+    site.round()
+    rows = {words(r).split()[0]: words(r) for r in
+            re.findall(r'<li class="scan"[^>]*>(.*?)</li>', site.get(), re.S)}
+    assert "0 open findings" in rows["was-completed"]
+    assert "finding" not in rows["was-running"] and "finding" not in rows["was-failed"]
+
+
 # --- starting a scan ------------------------------------------------------------------------
 
 
@@ -526,6 +538,26 @@ def test_a_scan_that_waits_too_long_says_what_to_check(site, api):
     assert "docker ps" not in site.get(f"?scan={S_RUN}")
     api.scans[S_RUN]["createdAt"] = "2026-11-30T08:30:00.000Z"
     assert "docker ps" in site.get(f"?scan={S_RUN}")
+
+
+def test_a_scan_that_runs_too_long_says_what_to_check(site, api):
+    assert "docker ps" not in site.get(f"?scan={S_RUN}")
+    api.scans[S_RUN].update(createdAt="2026-11-28T08:58:00.000Z",
+                            startedAt="2026-11-28T08:58:30.000Z")
+    text = words(site.get(f"?scan={S_RUN}"))
+    assert "has run longer than usual" in text and "docker ps" in text
+    assert "has waited longer" not in text
+
+
+@pytest.mark.parametrize("status", ["running", "failed", "cancelled"])
+def test_an_unfinished_scan_s_severities_are_never_zero(site, api, status):
+    """It may have kept some findings; what it did not reach was not measured."""
+    api.scans[S_RUN].update(status=status, findingsCount={**NONE, "critical": 1})
+    html = site.get(f"?scan={S_RUN}")
+    assert re.search(r"<b[^>]*>1</b><span>Critical", html)
+    assert re.search(r"<b[^>]*>0</b>", html) is None and "SQL" in html
+    api.findings = []
+    assert "No open finding" not in words(site.get(f"?scan={S_RUN}"))
 
 
 def test_a_finished_scan_shows_its_result_its_tools_and_its_findings(site):
@@ -706,6 +738,54 @@ def test_a_list_too_large_to_read_is_never_not_reachable(site, api, monkeypatch)
     assert "Start scan" in page
 
 
+def large_list(api, n: int = 13) -> list[str]:
+    """``n`` completed scans, newest first; two of them are about 12 KB of evidence each."""
+    ids = [f"cccccccc-0000-4000-8000-{i:012d}" for i in range(n)]
+    api.scans = {sid: with_evidence(sid, 100, createdAt=f"2026-11-29T08:{50 - i:02d}:00.000Z")
+                 for i, sid in enumerate(ids)}
+    return ids
+
+
+def test_a_list_too_large_to_read_at_once_is_read_in_parts(site, api, monkeypatch):
+    ids = large_list(api)
+    one = len(json.dumps(api.scans[ids[0]]))
+    monkeypatch.setattr(site.module, "ANSWER_LIMIT", 3 * one)   # ten scans do not fit, two do
+    shown = []
+    for page in (1, 2):
+        html = site.get(f"?page={page}")
+        assert f"Page {page} of 2" in words(html) and "too large" not in words(html)
+        shown.append(re.findall(r'<li class="scan"[^>]*>.*?href="/codehardener\?scan=([0-9a-f-]+)"',
+                                html, re.S))
+    assert shown == [ids[:10], ids[10:]]
+
+
+def test_one_scan_too_large_to_read_does_not_hide_the_others(site, api, monkeypatch):
+    ids = large_list(api)
+    one = len(json.dumps(api.scans[ids[0]]))
+    api.scans[ids[2]] = with_evidence(ids[2], 500, createdAt=api.scans[ids[2]]["createdAt"])
+    monkeypatch.setattr(site.module, "ANSWER_LIMIT", 3 * one)
+    html = site.get()
+    assert [sid for sid in ids[:10] if f"?scan={sid}" in html] == ids[:2] + ids[3:10]
+    assert "1 scan on this page is too large to list" in words(html)
+    assert "Page 1 of 2" in words(html)
+
+
+def test_reading_in_parts_stops_when_code_hardener_is_busy(site, api, monkeypatch):
+    ids = large_list(api)
+    monkeypatch.setattr(site.module, "ANSWER_LIMIT", 3 * len(json.dumps(api.scans[ids[0]])))
+    real, asked = api.handle, []
+
+    def handle(method, target, auth, body):
+        if target.startswith("/api/v1/scans?"):
+            asked.append(target)
+            if len(asked) > 2:
+                return 429, error("RATE_LIMITED", "Too many requests")
+        return real(method, target, auth, body)
+
+    monkeypatch.setattr(api, "handle", handle)
+    assert "too many requests" in words(site.get()) and len(asked) == 3
+
+
 def test_a_scan_too_large_to_read_still_lists_its_findings(site, api, monkeypatch):
     monkeypatch.setattr(site.module, "ANSWER_LIMIT", 20_000)
     api.scans[S_DONE] = with_evidence(S_DONE, 500)
@@ -788,6 +868,30 @@ def test_too_many_requests_reaches_the_script(site, api):
     api.scans[S_RUN]["findingsCount"] = {**NONE, "high": 1}
     api.override[f"/api/v1/scans/{S_RUN}/findings"] = busy
     assert 'data-busy="true"' in site.get(f"?scan={S_RUN}")
+
+
+def test_findings_that_answer_busy_as_the_scan_ends_are_asked_for_again(site, api):
+    """The script goes on while data-active or data-busy is true."""
+    api.override[f"/api/v1/scans/{S_DONE}/findings"] = (
+        429, error("RATE_LIMITED", "Too many requests"))
+    html = site.get(f"?scan={S_DONE}")
+    assert 'data-active="false" data-busy="true"' in html
+    assert "This page asks again by itself" in words(html)
+    js = (REPO_ROOT / "home/bphome/static/codehardener.js").read_text()
+    follows = js[js.index("function follows()"):]
+    follows = follows[:follows.index("\n  }")]
+    assert "data-active" in follows and "data-busy" in follows
+
+
+def test_a_page_that_cannot_refresh_has_a_line_to_say_so(site):
+    """codehardener.js fills it after a refresh that failed; each good one brings it hidden."""
+    for sid in (S_RUN, S_DONE):
+        html = site.get(f"?scan={sid}")
+        live = html[html.index('id="scan-live"'):]
+        assert re.search(r'<div [^>]*id="scan-stale"[^>]* hidden>', live)
+    js = (REPO_ROOT / "home/bphome/static/codehardener.js").read_text()
+    assert "Not refreshed since " in js and "scan-stale" in js
+    assert 'getElementById("scan-said").textContent = ""' not in js
 
 
 def test_the_script_asks_seldom_and_backs_off():
