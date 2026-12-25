@@ -23,7 +23,9 @@ whose signature verifies against the pinned node id, and the decision lands in t
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import re
 import subprocess
 import time
@@ -525,7 +527,7 @@ def test_console_paths_in_another_shape_are_refused_at_the_door(stack):
     token = bearer(secret(stack, "console-token"))
     same = {**token, "Origin": stack.origin()}
     upgrade = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
-               "Sec-WebSocket-Key": "dGhlIHNhbXBsZSBub25jZQ=="}
+               "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode()}
     for target in ("/authz/v1/ledger%2Fexport", "/authz/v1/records/a%2Fb",
                    "/authz/v1/records/..%2F..%2Fagents", "/authz/v1/records/%2e%2e/agents",
                    "/authz/v1/records/../agents", "/authz/v1/WHOAMI", "/AUTHZ/v1/whoami"):
