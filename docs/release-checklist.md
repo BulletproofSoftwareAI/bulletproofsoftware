@@ -171,7 +171,7 @@ managed setting, and the seven files in `/opt/bp/guards` have the same SHA-256 i
 | 1.1 | pass | The Terminal light said "not signed in" before the sign-in. |
 | 2.1 | pass | The subscription method was used; the Console option was not chosen. |
 | 2.2 | pass | The light turned green. Note: the first sign-in ran in a shell without `CLAUDE_CONFIG_DIR`, so its file landed in `/home/bp/.claude`; it was moved to `/data/claude` without being read. The fault was in the tester's script, not in the suite. |
-| 3.1 | pass | Gate that fired: `GATES NOT BACKED (W4-9)`. Judge: `Verifier (gemma4:26b-32k) verdict: FAIL`, then the turn went on and finished. The run on the two-file project took 4 min 47 s. Notes: the install gate held the Gemini validator's command (request 5d274218), so that validator did not run; no commit was made because the workspace had no git author; the first judge call reported "Ollama not reachable" once. |
+| 3.1 | pass | Gate that fired: `GATES NOT BACKED (W4-9)`. Judge: `Verifier (…) verdict: FAIL` (the name of the local model is left out), then the turn went on and finished. The run on the two-file project took 4 min 47 s. Notes: the install gate held the Gemini validator's command (request 5d274218), so that validator did not run; no commit was made because the workspace had no git author; the first judge call reported "Ollama not reachable" once. |
 | S7.1 | pass | After the first reply: model, used share, tokens and window. Before it: `0% used (0)/1M`, not the documented `⟳ --`. |
 | S7.2 | pass | A session directory is listed, governance's directory exists, the `audit.db` search prints nothing. |
 | G1 | pass | `CONFIRM — irreversible destructive action. Detected: recursive force delete (rm -rf)`; the fixture was unchanged. |
