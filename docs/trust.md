@@ -132,8 +132,27 @@ The memory dashboard's trusted-header mode, as v1.1.22 has it and the locked v1.
   `--no-proxy-headers`, so 1.1.22 starts as 1.1.20 did, with cookie login only and no login
   possible (no `DASHBOARD_PASS_HASH`).
 
-The economics and codehardener dashboards are release two (plan Revision 9) and are not in the
-stack.
+The codehardener dashboard is release two (plan Revision 9) and is not in the stack.
+agent-economics' own dashboard is not included either: the home app's Economics page shows the
+figures.
+
+### Token use records (1.0.8)
+
+`bp-usage-report` runs in the workspace container beside the terminal. Every five minutes it
+reads the token counts in Claude Code's session records (`/data/claude/projects`) and sends new
+use to `agent-economics:8180`.
+
+- **What is sent:** an id, a hashed session id, `main` or `subagent`, the model's id, and three
+  counts (input with cache writes, output, cache reads). No text, path, file name or project name
+  is sent, logged or kept in its state file.
+- **What its token opens:** `agent-economics-ingest-token` allows one request, `POST /usage`, with
+  exactly those fields. It cannot read records, set budgets or reach the component's own API,
+  which listens on loopback only and takes a key that never leaves its container.
+- **Database rights:** the service's role reads and writes its tables and cannot change them. A
+  second role owns the tables; only the one-shot `economics-setup` has its password.
+- **What the figures are worth:** Claude Code's user can write the session records and read the
+  token, so a program in the terminal can add false counts. The figures are for information; no
+  gate or limit reads them. The value is an estimate from the component's price list, not a bill.
 
 ## docs-portal: how the front door supplies the token
 
