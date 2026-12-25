@@ -33,8 +33,8 @@ every *_proxy variable and the resolver's own.
 
 Admin writes stay off (the owner's decision DEC-17, option (a), 2026-12-17): the broker's
 console is reachable through the front door read-only, and the policy is changed with
-authz-broker-admin in this container. compose pins AAB_ADMIN_WRITES to "0"; any other value
-in the start environment stops the launcher with a reason instead of building an app whose
+authz-broker-admin in this container. compose pins AAB_ADMIN_WRITES to "0", and the
+launcher sets it to "0" when nothing did; any other value in the start environment stops the launcher with a reason instead of building an app whose
 enroll and apply-grant endpoints write the policy (aab/server.py turns them on only for
 "1"). With it off they answer 403 with the CLI command to run instead.
 
@@ -185,6 +185,7 @@ def main() -> int:
         return fail("AAB_ADMIN_WRITES must be 0 or unset in this stack: the console behind the "
                     "front door is read-only, and the policy is changed with authz-broker-admin "
                     "(docs/trust.md)")
+    os.environ["AAB_ADMIN_WRITES"] = "0"  # never left to the broker's own default
     policy_path = os.environ.get("AAB_POLICY", "")
     if not policy_path.startswith(f"{DATA}/") or not os.environ.get("AAB_LEDGER_PATH", "").startswith(f"{DATA}/"):
         return fail(f"AAB_POLICY and AAB_LEDGER_PATH must be under {DATA} (the run script sets both)")
