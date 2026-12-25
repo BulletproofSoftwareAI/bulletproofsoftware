@@ -11,11 +11,16 @@ here, in the broker's container, as its own user (what `docker compose exec` doe
     docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin reload
     docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin escalations
 
-Every argument goes to the broker's own command line (aab/cli.py) unchanged. The remote
+One command is the stack's own: `enroll-memory <did:key>` adds the memory service's class to
+the live policy, in enforce mode, with the one right it needs (invoke an agent through
+a2a-gateway, internal data, inside the stack). Plain `enroll` starts a class in observe mode,
+which allows everything and records it.
+
+Every other argument goes to the broker's own command line (aab/cli.py) unchanged. The remote
 commands talk to 127.0.0.1:8440 (a constant: the address authz-broker-serve binds) with
 the operator token, read through /opt/bp/lib/secret into this process's environment only
-(never an argv, never the environment the command was started with). enroll and
-propose --apply edit the live policy, AAB_POLICY on the authz-broker-data volume; after
+(never an argv, never the environment the command was started with). enroll, enroll-memory
+and propose --apply edit the live policy, AAB_POLICY on the authz-broker-data volume; after
 them, `reload` makes the running broker read it. verify-ledger asks the running broker
 (GET /v1/ledger/verify): the node key never leaves the broker's process, so the commands
 that open the ledger or sign with a key file here (export, card) are refused, as are the
@@ -36,7 +41,56 @@ import sys
 SERVICE = "authz-broker"
 APP_ROOT = "/opt/bp/authz-broker"
 URL = "http://127.0.0.1:8440"
+POLICY = "/data/authz-broker/policy.yaml"
 REFUSED = ("init", "keygen", "token", "serve", "export", "card")
+# What memory's class may do: invoke an agent through a2a-gateway (the action and the reach
+# the gateway asks about), with data up to internal, the label an agent has by default.
+MEMORY_CLASS = "memory"
+MEMORY_GRANT = {"capabilities": {"a2a.invoke": ["invoke"]}, "ceiling": "internal",
+                "reach": ["internal"]}
+
+
+def enroll_memory(args: list[str]) -> int:
+    """Add class memory, bound to the did:key in args, to the live policy. Refuses, and
+    leaves the file as it is, when the owner already has an entry for the class."""
+    import yaml
+    from aab.crypto import public_from_did_key
+    from aab.observe import EnrollError, enroll_agent
+    from aab.policy import PolicyError, dump_policy
+
+    def refuse(reason: str) -> int:
+        print(f"authz-broker-admin: enroll-memory: {reason}", file=sys.stderr)
+        return 2
+
+    if len(args) != 1:
+        return refuse("takes one argument, memory's did:key")
+    try:
+        public_from_did_key(args[0])
+    except ValueError:
+        return refuse("the argument is not an Ed25519 did:key")
+    try:
+        with open(POLICY, encoding="utf-8") as f:
+            doc = yaml.safe_load(f.read())
+    except (OSError, ValueError, yaml.YAMLError) as exc:
+        return refuse(f"cannot read the policy: {exc.__class__.__name__}")
+    agents = doc.get("agents") if isinstance(doc, dict) else []
+    if not isinstance(agents, (dict, type(None))):
+        return refuse("the policy is not a mapping with a mapping of agents")
+    if MEMORY_CLASS in (agents or {}):
+        return refuse(f"class {MEMORY_CLASS} is already in the policy; its entry is unchanged "
+                      f"(to bind another key to it: enroll {MEMORY_CLASS} --identity <did:key>)")
+    try:
+        doc = enroll_agent(doc, MEMORY_CLASS, [args[0]], "The memory service's delegations")
+        doc["agents"][MEMORY_CLASS].update(mode="enforce", grant=MEMORY_GRANT)
+        dump_policy(doc, POLICY)
+    except (EnrollError, PolicyError) as exc:
+        return refuse(f"the policy is unchanged: {exc}")
+    except (OSError, AttributeError, TypeError) as exc:
+        return refuse(f"the policy is unchanged: {exc.__class__.__name__}")
+    print(json.dumps({"enrolled": MEMORY_CLASS, "mode": "enforce",
+                      "policy_version": doc["policy_version"]}))
+    print("the running broker reads it after: authz-broker-admin reload", file=sys.stderr)
+    return 0
 
 
 def main(argv: list[str]) -> int:
@@ -61,7 +115,7 @@ def main(argv: list[str]) -> int:
         os.environ.pop(name)
     os.environ["AAB_URL"] = URL
     os.environ["AAB_TOKEN"] = proc.stdout.strip()
-    os.environ["AAB_POLICY"] = "/data/authz-broker/policy.yaml"
+    os.environ["AAB_POLICY"] = POLICY
     os.environ["AAB_LEDGER_PATH"] = "/data/authz-broker/ledger.db"
     os.environ.pop("AAB_SIGNING_KEY", None)
     sys.path.insert(0, f"{APP_ROOT}/src")
@@ -74,6 +128,8 @@ def main(argv: list[str]) -> int:
         result = cli._call("GET", "/v1/ledger/verify")
         print(json.dumps(result, indent=2))
         return 0 if isinstance(result, dict) and result.get("ok") is True else 1
+    if argv[:1] == ["enroll-memory"]:
+        return enroll_memory(argv[1:])
     cli.main(argv)
     return 0
 

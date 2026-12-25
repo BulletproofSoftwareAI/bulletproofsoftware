@@ -333,6 +333,10 @@ before authorization; SECURITY.md); the setting binds every agent added later. T
 policy (`build/components/authz-broker.policy.yaml`, `policy_version: "bp-1"`) enrolls no agent
 class, so until the owner enrolls one (`authz-broker-admin enroll`, then `reload`) every decision
 is a deny.
+`authz-broker-admin enroll-memory <did:key>` is there for the memory service, which does not sign
+its calls in this release and cannot reach a2a-gateway yet: it adds class `memory` in `mode: enforce`
+with one right, to invoke an agent through a2a-gateway (`a2a.invoke:invoke`, data up to `internal`,
+reach `internal`). It refuses a key bound to another class and never changes an entry that exists.
 
 Page reads (G6, a2a-gateway v1.4.0; v1.4.1 pinned since 2026-12-21): `POST /api/v1/web/read` takes the stack's API key, the
 calling agent's `X-AAB-Principal` and a URL. It is not on the front door: a2a-gateway's relay
