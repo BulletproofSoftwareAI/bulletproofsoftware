@@ -27,6 +27,8 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - The Current project band counts tasks the same way as the page below it, including those that only `task_queue` marks as finished or blocked. Its numbers can differ from 1.0.7.
 - The band says "Live" only when the run's last update is at most a day old; otherwise it says how long ago that was.
 - Milestones have short names, with the full name on hover and focus. Gates are below the milestones, in plain words.
+- **The workspace's conductor asks for failing tests before the code.** It now has conductor-kernel 0.3.0 and conductor-dev 1.7.0. Runs that passed before can be refused: on STANDARD, MAJOR and CRITICAL runs the security, privacy and acceptance rules need one test each that fails before the code is written. Only one run per folder is accepted, and the first state write of a run that is under way during the update is judged from phase 1, once. What you see and what to do is in the release notes of [conductor-kernel 0.3.0](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel/releases/tag/conductor-kernel--v0.3.0) and [conductor-dev 1.7.0](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-dev/releases/tag/conductor-dev--v1.7.0).
+- **Deleting or retiring a memory now covers every copy of it** (memory 3.1.1). A copy that an earlier version already brought back stays visible after the update; the [release notes](https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/tag/v3.1.1) say how to find it.
 
 ### Good to know
 
