@@ -915,7 +915,7 @@ def test_terminal_js_inserts_nothing_the_socket_sends_as_markup():
         assert banned not in code, banned
     assert re.search(r"setTimeout\(\s*function", code) and not re.search(r"setTimeout\(\s*[\"']", code)
     # Output goes to the terminal, the title to textContent; the preferences are ignored.
-    assert "term.write(data.subarray(1))" in code
+    assert "show(data.subarray(1))" in code and code.count("term.write(") == 1
     assert "title.textContent = decoder.decode(data.subarray(1))" in code
     assert "0x32" not in code.replace("// 0x32", "")
     # textContent only, twice: the title, and the closed line's own fixed text when the engine
@@ -950,10 +950,32 @@ def test_reconnect_resets_the_screen_the_last_program_left():
     code = js_code()
     assert 'var RESET = "\\x1bc";' in code
     body = connect_body(code)
-    guard = "if (lastAttempt !== 0) {\n      term.write(RESET);"
+    guard = "if (lastAttempt !== 0) {\n      show(RESET);"
     assert body.count(guard) == 1, body
     assert body.index(guard) < body.index("lastAttempt = Date.now();") < body.index("new window.WebSocket(")
-    assert code.count("term.write(RESET)") == 1 and "term.reset(" not in code
+    assert code.count("show(RESET)") == 1 and "term.reset(" not in code
+
+
+def test_typing_ends_a_selection_and_the_engine_s_own_answers_do_not():
+    """ghostty-web ends a selection only on a click. onData clears it for keys and pastes, but
+    not for what the engine itself answers inside term.write (the flag `writing`)."""
+    code = js_code()
+    assert ("  function show(output) {\n    writing = true;\n    try {\n      term.write(output);\n"
+            "    } finally {\n      writing = false;\n    }\n  }\n") in code
+    assert ("term.onData(function (data) {\n    if (!writing && term.hasSelection()) {\n"
+            "      term.clearSelection();\n    }\n") in code
+
+
+def test_the_screen_follows_its_box_down_as_well_as_up():
+    """The box's basis is 0px, not flex:1's 0%, which in a panel with only a min-height means the
+    height of the content: the canvas then held the box at its tallest. And fit() ignores calls
+    within 50 ms of its last resize, so the last size of a drag is asked for once more."""
+    css = (HOME / "static" / "bphome.css").read_text()
+    assert ".terminal .screen{flex:1 1 0px;" in css
+    code = js_code()
+    assert "var REFIT_MS = 100;" in code
+    assert ("fitNow();\n    window.clearTimeout(refitTimer);\n"
+            "    refitTimer = window.setTimeout(fitNow, REFIT_MS);") in code
 
 
 def test_an_engine_that_does_not_start_says_so_with_fixed_text_and_no_reconnect():

@@ -22,7 +22,7 @@
  *   - to the server, the first byte is the type: "0" input, "1" a resize (JSON columns and
  *     rows); "2" and "3" (pause, resume) are not sent, they changed nothing on 1.7.7;
  *   - from the server, binary frames: "0" output, "1" the window title, "2" preferences.
- * Output goes to term.write only, the title to textContent only, and the preferences are
+ * Output goes to term.write (in show) only, the title to textContent only, and the preferences are
  * never applied: nothing the socket sends is evaluated or inserted as markup.
  * Input is onData only. xterm.js also had onBinary, for mouse reports in the X10 encoding
  * (bytes that are not UTF-8); ghostty-web 0.4.0 has no such event and sends no mouse report:
@@ -48,6 +48,12 @@
  * bracketed paste, keyboard modes) are cleared before that. Terminal.reset() is not used: in 0.4.0 it
  * frees the engine and makes a new one, but the selection manager keeps the freed one
  * (docs/base-images.md, "ghostty-web for the Terminal page").
+ * ghostty-web 0.4.0 ends a selection only on a click, so a marked text stayed marked while the
+ * user typed on. onData therefore clears it when the user types or pastes. The engine's own
+ * answers to a program's queries leave through onData too, inside term.write: `writing` tells
+ * them apart, so a program's output never takes away what the user is about to copy.
+ * FitAddon.fit() ignores every call within 50 ms of its last resize, so the last size of a
+ * window being dragged was lost: refit() asks once more, REFIT_MS after the last change.
  * If the engine does not start (the module or the WebAssembly does not load, or ghostty-web
  * is not the API this script expects), the console gets one fixed line, ENGINE_FAILED, and
  * the closed line shows its own fixed text with no Reconnect, which could not help: nothing
@@ -58,6 +64,7 @@ var MODULE_PATH = "/static/ghostty/ghostty-web.js";
 var SOCKET_PATH = "/terminal/ws";
 var WASM_PATH = "/static/ghostty/ghostty-vt.wasm";
 var RETRY_MS = 5000;
+var REFIT_MS = 100;
 var RESET = "\x1bc";
 var ENGINE_FAILED = "terminal: the screen engine did not start";
 var ENGINE_FAILED_TEXT = "The terminal screen could not start. Reload the page to try again.";
@@ -143,7 +150,7 @@ async function start() {
     socket.send(message);
   }
 
-  function refit() {
+  function fitNow() {
     try {
       fit.fit();
     } catch (err) {
@@ -151,7 +158,27 @@ async function start() {
     }
   }
 
+  var refitTimer = 0;
+  function refit() {
+    fitNow();
+    window.clearTimeout(refitTimer);
+    refitTimer = window.setTimeout(fitNow, REFIT_MS);
+  }
+
+  var writing = false;
+  function show(output) {
+    writing = true;
+    try {
+      term.write(output);
+    } finally {
+      writing = false;
+    }
+  }
+
   term.onData(function (data) {
+    if (!writing && term.hasSelection()) {
+      term.clearSelection();
+    }
     send("0", encoder.encode(data));
   });
   term.onResize(function (size) {
@@ -160,7 +187,7 @@ async function start() {
 
   function connect() {
     if (lastAttempt !== 0) {
-      term.write(RESET);  // the session's last output comes again
+      show(RESET);  // the session's last output comes again
     }
     lastAttempt = Date.now();
     closed.hidden = true;
@@ -179,7 +206,7 @@ async function start() {
       }
       var data = new Uint8Array(event.data);
       if (data[0] === 0x30) {
-        term.write(data.subarray(1));
+        show(data.subarray(1));
       } else if (data[0] === 0x31) {
         title.textContent = decoder.decode(data.subarray(1));
       }

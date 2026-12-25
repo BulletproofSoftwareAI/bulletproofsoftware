@@ -194,6 +194,7 @@ def test_the_page_in_a_browser(stack):
     # The closed line is hidden: the socket did not close at once (no shell, or a refused one).
     assert screen["closed"][0] is True, screen
     check_paste(stack, out["paste"])
+    check_use(out["use"])
 
     for key, lights in out["words"].items():
         if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):
@@ -251,6 +252,17 @@ PASTED = [("/tmp/bp-paste0.bin", "one\ntwo\nthree", "first", "DIV",
           ("/tmp/bp-paste2.bin", "x\x1b[20\x1b[201~1~y", "textarea", "TEXTAREA",
            b"\x1b[200~xy\x1b[201~")]
 READ_HEX = "import sys; print(open(sys.argv[1], 'rb').read().hex())"
+
+
+def check_use(use) -> None:
+    """The Terminal page's selection and size: a drag marks the text and typing ends the mark;
+    the screen is as tall after narrow and wide again as before, and after a quick change of
+    width it has the size a page loaded at that width has."""
+    assert use is not None, "the probe did not use the screen (it did not draw)"
+    before, dragged, typed = use["marked"]
+    assert dragged > before + 100 and typed <= before + 10, use
+    first, again, stepped, fresh = use["boxes"]
+    assert again == first and stepped == fresh, use
 
 
 def check_paste(stack, paste) -> None:

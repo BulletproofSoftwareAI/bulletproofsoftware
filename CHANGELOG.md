@@ -30,6 +30,11 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **The workspace's conductor asks for failing tests before the code.** It now has conductor-kernel 0.3.0 and conductor-dev 1.7.0. Runs that passed before can be refused: on STANDARD, MAJOR and CRITICAL runs the security, privacy and acceptance rules need one test each that fails before the code is written. Only one run per folder is accepted, and the first state write of a run that is under way during the update is judged from phase 1, once. What you see and what to do is in the release notes of [conductor-kernel 0.3.0](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel/releases/tag/conductor-kernel--v0.3.0) and [conductor-dev 1.7.0](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-dev/releases/tag/conductor-dev--v1.7.0).
 - **Deleting or retiring a memory now covers every copy of it** (memory 3.1.1). A copy that an earlier version already brought back stays visible after the update; the [release notes](https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/tag/v3.1.1) say how to find it.
 
+### Fixed
+
+- Terminal page: marked text no longer stays marked when you type or paste.
+- Terminal page: the screen gets shorter again after the window was tall, and it follows the last size when you drag the window.
+
 ### Good to know
 
 - The forecast needs hour estimates and finished work of the last 14 days, and does not predict time spent waiting for decisions.
