@@ -583,11 +583,19 @@ def test_a_hung_seed_is_killed_at_the_timeout_and_the_shell_still_starts(monkeyp
 # --- data/check -----------------------------------------------------------------------------
 
 
+ISSUED_PORTS: set[int] = set()
+
+
 def free_port() -> int:
+    """A free port, never the same one twice: the system may offer a released port again."""
     import socket
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in ISSUED_PORTS:
+            ISSUED_PORTS.add(port)
+            return port
 
 
 class FakeTtyd:
