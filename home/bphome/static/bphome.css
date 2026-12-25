@@ -145,6 +145,9 @@ h1,h2,h3,p{margin:0}
   .track-box::after{content:"\203a";right:0;justify-content:flex-end;background:linear-gradient(270deg,color-mix(in srgb,var(--band) 50%,var(--band-2)) 35%,transparent);animation-direction:reverse}
 }
 @keyframes more{0%{opacity:0}4%,100%{opacity:1}}
+/* hidden words are placed in the track's box, which does not scroll: at its left edge, or they
+   would make the band as wide as the whole track */
+.track .full,.track .vh{left:0}
 /* the full name of a shortened one: for screen readers always, and below the track for its step */
 .track .full{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
 .track li:hover .full,.track li:focus .full{left:0;top:100%;z-index:2;width:max-content;max-width:100%;height:auto;clip-path:none;padding:8px 12px;border:1px solid var(--band-line);border-radius:8px;background:var(--band);color:var(--band-ink);font-size:13px;line-height:1.4;text-align:left;overflow-wrap:anywhere}

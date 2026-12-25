@@ -253,6 +253,18 @@ def test_a_long_word_of_a_milestone_wraps_and_is_not_cut():
     assert not re.search(r"ellipsis|overflow:hidden|line-clamp|height:\d+px", rule)
 
 
+def test_the_hidden_words_of_the_track_have_a_fixed_left_edge():
+    """The track's box, not the track that scrolls, holds its absolutely placed words. Without
+    a left edge each stays beside its own step, and the band is as wide as the whole track
+    (2087 px in 368: tests/container/test_browser.py, 2026-12-24)."""
+    css = re.sub(r"/\*.*?\*/", "", (Path(home_app.STATIC_DIR) / "bphome.css").read_text(),
+                 flags=re.S)
+    for name in ("full", "vh"):
+        rules = [body for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+                 if f".track .{name}" in [one.strip() for one in selectors.split(",")]]
+        assert any(re.search(r"(?:^|;)left:0(?:;|$)", body) for body in rules), (name, rules)
+
+
 def test_the_gates_are_below_the_milestones_in_columns():
     css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
     band = re.search(r"\.panel\.band\{([^}]*)\}", css)[1]
