@@ -36,6 +36,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 - Terminal page: marked text no longer stays marked when you type or paste.
 - Terminal page: the screen gets shorter again after the window was tall, and it follows the last size when you drag the window.
+- Release page: a release is refused when its changelog section is there twice, has an impossible date or holds only a comment, and a code block no longer cuts the section short.
 
 ### Good to know
 

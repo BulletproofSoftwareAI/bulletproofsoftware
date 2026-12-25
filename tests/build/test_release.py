@@ -813,6 +813,13 @@ def test_a_dirty_tree_is_refused(world):
     f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n### Fixed\n",   # only a heading
     f"# Changelog\n\n## {VERSION}0 - 2026-12-25\n\n- x\n",        # another version
     f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n- x\n\n## {VERSION} - 2026-12-26\n\n- y\n",  # twice
+    f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n- x\n\n## {VERSION}\n\n- y\n",  # dated and undated
+    f"# Changelog\n\n## [{VERSION}]\n\n- y\n\n## {VERSION} - 2026-12-25\n\n- x\n",  # the same, in brackets
+    f"# Changelog\n\n## {VERSION} - 2026-99-99\n\n- x\n",     # no such day
+    f"# Changelog\n\n## {VERSION} - 2026-02-29\n\n- x\n",     # not a leap year
+    f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n<!-- to be\nwritten -->\n",  # only a comment
+    f"# Changelog\n\n```\n## {VERSION} - 2026-12-25\n\n- x\n```\n",  # only an example in a code block
+    f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n- x\n\n```\ny\n",  # a code block that never ends
 ])
 def test_a_version_without_its_changelog_section_is_refused_before_the_build(world, changelog):
     path = world.repo / "CHANGELOG.md"
@@ -823,6 +830,16 @@ def test_a_version_without_its_changelog_section_is_refused_before_the_build(wor
     proc = run(world, "all")
     assert proc.returncode == 1 and "CHANGELOG.md" in proc.stderr
     assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+@pytest.mark.parametrize("fence, inner", [("```", ""), ("~~~", "```\n"), ("````md", "```\n")])
+def test_a_heading_in_a_code_block_does_not_end_the_changelog_section(tmp_path, fence, inner):
+    path = tmp_path / "CHANGELOG.md"
+    block = f"{fence}\n{inner}## not a heading\n## {VERSION}\n{fence.removesuffix('md')}\n"
+    path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n{block}\n- last\n\n## 1.2.2 - 2026-12-01\n\n- old\n")
+    proc = lib("changelog", str(path), VERSION)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == f"Released 2026-12-25.\n\n- x\n\n{block}\n- last\n"
 
 
 def test_a_commit_that_is_not_on_main_is_refused(world):

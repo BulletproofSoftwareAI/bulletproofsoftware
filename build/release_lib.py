@@ -11,7 +11,8 @@ Usage:
                                                    except SHA256SUMS itself, sorted by name
   release_lib.py changelog FILE VERSION            print the date and text of VERSION's section
                                                    ("## VERSION - YYYY-MM-DD") of a changelog;
-                                                   1 when there is not exactly one, or no text
+                                                   1 when there is not exactly one (of any
+                                                   form), no such day, or no text to show
   release_lib.py trivy-verdict REPORT              0 when an operating system was detected and
                                                    there is no finding; else 1, findings printed
   release_lib.py sbom-check SBOM                   0 when the SPDX document lists a package
@@ -57,6 +58,7 @@ docker's config file and prints nothing. Exit codes: 0 yes; 1 no; 2 usage or unr
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -149,6 +151,24 @@ def cmd_sums(args: list[str]) -> int:
     return 0
 
 
+def code_blocks(lines: list[str]) -> tuple[set[int], int | None]:
+    """The numbers of the lines in Markdown's fenced code blocks, the fences included, and the
+    line that opens a block which never ends (or None)."""
+    inside: set[int] = set()
+    fence, opened = "", None
+    for i, line in enumerate(lines):
+        mark = re.match(r"\s*(`{3,}(?=[^`]*$)|~{3,})(.*)", line)
+        if opened is None:
+            if mark:
+                fence, opened = mark[1], i
+                inside.add(i)
+            continue
+        inside.add(i)
+        if mark and mark[1].startswith(fence) and not mark[2].strip():
+            opened = None
+    return inside, opened
+
+
 def cmd_changelog(args: list[str]) -> int:
     if len(args) != 2:
         raise InputError("changelog needs FILE and VERSION")
@@ -157,18 +177,30 @@ def cmd_changelog(args: list[str]) -> int:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise InputError(f"{path} could not be read") from exc
-    head = re.compile(rf"## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})\s*")
-    found = [(i, m[1]) for i, line in enumerate(lines) if (m := head.fullmatch(line))]
-    if len(found) != 1:
-        print(f"{len(found)} sections named \"## {version} - YYYY-MM-DD\"", file=sys.stderr)
+    fenced, unclosed = code_blocks(lines)
+    # Every heading of the version counts, so a second one in another form is refused too.
+    named = re.compile(rf"##\s+\[?v?{re.escape(version)}(?![\w.-]).*")
+    found = [i for i, line in enumerate(lines) if i not in fenced and named.fullmatch(line)]
+    dated = re.fullmatch(rf"## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})\s*",
+                         lines[found[0]]) if len(found) == 1 else None
+    if not dated:
+        print(f"{len(found)} section(s) of {version}; needed: one, named "
+              f"\"## {version} - YYYY-MM-DD\"", file=sys.stderr)
         return 1
-    start, day = found[0]
-    body = []
-    for line in lines[start + 1:]:
-        if line.startswith("## "):
-            break
-        body.append(line)
-    if not any(line.strip() and not line.startswith("#") for line in body):
+    start, day = found[0], dated[1]
+    try:
+        datetime.date.fromisoformat(day)
+    except ValueError:
+        print(f"the section of {version} is dated {day}, which is no day", file=sys.stderr)
+        return 1
+    end = next((i for i in range(start + 1, len(lines))
+                if i not in fenced and lines[i].startswith("## ")), len(lines))
+    if unclosed is not None and start < unclosed < end:
+        print(f"the section of {version} has a code block that does not end", file=sys.stderr)
+        return 1
+    body = lines[start + 1:end]
+    shown = re.sub(r"<!--.*?(?:-->|\Z)", "", "\n".join(body), flags=re.DOTALL)
+    if not any(line.strip() and not line.startswith("#") for line in shown.split("\n")):
         print(f"the section of {version} is empty", file=sys.stderr)
         return 1
     print(f"Released {day}.\n\n" + "\n".join(body).strip())
