@@ -78,7 +78,9 @@ def enroll_memory(args: list[str]) -> int:
         return refuse("the policy is not a mapping with a mapping of agents")
     if MEMORY_CLASS in (agents or {}):
         return refuse(f"class {MEMORY_CLASS} is already in the policy; its entry is unchanged "
-                      f"(to bind another key to it: enroll {MEMORY_CLASS} --identity <did:key>)")
+                      f"(enroll {MEMORY_CLASS} --identity <did:key> adds a key and leaves the old "
+                      f"one bound; no command removes a key: delete it from the class's "
+                      f"identities in {POLICY}, then reload)")
     try:
         doc = enroll_agent(doc, MEMORY_CLASS, [args[0]], "The memory service's delegations")
         doc["agents"][MEMORY_CLASS].update(mode="enforce", grant=MEMORY_GRANT)

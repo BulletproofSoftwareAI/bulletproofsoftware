@@ -347,8 +347,17 @@ agent to delegate to. What is in place:
   routes: with it memory can also read a job's result by its id and reach the page-read route
   (SECURITY.md, a2a-gateway's known limitations). The key alone starts nothing: an invoke or page
   read without a signature is refused (401), and one the policy does not grant is refused (403).
-- When a secret is missing or not usable, memory runs as before and logs one line, `memory starts
-  without delegation to other agents: ...`. An older release ignores both files.
+- A missing file of the two: init makes it at the next `up` (the seed anew, the API key as a copy).
+- A damaged file (empty, more than one line, a known placeholder): init never replaces it. As for
+  every other secret, `up` stops: init exits 3, its log (`docker compose logs init`) names the file,
+  and no service that waits for init is started. Remove the file, then run `up` again:
+  `docker compose run --rm --no-deps --entrypoint rm init -f /secrets/memory/agent-seed` (or
+  `/secrets/memory/a2a-gateway-api-key`). The API key is copied again, unchanged. A new seed is a
+  new key: if memory was enrolled, enroll the new key and drop the old one (below).
+- memory itself does not stop for these two: it starts and logs one line, `memory starts without
+  delegation to other agents: ...`. That covers a restart of memory alone, without init, and a seed
+  that init accepts and memory-serve does not (one cut short, for example: init checks no secret's
+  length, so it keeps that seed; remove it as above). An older release ignores both files.
 - A container made by `docker compose run memory` holds the same secrets, but not the service's name
   on the network, so a2a-gateway's relay refuses it. memory-mcp gets neither secret.
 
@@ -363,8 +372,11 @@ docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin reload
 
 `enroll-memory` adds class `memory` in `mode: enforce` with one right, to invoke an agent through
 a2a-gateway (`a2a.invoke:invoke`, data up to `internal`, reach `internal`). It refuses a key bound to
-another class and never changes an entry that exists. Enrolling now is not needed: it has no effect
-until delegation works.
+another class and never changes an entry that exists. To change memory's key later, `authz-broker-admin
+enroll memory --identity did:key:...` adds the new key and leaves the old one bound. The broker's
+command line (0.5.0) has no command that removes a key: delete the old one from the `identities` of
+class `memory` in `/data/authz-broker/policy.yaml` (volume `authz-broker-data`), then `reload`.
+Enrolling now is not needed: it has no effect until delegation works.
 `tests/container/test_memory_delegation.py` drives memory's own tool against a test registry.
 
 Page reads (G6, a2a-gateway v1.4.0; v1.4.1 pinned since 2026-12-21): `POST /api/v1/web/read` takes the stack's API key, the

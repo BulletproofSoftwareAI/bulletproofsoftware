@@ -695,9 +695,10 @@ services:
   # (the home app, for its light; Caddy routes none of memory's paths).
   # Its launcher (/opt/bp/libexec/memory-serve) holds every setting memory reads as a
   # constant: its credentials only as *_FILE from its own directory (its Postgres password,
-  # its governance key, its audit key, init's copy of Qdrant's key; and, for agent-to-agent calls through
-  # a2a-gateway:8180, its agent key's seed and init's copy of that gateway's API key: without
-  # those two memory runs and only delegation is off), Rekor off, Ollama only through
+  # its governance key, its audit key, init's copy of Qdrant's key; and, for agent-to-agent
+  # calls through a2a-gateway:8180, its agent key's seed and init's copy of that gateway's API
+  # key: init makes a missing one and stops `up` on a damaged one; memory restarted alone goes
+  # on without them, only delegation off), Rekor off, Ollama only through
   # ollama-relay:8180. The proof engine's database and key pair are on memory-data. It holds
   # the role's one build: key, and waits for memory-setup, so its check (the
   # initialiser's --check of both stores) is red until the setup has completed.

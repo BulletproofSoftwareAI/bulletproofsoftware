@@ -645,6 +645,19 @@ def test_enroll_memory_refuses_and_leaves_the_policy_alone(tmp_path, secret_help
     assert live.read_text() == before
 
 
+def test_enroll_memory_says_that_another_key_does_not_replace_the_old_one(tmp_path, secret_helper):
+    """aab 0.5.0's `enroll` adds the key to the class (observe.enroll_agent), and no aab command
+    takes one away: only the owner's edit of the policy does."""
+    policy = {"policy_version": "bp-1",
+              "agents": {"memory": {"mode": "enforce", "identities": ["did:key:z6MkOld"]}}}
+    proc, live = run_enroll_memory(tmp_path, secret_helper(), json.dumps(policy), [MEMORY_DID])
+    assert proc.returncode == 2
+    assert "enroll memory --identity <did:key> adds a key and leaves the old one bound" \
+        in proc.stderr
+    assert "no command removes a key" in proc.stderr
+    assert f"delete it from the class's identities in {live}, then reload" in proc.stderr
+
+
 @pytest.mark.parametrize("policy", [None, "{", "[]", '{"agents": [], "policy_version": "1"}',
                                     '{"agents": {}, "broken": true}'])
 def test_enroll_memory_refuses_a_policy_it_cannot_read_or_write(tmp_path, secret_helper, policy):

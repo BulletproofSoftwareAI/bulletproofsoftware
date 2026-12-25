@@ -34,7 +34,9 @@ docs/ADMINISTRATOR.md, AAB_AGENT_KEY_FILE):
     A2A_GATEWAY_API_KEY_FILE.
 memory's own work needs neither. When one is not usable, memory starts without it and one log
 line says that delegation is off: a call then goes out unsigned, which the gateway refuses
-(401), or, without the gateway's key, is refused by memory itself.
+(401), or, without the gateway's key, is refused by memory itself. That covers a restart of
+memory without init, and a seed init accepts that is not 32 bytes. At `up` init comes first: it
+makes a missing file, and stops the whole start on a damaged one (docs/trust.md).
 memory 3.1.1 offers its delegation tool on neither its HTTP bridge nor the terminal's server,
 so nothing in the stack delegates yet (docs/trust.md).
 

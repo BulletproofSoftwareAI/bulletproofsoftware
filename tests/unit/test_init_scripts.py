@@ -558,6 +558,55 @@ def test_an_existing_install_gets_memorys_delegation_secrets_and_an_older_releas
     assert start() == upgraded
 
 
+@pytest.mark.parametrize("value, reason", [
+    ("", "placeholder secret refused: {} is empty"),
+    ("one line\nand another\n", "malformed secret refused: {} spans more than one line"),
+])
+@pytest.mark.parametrize("label, step, failed", [
+    ("memory/agent-seed", STEP, "could not generate memory/agent-seed (secret exited 3)"),
+    ("memory/a2a-gateway-api-key", SHARED_STEP,
+     "could not copy a2a-gateway/api-key to memory (secret exited 3)"),
+])
+def test_a_damaged_delegation_secret_stops_init_until_it_is_removed(env, label, step, failed,
+                                                                   value, reason):
+    """docs/trust.md, Memory's agent-to-agent calls: like every other secret, a damaged one is
+    reported by name and never replaced, so `up` stops; with the file removed, the next init
+    makes the seed anew, or copies the gateway's key again."""
+    env.groups.write_text(f"memory {env.gid}\na2a-gateway {env.gid}\n")
+    env.list.write_text("a2a-gateway api-key\nmemory agent-seed\n")
+    env.shared.write_text("a2a-gateway api-key memory\n")
+    for each in (STEP, SHARED_STEP):
+        assert env.run(each).returncode == 0
+    secret = env.root / label
+    before = secret.read_text()
+    secret.chmod(0o640)
+    secret.write_text(value)
+    proc = env.run(step)
+    assert proc.returncode == 3, proc.stderr
+    assert reason.format(label) in proc.stderr and failed in proc.stderr
+    assert secret.read_text() == value
+    secret.unlink()
+    for each in (STEP, SHARED_STEP):
+        proc = env.run(each)
+        assert proc.returncode == 0, proc.stderr
+    assert (secret.read_text() == before) is (step is SHARED_STEP)
+
+
+def test_init_keeps_a_seed_of_the_wrong_length(env):
+    """init knows no secret's own form, so a cut-off seed passes it: memory-serve reports that
+    one (test_without_a_usable_seed_memory_starts_and_only_delegation_is_off)."""
+    env.groups.write_text(f"memory {env.gid}\n")
+    env.list.write_text("memory agent-seed\n")
+    assert env.run(STEP).returncode == 0
+    seed = env.root / "memory" / "agent-seed"
+    cut = seed.read_text()[:20]
+    seed.chmod(0o640)
+    seed.write_text(cut)
+    proc = env.run(STEP)
+    assert proc.returncode == 0, proc.stderr
+    assert "secret: kept memory/agent-seed" in proc.stderr and seed.read_text() == cut
+
+
 @pytest.mark.parametrize("which", ["shared", "derived", "dirs"])
 def test_healthcheck_fails_on_a_missing_or_malformed_table(env, which):
     assert env.run(STEP).returncode == 0
