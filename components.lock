@@ -132,7 +132,7 @@ build = "build/components/authz-broker.sh"
 # the sign-in log. It replaces v0.1.0.dev11 (ff7c5f3, Task 2.3: unattended resumable init from
 # files, /readyz, the read-only summary credential). Read with git ls-remote on 2026-11-23:
 # refs/tags/v0.1.0.dev14^{} is this commit (74d6417; dev13 was 2e5ef70).
-# bpcd runs in python-services; bpc and its MCP server run in workspace for the plugin.
+# bpcd runs in python-services; bpc runs in workspace, for the terminal, the conductor and the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
 tag = "v0.3.0"
 commit = "0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6"

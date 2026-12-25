@@ -762,6 +762,8 @@ def test_every_other_panel_tells_the_truth(home):
     assert "authz-broker-admin" in home_app.AUTHZ_GAP
     # The security review (G4): the browser gets the auditor-only console token, never the
     # owner's operator token.
+    assert "docker compose exec -T authz-broker /opt/bp/lib/secret authz-broker console-token" \
+        in home_app.AUTHZ_GAP
     assert "console token" in home_app.AUTHZ_GAP and "operator" not in home_app.AUTHZ_GAP
     assert re.search(r'<span class="dot" data-state="[a-z]+" aria-hidden="true"></span>'
                      r'<h2>Agent authorization</h2>', panels["authz"])
