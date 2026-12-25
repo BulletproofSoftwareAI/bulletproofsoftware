@@ -66,7 +66,7 @@
       },
       "entrypoint": null,
       "environment": {
-        "BP_GATEWAY_ALLOW": "front,bphome",
+        "BP_GATEWAY_ALLOW": "front,bphome,memory",
         "BP_GATEWAY_FORWARD": "8180:8100",
         "BP_SERVICE": "a2a-gateway"
       },

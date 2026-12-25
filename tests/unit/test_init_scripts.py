@@ -516,6 +516,48 @@ def test_healthcheck_checks_every_copy_and_derived_secret(env):
         1, "healthcheck: bphome/qdrant-token is not usable: secret bphome/qdrant-token is absent\n")
 
 
+def test_an_existing_install_gets_memorys_delegation_secrets_and_an_older_release_ignores_them(env):
+    """Plan task G5, with the shipped rows of memory and a2a-gateway. Upgrade: the next init
+    makes the two new files, keeps every value there was, and the health check, red before it,
+    passes. Downgrade: the older tables pass with the two files left as they are. Upgrading
+    again keeps them."""
+    seed, copy = ["memory", "agent-seed"], ["a2a-gateway", "api-key", "memory"]
+    secrets = [r for r in shipped_rows("secrets") if r[0] in ("memory", "a2a-gateway")]
+    shared = [r for r in shipped_rows("shared-secrets") if r == copy]
+    assert seed in secrets and shared == [copy]
+    env.groups.write_text(f"memory {env.gid}\na2a-gateway {env.gid}\n")
+
+    def release(new: bool) -> None:
+        env.list.write_text("".join(" ".join(r) + "\n" for r in secrets if new or r != seed))
+        env.shared.write_text("".join(" ".join(r) + "\n" for r in shared if new))
+
+    def values() -> dict[str, str]:
+        return {str(p.relative_to(env.root)): p.read_text()
+                for p in sorted(env.root.rglob("*")) if p.is_file()}
+
+    def start() -> dict[str, str]:
+        for step in (STEP, SHARED_STEP):
+            proc = env.run(step)
+            assert proc.returncode == 0, proc.stderr
+        health = env.run(HEALTH)
+        assert health.returncode == 0, health.stdout + health.stderr
+        return values()
+
+    release(new=False)
+    old = start()
+    release(new=True)
+    assert env.run(HEALTH).returncode == 1
+    upgraded = start()
+    assert {k: upgraded[k] for k in old} == old
+    assert set(upgraded) - set(old) == {"memory/agent-seed", "memory/a2a-gateway-api-key"}
+    assert upgraded["memory/a2a-gateway-api-key"] == old["a2a-gateway/api-key"]
+    assert len({v.strip() for v in upgraded.values()}) == len(upgraded) - 1, "a seed of its own"
+    release(new=False)
+    assert start() == upgraded
+    release(new=True)
+    assert start() == upgraded
+
+
 @pytest.mark.parametrize("which", ["shared", "derived", "dirs"])
 def test_healthcheck_fails_on_a_missing_or_malformed_table(env, which):
     assert env.run(STEP).returncode == 0
@@ -775,6 +817,8 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       # Task 2.2, M4 and M6: memory's copy of Qdrant's key,
                                       # and the setup's two copies.
                                       ["qdrant", "api-key", "memory"],
+                                      # Plan task G5: memory's calls through a2a-gateway.
+                                      ["a2a-gateway", "api-key", "memory"],
                                       ["memory", "pg-password", "memory-setup"],
                                       ["qdrant", "api-key", "memory-setup"],
                                       # Task 2.2, M8, M9 and M11: the dashboard's two pools,

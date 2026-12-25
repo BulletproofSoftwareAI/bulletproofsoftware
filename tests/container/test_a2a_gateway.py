@@ -328,9 +328,10 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
     refused = [line for line in stack.logs(SERVICE).splitlines()
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
-    # bphome, the home app's container, is allowed for the light (Milestone 3, slice S1).
+    # bphome, the home app's container, is allowed for the light (Milestone 3, slice S1); memory
+    # for its signed agent-to-agent calls (plan task G5).
     assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
-                          f"bphome and loopback)"), refused
+                          f"bphome, memory and loopback)"), refused
 
 
 # The component's own audit sender, run in a2a-gateway's container with the launcher's fixed

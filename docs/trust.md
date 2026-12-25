@@ -328,19 +328,48 @@ a2a-gateway (v1.2.17 at the release, v1.4.0 since G6, v1.4.1 since 2026-12-21) i
 | `markdown-for-agents` container (G6) | The component's own release image, `bulletproof-markdown-for-agents:1.2.1` by digest, as its user 1002:1002, read-only root, no capability, networks `web` (`internal: true`, shared with a2a-gateway alone) and `web-health` (`internal: true`, shared with bphome alone, for its light; never `web`, so the home app gains no path to a2a-gateway past its relay). Environment: the injection envelope on, no trusted host, document conversion, the browser and the classifier off; no secret, no volume, no port. | Its health check fails unless its `/health` reports the envelope on and no trusted host. Nothing routes to it from the front door, and only a2a-gateway and bphome can resolve it. It has no route out in this release, so a read of an outside page fails (502). The System light "Page converter" reads its `/health` with no credential and is green only while it reports status ok, injection detection on, the envelope on and no trusted host. On `web-health` the home app can reach the converter's whole API (`/md` too), not only `/health`; with no route out, and the converter's SSRF guard refusing private addresses, that fetches nothing, and before the converter is given a route out that reach needs narrowing (a probe-only relay or an allow list). |
 
 Why `AAB_REQUIRED=1` is safe to ship: the stack registers no agent and nothing in it invokes
-one, so the gateway's answers do not change today (an invoke of an unknown agent is refused
+one yet (memory may, below), so the gateway's answers do not change today (an invoke of an unknown agent is refused
 before authorization; SECURITY.md); the setting binds every agent added later. The starter
 policy (`build/components/authz-broker.policy.yaml`, `policy_version: "bp-1"`) enrolls no agent
 class, so until the owner enrolls one (`authz-broker-admin enroll`, then `reload`) every decision
 is a deny.
-`authz-broker-admin enroll-memory <did:key>` is there for the memory service, which does not sign
-its calls in this release and cannot reach a2a-gateway yet: it adds class `memory` in `mode: enforce`
-with one right, to invoke an agent through a2a-gateway (`a2a.invoke:invoke`, data up to `internal`,
-reach `internal`). It refuses a key bound to another class and never changes an entry that exists.
+
+Memory's agent-to-agent calls (plan task G5). **Delegation from memory does not work yet.** The
+stack's side is in place, but memory 3.1.1 offers its delegation tool (`a2a_protocol`) neither on
+its HTTP bridge nor to the terminal, so nobody can ask for it, and the gateway's registry lists no
+agent to delegate to. What is in place:
+
+- `memory agent-seed` (init makes it; an existing install gets it at the next start) is the seed of
+  memory's Ed25519 agent key. `memory-serve` writes the key file from it at every start, readable by
+  memory's user alone, on the container's `/tmp`. memory signs each call with it as class `memory`.
+- `a2a-gateway api-key` is copied to `/secrets/memory/a2a-gateway-api-key`, and a2a-gateway's relay
+  admits memory. memory therefore holds the same API key as every caller of the front door's keyed
+  routes: with it memory can also read a job's result by its id and reach the page-read route
+  (SECURITY.md, a2a-gateway's known limitations). The key alone starts nothing: an invoke or page
+  read without a signature is refused (401), and one the policy does not grant is refused (403).
+- When a secret is missing or not usable, memory runs as before and logs one line, `memory starts
+  without delegation to other agents: ...`. An older release ignores both files.
+- A container made by `docker compose run memory` holds the same secrets, but not the service's name
+  on the network, so a2a-gateway's relay refuses it. memory-mcp gets neither secret.
+
+The starter policy enrolls no class, and init does not edit the owner's policy, so the broker denies
+memory until the owner enrolls it, once. memory logs its public key at start (`docker compose logs
+memory`, the line `A2A gateway calls signed as AAB class memory (did:key:...)`); then:
+
+```
+docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin enroll-memory did:key:...
+docker compose exec -T authz-broker /opt/bp/libexec/authz-broker-admin reload
+```
+
+`enroll-memory` adds class `memory` in `mode: enforce` with one right, to invoke an agent through
+a2a-gateway (`a2a.invoke:invoke`, data up to `internal`, reach `internal`). It refuses a key bound to
+another class and never changes an entry that exists. Enrolling now is not needed: it has no effect
+until delegation works.
+`tests/container/test_memory_delegation.py` drives memory's own tool against a test registry.
 
 Page reads (G6, a2a-gateway v1.4.0; v1.4.1 pinned since 2026-12-21): `POST /api/v1/web/read` takes the stack's API key, the
 calling agent's `X-AAB-Principal` and a URL. It is not on the front door: a2a-gateway's relay
-admits front and bphome, and Caddy routes nothing to it. The route hands the URL to the broker's
+admits front, bphome and memory, and Caddy routes nothing to it. The route hands the URL to the broker's
 web adapter (aab.pep.web), which asks for `web.read:get` with reach `web:<host>` (a deny is 403
 `refused: policy`, with the decision id), refuses a URL whose host is not a public address,
 fetches the page through markdown-for-agents and refuses a body that is not inside one intact,

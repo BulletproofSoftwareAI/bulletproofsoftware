@@ -96,10 +96,12 @@ def test_memory_s_three_containers_are_wired_and_nothing_else_of_memory():
     # terminal read.
     assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [
         ["memory", "pg-password"], ["memory", "governance-key"], ["memory", "audit-key"],
+        ["memory", "agent-seed"],
         ["memory-dashboard", "session-secret"], ["memory-dashboard", "read-token"],
         ["memory-mcp", "token"]]
     assert [r for r in read_table("shared-secrets") if any(c.startswith("memory") for c in r)] == [
         ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
+        ["a2a-gateway", "api-key", "memory"],
         ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"],
         ["memory", "pg-password", "memory-dashboard"], ["memory", "audit-key", "memory-dashboard"],
         ["memory-dashboard", "read-token", "bphome"],
