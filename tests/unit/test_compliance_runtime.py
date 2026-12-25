@@ -77,10 +77,18 @@ FRAME_FLAGS = ("--base-path /compliance --frame-ancestors self "
 RUN_SERVE = f"exec {BPCD} --data-dir {DATA_DIR} serve --host 127.0.0.1 --port 8740 {FRAME_FLAGS}\n"
 
 
+ISSUED_PORTS: set[int] = set()
+
+
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A free port, never the same one twice: the system may offer a released port again."""
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in ISSUED_PORTS:
+            ISSUED_PORTS.add(port)
+            return port
 
 
 def copy_with(src: Path, dest: Path, replacements: dict[str, str]) -> Path:

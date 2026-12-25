@@ -67,10 +67,18 @@ WEB_CONVERTER = "http://markdown-for-agents:8090"
 POLICY = ROOTFS.parents[2] / "build" / "components" / "authz-broker.policy.yaml"
 
 
+ISSUED_PORTS: set[int] = set()
+
+
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    """A free port, never the same one twice: the system may offer a released port again."""
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in ISSUED_PORTS:
+            ISSUED_PORTS.add(port)
+            return port
 
 
 def agent(agent_id: str, capabilities: list[str], trust_level: str = "standard") -> dict:

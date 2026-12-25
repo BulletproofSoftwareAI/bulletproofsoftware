@@ -270,10 +270,18 @@ def relay_script() -> str:
     return services(with_profile("compose.yaml"))[RELAY]["entrypoint"][3]
 
 
+ISSUED_PORTS: set[int] = set()
+
+
 def free_port() -> int:
-    with socket.socket() as s:
-        s.bind((LOOPBACK, 0))
-        return s.getsockname()[1]
+    """A free port, never the same one twice: the system may offer a released port again."""
+    while True:
+        with socket.socket() as s:
+            s.bind((LOOPBACK, 0))
+            port = s.getsockname()[1]
+        if port not in ISSUED_PORTS:
+            ISSUED_PORTS.add(port)
+            return port
 
 
 class Upstream:
