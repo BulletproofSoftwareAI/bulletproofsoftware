@@ -1074,7 +1074,7 @@ def test_healthz_services_answers_the_one_service(start_gateway, tmp_path, route
     got_status, report = services_report(gw)
     assert got_status == status, report
     report["services"] = [quiet(e) for e in report["services"]]
-    assert report == {"schema": "bp-service-health/1", "services": [
+    assert report == {"schema": "bp-service-health/1", "release": None, "services": [
         {"name": "svc", "state": state, "reason": reason, "restarts": 0, "last_exit": None}]}
 
 

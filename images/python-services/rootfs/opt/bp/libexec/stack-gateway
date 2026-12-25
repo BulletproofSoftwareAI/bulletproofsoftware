@@ -83,6 +83,7 @@ Two listeners:
     - GET /healthz/services (plan Revision 6, call 5; Revision 8, call 3) answers JSON
       with one entry, named BP_SERVICE, the verdict:
         {"schema": "bp-service-health/1",
+         "release": <the image's release, from /opt/bp/etc/version, or null>,
          "services": [{"name": ..., "state": "green|amber|red", "reason": ...,
                        "restarts": <int>, "last_exit": <str or null>,
                        "oom": {"counter": <memory.events path or null>,
@@ -175,6 +176,9 @@ OOM_POLL_S = 1.0     # how often memory.events is read besides the child's start
 # for the rise before it is called a plain kill.
 OOM_SETTLE_S = 0.25
 OOM_REASON = "out of memory"
+# The release this image was built as; every role image writes it (its Dockerfile).
+VERSION_FILE = "/opt/bp/etc/version"
+RELEASE = re.compile(r"[0-9][0-9A-Za-z.+-]{0,39}")
 # The oom_score_adj of the child and of each data/check, above the gateway's (at most 1000).
 # The kernel's choice under a memory limit is the process with the most rss + swap + page
 # tables + oom_score_adj * (the limit's pages // 1000), so at 1000 a process scores the
@@ -189,6 +193,17 @@ NOTE_LIMIT = 200             # characters of the OOM note on a health line
 
 def log(msg: str) -> None:
     print(f"stack-gateway: {msg}", file=sys.stderr, flush=True)
+
+
+def read_release(path: str = VERSION_FILE) -> str | None:
+    """The image's release, or None when the file is missing or holds something else: the
+    report then says null, and the service's health does not depend on it."""
+    try:
+        with open(path, encoding="ascii") as f:
+            text = f.read(64).strip()
+    except (OSError, UnicodeDecodeError):
+        return None
+    return text if RELEASE.fullmatch(text) else None
 
 
 class Probe(NamedTuple):
@@ -1252,7 +1267,7 @@ class Gateway:
             elif parts[0] not in ("GET", "HEAD"):
                 await self.respond(writer, 405, "method not allowed", head_only=False)
             elif path == "/healthz/services" and not self.service:
-                report = {"schema": SCHEMA, "services": [], "error": "BP_SERVICE is not set"}
+                report = {"schema": SCHEMA, "release": read_release(), "services": [], "error": "BP_SERVICE is not set"}
                 await self.respond(writer, 503, json.dumps(report),
                                    head_only=parts[0] == "HEAD", content_type="application/json")
             else:
@@ -1263,7 +1278,8 @@ class Gateway:
                 elif path == "/healthz/child":
                     text, kind = verdict.child_line, "text/plain"
                 else:
-                    text = json.dumps({"schema": SCHEMA, "services": [verdict.entry]})
+                    text = json.dumps({"schema": SCHEMA, "release": read_release(),
+                                       "services": [verdict.entry]})
                     kind = "application/json"
                 await self.respond(writer, status, text, head_only=parts[0] == "HEAD",
                                    content_type=kind)

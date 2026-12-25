@@ -1,50 +1,60 @@
-{# The Economics view (the owner's ruling W24: "Future developed tools should also be mocked up.
-   That is what a Demo is"): the tool as it will look, with fictional sample data, the same as the
-   landing page's Economics view (governance's landing/welcome.html), and labelled as a preview.
-   Every dollar figure is a value, the notional API cost avoided. Static: nothing on it is
-   read from a service, and nothing on it acts. #}
+{# The Economics view: the recorded cost events, the current run's own figures and where
+   Conductor's count is (economics.py). A figure nobody measured says so. An agent's name and a
+   run's title are untrusted text: autoescaped, never a link, class or request. #}
 {% extends "base.html" %}
+{% macro bars(rows, first) %}
+<div class="scroll whole"><table class="bars">
+<thead><tr><th scope="col">{{ first }}</th><th scope="col" class="share"><span class="vh">Share of the largest</span></th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Value</th></tr></thead>
+<tbody>
+{% for r in rows %}
+<tr><th scope="row">{{ r.name }}</th><td class="share"><svg class="meter-line" aria-hidden="true" focusable="false"><rect class="back" width="100%" height="8"/><rect class="fill" width="{{ r.percent }}%" height="8" rx="4"/></svg></td><td class="num">{{ r.tokens }}</td><td class="num">{{ r.value }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% endmacro %}
 {% block main %}
-<div class="preview-lead" data-view="{{ current }}"><p class="lead">Where the work ran, and the value it delivered as notional API cost avoided.</p><span class="sample">{{ sample }}</span></div>
-<div class="grid">
-<section class="panel preview c5" data-panel="econ-month" aria-labelledby="econ-month-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="econ-month-title">Value delivered this month</h2></header>
-{% include "preview_value.html" %}
-<div class="ctl">
-<span>Local model</span><div class="meter"><i data-kind="blue" data-w="68"></i></div><span class="num">68%</span>
-<span>Subscription</span><div class="meter"><i data-kind="part" data-w="32"></i></div><span class="num">32%</span>
-</div>
+<p class="lead">Token use, and what those tokens would cost on the API. {{ basis }}</p>
+<div class="grid status">
+{% if cost.state == "live" %}
+<section class="panel tiles three" data-panel="econ-total" data-state="live" aria-label="Recorded token use">
+{% for label, figure, note in cost.tiles %}
+<div class="tile"><h2 class="lab">{{ label }}</h2><p class="val">{{ figure }}</p><p class="note">{{ note }}</p></div>
+{% endfor %}
+<p class="asof">{{ cost.span }}{% if cost.left_out %} {{ cost.left_out }}{% endif %} Checked: {{ cost.checked }}</p>
 </section>
-<section class="panel preview c7" data-panel="econ-projects" aria-labelledby="econ-projects-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="econ-projects-title">By project</h2><span class="sub push">Share of this month's value delivered</span></header>
-<div class="ctl">
-<span>harbor-checkout</span><div class="meter"><i data-kind="blue" data-w="46"></i></div><span class="num">46%</span>
-<span>field-notes</span><div class="meter"><i data-kind="blue" data-w="26"></i></div><span class="num">26%</span>
-<span>tide-tables</span><div class="meter"><i data-kind="blue" data-w="18"></i></div><span class="num">18%</span>
-<span>ledger-sync</span><div class="meter"><i data-kind="blue" data-w="10"></i></div><span class="num">10%</span>
-</div>
-<ul class="rows after">
-<li><span class="txt">Suggested: run code review on the mid tier, not the top one</span><span class="meta"><span class="chip" data-kind="blue">Advice</span></span></li>
-<li><span class="txt">No anomalies against each agent's baseline</span><span class="meta"><span class="chip">Normal</span></span></li>
-</ul>
+<section class="panel c6" data-panel="econ-days" aria-labelledby="econ-days-title">
+<header><h2 id="econ-days-title">By day</h2><span class="sub">Input and output tokens, UTC days</span></header>
+{{ bars(cost.days, "Day") }}
 </section>
-<section class="panel preview c7" data-panel="econ-agents" aria-labelledby="econ-agents-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="econ-agents-title">Notional API cost avoided, by agent</h2><span class="sub push">4 agents · $212 avoided in all</span></header>
-<ul class="rows">
-<li><span class="txt">Builder</span><span class="meta">96 tasks</span><span class="when">$88</span></li>
-<li><span class="txt">Code review</span><span class="meta">58 tasks</span><span class="when">$54</span></li>
-<li><span class="txt">Critic</span><span class="meta">61 tasks</span><span class="when">$39</span></li>
-<li><span class="txt">Documentation</span><span class="meta">35 tasks</span><span class="when">$31</span></li>
-</ul>
+<section class="panel c6" data-panel="econ-agents" aria-labelledby="econ-agents-title">
+<header><h2 id="econ-agents-title">By agent</h2><span class="sub">Input and output tokens</span></header>
+{{ bars(cost.agents, "Agent") }}
 </section>
-<section class="panel preview c5" data-panel="econ-tasks" aria-labelledby="econ-tasks-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="econ-tasks-title">Tasks this month</h2></header>
+{% else %}
+<section class="panel c12" data-panel="econ-total" data-state="{{ cost.state }}" aria-labelledby="econ-total-title">
+<header><h2 id="econ-total-title">Recorded token use</h2></header>
+{% include "economics_state.html" %}
+</section>
+{% endif %}
+<section class="panel c6" data-panel="econ-run" aria-labelledby="econ-run-title">
+<header><h2 id="econ-run-title">The current run</h2>{% if run.title %}<span class="sub">{{ run.title }}</span>{% endif %}</header>
+{% if run.figures %}
 <dl class="figures">
-<div><dt>Tasks</dt><dd><b>250</b>in all</dd></div>
-<div><dt>On the local model</dt><dd><b>170</b>68%</dd></div>
-<div><dt>On the subscription</dt><dd><b>80</b>32%</dd></div>
-<div><dt>Anomalies</dt><dd><b>0</b>this month</dd></div>
+{% for label, figure in run.figures %}
+<div><dt>{{ label }}</dt><dd><b>{{ figure }}</b></dd></div>
+{% endfor %}
 </dl>
+<p class="cap">Written into the run's state file by its own agents: an estimate, not a count. It is not part of the figures above.</p>
+{% else %}
+<p class="none">{{ run.line }}</p>
+{% endif %}
+</section>
+<section class="panel c6" data-panel="econ-count" aria-labelledby="econ-count-title">
+<header><h2 id="econ-count-title">Conductor's own count</h2><span class="word" data-state="none">Not connected</span></header>
+<div class="live" data-state="none">
+<p>Conductor counts the tokens of each phase, and the cap, in the home folder of the user who runs it. This page cannot read that folder.</p>
+<p>To see the count, type this in Claude Code, in the run's project folder:</p>
+<p class="cmd"><code>{{ command }}</code></p>
+</div>
 </section>
 </div>
 {% endblock %}

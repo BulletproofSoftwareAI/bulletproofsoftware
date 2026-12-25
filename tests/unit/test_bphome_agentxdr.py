@@ -189,7 +189,6 @@ def test_the_light_is_agentxdr_s_outside_the_stack():
     assert keys[keys.index("codehardener") + 1] == "agentxdr"
     spans = {p[0]: p[4] for p in home_app.PANELS}
     assert spans["agentxdr"] == spans["codehardener"] == "c4"
-    assert "agentxdr" not in home_app.PANEL_PREVIEWS
 
 
 def test_default_sources_ask_agentxdr_only_while_it_is_installed(secrets_dir):

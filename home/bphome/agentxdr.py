@@ -154,10 +154,11 @@ def kept(view: dict) -> Result:
     if view["status"] == "degraded":
         which = named(view, "degraded")
         return Result("amber", f"{LIGHT}: degraded" + (f": {which}" if which else ""),
-                      DEGRADED_FIX)
+                      DEGRADED_FIX, view["version"])
     n = len(view["checks"])
     return Result("green", f"{LIGHT}: ok: AgentXDR {view['version']} answers; mode "
-                           f"{view['mode']}; {n} check{'' if n == 1 else 's'}")
+                           f"{view['mode']}; {n} check{'' if n == 1 else 's'}",
+                  version=view["version"])
 
 
 # --- the source --------------------------------------------------------------------------

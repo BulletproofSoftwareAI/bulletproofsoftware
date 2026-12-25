@@ -684,7 +684,8 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
     """The strict content security policy (Revision 6, call 12) allows no inline script or
     style. The one script is the theme file; the buttons are the theme switch (call 21) and
     sign-out, whose form is the only form (Task 3.2); call 22: no other action button, no
-    search box, no version line."""
+    search box, no version line but the System view's, beside each light
+    (tests/unit/test_bphome_versions.py)."""
     client, collector, _, _ = home
     run_round(collector)
     for path in home_app.ROUTES:
@@ -728,7 +729,7 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
             assert re.findall(r"<iframe\b[^>]*>", html) == [
                 f"<iframe class=\"component\" src=\"{home_app.FRAMES[path]}\" title=\"{dict(home_app.NAV)[path]}\" "
                 "referrerpolicy=\"same-origin\">"], path
-        assert "version" not in lower, path
+        assert "version" not in lower or path == "/system", path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower
         # Every navigation entry is a link to its own path on this origin.
         for nav_path, label in home_app.NAV:
@@ -738,8 +739,7 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
 
 def test_every_other_panel_tells_the_truth(home):
     """Revision 6, call 18: no view says "not installed"; the band (Task 1.8) says no run is
-    in /work; no sample data, but in the panels the owner's ruling W24 mocks up (Activity,
-    Economics), each under the preview label. Code hardener is live (the owner's ruling,
+    in /work; no panel holds sample data. Code hardener is live (the owner's ruling,
     2026-11-30; tests/unit/test_bphome_codehardener.py): before its summary is read it says
     so."""
     client, collector, _, _ = home
@@ -770,7 +770,8 @@ def test_every_other_panel_tells_the_truth(home):
     # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
     # test_bphome_compliance.py); Needs you is live since Task 5.2. Memory is part of this
     # build: this app has no reader for it, and its panel says that, never "not installed"
-    # (test_bphome_memory.py). Activity and Economics are mocked up (W24).
+    # (test_bphome_memory.py). Activity and Economics show what is recorded
+    # (test_bphome_activity.py, test_bphome_economics.py): here, nothing yet.
     assert '<span class="word" data-state="none">Not read by this page</span>' \
         in panels["memory"]
     assert '<span class="word" data-state="checking">Checking</span>' in panels["codehardener"]
@@ -778,12 +779,8 @@ def test_every_other_panel_tells_the_truth(home):
     # AgentXDR's panel (tests/unit/test_bphome_agentxdr.py) is live the same way.
     assert '<span class="word" data-state="checking">Checking</span>' in panels["agentxdr"]
     assert home_app.PREVIEW not in panels["agentxdr"]
-    previewed = ("activity", "economics")
-    assert set(home_app.PANEL_PREVIEWS) == set(previewed)
-    for name in previewed:
-        assert f'<span class="sample">{home_app.PREVIEW}</span>' in panels[name], name
-        for word in ("Release two", "Not connected in this build"):
-            assert word not in panels[name], (name, word)
+    assert '<span class="word" data-state="none">Nothing yet</span>' in panels["activity"]
+    assert '<span class="word" data-state="checking">Checking</span>' in panels["economics"]
     assert "Not installed in this build" not in page
     # Task 5.2: governance approvals are part of this build. With none waiting the panel
     # says so; tests/unit/test_bphome_approvals.py has the list itself.
@@ -797,22 +794,15 @@ def test_every_other_panel_tells_the_truth(home):
     # (tests/unit/test_bphome_codehardener.py). None is a placeholder; none says "not installed".
     assert {path for path, _ in home_app.NAV} == {
         "/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project", *home_app.FRAMES,
-        *home_app.PREVIEWS, home_app.CODEHARDENER_PATH}
+        *home_app.PREVIEWS, home_app.CODEHARDENER_PATH, home_app.ECONOMICS_PATH}
     for path, label in home_app.NAV:
         view = client.get(path)
         assert view.status_code == 200, path
         assert "Not installed in this build" not in view.text, path
         assert f"<h1>{label}</h1>" in view.text, path
-    # No number on the page but the health count and the lights' own times, outside the
-    # mocked-up panels, named here one by one, each carrying the preview label (above).
-    rest = page
-    for name in previewed:
-        rest, cut = re.subn(rf'<section class="panel preview [a-z0-9 ]+" data-panel="{name}"'
-                            r"[^>]*>.*?</section>", "", rest, flags=re.S)
-        assert cut == 1, name
-    assert set(re.findall(r'data-panel="([a-z-]+)"', rest)) == set(panels) - set(previewed)
-    assert home_app.PREVIEW not in rest
-    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", rest))
+    # No number on the page but the health count and the lights' own times.
+    assert home_app.PREVIEW not in page
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
     numbers = set(re.findall(r"\b\d+\b", text))
     allowed = {str(len(STACK))} | set(re.findall(r"\d+", " ".join(
         home_app.when(collector.entries[n].checked_at) for n in NAMES)))
@@ -1514,8 +1504,10 @@ def free_port() -> int:
 
 def test_default_sources_cover_every_light(secrets_dir):
     sources = probes.default_sources(SecretStore(secrets_dir), ProjectCache())
-    # metrics-outcomes fills the System view's task-outcomes panel (Task 2.5), not a light.
-    covered = [n for s in sources for n in s.lights if n != "metrics-outcomes"]
+    # metrics-outcomes fills the System view's task-outcomes panel (Task 2.5) and
+    # metrics-cost-events the Economics view; neither is a light.
+    panels_only = {"metrics-outcomes", "metrics-cost-events"}
+    covered = [n for s in sources for n in s.lights if n not in panels_only]
     # M4 slice S8: one more source fills no light. The band's summary request has its own
     # entry, BAND_ENTRY, which the band reads and no page lists as a light (view() walks LIGHTS).
     assert BAND_ENTRY == "project-band" and BAND_ENTRY not in NAMES
@@ -1527,7 +1519,7 @@ def test_default_sources_cover_every_light(secrets_dir):
                                         "compliance", "docs-portal", "memory", "memory-dashboard",
                                         "memory-mcp", "ollama-relay", "bphome", "front", "workspace",
                                         "ollama", "codehardener", "agentxdr",
-                                        "metrics-outcomes"}
+                                        "metrics-outcomes", "metrics-cost-events"}
     band = next(s for s in sources if s.key == BAND_ENTRY)
     assert band.lights == (BAND_ENTRY,)
     assert set(WORDS) == {"green", "amber", "red", "checking", "stale", "absent"}
@@ -1643,14 +1635,14 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
 def test_prd_and_design_are_staged_in_the_navigation():
     """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
     navigation entries now, after Documentation, with honest pages; the tools come after the
-    four real pages. The PRD, Design and Economics views are mocked up (the owner's ruling
+    four real pages. The PRD and Design views are mocked up (the owner's ruling
     W24): tests/unit/test_bphome_previews.py; Code hardener shows its own summary (the owner's
     ruling, 2026-11-30): tests/unit/test_bphome_codehardener.py."""
     paths = [path for path, _ in home_app.NAV]
     assert paths.index("/prd") == paths.index("/docs") + 1
     assert paths.index("/design") == paths.index("/prd") + 1
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
-    for path in ("/prd", "/design", "/economics"):
+    for path in ("/prd", "/design"):
         assert path in home_app.PREVIEWS, path
     assert home_app.CODEHARDENER_PATH == "/codehardener" not in home_app.PREVIEWS
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()

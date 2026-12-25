@@ -204,7 +204,6 @@ def test_the_light_is_outside_the_stack():
     assert (codehardener.HOST, codehardener.PORT) == ("codehardener", 4000)
     assert codehardener.CALL_S <= 3
     assert "/codehardener" not in home_app.PREVIEWS
-    assert "codehardener" not in home_app.PANEL_PREVIEWS
 
 
 def test_live_shows_code_hardener_s_own_figures_and_newest_scans(secrets_dir, api, capsys):

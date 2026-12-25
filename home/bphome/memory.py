@@ -45,9 +45,10 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from .collector import ProbeError, Source, describe
+from .project import iso_seconds
 from .project import text as clean_text
 
 # bphome's copy of the dashboard's read credential (shared-secrets: memory-dashboard
@@ -82,6 +83,8 @@ class MemoryCache:
     """The last good answer, the last failure (a fixed line, its fix, whether the
     credential was refused, whether the dashboard was reachable at all)."""
     view: dict | None = None
+    # The newest records with their times, for the activity feed (feed_of).
+    feed: list[dict] = field(default_factory=list)
     fetched_at: float | None = None
     error: str | None = None
     fix: str | None = None
@@ -189,6 +192,25 @@ def normalize_decisions(doc, secrets: list[str]) -> dict:
     return {"total": total, "recent": [title for _, title in kept[:MAX_DECISIONS]]}
 
 
+def feed_of(recent, decisions, secrets: list[str]) -> list[dict]:
+    """The same memories and decisions as the activity feed lists them (activity.py): each with
+    its full time. Both answers were checked by the two functions above; one without a usable
+    time is left out. A decision is listed once, by its title."""
+    newest = sorted(((iso_seconds(d.get("decided_at")), d) for d in decisions["decisions"]),
+                    key=lambda p: p[0] or 0, reverse=True)[:MAX_DECISIONS]
+    out = [{"at": at, "text": f"Decision recorded: {clean_text(d['title'], secrets)}"}
+           for at, d in newest if at is not None]
+    listed = {e["at"] for e in out}
+    for item in recent["memories"][:MAX_RECENT]:
+        at, kind = iso_seconds(item.get("created_at")), word(item.get("type", "unknown"), secrets)
+        if at is None or (kind == "decision" and at in listed):
+            continue
+        project = item.get("project")
+        out.append({"at": at, "text": f"Memory stored: {kind}"
+                    + (f", project {word(project, secrets)}" if project else "")})
+    return out
+
+
 def holds_credential(body: bytes, secrets: list[str]) -> bool:
     text = body.decode("utf-8", "replace")
     return any(v and len(v) >= 8 and v in text for v in secrets)
@@ -238,11 +260,12 @@ def memory_source(store, cache: MemoryCache, clock=time.time, host: str = HOST,
                        "credential; it was dropped.")
                 return
         now = clock()
-        parsed = []
+        parsed, docs = [], []
         for path, (_, body) in zip(PATHS, answers):
             route = path.split("?", 1)[0]
             try:
                 doc = json.loads(body)
+                docs.append(doc)
                 if route == "/api/stats":
                     parsed.append(normalize_stats(doc, time.strftime("%Y-%m-%d", time.gmtime(now))))
                 elif route == "/api/recent":
@@ -254,6 +277,7 @@ def memory_source(store, cache: MemoryCache, clock=time.time, host: str = HOST,
                 return
         stats, recent, decisions = parsed
         cache.view = {"stats": stats, "recent": recent, "decisions": decisions}
+        cache.feed = feed_of(docs[1], docs[2], secrets)
         cache.fetched_at = now
         cache.error = cache.fix = cache.error_at = None
         cache.refused = cache.unreachable = False

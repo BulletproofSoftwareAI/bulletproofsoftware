@@ -32,6 +32,7 @@ import re
 import time
 import unicodedata
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 
 from .collector import ProbeError, Result, Source
 from .sanitize import REDACTED, _forms
@@ -168,6 +169,19 @@ def text(value, secrets: list[str], partial: bool = True) -> str:
 
 def optional_text(value, secrets: list[str]) -> str | None:
     return None if value is None else text(value, secrets)
+
+
+def iso_seconds(value) -> float | None:
+    """An ISO 8601 time as seconds since 1970 (UTC when it names no offset); None for
+    anything else."""
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        t = datetime.fromisoformat(value)
+        t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+    except (ValueError, OverflowError):
+        return None
+    return t if t >= 0 else None
 
 
 def count(value) -> int:

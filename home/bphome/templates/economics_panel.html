@@ -1,0 +1,14 @@
+{# The overview's Economics panel: the recorded cost events in short, or why none is shown. #}
+<section class="panel {{ span }}" data-panel="economics" data-state="{{ cost.state }}">
+<header><span class="dot" data-state="{{ {'live': 'green', 'empty': 'none', 'down': 'red'}.get(cost.state, cost.state) }}" aria-hidden="true"></span><h2>{{ heading }}</h2><a class="open" href="{{ opens['economics'] }}" aria-label="Open {{ heading }}">Open</a></header>
+{% if cost.state == "live" %}
+<dl class="figures">
+{% for label, figure, note in cost.tiles %}
+<div><dt>{{ label }}</dt><dd><b>{{ figure }}</b></dd></div>
+{% endfor %}
+</dl>
+<div class="live" data-state="green"><p class="reason">{{ cost.span }} The value is an API equivalent, not a bill.</p><p class="checked">Checked: {{ cost.checked }}</p></div>
+{% else %}
+{% include "economics_state.html" %}
+{% endif %}
+</section>

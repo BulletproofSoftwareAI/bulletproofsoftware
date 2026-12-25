@@ -128,6 +128,24 @@ A plan file that cannot be used (not JSON, half written, another `schema`, a lin
 | `progress` | 240 KiB; decisions, releases and phases take at most half, and tasks are left out from the end |
 | The whole answer | 512 KiB, as before |
 
+### What holds a run up
+
+Three more fields of `current`, outside `progress`:
+
+```json
+{"pause": {"since": 1796202000, "text": "The run used 121.4M of its 120M tokens.",
+           "resume": "/conductor-dev:conduct resume --token-cap 180M"},
+ "must_fix": {"stopped": false, "total": 1,
+              "items": [{"id": "SEC-4", "title": "Sessions never expire", "severity": "HIGH",
+                         "phase": "2", "gate": "post_ciso"}]},
+ "usage": {"input_tokens": 1240000, "output_tokens": 86000, "cost_usd": 9.4}}
+```
+
+- `pause` is there while `.conductor-cache/TOKEN-CAP-PAUSED.txt` exists in the run's folder, else `null`. The conductor writes that note, and nothing about the pause into the state file. The note belongs to the user who runs the conductor and others cannot read it, so `text` and `resume` are usually `null`: the page then shows the command with a place for the new cap. At most 8 KB of the note are read, and `resume` is sent only when it is the conductor's own resume command.
+- `must_fix` holds the entries of `review_budget.open_items` with the status `blocks_run`, the worst first and those without a known severity before them, at most 24, with `total` for all. It is `null` when the file has no `review_budget` or one that cannot be read; an empty list means that none is open. `stopped` is true when the review budget stopped the run.
+- `usage` holds the figures of `token_budget`, else of `cost_tracking`: what the run's agents wrote, not a count.
+- An older exporter sends none of the three, and an older home app ignores them.
+
 ### Different versions
 
 The summary keeps its schema name, `bp-project-state/1`, and every field it had. An older home app ignores `progress`; an older exporter does not send it, so a reader must treat it as optional. A reader must also ignore fields it does not know and take an unknown task state as `todo`.

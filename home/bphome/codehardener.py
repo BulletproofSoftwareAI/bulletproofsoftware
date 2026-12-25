@@ -202,6 +202,8 @@ def normalize(doc, secrets: list[str]) -> dict:
                    plural(total, "open finding", "open findings")],
         "severities": severities,
         "scans": [scan for _, scan in scans[:MAX_SCANS]],
+        # The same scans with their times as numbers, for the activity feed (activity.py).
+        "scan_times": [at for at, _ in scans[:MAX_SCANS]],
     }
 
 
