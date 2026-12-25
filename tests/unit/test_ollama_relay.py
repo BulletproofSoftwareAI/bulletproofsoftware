@@ -718,12 +718,18 @@ def test_off_every_route_is_a_fixed_503_and_nothing_is_dialled(stack):
 # --- the process ------------------------------------------------------------------------
 
 
+ISSUED_PORTS: set[int] = set()
+
+
 def free_port() -> int:
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
+    """A free port, never the same one twice: the system may offer a released port again."""
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in ISSUED_PORTS:
+            ISSUED_PORTS.add(port)
+            return port
 
 
 def run_copy(tmp_path: Path, setting: str | None, port: int) -> subprocess.Popen:

@@ -435,11 +435,19 @@ def load_gateway():
     return mod
 
 
+ISSUED_PORTS: set[int] = set()
+
+
 def free_port() -> int:
+    """A free port, never the same one twice: the system may offer a released port again."""
     import socket
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in ISSUED_PORTS:
+            ISSUED_PORTS.add(port)
+            return port
 
 
 class FakeOther(http.server.BaseHTTPRequestHandler):

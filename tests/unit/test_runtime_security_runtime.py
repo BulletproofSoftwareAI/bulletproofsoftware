@@ -56,11 +56,19 @@ COMPONENTS = ("behavioral_monitor", "identity_lifecycle", "memory_integrity",
               "coordination_scorer", "threat_detection", "guardian_agent")
 
 
+ISSUED_PORTS: set[int] = set()
+
+
 def free_port() -> int:
+    """A free port, never the same one twice: the system may offer a released port again."""
     import socket
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        return s.getsockname()[1]
+    while True:
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        if port not in ISSUED_PORTS:
+            ISSUED_PORTS.add(port)
+            return port
 
 
 def threat(severity: str) -> dict:
