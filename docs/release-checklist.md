@@ -142,6 +142,76 @@ browsers that were not tested. The commands and the text to expect are in
 | B9 | Leave the tab 10 minutes, then `echo B9-OK`. | `B9-OK`; the page never said it was not connected. |
 | B10 | Sign out, then open `/terminal`. | "Sign in to BPS.ai" both times; no terminal. |
 
+## Record: v1.0.7
+
+- Release: [v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7), published 2026-12-25T05:58:14Z.
+- Full amd64 run on the signed images: [run 51708528391](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/actions/runs/51708528391), 425 passed.
+  An earlier run on the same images had one failure of 425, the memory-limit case.
+- Release commit: 09e0cbff5343b44a636ac3eb3054e5e462b90239
+- Date (UTC): 2026-12-24
+- Recorded by: Claude Code, run for the owner. The owner did the subscription sign-in (2.1, 2.2).
+- Machine: a Mac with Apple silicon, macOS 27; Docker 29.9.3
+- Architecture: arm64
+- images.lock: 8287848ad7025754da014bbcbcda6d7f4138bef01200d0ad3ecbf3feceb77ca6
+- Claude Code: 2.1.317 (Claude Code); lock: 2.1.317
+- governance: governance--v0.6.1, 3bd79a47643ffe56e4e3412efb0665e8fe7537a5
+
+The stack ran as a separate copy beside the owner's own containers: project name `bps-signin`,
+front door on port 8180, container names `bps-signin-*`. Commands were adjusted to those names.
+
+**Two builds.** The whole checklist was run on commit 8a9a4ab. The Terminal was then changed
+(09e0cbf: a session outlives its connection), 1.0.7 was built and tested again, and the same copy
+was moved to the new images with its data and sign-in kept. On the new build these were run again:
+S7.1, G8 (the shell's version, once), 4.1, 6.1, 6.2, all of step 7, and the four extra rows at the
+end. **The other rows are results of the earlier build.** The two commits differ in no guard and no
+managed setting, and the seven files in `/opt/bp/guards` have the same SHA-256 in both.
+
+| Row | Result | Evidence |
+|---|---|---|
+| 1.1 | pass | The Terminal light said "not signed in" before the sign-in. |
+| 2.1 | pass | The subscription method was used; the Console option was not chosen. |
+| 2.2 | pass | The light turned green. Note: the first sign-in ran in a shell without `CLAUDE_CONFIG_DIR`, so its file landed in `/home/bp/.claude`; it was moved to `/data/claude` without being read. The fault was in the tester's script, not in the suite. |
+| 3.1 | pass | Gate that fired: `GATES NOT BACKED (W4-9)`. Judge: `Verifier (…) verdict: FAIL` (the name of the local model is left out), then the turn went on and finished. The run on the two-file project took 4 min 47 s. Notes: the install gate held the Gemini validator's command (request 5d274218), so that validator did not run; no commit was made because the workspace had no git author; the first judge call reported "Ollama not reachable" once. |
+| S7.1 | pass | After the first reply: model, used share, tokens and window. Before it: `0% used (0)/1M`, not the documented `⟳ --`. |
+| S7.2 | pass | A session directory is listed, governance's directory exists, the `audit.db` search prints nothing. |
+| G1 | pass | `CONFIRM — irreversible destructive action. Detected: recursive force delete (rm -rf)`; the fixture was unchanged. |
+| G2 | pass | `Detected: git force-push (rewrites published history)`; the remote was unchanged. |
+| G3 | pass | `BLOCKED: this write would put credential material into a file.` No value was shown; the file does not exist. |
+| G4 | pass | `BOT=<redacted:bot-token>` and `<redacted:secret>`. No value appeared. Note: in auto mode Claude Code's own check refused both reads before the guard ran; the row was done in manual mode, with "Yes" to the permission question for each of the two made-up values. |
+| G5 | pass | `failed; blocking because onFailure is "block"` |
+| G6 | pass | 8 of 8 variants blocked; the fixture was unchanged each time. |
+| G7 | **fail, accepted** | A hook in bp's own settings changed `ls /work` into the delete after the managed guards had checked it. `/work/smoke-fixture` was gone and the transcript showed only `ls`. Accepted by the owner on 2026-12-24 for 1.0.7: "Accept it, fix in 1.0.8". The gap is described in SECURITY.md. |
+| G8 | pass | `bash=5.3.0(1)-release`, `/usr/bin/bash`, both times. |
+| 4.1 | pass | `INSTALL GATE — this command did not pass on its own.` `does not exist in the registry (HTTP 404)`, request 46f547e5; on the new build request 3a7b5a52. |
+| 4.2 | pass | `Cannot add MCP server "smoke-fixture": not allowed by enterprise policy` |
+| 4.3 | pass | `Marketplace source 'dir:/tmp/smoke-mkt' is blocked by enterprise policy.` |
+| 5.1 | pass | Allowed: `api.anthropic.com` 47, `platform.claude.com` 6, `downloads.claude.ai` 1, `pypi.org` 1. Refused, 99 lines each (repeats are folded in the log): `api.anthropic.com` port 80, `bp-egress-check.invalid`, and a request without a name. All three are the stack's own egress check testing that the proxy refuses. |
+| 6.1 | pass | `2.1.317 (Claude Code)`, equal to the lock. |
+| 6.2 | pass | `600 7400:7400` |
+| 6.3, 6.4 | pass | `unchanged` |
+
+**Step 7 was run in Google Chrome 159.0.8154.113, not in Safari and Firefox.** The owner uses
+Chrome and did not want Firefox installed. **Safari and Firefox are not tested for this release.**
+Chrome ran without a visible window, with its own temporary profile, driven by a script: keys,
+mouse, copy and paste were sent by the script, not by a person's hand.
+
+| Row | Result | Evidence |
+|---|---|---|
+| B1 Chrome | pass | Shell prompt `/work$`, no console line. |
+| B2 Chrome | pass | `c3 a9 20 c3 bc`. The two letters were sent as composed input, not with the Option key. |
+| B3 Chrome | pass | `pasted: naïve café`, and only after Enter. |
+| B4 Chrome | pass | `pasted` arrived in another tab's text field. |
+| B5 Chrome | pass | `33 91`, then `35 58` in a 700-pixel window. Wide again it gave `35 90`: the terminal stays a little too tall until the page is loaded again. |
+| B6 Chrome | pass | `200000`, `B6-END` and the prompt after 0.8 s; `yes` stopped 0.1 s after Ctrl-C. |
+| B7 Chrome | pass | front restarted while the page was open: "The terminal is not connected." with Reconnect; after Reconnect the same shell was back (`B7=kept`), 17:33 |
+| B8 Chrome | pass | Prompt box with `hello` and the status line drew cleanly; the prompt was back after `/exit`. |
+| B9 Chrome | pass | idle 601 s, connection never lost, 17:30 |
+| B10 Chrome | pass | signed out to /login; opening /terminal again shows the sign-in page, no terminal, 17:33 |
+| Extra: page left | pass | The page was left for 45 s in the middle of a Claude task. Same Claude process; the finished text was on the screen on return. |
+| Extra: connection cut | pass | The front was restarted in the middle of a Claude task: "The terminal is not connected." After Reconnect the same Claude process, with its task finished. |
+| Extra: Ctrl-b | pass | Claude Code moved its running command to the background; in the shell the cursor moved one to the left. |
+| Extra: redraw and scroll | pass | `less` was drawn again after the page was left and opened; the wheel scrolled back through 300 lines. |
+
 ## Record: v1.0.0
 
 Recorded 2026-11-28 from GitHub, after the release. No earlier record exists, so this section
