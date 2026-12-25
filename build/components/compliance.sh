@@ -110,6 +110,8 @@ printf '%s\n' "$COMMIT" > "$DEST/COMMIT"
 "$PY" -I -m compileall -q "$DEST/venv/lib" >/dev/null
 
 if [ "$WHAT" = client ]; then
+  # The package brings the server's command too, which cannot start without the server's packages.
+  rm -f "$DEST/venv/bin/bpcd"
   for f in bpc bpc-hook; do
     [ -x "$DEST/venv/bin/$f" ] || die "the component installed no $f command"
   done

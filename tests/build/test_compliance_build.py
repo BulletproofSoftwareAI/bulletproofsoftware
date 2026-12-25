@@ -335,9 +335,79 @@ def test_the_client_install_refuses_a_source_its_plugin_does_not_pin(tmp_path):
     assert not dest.exists()
 
 
+FAKE_PYTHON = """\
+#!/bin/sh
+# python3 for compliance.sh without a network: the two checks run, the venv and pip are stand-ins.
+case "$*" in
+  *check_component_ranges.py*|*source_digest.py*) exec {real} "$@" ;;
+  *"-m venv "*) for d; do :; done; mkdir -p "$d/bin" "$d/lib"; cp "$0" "$d/bin/python3" ;;
+  *"pip install"*--no-index*)
+    for c in {commands}; do printf '#!/bin/sh\\n' >"${{0%/*}}/$c"; chmod 755 "${{0%/*}}/$c"; done ;;
+esac
+"""
+
+
+def test_the_client_venv_has_no_server_command(tmp_path):
+    """The package's wheel brings bpcd too; without the server's packages it can only fail."""
+    src, dest, fake = client_source(tmp_path, "a" * 64), tmp_path / "dest", tmp_path / "fake"
+    (src / "LICENSE").write_text("x\n")
+    (src / "NOTICE").write_text("x\n")
+    fake.mkdir()
+    (fake / "python3").write_text(FAKE_PYTHON.format(real=sys.executable,
+                                                     commands="bpc bpc-hook bpcd bp-audit"))
+    (fake / "python3").chmod(0o755)
+    proc = subprocess.run(["sh", str(SCRIPT), str(src), str(dest), "1" * 40, str(BUILD), "client"],
+                          capture_output=True, text=True, timeout=60,
+                          env={**os.environ, "PATH": f"{fake}:{os.environ['PATH']}"})
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(p.name for p in (dest / "venv" / "bin").iterdir()) == [
+        "bp-audit", "bpc", "bpc-hook", "python3"]
+    assert (dest / "launcher-key").read_text() == f"v0.3.0-{'a' * 64}\n"
+
+
 def test_the_install_script_knows_only_the_client_as_a_part(tmp_path):
     proc = run_script(str(tmp_path), str(tmp_path / "dest"), "1" * 40, str(BUILD), "all")
     assert proc.returncode == 1 and "BUILD_DIR [client]" in proc.stderr
+
+
+BUILD_TOOLS = {"setuptools", "wheel", "packaging"}
+
+
+def constraint_problems(lock: Path, constraints: str) -> list[str]:
+    """Where the client's lock differs from the versions the component itself was released with
+    (deploy/constraints.txt, which the plugin's launcher installs). The build tools are the
+    image's own choice and not in that file."""
+    want = {}
+    for line in constraints.splitlines():
+        if line.strip() and not line.startswith("#"):
+            name, version = line.split("==")
+            want[re.sub(r"[-_.]+", "-", name.strip()).lower()] = version.strip()
+    have = {n: v for n, v in ccp.locked_pins(lock).items() if n not in BUILD_TOOLS}
+    return [f"{n}: the client lock has {v}, the component {want.get(n, 'none')}"
+            for n, v in sorted(have.items()) if want.get(n) != v]
+
+
+def test_a_client_lock_that_differs_from_the_constraints_is_found():
+    pins = ccp.locked_pins(CLIENT_REQS)
+    same = "".join(f"{n}=={v}\n" for n, v in pins.items() if n not in BUILD_TOOLS)
+    assert constraint_problems(CLIENT_REQS, "# x\n" + same + "PyYAML==6.0.3\n") == []
+    assert constraint_problems(CLIENT_REQS, same.replace(
+        f"cryptography=={pins['cryptography']}", "cryptography==99.0")) == [
+        f"cryptography: the client lock has {pins['cryptography']}, the component 99.0"]
+    assert constraint_problems(CLIENT_REQS, same.replace(f"cffi=={pins['cffi']}\n", "")) == [
+        f"cffi: the client lock has {pins['cffi']}, the component none"]
+
+
+def test_the_client_lock_is_what_the_staged_component_was_released_with():
+    """A dependency that a new release moves or adds fails here, before an image is built: its
+    version against deploy/constraints.txt, a new one against the ranges of pyproject.toml."""
+    src = REPO_ROOT / ".build" / "components" / "compliance"
+    if not (src / "deploy" / "constraints.txt").is_file():
+        pytest.skip("compliance is not staged (.build/components/compliance)")
+    assert constraint_problems(CLIENT_REQS, (src / "deploy" / "constraints.txt").read_text()) == []
+    proc = subprocess.run([sys.executable, "-I", str(CHECK), str(src / "pyproject.toml"),
+                           str(CLIENT_REQS)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
 
 
 def test_the_staged_source_is_the_one_the_plugin_pins():

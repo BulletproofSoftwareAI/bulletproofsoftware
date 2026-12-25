@@ -820,6 +820,10 @@ def test_a_dirty_tree_is_refused(world):
     f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n<!-- to be\nwritten -->\n",  # only a comment
     f"# Changelog\n\n```\n## {VERSION} - 2026-12-25\n\n- x\n```\n",  # only an example in a code block
     f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n- x\n\n```\ny\n",  # a code block that never ends
+    f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n- x\n\n  ```\n  y\n",  # the same, in a list
+    f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n- x\n\n<!-- y\n\n## 1.2.2 - 2026-12-01\n\n- z\n",  # a comment that never ends
+    f"# Changelog\n\n<!--\n## {VERSION} - 2026-12-25\n\n- x\n-->\n",  # only in a comment
+    f"# Changelog\n\n## {VERSION} upgrade notes\n\n- x\n",  # only another heading that names it
 ])
 def test_a_version_without_its_changelog_section_is_refused_before_the_build(world, changelog):
     path = world.repo / "CHANGELOG.md"
@@ -840,6 +844,44 @@ def test_a_heading_in_a_code_block_does_not_end_the_changelog_section(tmp_path, 
     proc = lib("changelog", str(path), VERSION)
     assert proc.returncode == 0, proc.stderr
     assert proc.stdout == f"Released 2026-12-25.\n\n- x\n\n{block}\n- last\n"
+
+
+@pytest.mark.parametrize("second", [
+    f"{VERSION} - 2026-12-26", VERSION, f"[{VERSION}]", f"v{VERSION}", f"{VERSION} (2026-12-26)",
+    f"{VERSION} 2026-12-26", f"{VERSION}: 2026-12-26", f"[{VERSION}](https://example.invalid) - 2026-12-26",
+    f"{VERSION} released 2026-12-26", f"{VERSION} Unreleased", f"{VERSION} - Unreleased", f"{VERSION} ##",
+])
+def test_a_second_section_of_the_version_is_refused_in_every_form(tmp_path, second):
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n## {second}\n\n- y\n")
+    proc = lib("changelog", str(path), VERSION)
+    assert proc.returncode == 1 and f"2 section(s) of {VERSION}" in proc.stderr, proc.stdout
+
+
+@pytest.mark.parametrize("inner", [
+    f"<!--\n## {VERSION} - 2026-12-24\n\n## 1.2.2\n-->",         # a commented-out draft
+    f"<!-- a draft\n```\n## {VERSION}\n-->",                     # a fence in a comment is text
+    "- how to write it:\n\n      ```\n      a literal line",      # indented code in a list item
+    "Text.\n\n    ```\n    a literal line",                       # indented code
+    "```\n    ```\n<!--\n## not a heading\n```",                 # neither ends or opens in a block
+    f"- a\n  - b\n\n    ```\n    ## {VERSION}\n    ```",         # a real block, two lists deep
+    f"- ```\n  ## {VERSION}\n  ```",                             # a block on the item's own line
+], ids=["comment", "fence-in-comment", "indented-in-list", "indented", "in-a-block", "nested-list",
+        "on-the-marker-line"])
+def test_what_github_does_not_show_as_a_heading_or_a_block_is_not_one(tmp_path, inner):
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n{inner}\n\n- last\n\n"
+                    "## 1.2.2 - 2026-12-01\n\n- old\n")
+    proc = lib("changelog", str(path), VERSION)
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == f"Released 2026-12-25.\n\n- x\n\n{inner}\n\n- last\n"
+
+
+def test_another_heading_that_names_the_version_is_no_second_section(tmp_path):
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n## {VERSION} upgrade notes\n\n- y\n")
+    proc = lib("changelog", str(path), VERSION)
+    assert (proc.returncode, proc.stdout) == (0, "Released 2026-12-25.\n\n- x\n"), proc.stderr
 
 
 def test_a_commit_that_is_not_on_main_is_refused(world):

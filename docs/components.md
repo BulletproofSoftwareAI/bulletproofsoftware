@@ -108,7 +108,9 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   launcher of its own, which would fetch `bpc` from github.com, and the terminal's egress refuses
   that: at every start of the terminal `/opt/bp/libexec/bp-bpc-link` links the launcher's directory
   to the image's `bpc`. What the image does not have: the optional `tsa` package, so `bpc verify`
-  reports RFC 3161 timestamps as not checked.
+  reports RFC 3161 timestamps as not checked. A dossier made in the terminal is only as trustworthy
+  as the user who runs it: `bpc` is found through `BPC_BIN` or `PATH`, which that user (and Claude in
+  the same terminal) can change, so verify the dossier on another machine with the public key.
   The plugin's hooks still record nothing: the compliance server's gateway admits only `front` and
   `bphome`, and the terminal holds no token for it. `/usr/local/bin/bpc-hook` keeps them quiet, and
   passes events on once a user has connected `bpc` to a server (`bpc connect`) or installed a `bpc`

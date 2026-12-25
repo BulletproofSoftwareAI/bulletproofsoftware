@@ -39,7 +39,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - Terminal page: the screen gets shorter again after the window was tall, and it follows the last size when you drag the window.
 - Release page: a release is refused when its changelog section is there twice, has an impossible date or holds only a comment, and a code block no longer cuts the section short.
 - Agent authorization console: a refused sign-in now says why, for example behind a proxy that ends TLS. The overview names the command that prints the console token.
-- Agent authorization console: the front door refuses a read that asks for more than 1000 records.
+- Agent authorization console: the front door refuses a read that asks for more than 1000 records, or whose query is longer than 2048 bytes.
 
 ### Good to know
 

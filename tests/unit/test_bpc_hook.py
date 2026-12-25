@@ -102,13 +102,40 @@ def test_the_link_is_made_once(image):
     assert [p.name for p in data.iterdir()] == [KEY]
 
 
+def own_install(data: Path) -> Path:
+    own = data / KEY / "venv"
+    (own / "bin").mkdir(parents=True)
+    (own / ".bpc-installed").write_text("")
+    (own / "bin" / "bpc").write_text("#!/bin/sh\n")
+    (own / "bin" / "bpc").chmod(0o755)
+    return own
+
+
 def test_an_install_of_the_users_own_is_left_alone(image):
     root, venv, home, data = image
-    own = data / KEY / "venv"
-    own.mkdir(parents=True)
-    (own / ".bpc-installed").write_text("")
+    own = own_install(data)
     assert link(root).returncode == 0
     assert own.is_dir() and not own.is_symlink()
+
+
+@pytest.mark.parametrize("broken", ["missing", "not-executable", "dangling", "a-directory"])
+def test_an_install_whose_bpc_cannot_run_is_moved_aside(image, broken):
+    """Such as one whose Python went with an older image: its mark alone proves nothing."""
+    root, venv, home, data = image
+    own = own_install(data)
+    bpc = own / "bin" / "bpc"
+    if broken == "not-executable":
+        bpc.chmod(0o644)
+    else:
+        bpc.unlink()
+        if broken == "dangling":
+            bpc.symlink_to("/nowhere/bpc")
+        elif broken == "a-directory":
+            bpc.mkdir()
+    got = link(root)
+    assert (got.returncode, got.stderr) == (0, "")
+    assert os.readlink(own) == str(venv)
+    assert len(list(own.parent.glob("venv.unfinished.*"))) == 1
 
 
 def test_an_unfinished_install_is_moved_aside_not_removed(image):

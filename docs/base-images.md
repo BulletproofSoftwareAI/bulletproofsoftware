@@ -1289,10 +1289,28 @@ pycparser, and setuptools, wheel and packaging for the build, removed afterwards
 build also checks the staged source against the digest in the plugin's `bpc.lock`, so the image
 installs exactly what the plugin's launcher would fetch. The final stage copies it to
 `/opt/bp/compliance/venv`, links `/usr/local/bin/bpc` to it and runs `bpc dossier --help`
-(v0.3.0 has no `--version`; the build script checks the installed version against the tag).
-A newer compliance release needs the usual pin change: the commit in `components.lock`,
-`claude-seed.json` and both Dockerfiles (`COMPLIANCE_COMMIT`), and a new entry in both lock files if
-the release moves a dependency.
+(v0.3.0 has no `--version`; the build script checks the installed version against the tag). The
+script removes `bpcd` from this venv: it cannot start without the server's packages.
+
+A newer compliance release needs these changes together:
+
+- the tag and the commit in `components.lock` and `build/components/claude-seed.json`, and the commit
+  in both Dockerfiles (`COMPLIANCE_COMMIT`);
+- the marketplace catalogue that lists the new plugin release: marketplace's own pin in the lock, and
+  its copy under `tests/unit/fixtures/claude-seed/`, named after that commit (`UPSTREAM` in
+  `tests/unit/test_seed_marketplace.py`);
+- the constants of the tests: `TAG`, `COMMIT` and `DECLARED` in
+  `tests/build/test_compliance_build.py`, and the plugin's version in
+  `tests/unit/test_seed_marketplace.py`;
+- both lock files, `compliance.requirements.txt` and `compliance-client.requirements.txt`, if the
+  release moves or adds a dependency. Stage the component first
+  (`python3 build/stage_component.py compliance`): `tests/build/test_compliance_build.py` then
+  compares the client's file with the release's `deploy/constraints.txt` and declared ranges, and
+  skips that comparison when nothing is staged;
+- `build/placeholder-allow.lock` when cryptography moves: its lines for `_serialization.py` hold the
+  file's SHA-256, one line for each venv that has cryptography;
+- the version in the table of `docs/components.md` and in the head of
+  `images/python-services/rootfs/opt/bp/services/compliance/run`.
 
 # Known upstream items (event-router, Task 2.0)
 

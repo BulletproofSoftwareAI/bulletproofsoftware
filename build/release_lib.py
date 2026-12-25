@@ -151,21 +151,47 @@ def cmd_sums(args: list[str]) -> int:
     return 0
 
 
-def code_blocks(lines: list[str]) -> tuple[set[int], int | None]:
-    """The numbers of the lines in Markdown's fenced code blocks, the fences included, and the
-    line that opens a block which never ends (or None)."""
+def unshown_lines(lines: list[str]) -> tuple[set[int], int | None]:
+    """The numbers of the lines in Markdown's fenced code blocks and HTML comments, first and
+    last line included, and the line that opens one which never ends (or None). As on GitHub, a
+    fence or a comment indented by four or more, counted from the text of the list item it is
+    in, is literal text and opens nothing."""
     inside: set[int] = set()
-    fence, opened = "", None
+    items: list[int] = []   # the columns where the text of the open list items starts
+    fence, opened = "", None   # fence is "" in a comment
     for i, line in enumerate(lines):
-        mark = re.match(r"\s*(`{3,}(?=[^`]*$)|~{3,})(.*)", line)
-        if opened is None:
-            if mark:
-                fence, opened = mark[1], i
-                inside.add(i)
+        line = line.expandtabs(4)
+        rest = line.lstrip(" ")
+        column = len(line) - len(rest)
+        if opened is not None:
+            inside.add(i)
+            if not fence:
+                ends = "-->" in line
+            else:
+                mark = re.fullmatch(r"(`{3,}|~{3,})\s*", rest)
+                ends = bool(mark and mark[1].startswith(fence)
+                            and column - (items[-1] if items else 0) < 4)
+            if ends:
+                opened = None
             continue
-        inside.add(i)
-        if mark and mark[1].startswith(fence) and not mark[2].strip():
-            opened = None
+        if not rest:
+            continue
+        while items and column < items[-1]:
+            items.pop()
+        while column - (items[-1] if items else 0) < 4:
+            item = re.match(r"(?:[-*+]|\d{1,9}[.)])( +)(?=\S)", rest)
+            if item:
+                # Five spaces or more after the marker: one belongs to it, the rest is code.
+                width = item.end() if len(item[1]) < 5 else item.end() - len(item[1]) + 1
+                items.append(column + width)
+                column, rest = column + item.end(), rest[item.end():]
+                continue
+            mark = re.match(r"`{3,}(?=[^`]*$)|~{3,}", rest)
+            if mark or rest.startswith("<!--"):
+                inside.add(i)
+                if mark or "-->" not in rest:
+                    fence, opened = mark[0] if mark else "", i
+            break
     return inside, opened
 
 
@@ -177,10 +203,14 @@ def cmd_changelog(args: list[str]) -> int:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise InputError(f"{path} could not be read") from exc
-    fenced, unclosed = code_blocks(lines)
-    # Every heading of the version counts, so a second one in another form is refused too.
-    named = re.compile(rf"##\s+\[?v?{re.escape(version)}(?![\w.-]).*")
-    found = [i for i, line in enumerate(lines) if i not in fenced and named.fullmatch(line)]
+    unshown, unclosed = unshown_lines(lines)
+    # Every heading of the version counts, so a second one in another form is refused too. One
+    # that goes on in words ("## 1.0.8 upgrade notes") is another heading, unless it has a date
+    # or says "unreleased".
+    named = re.compile(rf"##\s+\[?v?{re.escape(version)}(?![\w.-])"
+                       r"(?:\s*(?:[^\w\s].*|\d.*)?|.*(?:\d{4}-\d{2}-\d{2}|\bunreleased\b).*)",
+                       re.IGNORECASE)
+    found = [i for i, line in enumerate(lines) if i not in unshown and named.fullmatch(line)]
     dated = re.fullmatch(rf"## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})\s*",
                          lines[found[0]]) if len(found) == 1 else None
     if not dated:
@@ -194,9 +224,10 @@ def cmd_changelog(args: list[str]) -> int:
         print(f"the section of {version} is dated {day}, which is no day", file=sys.stderr)
         return 1
     end = next((i for i in range(start + 1, len(lines))
-                if i not in fenced and lines[i].startswith("## ")), len(lines))
+                if i not in unshown and lines[i].startswith("## ")), len(lines))
     if unclosed is not None and start < unclosed < end:
-        print(f"the section of {version} has a code block that does not end", file=sys.stderr)
+        print(f"the section of {version} has a code block or a comment that does not end",
+              file=sys.stderr)
         return 1
     body = lines[start + 1:end]
     shown = re.sub(r"<!--.*?(?:-->|\Z)", "", "\n".join(body), flags=re.DOTALL)

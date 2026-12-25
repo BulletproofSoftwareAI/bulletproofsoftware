@@ -7,7 +7,8 @@
 # VENV (build/components/compliance.sh checked the digest and wrote KEY_FILE), so this makes the
 # launcher's directory a link to it. Run as bp at every start of the terminal
 # (services/workspace/run), so a new release's key is linked at its first start.
-# An install the launcher finished itself is left alone; an unfinished one is moved aside.
+# An install the launcher finished itself is left alone; an unfinished one, or one without a bpc
+# that can be executed, is moved aside.
 # Constants: no variable of the environment is read.
 VENV=/opt/bp/compliance/venv
 KEY_FILE=/opt/bp/compliance/launcher-key
@@ -26,7 +27,7 @@ case $key in
 esac
 link=$DATA/$key/venv
 [ "$(readlink "$link" 2>/dev/null)" = "$VENV" ] && exit 0
-[ -f "$link/.bpc-installed" ] && exit 0
+[ -f "$link/.bpc-installed" ] && [ -f "$link/bin/bpc" ] && [ -x "$link/bin/bpc" ] && exit 0
 mkdir -p "$DATA/$key" 2>/dev/null || die "cannot make $DATA/$key"
 if [ -e "$link" ] || [ -L "$link" ]; then
 	mv "$link" "$link.unfinished.$$" 2>/dev/null || die "cannot move the unfinished $link aside"

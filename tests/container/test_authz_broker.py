@@ -489,6 +489,12 @@ def test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_t
                   "replay?limit=5&limit=10000", "replay?limit=&limit=10000", "feed?limit=x"):
         status, body = stack.request("GET", "/authz/v1/" + query, bearer(token))
         assert (status, json.loads(body)) == (400, {"detail": "limit must be a number up to 1000"}), query
+    # Past 10,000 parameters Caddy reads no limit, so a long query is refused whatever it holds.
+    assert stack.request("GET", "/authz/v1/feed?limit=5&x=" + "a" * 2038, bearer(token))[0] == 200
+    for query in ("limit=5&x=" + "a" * 2039, "a&" * 10001 + "limit=10000"):
+        status, body = stack.request("GET", "/authz/v1/replay?" + query, bearer(token))
+        assert (status, json.loads(body)) == (
+            414, {"detail": "the query is longer than 2048 bytes"}), len(query)
     assert stack.request("GET", "/authz/v1/whoami", {})[0] == 401
     assert stack.request("GET", "/authz/v1/whoami", bearer("x" * 43))[0] == 401
     # A sign-in record: Origin exactly this request's scheme (http here), host and port, and no
