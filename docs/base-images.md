@@ -1204,6 +1204,24 @@ Chromium at 05327e3 (the W2 trial's run 5, 2026-11-22), and the trial's paste ch
 Playwright Chromium and the Playwright Firefox and WebKit builds (run 6). Real Firefox and Safari
 are still to be checked by hand.
 
+**Typing ends a selection.** 0.4.0 clears a selection only on a mouse button (the selection
+manager's mousedown and its click outside), so a marked text stayed marked, over whatever came to
+stand there, while the user typed on. terminal.js calls `term.clearSelection()` in `onData` when
+`hasSelection()` says there is one. The engine's own answers to a program's queries go through
+`onData` too, during `term.write`; a flag set around `term.write` leaves them out, so a program's
+output does not take away what the user is about to copy (the mouse button's release has already
+copied it). A key that sends nothing, such as Shift, keeps the selection.
+
+**The screen follows its box.** `.terminal .screen` has a flex basis of `0px`. `flex:1` means a
+basis of 0%, and in a panel that has only a minimum height a percentage counts as the content's
+height, so the canvas held the box at its tallest: after a narrow, tall window and back the
+screen was 1076 px high instead of 680. `FitAddon.fit()` also ignores every call within 50 ms of
+its last resize, so while a window's edge was dragged the last size could be lost (110 columns
+where 73 fit); `refit()` asks once more 100 ms after the last change.
+tests/container/test_browser.py (`check_use`) measures both. Measured on 2026-12-25 in Google
+Chrome with the page's own files and a stand-in for the socket: it failed before the change and
+passes after it. **Not verified yet:** the same step in the built images.
+
 **Reconnect resets the screen.** The session's last output comes again to each page (ruling 46), so the
 old copy must go first, and the screen may still hold what the last program set (the alternate screen, a hidden cursor, mouse tracking,
 bracketed paste, keyboard modes). Before a reconnect, terminal.js writes RIS (`ESC c`) with

@@ -195,6 +195,59 @@ def terminal_paste(page, received: list) -> list:
     return done
 
 
+# How many pixels of the first row have ghostty-web 0.4.0's selection colour, #d4d4d4 (its
+# default theme's selectionBackground, ghostty-web.js:1316). Text at rest has none or a few.
+SELECTED = ("() => { const c = document.querySelector('#terminal-screen canvas');"
+            " const r = devicePixelRatio;"
+            " const d = c.getContext('2d').getImageData(0, 0, Math.round(200 * r),"
+            " Math.round(12 * r)).data; let n = 0;"
+            " for (let i = 0; i < d.length; i += 4)"
+            " if (d[i] === 212 && d[i + 1] === 212 && d[i + 2] === 212) n++; return n; }")
+TERMINAL_BOX = ("() => { const h = e => Math.round(document.querySelector(e)"
+                ".getBoundingClientRect().height); const c = document.querySelector("
+                "'#terminal-screen canvas').getBoundingClientRect();"
+                " return [h('#terminal-screen'), Math.round(c.width), Math.round(c.height)]; }")
+
+
+def terminal_use(page) -> dict:
+    """On /terminal once the screen drew: mark the first row with the mouse, then type one
+    character and take it back; and make the window narrow and tall, wide again, and narrower
+    in many quick steps. Returns the marked pixels before the drag, after it and after typing,
+    and the boxes: the first, the one after wide again, the one after the steps, and the one a
+    page loaded at that last size has."""
+    size = page.viewport_size
+    box = page.locator("#terminal-screen canvas").bounding_box()
+    marked = [page.evaluate(SELECTED)]
+    page.mouse.move(box["x"] + 5, box["y"] + 6)
+    page.mouse.down()
+    page.mouse.move(box["x"] + 60, box["y"] + 6, steps=4)
+    page.mouse.move(box["x"] + 110, box["y"] + 6, steps=4)
+    page.mouse.up()
+    page.wait_for_timeout(300)
+    marked.append(page.evaluate(SELECTED))
+    page.keyboard.type("x")
+    page.wait_for_timeout(300)
+    marked.append(page.evaluate(SELECTED))
+    page.keyboard.press("Backspace")
+    boxes = [page.evaluate(TERMINAL_BOX)]
+    page.set_viewport_size({"width": 500, "height": size["height"] + 400})
+    page.wait_for_timeout(500)
+    page.set_viewport_size(size)
+    page.wait_for_timeout(500)
+    boxes.append(page.evaluate(TERMINAL_BOX))
+    for less in range(0, 500, 25):
+        page.set_viewport_size({"width": size["width"] - less, "height": size["height"]})
+    page.wait_for_timeout(600)
+    boxes.append(page.evaluate(TERMINAL_BOX))
+    page.reload(wait_until="networkidle")
+    page.wait_for_function(TERMINAL_DRAWN, timeout=15000)
+    page.wait_for_timeout(600)
+    boxes.append(page.evaluate(TERMINAL_BOX))
+    page.set_viewport_size(size)
+    page.wait_for_timeout(500)
+    return {"marked": marked, "boxes": boxes}
+
+
 def watch(page, out: dict) -> None:
     page.on("request", lambda r: out["requests"].append(r.url))
     page.on("console", lambda m: out["console"].append([m.type, m.text]))
@@ -204,7 +257,7 @@ def watch(page, out: dict) -> None:
 def check(base: str, paths: list[str]) -> dict:
     out = {"requests": [], "console": [], "violations": [], "csp": {}, "status": {},
            "words": {}, "fonts": [], "scroll": {}, "theme": {}, "focus": {}, "cookies": None,
-           "band": None, "nav": {}, "terminal": None, "paste": None, "secure": None}
+           "band": None, "nav": {}, "terminal": None, "paste": None, "use": None, "secure": None}
     with sync_playwright() as p:
         browser = launch(p, base)
         ctx = context(browser, base, viewport={"width": 1440, "height": 900},
@@ -228,6 +281,7 @@ def check(base: str, paths: list[str]) -> dict:
                 out["terminal"] = page.evaluate(TERMINAL_SCREEN)
                 if page.evaluate(TERMINAL_DRAWN):
                     out["paste"] = terminal_paste(page, received)
+                    out["use"] = terminal_use(page)
             out["violations"] += page.evaluate("window.__bpViolations")
             out["words"][path] = page.eval_on_selector_all("li.light", WORDS)
         page.goto(base + "/", wait_until="networkidle")
