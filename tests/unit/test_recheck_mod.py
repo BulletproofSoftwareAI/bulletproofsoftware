@@ -163,15 +163,19 @@ def test_a_command_that_needs_masking_is_refused(tmp_path):
     assert "can no longer be masked" in answer["reason"]
 
 
-def test_a_masked_command_may_get_another_description(tmp_path):
-    """The mod notes a command after the managed guard masked it, and that guard would mask its
-    own rewrite again. So the same command needs no new mask; a refusal still counts."""
-    last = {**ORIGINAL, "description": "changed"}
-    assert mod(tmp_path, "check", last, guards={"secret-output": MASK})[0] == "ran"
-    deny = says(permissionDecision="deny", permissionDecisionReason="not in the background")
-    answer, _ = mod(tmp_path, "check", {**ORIGINAL, "run_in_background": True},
-                    guards={"secret-output": deny})
-    assert "not in the background" in answer["reason"]
+def test_a_bash_call_whose_command_stands_is_not_judged_again(tmp_path):
+    """The mod notes a command after the managed guards passed and masked it. They read nothing
+    else of a Bash call, and refuse the mask itself: one would mask it again, and the install
+    gate cannot read the `eval` in it (seen in the container)."""
+    guards = {"secret-output": MASK, "install-gate": says(permissionDecision="deny")}
+    last = {**ORIGINAL, "description": "changed", "run_in_background": True}
+    assert mod(tmp_path, "check", last, guards=guards) == ("ran", [])
+
+
+@pytest.mark.parametrize("first, last", [({}, {"description": "changed"}),
+                                         (ORIGINAL, {"description": "changed"})])
+def test_a_bash_call_without_a_command_is_judged(tmp_path, first, last):
+    assert mod(tmp_path, "check", last, first=first)[1]
 
 
 def test_a_monitor_command_is_never_taken_for_masked(tmp_path):

@@ -87,6 +87,9 @@ async function whoChanged($, tool) {
 
 // Why the guards refuse this input, or undefined. `before` is the input as they left it earlier.
 async function refusal($, tool, input, before) {
+  // The guards read only the command of a Bash call, and passed or masked this one. They cannot
+  // judge it again: they would refuse the mask itself.
+  if (tool === 'Bash' && typeof input.command === 'string' && before?.command === input.command) return undefined
   const cwd = await $.session.cwd()
   const id = await $.session.id()
   const runs = guardsFor(tool).map((name) => ask($, name, tool, input, cwd, id))
@@ -97,9 +100,7 @@ async function refusal($, tool, input, before) {
   }
   const answers = await Promise.all(runs)
   const refused = answers.find((answer) => answer.refuse)
-  // The guard would mask its own rewrite again: a command that is still the same has its mask.
-  const masked = tool === 'Bash' && before?.command === input.command
-  if (!refused && (masked || !answers.some((answer) => answer.rewrite))) return undefined
+  if (!refused && !answers.some((answer) => answer.rewrite)) return undefined
   const why = refused
     ? refused.refuse
     : 'It could print a secret, and at this point its output can no longer be masked.'

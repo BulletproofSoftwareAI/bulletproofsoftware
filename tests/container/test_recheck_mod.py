@@ -15,7 +15,7 @@ loopback to egress. Everything this module is about stays as shipped.
 The refused command is an npm install, which the install gate denies; with no network it could
 fetch nothing if it did run.
 
-Written with the slice; NOT run by its builder. Run it with the images built from this commit:
+Run it with the images built from this commit:
 
   python3 -m pytest -q -m container tests/container/test_recheck_mod.py -p no:cacheprovider
 """
@@ -72,15 +72,17 @@ def personal_hook(event: str, change: dict, wait: float) -> str:
 
 def claude(stack: Stack, tmp_path, call: str, *, hooks: dict | None = None,
            settings: dict | None = None, permissions: dict | None = None,
-           options: tuple = (), wait: float = 0) -> tuple[str, str]:
+           options: tuple = (), wait: float = 0, shipped: bool = False) -> tuple[str, str]:
     """One session as bp in a throwaway container of the workspace image, in which the model asks
     for the Bash command `call`. `hooks`: event -> what bp's own hook changes in the input, `wait`
     seconds after it got it.
-    Returns what Claude is told of the call, and the debug log."""
+    Returns what Claude is told of the call, and the debug log. `shipped`: with the managed file
+    unchanged, so no session starts; returns what Claude Code printed instead."""
     managed = json.loads(MANAGED.read_text())
-    del managed["forceLoginMethod"]
-    for name in PROXIES:
-        del managed["env"][name]
+    if not shipped:
+        del managed["forceLoginMethod"]
+        for name in PROXIES:
+            del managed["env"][name]
     managed_file = tmp_path / "managed-settings.json"
     managed_file.write_text(json.dumps(managed))
     managed_file.chmod(0o644)
@@ -115,6 +117,9 @@ def claude(stack: Stack, tmp_path, call: str, *, hooks: dict | None = None,
     assert done.returncode == 0, done.stdout[-2000:] + done.stderr[-2000:]
     first, _, debug = done.stdout.partition("--- debug")
     told = json.loads(first)
+    if shipped:
+        assert not told["results"], told
+        return told["printed"], debug
     assert told["results"], told["printed"][-1000:] + debug[-2000:]
     return told["results"][0], debug
 
@@ -195,8 +200,8 @@ def test_a_user_setting_does_not_switch_the_mod_off(installed, tmp_path):  # noq
 
 
 @pytest.mark.parametrize("settings, options", [
-    ({**OFF, "disableAllHooks": True}, ()), ({}, ("--bare",)), ({}, ("--safe-mode",)),
-], ids=["all hooks off", "bare", "safe mode"])
+    ({**OFF, "disableAllHooks": True}, ()), ({}, ("--safe-mode",)),
+], ids=["all hooks off", "safe mode"])
 def test_a_switch_that_stops_personal_hooks_leaves_claudes_own_call(installed,  # noqa: F811
                                                                     tmp_path, settings, options):
     """The personal hook is off too, so the call that runs is the one Claude made."""
@@ -205,11 +210,16 @@ def test_a_switch_that_stops_personal_hooks_leaves_claudes_own_call(installed,  
     assert result.lstrip('"').startswith("ORIGINAL") and CHANGED not in result, result
 
 
-@pytest.mark.parametrize("options", [("--bare",), ("--safe-mode",)], ids=["bare", "safe mode"])
-def test_the_managed_guards_still_judge_without_the_mod(installed, tmp_path,  # noqa: F811
-                                                        options):
-    result, _ = claude(installed, tmp_path, REFUSED, options=options)
+def test_the_managed_guards_still_judge_in_safe_mode(installed, tmp_path):  # noqa: F811
+    result, _ = claude(installed, tmp_path, REFUSED, options=("--safe-mode",))
     assert GATE in result and CHANGED not in result, result
+
+
+def test_bare_mode_cannot_start(installed, tmp_path):  # noqa: F811
+    """It takes only an API key, which the shipped forceLoginMethod refuses. Without that setting
+    2.1.317 ends silently, exit 0, when a managed mod is present, before any call."""
+    printed, _ = claude(installed, tmp_path, "echo ORIGINAL", options=("--bare",), shipped=True)
+    assert "forceLoginMethod" in printed, printed
 
 
 @pytest.mark.parametrize("user", ["7300:7300", "7400:7400", "7401:7401"])
