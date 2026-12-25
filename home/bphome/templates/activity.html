@@ -1,0 +1,23 @@
+{# The activity feed on the System view, in full (activity.py). Every text is untrusted:
+   autoescaped, never a link, class or request. #}
+<section class="panel activity" id="activity" data-panel="activity" aria-labelledby="activity-title">
+<header><h2 id="activity-title">Activity</h2><span class="sub">Newest first, from the records this page can read</span></header>
+{% if feed.rows %}
+<ul class="feed">
+{% for r in feed.rows %}
+<li><span class="src">{{ r.source }}</span><span class="txt">{{ r.text }}{% if r.times > 1 %} <span class="sub">{{ r.times }} times</span>{% endif %}</span><time class="when" datetime="{{ r.iso }}">{{ r.when }}</time></li>
+{% endfor %}
+</ul>
+{% if feed.more %}<p class="cap">{{ feed.more }} older {{ "line is" if feed.more == 1 else "lines are" }} not shown.</p>{% endif %}
+{% else %}
+<p class="lead">Nothing is recorded yet.</p>
+{% endif %}
+{% if feed.notes %}
+<h3>Not in this feed</h3>
+<ul class="gaps">
+{% for n in feed.notes %}
+<li><span class="src">{{ n.name }}</span><span class="word" data-state="none">{{ n.word }}</span><span class="txt">{{ n.line }}{% if n.command %} <code>{{ n.command }}</code>{% endif %}</span></li>
+{% endfor %}
+</ul>
+{% endif %}
+</section>

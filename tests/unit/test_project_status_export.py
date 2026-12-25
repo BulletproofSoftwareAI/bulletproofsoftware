@@ -76,7 +76,7 @@ def test_the_rest_of_the_summary_is_what_it_was(ps, tmp_path):
     cur = out["current"]
     assert out["schema"] == "bp-project-state/1" and cur["updated_at"] == 1000
     assert {k: cur[k] for k in before} == before
-    assert set(cur) == set(before) | {"folder", "updated_at", "progress"}
+    assert set(cur) == set(before) | {"folder", "updated_at", "pause", "progress"}
 
 
 def test_an_old_state_s_tasks_are_counted_without_estimates(ps, tmp_path):

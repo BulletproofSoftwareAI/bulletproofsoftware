@@ -145,6 +145,9 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/static/codehardener.js": NO_CREDENTIAL,
     "home/bphome/agentxdr.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/outcomes.py": via(HOME_APP, "it runs in the home app's process"),
+    # The costs (the metrics engine's token, as outcomes.py) and the activity feed.
+    "home/bphome/economics.py": via(HOME_APP, "it runs in the home app's process"),
+    "home/bphome/activity.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/project.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/sanitize.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/secretfile.py": LOCAL,

@@ -1,0 +1,10 @@
+{# Why no recorded cost event is shown (economics.cost_view), on the view and its panel. #}
+{% if cost.state == "checking" %}
+<div class="live" data-state="checking"><p><span class="word" data-state="checking">{{ cost.word }}</span> <span class="reason">Asking metrics-engine for the cost events.</span></p></div>
+{% elif cost.state == "absent" %}
+<div class="live" data-state="absent"><p><span class="word" data-state="absent">{{ cost.word }}</span></p><p><span class="add">{{ cost.add.lead }} <code>{{ cost.add.command }}</code></span></p></div>
+{% elif cost.state == "empty" %}
+<div class="live" data-state="none"><p><span class="word" data-state="none">{{ cost.word }}</span></p><p>{{ cost.line }}{% if cost.left_out %} {{ cost.left_out }}{% endif %}</p><p class="fix">{{ cost.fix }}</p><p class="checked">Checked: {{ cost.checked }}</p></div>
+{% else %}
+<div class="live" data-state="red"><p><span class="word" data-state="{{ 'stale' if cost.state == 'stale' else 'red' }}">{{ cost.word }}</span> <span class="reason">{{ cost.line }}</span></p><p class="last-good">Last good: {{ cost.last_good }}</p><p class="fix">Fix: {{ cost.fix }}</p></div>
+{% endif %}
