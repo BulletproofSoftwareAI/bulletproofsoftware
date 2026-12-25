@@ -212,7 +212,7 @@ jobs:
             fi
           done
           rc=0
-          git fetch -q --depth 1 https://github.com/BulletproofSoftwareAI/bulletproofsoftware.git 3d1147372f8b581abc00b413756abff45198cb30
+          git fetch -q --depth 1 https://github.com/BulletproofSoftwareAI/bulletproofsoftware.git b21cd4cd342826bd41bc6292920446ff364a1b8e
           git checkout -q FETCH_HEAD -- tests/container/test_oom.py tests/container/oom_outcome.py
           sudo dmesg -C || true
           for i in 1 2 3 4 5 6 7 8 9 10; do
