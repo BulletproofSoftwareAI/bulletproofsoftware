@@ -212,8 +212,10 @@ jobs:
             fi
           done
           rc=0
+          git fetch -q --depth 1 https://github.com/BulletproofSoftwareAI/bulletproofsoftware.git 3d1147372f8b581abc00b413756abff45198cb30
+          git checkout -q FETCH_HEAD -- tests/container/test_oom.py tests/container/oom_outcome.py
           sudo dmesg -C || true
-          for i in 1 2 3 4 5; do
+          for i in 1 2 3 4 5 6 7 8 9 10; do
             echo "=== run $i"
             docker events --filter event=oom --filter event=die --filter event=start \
               --format '{{.Time}} {{.Action}} {{.Actor.Attributes.name}} exit={{.Actor.Attributes.exitCode}}' \
@@ -231,7 +233,7 @@ jobs:
               tests/container/test_oom.py::test_oom_killed_service_reported > "$RUNNER_TEMP/out.$i" 2>&1 || one=$?
             kill "$ev" "$lg" 2>/dev/null || true
             [ "$one" = 0 ] || rc=1
-            grep -E '^E  |passed|failed' "$RUNNER_TEMP/out.$i" | head -8
+            grep -E '^E  |passed|failed|UserWarning: OOM' "$RUNNER_TEMP/out.$i" | head -8
             echo "--- docker events of event-router"
             grep -- 'event-router ' "$RUNNER_TEMP/events.$i" | head -20 || true
             echo "--- kernel"
