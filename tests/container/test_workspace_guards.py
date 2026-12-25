@@ -350,12 +350,24 @@ def test_plugin_alone_arms_guards():
 
 def test_the_compliance_plugin_starts_a_session_quietly():
     """compliance 0.3.0's hook announces and starts an install of bpc, which egress refuses, when
-    it finds no bpc-hook. The image ships one that does nothing (tests/unit/test_bpc_hook.py)."""
+    it finds no bpc-hook. The image's own does nothing by default (tests/unit/test_bpc_hook.py)."""
     hook = "/opt/bp/claude-seed/marketplace/plugins/bulletproof-compliance/hooks/bpc-hook.sh"
     got = run_image("7400:7400", "export HOME=/tmp/h PATH=/usr/local/bin:/usr/bin:/bin; mkdir $HOME; "
                     f"sh {hook} session-start; echo rc=$?; ls -A $HOME", stdin=b"{}",
                     groups=("7401",))
     assert (got.stdout, got.stderr) == (b"rc=0\n", b""), (got.stdout, got.stderr)
+
+
+def test_the_terminal_and_the_compliance_plugin_run_the_images_bpc():
+    """bpc is on the terminal's PATH, and the plugin's launcher, which would fetch it from
+    github.com, runs the image's once the terminal's start has linked it (bp-bpc-link)."""
+    launcher = "/opt/bp/claude-seed/marketplace/plugins/bulletproof-compliance/bin/bpc"
+    got = run_image("7400:7400", "export HOME=/home/bp PATH=/usr/local/bin:/usr/bin:/bin; "
+                    "bpc dossier --help && /opt/bp/libexec/bp-bpc-link >/dev/null && "
+                    f"sh {launcher} dossier --help", read_only=False, groups=("7401",))
+    assert (got.returncode, got.stderr) == (0, b""), (got.stdout, got.stderr)
+    first, second = got.stdout[:len(got.stdout) // 2], got.stdout[len(got.stdout) // 2:]
+    assert first == second and first.startswith(b"usage: bpc dossier"), got.stdout
 
 
 def test_guards_armed_twice_ask_nobody_and_stop_no_ordinary_call():

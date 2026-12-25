@@ -1,0 +1,35 @@
+#!/bin/sh
+# bp-bpc-link: point the bulletproof-compliance plugin's own launcher at the image's bpc.
+#
+# The plugin brings a launcher (bin/bpc) that Claude Code puts on the Bash tool's PATH. It looks
+# for bpc in DATA/<tag>-<source digest>/venv and, when it is not there, fetches it from
+# github.com, which the terminal's egress refuses. The image has that same source installed in
+# VENV (build/components/compliance.sh checked the digest and wrote KEY_FILE), so this makes the
+# launcher's directory a link to it. Run as bp at every start of the terminal
+# (services/workspace/run), so a new release's key is linked at its first start.
+# An install the launcher finished itself is left alone; an unfinished one is moved aside.
+# Constants: no variable of the environment is read.
+VENV=/opt/bp/compliance/venv
+KEY_FILE=/opt/bp/compliance/launcher-key
+DATA=/home/bp/.local/share/bulletproof-compliance
+
+die() {
+	printf 'bp-bpc-link: %s\n' "$1" >&2
+	exit 1
+}
+
+key=$(cat "$KEY_FILE" 2>/dev/null) || die "cannot read $KEY_FILE"
+case $key in
+	*[!A-Za-z0-9.+-]*) die "$KEY_FILE holds no launcher key" ;;
+	v[0-9]*-*) ;;
+	*) die "$KEY_FILE holds no launcher key" ;;
+esac
+link=$DATA/$key/venv
+[ "$(readlink "$link" 2>/dev/null)" = "$VENV" ] && exit 0
+[ -f "$link/.bpc-installed" ] && exit 0
+mkdir -p "$DATA/$key" 2>/dev/null || die "cannot make $DATA/$key"
+if [ -e "$link" ] || [ -L "$link" ]; then
+	mv "$link" "$link.unfinished.$$" 2>/dev/null || die "cannot move the unfinished $link aside"
+fi
+ln -s "$VENV" "$link" 2>/dev/null || die "cannot make the link $link"
+printf 'bp-bpc-link: %s is the image'"'"'s bpc\n' "$key"

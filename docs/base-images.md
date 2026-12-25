@@ -1273,6 +1273,19 @@ build fails otherwise. The image was not built by Task 2.3's builder (the conduc
 image build and container suite); its build line, scan and the compliance row of
 `docs/measurements.md` come from that run.
 
+**bpc's venv** (in `-workspace`) is the same component at the same commit, built by the same script
+with a fifth argument, `client`, in the workspace image's builder stage `plugins`:
+`build/components/compliance-client.requirements.txt`, 6 packages (cryptography with cffi and
+pycparser, and setuptools, wheel and packaging for the build, removed afterwards). Every entry is copied from
+`compliance.requirements.txt`; `tests/build/test_compliance_build.py` fails when one differs. The
+build also checks the staged source against the digest in the plugin's `bpc.lock`, so the image
+installs exactly what the plugin's launcher would fetch. The final stage copies it to
+`/opt/bp/compliance/venv`, links `/usr/local/bin/bpc` to it and runs `bpc dossier --help`
+(v0.3.0 has no `--version`; the build script checks the installed version against the tag).
+A newer compliance release needs the usual pin change: the commit in `components.lock`,
+`claude-seed.json` and both Dockerfiles (`COMPLIANCE_COMMIT`), and a new entry in both lock files if
+the release moves a dependency.
+
 # Known upstream items (event-router, Task 2.0)
 
 Found while wiring event-router v1.1.2 (commit `cde22489bbe70ec0f39c7068902a6b4434dae097`) behind

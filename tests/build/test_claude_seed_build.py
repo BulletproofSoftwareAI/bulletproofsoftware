@@ -174,7 +174,8 @@ def test_the_final_stage_takes_only_the_finished_trees_and_checks_them():
     final = stages()[-1]
     copies = [rest for word, rest in final if word == "COPY" and "--from=plugins" in rest]
     assert copies == ["--from=plugins /opt/bp/claude-seed /opt/bp/claude-seed",
-                      "--from=plugins /opt/bp/governance /opt/bp/governance"]
+                      "--from=plugins /opt/bp/governance /opt/bp/governance",
+                      "--from=plugins /opt/bp/compliance /opt/bp/compliance"]
     runs = [rest for word, rest in final if word == "RUN"]
     check = next(r for r in runs if "seed_marketplace.py verify" in r)
     flat = re.sub(r"\s+", " ", check)

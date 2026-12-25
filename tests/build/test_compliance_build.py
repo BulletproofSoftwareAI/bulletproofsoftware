@@ -1,4 +1,4 @@
-"""The compliance (bpcd) build inputs (Task 2.3), offline.
+"""The build inputs of compliance (bpcd, Task 2.3; and bpc in the workspace image), offline.
 
 - components.lock pins bulletproof-compliance v0.3.0 (with dev12's Code Hardener fixes of
   v0.1.0.dev11, the release made for this task: unattended init from files, /readyz, the
@@ -10,7 +10,9 @@
   the other components), accepts what is in range and refuses a version out of range, a
   missing package and anything it cannot read exactly; and the real lock meets every range
   v0.3.0 declares;
-- the file list, the install script, and the image's render-and-seal check.
+- the file list, the install script, and the image's render-and-seal check;
+- the workspace image's bpc: the same component and pins without bpcd's packages, its digest
+  checked against the plugin's bpc.lock, and its command on the terminal's PATH.
 The image build itself proves the rest: the range check against the staged pyproject.toml,
 the hash-checked install, and a PDF rendered and sealed (build/components/compliance.sh and
 the Dockerfile).
@@ -18,6 +20,7 @@ the Dockerfile).
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import sys
@@ -36,6 +39,8 @@ import stage_component as sc  # noqa: E402
 REQS = BUILD / "components" / "compliance.requirements.txt"
 SCRIPT = BUILD / "components" / "compliance.sh"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
+CLIENT_REQS = BUILD / "components" / "compliance-client.requirements.txt"
+WORKSPACE = REPO_ROOT / "images" / "workspace" / "Dockerfile"
 CHECK = BUILD / "check_component_ranges.py"
 # The release locked (verified on 2026-12-22: the tag v0.3.0 is this commit; it replaces
 # v0.1.0.dev15, 3f0af92).
@@ -229,7 +234,8 @@ def test_the_shipped_file_list():
     """The package and what its build reads, and the Claude Code plugin directory for the
     workspace's seed (build/seed_marketplace.py; setuptools finds packages under src only)."""
     assert sc.read_file_list(BUILD / "components" / "compliance.files") == [
-        "src/bpc", "pyproject.toml", "README.md", "LICENSE", "NOTICE", "plugin"]
+        "src/bpc", "pyproject.toml", "README.md", "LICENSE", "NOTICE",
+        "deploy/constraints.txt", "plugin"]
 
 
 def test_install_script_is_posix_sh_and_clean_under_shellcheck():
@@ -252,11 +258,94 @@ def test_install_script_refuses_a_foreign_staging(tmp_path):
 
 def test_install_script_checks_ranges_removes_build_tools_and_keeps_no_pip():
     text = SCRIPT.read_text()
+    assert '4:) reqs=compliance.requirements.txt tools="setuptools wheel" ;;' in text
+    assert ('5:client) reqs=compliance-client.requirements.txt '
+            'tools="setuptools wheel packaging" ;;') in text
     assert ('python3 -I "$B/check_component_ranges.py" "$SRC/pyproject.toml" \\\n'
-            '  "$B/components/compliance.requirements.txt" --extra server') in text
+            '    "$B/components/$reqs" --extra server') in text
     assert "--require-hashes --only-binary=:all: --no-deps" in text
     assert "--no-build-isolation --no-deps --no-index" in text
-    assert re.search(r"pip uninstall --yes setuptools wheel pip\b", text)
+    assert "pip uninstall --yes $tools pip\n" in text
     assert '[ -z "$left" ] || die "a build tool is still in the venv: $left"' in text
     # The server's modules import with the venv's Python before the stage ends.
     assert "import bpc.server.app, bpc.server.cli" in text
+
+
+# --- bpc in the workspace image -----------------------------------------------------------------
+
+
+def blocks(path: Path) -> dict[str, str]:
+    """Each locked package's lines: its wheel names, its pin and its hashes."""
+    found = re.findall(r"^(# ([a-z0-9-]+): aarch64 \S+\.whl; x86_64 \S+\.whl\n\2==\S+ \\\n"
+                       r"(?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)", path.read_text(), re.M)
+    return {name: block for block, name in found}
+
+
+def test_the_client_lock_is_the_server_lock_without_the_servers_packages():
+    client, server = blocks(CLIENT_REQS), blocks(REQS)
+    assert set(client) == {"cffi", "cryptography", "packaging", "pycparser", "setuptools",
+                           "wheel"}
+    assert set(ccp.locked_pins(CLIENT_REQS)) == set(client)
+    for name, block in client.items():
+        assert block == server[name], f"{name} is not what bpcd's venv has"
+
+
+def test_the_client_lock_meets_the_base_ranges(tmp_path):
+    (tmp_path / "pyproject.toml").write_text(pyproject(DECLARED))
+    proc = subprocess.run([sys.executable, "-I", str(CHECK), str(tmp_path / "pyproject.toml"),
+                           str(CLIENT_REQS)], capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert "3 declared requirements (build-system, dependencies) are met" in proc.stdout
+
+
+def test_the_workspace_image_builds_bpc_from_the_locked_commit_and_puts_it_on_path():
+    text = WORKSPACE.read_text()
+    flat = re.sub(r"\s+", " ", text.replace("\\\n", " "))
+    assert re.findall(r"^ARG COMPLIANCE_COMMIT=([0-9a-f]{40})$", text, re.M) == [COMMIT]
+    assert ('sh /tmp/bp-build/components/compliance.sh /tmp/bp-src/compliance /opt/bp/compliance '
+            '"$COMPLIANCE_COMMIT" /tmp/bp-build client') in flat
+    copy = flat.index("COPY --from=plugins /opt/bp/compliance /opt/bp/compliance")
+    link = flat.index("ln -s /opt/bp/compliance/venv/bin/bpc /usr/local/bin/bpc;")
+    assert copy < link < flat.index("/usr/local/bin/bpc dossier --help >/dev/null;")
+    assert "/opt/bp/libexec/bp-bpc-link" in flat
+
+
+def client_source(tmp_path: Path, digest: str) -> Path:
+    """A staged component whose plugin pins the digest "a"*64 and whose own is DIGEST."""
+    src = tmp_path / "src"
+    (src / "plugin" / "lib").mkdir(parents=True)
+    (src / "COMMIT").write_text("1" * 40 + "\n")
+    (src / "pyproject.toml").write_text(pyproject(DECLARED))
+    (src / "plugin" / "bpc.lock").write_text(f"tag v0.3.0\nsource-sha256 {'a' * 64}\n")
+    (src / "plugin" / "lib" / "source_digest.py").write_text(f"print({digest!r})\n")
+    return src
+
+
+def run_script(*args: str) -> subprocess.CompletedProcess:
+    env = {**os.environ, "PATH": f"{Path(sys.executable).parent}:{os.environ['PATH']}"}
+    return subprocess.run(["sh", str(SCRIPT), *args], capture_output=True, text=True,
+                          timeout=60, env=env)
+
+
+def test_the_client_install_refuses_a_source_its_plugin_does_not_pin(tmp_path):
+    src, dest = client_source(tmp_path, "b" * 64), tmp_path / "dest"
+    proc = run_script(str(src), str(dest), "1" * 40, str(BUILD), "client")
+    assert proc.returncode == 1
+    assert f"the staged source has sha256 {'b' * 64}, but its plugin pins {'a' * 64}" in proc.stderr
+    assert not dest.exists()
+
+
+def test_the_install_script_knows_only_the_client_as_a_part(tmp_path):
+    proc = run_script(str(tmp_path), str(tmp_path / "dest"), "1" * 40, str(BUILD), "all")
+    assert proc.returncode == 1 and "BUILD_DIR [client]" in proc.stderr
+
+
+def test_the_staged_source_is_the_one_the_plugin_pins():
+    """What the plugin's launcher would fetch from github.com is what the image installs."""
+    src = REPO_ROOT / ".build" / "components" / "compliance"
+    if not (src / "deploy" / "constraints.txt").is_file():
+        pytest.skip("compliance is not staged (.build/components/compliance)")
+    want = re.search(r"^source-sha256\s+(\S+)$", (src / "plugin/bpc.lock").read_text(), re.M)
+    proc = subprocess.run([sys.executable, "-I", "-B", str(src / "plugin/lib/source_digest.py"),
+                           str(src)], capture_output=True, text=True, timeout=60)
+    assert proc.stdout.strip() == want.group(1), proc.stderr

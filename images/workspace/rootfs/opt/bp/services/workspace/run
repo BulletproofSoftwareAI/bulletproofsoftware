@@ -9,7 +9,8 @@
 #      /opt/bp/etc/claude-code.lock pins (current link, size, SHA-256); a wrong one stops the
 #      terminal; none at all (a test stack, which scales claude-install to 0) does not;
 #   3. bp-claude-seed, then bp-claude-plugins and bp-claude-mcp (both skipped without
-#      Claude Code; bp-claude-mcp registers memory's MCP server, F3); a failure of any is the
+#      Claude Code; bp-claude-mcp registers memory's MCP server, F3), and bp-bpc-link, which
+#      points the compliance plugin's launcher at the image's bpc; a failure of any is the
 #      light's amber reason, with the program's stderr line, and the terminal still starts:
 #      the user can see and repair it from there;
 #   4. exec ttyd with a constant argv and a fixed environment (env -i): its command is
@@ -33,6 +34,7 @@ CHECK=/opt/bp/services/workspace/data/check
 SEED=/opt/bp/libexec/bp-claude-seed
 PLUGINS=/opt/bp/libexec/bp-claude-plugins
 MCP=/opt/bp/libexec/bp-claude-mcp
+BPC=/opt/bp/libexec/bp-bpc-link
 TTYD=/opt/bp/libexec/ttyd
 LOGIN=/opt/bp/libexec/bp-login-shell
 WORK=/work
@@ -87,6 +89,7 @@ else
 	printf 'skipped: Claude Code is not installed\n' >"$STATE/plugins"
 	printf 'skipped: Claude Code is not installed\n' >"$STATE/mcp"
 fi
+step bpc "$BPC"
 
 cd "$WORK" || hold "cannot enter $WORK"
 printf 'ready\n' >"$STATE/phase"
