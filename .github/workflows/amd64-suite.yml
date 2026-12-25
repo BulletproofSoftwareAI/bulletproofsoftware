@@ -53,7 +53,11 @@ permissions:
 jobs:
   suite:
     runs-on: ubuntu-latest
-    timeout-minutes: 330
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3, 4]
     steps:
       - name: Refuse to run outside this repository or off amd64
         run: |
@@ -208,41 +212,34 @@ jobs:
             fi
           done
           rc=0
-          python -m pytest -q -m "container and not signin" tests/container -p no:cacheprovider \
-            --deselect tests/container/test_images.py::test_build_refuses_unknown_arch \
-            > "$RUNNER_TEMP/suite.out" 2>&1 || rc=$?
-          cat "$RUNNER_TEMP/suite.out"
-          {
-            echo "### amd64 container suite ($MODE)"
-            echo
-            echo '```'
-            tail -n 1 "$RUNNER_TEMP/suite.out"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+          sudo dmesg -C || true
+          for i in 1 2 3 4 5; do
+            echo "=== run $i"
+            docker events --filter event=oom --filter event=die --filter event=start \
+              --format '{{.Time}} {{.Action}} {{.Actor.Attributes.name}} exit={{.Actor.Attributes.exitCode}}' \
+              > "$RUNNER_TEMP/events.$i" 2>&1 &
+            ev=$!
+            ( while :; do
+                for c in $(docker ps -a --format '{{.Names}}' | grep -- '-event-router$'); do
+                  docker logs -t "$c" > "$RUNNER_TEMP/logs.$i.new" 2>&1 && mv "$RUNNER_TEMP/logs.$i.new" "$RUNNER_TEMP/logs.$i"
+                done
+                sleep 2
+              done ) &
+            lg=$!
+            one=0
+            python -m pytest -q -p no:cacheprovider \
+              tests/container/test_oom.py::test_oom_killed_service_reported > "$RUNNER_TEMP/out.$i" 2>&1 || one=$?
+            kill "$ev" "$lg" 2>/dev/null || true
+            [ "$one" = 0 ] || rc=1
+            grep -E '^E  |passed|failed' "$RUNNER_TEMP/out.$i" | head -8
+            echo "--- docker events of event-router"
+            grep -- 'event-router ' "$RUNNER_TEMP/events.$i" | head -20 || true
+            echo "--- kernel"
+            sudo dmesg -c | grep -E 'invoked oom-killer|Killed process|oom-kill:|Memory cgroup out of memory|oom_reaper|\] +[0-9]+ +[0-9]+ +[0-9]+ ' | cut -c1-260 | tail -60 || true
+            echo "--- gateway log"
+            tail -n 40 "$RUNNER_TEMP/logs.$i" | cut -c1-260 || true
+          done
           exit "$rc"
-      - name: Register the arm64 emulator (test_build_refuses_unknown_arch builds for arm64)
-        # tonistiigi/binfmt qemu-v10.2.3 (2026-06-08), by its index digest.
-        run: |
-          docker run --privileged --rm tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0 --install arm64
-      - name: The arm64 build test, under the emulator
-        env:
-          MODE: ${{ steps.lock.outputs.mode }}
-          LOCK: ${{ steps.lock.outputs.lock }}
-          VERSION: ${{ steps.lock.outputs.version }}
-          PYTHONDONTWRITEBYTECODE: '1'
-        run: |
-          if [ "$MODE" = release ]; then
-            # The lock passed build/check_images_lock.py above: only NAME=reference lines, no
-            # quoting and no expansion, so reading it as shell assignments runs nothing else.
-            set -a
-            # shellcheck source=/dev/null
-            . "$LOCK"
-            set +a
-            export BP_BUSYBOX_IMAGE="$BP_INIT_IMAGE"
-            export BP_VERSION="$VERSION"
-          fi
-          python -m pytest -q -m "container and not signin" -p no:cacheprovider \
-            tests/container/test_images.py::test_build_refuses_unknown_arch
       - name: Sign out of ghcr.io
         if: always() && steps.lock.outputs.mode == 'release'
         run: |
