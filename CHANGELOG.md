@@ -28,6 +28,11 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - The band says "Live" only when the run's last update is at most a day old; otherwise it says how long ago that was.
 - Milestones have short names, with the full name on hover and focus. Gates are below the milestones, in plain words.
 
+### Fixed
+
+- Terminal page: marked text no longer stays marked when you type or paste.
+- Terminal page: the screen gets shorter again after the window was tall, and it follows the last size when you drag the window.
+
 ### Good to know
 
 - The forecast needs hour estimates and finished work of the last 14 days, and does not predict time spent waiting for decisions.
