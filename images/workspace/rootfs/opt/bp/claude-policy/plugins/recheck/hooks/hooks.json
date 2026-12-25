@@ -1,0 +1,4 @@
+{
+  "description": "Judges the final input of a tool call with the managed guards",
+  "modules": ["./register.js"]
+}

@@ -39,8 +39,16 @@ Usage:
       - the managed `env` pins each variable of HOOK_ENV to its value (the hook shell's PATH,
         SHELL, CLAUDE_CODE_SHELL and CLAUDE_CODE_SHELL_PREFIX, and the loader and shell
         start-up variables), so no lower settings file can choose, wrap or load the hooks' shell.
-      So none of the image's users (7300, 7400, 7401) can change a guard, the launcher or the
-      directories they are in, a guard copy is byte for byte governance's at the locked commit,
+      - opt/bp/claude-policy holds exactly POLICY_FILES in directories of UID, 0755, each a
+        regular file with one link, owned by UID, 0644, and opt/bp/libexec/bp-hook-list is
+        UID's, 0755; the recheck mod's GUARDS are the managed registrations (name and matcher,
+        in order), its limit is longer than the launcher's, and the managed file allows, adds,
+        enables and prepends that mod, with the built-in sec-default kept after it.
+      - each guard that judges Bash calls uses its input exactly as BASH_READS lists. The mod does
+        not judge a Bash call again while its command is the same, so a guard that starts to read
+        another field must fail here: change the mod first, then the list.
+      So none of the image's users (7300, 7400, 7401) can change a guard, the launcher, the
+      recheck mod or the directories they are in, a guard copy is byte for byte governance's at the locked commit,
       and the managed file starts exactly the launcher on exactly the shipped guards.
 
 Exit codes: 0 done; 1 refused; 2 usage, an unreadable file or a malformed plan.
@@ -107,6 +115,55 @@ HOOK_ENV = {
 DIR_MODE = stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
 FILE_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP | stat.S_IROTH
 LAUNCHER_MODE = 0o755
+# The mod that runs the guards again on a call a person's own hook changed (gap G7), and the
+# program that lists such hooks. The mod counts as the organisation's only from a folder that
+# nobody but root can change, with the managed settings below.
+POLICY_DIR = "/opt/bp/claude-policy"
+POLICY_MARKET = "bulletproof-policy"
+RECHECK = "recheck@" + POLICY_MARKET
+RECHECK_JS = "plugins/recheck/hooks/register.js"
+POLICY_FILES = (".claude-plugin/marketplace.json", "plugins/recheck/.claude-plugin/plugin.json",
+                "plugins/recheck/hooks/hooks.json", RECHECK_JS)
+HOOK_LIST = "/opt/bp/libexec/bp-hook-list"
+# prependPlugins replaces Claude Code's own list, so its built-in guard must be named too.
+PREPENDED = [RECHECK, "sec-default@builtin"]
+# Every use of `payload` and `tool_input` in the guards that judge Bash calls. Of a Bash call
+# they read only `command`; the other fields are those of the memory tools (destructive-action).
+BASH_READS = {
+    "destructive_action_guard.py": (
+        "(payload.get('tool_input') or {}).get('command', '')",
+        "isinstance(tool_input, dict)",
+        "isinstance(tool_input, dict)",
+        "json.dumps(tool_input)[:300]",
+        "memory_curation_verdict(low, tool_input)",
+        "payload.get('tool_input') or {}",
+        "payload.get('tool_name') or ''",
+        "record_child_curation(tool, tool_input)",
+        "tool_input.get('confirm')",
+        "tool_input.get('confirm')",
+        "tool_input.get('memory_ids')",
+        "tool_input.get('memory_ids')",
+        "tool_input.get('mode') or ''",
+        "tool_input.get('mode') or ''",
+        "tool_input.get('query')",
+        "tool_input.get('query')",
+    ),
+    "install_gate_guard.py": (
+        "isinstance(payload, dict)",
+        "isinstance(tool_input, dict)",
+        "payload.get('cwd') or ''",
+        "payload.get('session_id') or ''",
+        "payload.get('tool_input')",
+        "payload.get('tool_name')",
+        "tool_input.get('command')",
+    ),
+    "secret_output_guard.py": (
+        "payload.get('tool_input') or {}",
+        "payload.get('tool_name')",
+        "tool_input.get('command', '')",
+        "{**tool_input, 'command': wrapped}",
+    ),
+}
 MAX_JSON_BYTES = 1024 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -342,6 +399,83 @@ def check_registration(managed: dict, guards: dict, launcher_limit: float,
     return bad
 
 
+def check_recheck(root: Path, managed: dict, launcher_limit: float, owner: int) -> list:
+    """The recheck mod is in place, nobody but OWNER can change it, it runs the same guards as
+    the managed hooks and the managed settings load it as the organisation's."""
+    bad: list = []
+    policy = at(root, POLICY_DIR)
+    dirs = {str(d) for f in POLICY_FILES for d in Path(f).parents}
+    for name in sorted(dirs):
+        check_chain(root, os.path.join(POLICY_DIR, name), owner, bad)
+    for name in POLICY_FILES:
+        check_node(policy / name, owner, "file", FILE_MODE, bad)
+    held = {str(p.relative_to(policy)) for p in policy.rglob("*")}
+    extra = sorted(held - set(POLICY_FILES) - dirs)
+    if extra:
+        bad.append(f"{policy} also holds {extra}")
+    check_node(at(root, HOOK_LIST), owner, "file", LAUNCHER_MODE, bad)
+    if bad:
+        return bad
+    text = (policy / RECHECK_JS).read_text(encoding="utf-8")
+    listed = re.search(r"^const GUARDS = (\[$.*?^\])$", text, re.M | re.S)
+    limit = re.search(r"^const TIMEOUT_MS = (\d+)$", text, re.M)
+    try:
+        guards = json.loads(listed.group(1)) if listed else None
+    except ValueError:
+        guards = None
+    armed = [[e["hooks"][0]["command"].rsplit(" ", 1)[-1], e["matcher"]]
+             for e in managed["hooks"][EVENT]]
+    if guards != armed:
+        bad.append(f"the recheck mod runs {guards}, the managed hooks {armed}")
+    if not limit or int(limit.group(1)) <= launcher_limit * 1000:
+        bad.append("the recheck mod's TIMEOUT_MS is not above the launcher's own limit")
+    source = {"source": "directory", "path": POLICY_DIR}
+    if source not in managed.get("strictKnownMarketplaces", []):
+        bad.append(f"the managed file does not allow the marketplace {POLICY_DIR}")
+    if managed.get("extraKnownMarketplaces") != {POLICY_MARKET: {"source": source}}:
+        bad.append(f"the managed file does not add exactly the marketplace {POLICY_MARKET}")
+    if managed.get("enabledPlugins") != {RECHECK: True}:
+        bad.append(f"the managed file does not enable exactly {RECHECK}")
+    if managed.get("prependPlugins") != PREPENDED:
+        bad.append(f"the managed file does not prepend exactly {PREPENDED}")
+    return bad
+
+
+def input_uses(source: str) -> list:
+    """Every use of the names `payload` and `tool_input`, with the reads chained to it."""
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) \
+                and node.id in ("payload", "tool_input"):
+            use = parent[node]
+            while isinstance(use, ast.Attribute) or isinstance(
+                    parent[use], (ast.Attribute, ast.BoolOp, ast.Subscript)):
+                use = parent[use]
+            out.append(ast.unparse(use))
+    return sorted(out)
+
+
+def check_reads(guard_dir: Path, managed: dict, guards: dict) -> list:
+    """The managed registrations are already checked."""
+    judging = {guards[entry["hooks"][0]["command"].split()[-1]] for entry in managed["hooks"][EVENT]
+               if entry["matcher"] == "" or "Bash" in entry["matcher"].split("|")}
+    if judging != set(BASH_READS):
+        return [f"the guards that judge Bash calls are {sorted(judging)}, not those of BASH_READS"]
+    bad = []
+    for name in sorted(judging):
+        try:
+            uses = input_uses((guard_dir / name).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            bad.append(f"cannot read guards/{name}: {exc}")
+            continue
+        if uses != sorted(BASH_READS[name]):
+            changed = sorted(set(uses) ^ set(BASH_READS[name])) or "the same uses, in other numbers"
+            bad.append(f"guards/{name} uses its input in another way than BASH_READS: {changed}")
+    return bad
+
+
 def positive(value: object) -> bool:
     """A finite int or float above 0 (not a bool, not a string)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) \
@@ -391,8 +525,13 @@ def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
                     bad.append(f"the launcher's {n} ({value!r}) is not a number greater than 0")
             if all(positive(v) for v in limits):
                 timeout_s, reap_s = limits
-                bad += check_registration(managed, guards, timeout_s + 2 * reap_s,
-                                          documented_matchers(staged / "guards" / "README.md"))
+                limit = timeout_s + 2 * reap_s
+                wrong = check_registration(managed, guards, limit,
+                                           documented_matchers(staged / "guards" / "README.md"))
+                bad += wrong
+                if not wrong:  # it reads the registrations just checked
+                    bad += check_recheck(root, managed, limit, owner)
+                    bad += check_reads(guard_dir, managed, guards)
     libraries = documented_libraries(staged / "guards" / "README.md")
     for name in LIBRARIES:
         if name not in libraries:

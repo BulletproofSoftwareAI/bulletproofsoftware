@@ -3,7 +3,26 @@
     {
       "source": "directory",
       "path": "/opt/bp/claude-seed/marketplace"
+    },
+    {
+      "source": "directory",
+      "path": "/opt/bp/claude-policy"
     }
+  ],
+  "extraKnownMarketplaces": {
+    "bulletproof-policy": {
+      "source": {
+        "source": "directory",
+        "path": "/opt/bp/claude-policy"
+      }
+    }
+  },
+  "enabledPlugins": {
+    "recheck@bulletproof-policy": true
+  },
+  "prependPlugins": [
+    "recheck@bulletproof-policy",
+    "sec-default@builtin"
   ],
   "allowedMcpServers": [
     {

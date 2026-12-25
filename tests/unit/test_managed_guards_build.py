@@ -68,7 +68,7 @@ def write(path: Path, data: bytes | str, mode: int = 0o644) -> Path:
 def make_staged(where: Path) -> Path:
     write(where / "COMMIT", governance_commit() + "\n")
     for name in FILES:
-        write(where / "guards" / name, f"# governance guards/{name}\nprint('x')\n")
+        write(where / "guards" / name, "\n".join([f"# governance guards/{name}", "print('x')", *mg.BASH_READS.get(name, ())]) + "\n")
     write(where / "guards" / "README.md", README)
     return where
 
@@ -76,6 +76,15 @@ def make_staged(where: Path) -> Path:
 def fix_dirs(root: Path) -> None:
     for d, dirs, _ in os.walk(root):
         os.chmod(d, 0o755)
+
+
+def write_policy(root: Path) -> None:
+    """The recheck mod and the hook list, as `COPY rootfs/ /` places them."""
+    for name in mg.POLICY_FILES:
+        write(root / "opt/bp/claude-policy" / name,
+              (ROOTFS / "opt/bp/claude-policy" / name).read_bytes())
+    write(root / "opt/bp/libexec/bp-hook-list",
+          (ROOTFS / "opt/bp/libexec/bp-hook-list").read_bytes(), 0o755)
 
 
 def make_image(tmp_path: Path, staged: Path) -> Path:
@@ -92,6 +101,7 @@ def make_image(tmp_path: Path, staged: Path) -> Path:
           (ROOTFS / "etc" / "claude-code" / "managed-settings.json").read_bytes())
     for name in FILES:
         write(root / mg.SEED_GUARDS.lstrip("/") / name, (staged / "guards" / name).read_bytes())
+    write_policy(root)
     fix_dirs(root)
     return root
 
@@ -198,6 +208,29 @@ def test_verify_passes_on_the_staged_component_when_present(tmp_path):
 
 
 # --- verify refuses ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name, old, new", [
+    ("destructive_action_guard.py", "(payload.get('tool_input') or {}).get('command', '')",
+     "(payload.get('tool_input') or {}).get('description', '')"),
+    ("secret_output_guard.py", "print('x')", "tool_input.get('run_in_background')"),
+    ("secret_output_guard.py", "print('x')", "tool_input['timeout']"),
+    ("install_gate_guard.py", "print('x')", "other = tool_input"),
+    ("install_gate_guard.py", "print('x')", "judge(payload)"),
+])
+def test_a_bash_guard_that_reads_more_than_the_command_fails_the_build(tmp_path, name, old, new):
+    """The recheck mod does not run the guards again on a Bash call whose command is unchanged."""
+    staged = make_staged(tmp_path / "staged")
+    guard = staged / "guards" / name
+    assert old in guard.read_text()
+    guard.write_text(guard.read_text().replace(old, new))
+    assert refused(verify(staged, make_image(tmp_path, staged)), "uses its input in another way")
+
+
+def test_a_new_bash_guard_needs_its_reads_listed(staged, image, monkeypatch):
+    reads = {k: v for k, v in mg.BASH_READS.items() if k != "install_gate_guard.py"}
+    monkeypatch.setattr(mg, "BASH_READS", reads)
+    assert refused(verify(staged, image), "BASH_READS")
 
 
 def test_a_copy_that_differs_from_the_staged_file_fails_the_build(staged, image):
@@ -392,6 +425,49 @@ def test_a_managed_hook_list_that_is_not_exactly_the_guards_fails_the_build(stag
     assert refused(verify(staged, image), needle), (case, verify(staged, image))
 
 
+def _js(old, new):
+    def change(root):
+        p = root / "opt/bp/claude-policy" / mg.RECHECK_JS
+        text = p.read_text()
+        assert text.count(old) == 1, old
+        p.write_text(text.replace(old, new))
+    return change
+
+
+def _setting(key, value):
+    return lambda root: _managed(root, lambda m: m.__setitem__(key, value))
+
+
+# The recheck mod (gap G7): what stops it from judging, or from counting as the organisation's.
+RECHECK_BREAKS = {
+    "a guard fewer": (_js(',\n  ["install-gate", "Bash"]', ""), "the recheck mod runs"),
+    "another matcher": (_js('["secret-output", "Bash"]', '["secret-output", "Write"]'),
+                        "the recheck mod runs"),
+    "too short a limit": (_js("TIMEOUT_MS = 28000", "TIMEOUT_MS = 24000"), "TIMEOUT_MS"),
+    "a missing file": (lambda r: (r / "opt/bp/claude-policy" / mg.RECHECK_JS).unlink(),
+                       "is missing"),
+    "a writable file": (lambda r: (r / "opt/bp/claude-policy" / mg.RECHECK_JS).chmod(0o664),
+                        "has mode 0664"),
+    "a writable folder": (lambda r: (r / "opt/bp/claude-policy/plugins").chmod(0o775),
+                          "has mode 0775"),
+    "an extra file": (lambda r: write(r / "opt/bp/claude-policy/plugins/x.js", b""),
+                      "also holds ['plugins/x.js']"),
+    "no list program": (lambda r: (r / "opt/bp/libexec/bp-hook-list").unlink(), "is missing"),
+    "marketplace not allowed": (_setting("strictKnownMarketplaces", []), "does not allow"),
+    "marketplace not added": (_setting("extraKnownMarketplaces", {}), "does not add"),
+    "not enabled": (_setting("enabledPlugins", {mg.RECHECK: False}), "does not enable"),
+    "built-in guard dropped": (_setting("prependPlugins", [mg.RECHECK]), "does not prepend"),
+}
+
+
+@pytest.mark.parametrize("case", sorted(RECHECK_BREAKS))
+def test_a_recheck_mod_that_would_not_judge_fails_the_build(staged, image, case):
+    assert verify(staged, image) == []
+    change, needle = RECHECK_BREAKS[case]
+    change(image)
+    assert refused(verify(staged, image), needle), (case, verify(staged, image))
+
+
 # What reaches a managed hook's shell before `env -i` clears it, as the managed file pins it
 # (tests/unit/test_managed_settings.py HOOK_ENV has the reasons).
 HOOK_ENV = {
@@ -521,6 +597,7 @@ def test_the_command_line_installs_verifies_and_refuses(staged, tmp_path):
           (ROOTFS / "etc/claude-code/managed-settings.json").read_bytes())
     for name in FILES:
         write(root / mg.SEED_GUARDS.lstrip("/") / name, (staged / "guards" / name).read_bytes())
+    write_policy(root)
     fix_dirs(root)
     proc = cli("verify", staged, root, PLAN, "--owner", os.getuid())
     assert proc.returncode == 0, proc.stderr
@@ -569,6 +646,9 @@ def test_the_image_installs_and_verifies_the_guards_from_the_staged_component():
     assert step.index("chown 0:0 /opt/bp/libexec/bp-guard-run") < step.index(install) \
         < step.index(verify_)
     assert "--owner" not in step
+    for part in ("chown 0:0 /opt/bp/libexec/bp-hook-list; chmod 0755 /opt/bp/libexec/bp-hook-list;",
+                 "chown -R 0:0 /opt/bp/claude-policy;"):
+        assert part in step and step.index(part) < step.index(verify_), part
     managed = next(i for i, r in enumerate(runs) if "/etc/claude-code/managed-settings.json" in r
                    and "chmod 0644" in r)
     seed = next(i for i, r in enumerate(runs) if "seed_marketplace.py verify" in r)

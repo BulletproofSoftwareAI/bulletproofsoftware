@@ -65,6 +65,11 @@ CODEHARDENER = {"CODEHARDENER_URL": "http://codehardener:4000", "CODEHARDENER_CO
 # hold only keys from this table. Nested keys are written with a dot.
 CONFIRMED_KEYS = {
     "strictKnownMarketplaces": list,
+    # These three: Claude Code's pages for mods and managed settings, read for 2.1.317
+    # (2026-12-24), not the S0 facts.
+    "extraKnownMarketplaces": dict,
+    "enabledPlugins": dict,
+    "prependPlugins": list,
     "blockedMarketplaces": list,
     "allowedMcpServers": list,
     "deniedMcpServers": list,
@@ -202,11 +207,17 @@ HOOK_ENV = {
 # conductor's agents and governance's guards use (mcp__bulletproof-memory__*).
 MEMORY_MCP_COMMAND = "/opt/bp/libexec/bp-memory-mcp"
 MEMORY_MCP_NAME = "bulletproof-memory"
+POLICY = {"source": "directory", "path": "/opt/bp/claude-policy"}
+RECHECK = "recheck@bulletproof-policy"
 
 EXPECTED = {
     "strictKnownMarketplaces": [
         {"source": "directory", "path": SEEDED_MARKETPLACE},
+        POLICY,
     ],
+    "extraKnownMarketplaces": {"bulletproof-policy": {"source": POLICY}},
+    "enabledPlugins": {RECHECK: True},
+    "prependPlugins": [RECHECK, "sec-default@builtin"],
     "allowedMcpServers": [
         {"serverCommand": [MEMORY_MCP_COMMAND]},
     ],
@@ -266,13 +277,13 @@ def settings() -> dict:
 def key_paths(node: object, prefix: str = "") -> list[str]:
     """Every object key in the document, as a dotted path; `env`'s own keys are left out (they
     are variable names, not settings keys), and so are `hooks`' (event names, checked exactly by
-    test_the_guards_are_registered_exactly)."""
+    test_the_guards_are_registered_exactly) and the two plugin tables' (names)."""
     out = []
     if isinstance(node, dict):
         for k, v in node.items():
             path = f"{prefix}{k}"
             out.append(path)
-            if path not in ("env", "hooks"):
+            if path not in ("env", "hooks", "extraKnownMarketplaces", "enabledPlugins"):
                 out += key_paths(v, path + ".")
     elif isinstance(node, list):
         for item in node:
@@ -341,16 +352,16 @@ def test_values_are_exactly_the_expected_ones(settings):
     assert MANAGED.read_text(encoding="utf-8") == json.dumps(EXPECTED, indent=2) + "\n"
 
 
-def test_the_marketplace_allow_list_is_the_one_seeded_marketplace(settings):
-    """One entry, a `directory` source for the marketplace seeded in the image (S5), by its
-    absolute path. No pattern entry (`hostPattern`, `pathPattern`, a `github` owner wildcard)
-    that could admit a second marketplace, and no network source. An empty list would block
+def test_the_marketplace_allow_list_is_the_two_of_the_image(settings):
+    """Two entries, each a `directory` source by its absolute path: the marketplace seeded in the
+    image (S5) and the recheck mod's (gap G7). No pattern entry (`hostPattern`, `pathPattern`, a `github` owner wildcard)
+    that could admit another marketplace, and no network source. An empty list would block
     the Bulletproof marketplace too; a missing key would allow every marketplace."""
     entries = settings["strictKnownMarketplaces"]
-    assert len(entries) == 1, entries
-    assert entries[0] == {"source": "directory", "path": SEEDED_MARKETPLACE}
-    path = entries[0]["path"]
-    assert path.startswith("/") and Path(path).as_posix() == path and ".." not in path.split("/")
+    assert entries == [{"source": "directory", "path": SEEDED_MARKETPLACE}, POLICY]
+    for path in (entry["path"] for entry in entries):
+        assert path.startswith("/") and Path(path).as_posix() == path
+        assert ".." not in path.split("/")
     assert "blockedMarketplaces" not in settings
 
 
@@ -358,7 +369,7 @@ SEED = "/opt/bp/claude-seed"
 
 
 def test_the_marketplace_entry_is_where_the_seed_puts_it(settings, tmp_path):
-    """Cross-check of slices S4 and S5 (added with their merge). The managed entry is exactly
+    """Cross-check of slices S4 and S5 (added with their merge). Its managed entry is exactly
     `{"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}`, and that directory is
     the one S5's seed holds the marketplace in, by every step that places it:
     - the image builds the seed at SEED in its builder stage, copies it to the same path in the
@@ -369,8 +380,8 @@ def test_the_marketplace_entry_is_where_the_seed_puts_it(settings, tmp_path):
     - bp-claude-plugins adds SEED/marketplace, with SEED the same constant.
     A seed moved by one of them and not the managed file would make Claude Code refuse the
     Bulletproof marketplace itself (strictKnownMarketplaces admits only the listed path)."""
-    assert settings["strictKnownMarketplaces"] == [
-        {"source": "directory", "path": "/opt/bp/claude-seed/marketplace"}]
+    assert settings["strictKnownMarketplaces"][0] == {
+        "source": "directory", "path": "/opt/bp/claude-seed/marketplace"}
     assert SEEDED_MARKETPLACE == f"{SEED}/marketplace"
 
     joined = re.sub(r"\\\n", " ", dockerfile())
@@ -633,16 +644,15 @@ def test_the_hooks_lock_is_not_set(settings):
     The second part fails. Under the lock only managed hooks, and hooks of plugins that managed
     settings force-enable, run (claim 2: "Force-enabled managed plugins still run; user, project
     and local hooks do not"). The six Bulletproof plugins are installed by bp at user scope
-    (bp-claude-plugins), and force-enabling them (managed `enabledPlugins`) is not a key the
-    facts file confirms. So the lock would silence context-guard's, the conductor's,
+    (bp-claude-plugins), and the managed file force-enables only the recheck mod. So the lock would silence context-guard's, the conductor's,
     validation-gate's and governance's own hooks, and narrow the status line to managed settings.
 
     What that costs, recorded for the owner: bp can add hooks of its own (user, project, local).
     It cannot remove or disable the managed ones: only managed settings can disable managed
     hooks (claim 2), so bp's `disableAllHooks: true` leaves them running, and on PreToolUse a
-    deny from any hook wins over an allow (hooks page: deny > defer > ask > allow). Not
-    documented in the facts file: what Claude Code runs when a user hook returns an
-    `updatedInput` rewriting the call that a managed guard saw and passed. Task 4.6 records it.
+    deny from any hook wins over an allow (hooks page: deny > defer > ask > allow). A hook that
+    rewrites a call after the managed guards passed it is judged by the recheck mod
+    (tests/unit/test_personal_hooks.py).
 
     disableAllHooks is never set here: in the managed file it would turn off the managed guards."""
     for key in NOT_SET | NEVER:

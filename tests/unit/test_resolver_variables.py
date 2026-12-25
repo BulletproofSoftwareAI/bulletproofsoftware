@@ -186,6 +186,7 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/libexec/bp-claude-plugins": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-claude-seed": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-guard-run": NO_CREDENTIAL,
+    f"{WORKSPACE}/libexec/bp-hook-list": NO_CREDENTIAL,
     # F2: it reads Code Hardener's key (through secretfile) into the shell's environment and
     # opens no connection itself; ttyd starts it with a fixed environment (services/workspace/run).
     f"{WORKSPACE}/libexec/bp-login-shell": LOCAL,
