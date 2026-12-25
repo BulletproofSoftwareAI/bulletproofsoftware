@@ -1,0 +1,507 @@
+"""PRDs, product requirements documents (docs/design/prd-tool.md): the versions this app keeps,
+the approval, and the approved text handed to the workspace.
+
+    /data/bphome/prd/<id>.json      one document's record: its title, the project's folder, every
+                                    version with its SHA-256, and the approval
+    /data/bphome/prd/<id>.v0001.md  a version's text, never changed afterwards
+    /data/approvals/decisions/prd-<id>.json
+                                    the approved version for the workspace, which mounts that
+                                    directory read-only: bp-prd (images/workspace) checks it and
+                                    places it in the project
+
+The record is the truth here. The workspace's file is made from it after an approval, after a
+withdrawal and at every start (sync), so a lost or stray one is put right. A version is used only
+while it has the SHA-256 that its record names. The page is prdpage.py.
+"""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+import os
+import re
+import secrets
+import stat
+import threading
+import time
+from dataclasses import dataclass
+from typing import Callable
+
+from .markdown import invisible, name_of
+from .store import Store, StoreError
+
+DIRECTORY = "prd"
+SCHEMA = "bp-prd/1"
+HANDED_SCHEMA = "bp-prd-approved/1"
+# 0640: the workspace reads it through this app's group, as it reads a decision
+# (approvals.DECISION_MODE).
+HANDED_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP
+MAX_BYTES = 256 * 1024
+MAX_LINES = 10_000
+MAX_VERSIONS = 200
+MAX_DOCUMENTS = 100
+MAX_RECORD = 256 * 1024
+MAX_TITLE = 120
+MAX_NOTE = 200
+# The most changed lines that a comparison follows one by one. Beyond it the changed middle is
+# shown whole, the old lines and then the new ones.
+MAX_CHANGED = 1000
+CONTEXT = 3
+
+_ID = re.compile(r"[0-9a-f]{32}")
+_SHA = re.compile(r"[0-9a-f]{64}")
+_BY = re.compile(r"[A-Za-z0-9_-]{22}")
+_FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
+_NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
+_AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
+_HANDED = re.compile(r"prd-([0-9a-f]{32})\.json")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+class PrdRefused(Exception):
+    """Nothing was changed. ``line`` says why, for the page; ``kind`` is "malformed", "absent",
+    "damaged", "conflict" (a newer version exists), "unchanged", "full" or "changed" (not the
+    version that was shown)."""
+
+    def __init__(self, line: str, kind: str = "malformed"):
+        super().__init__(line)
+        self.line, self.kind = line, kind
+
+
+@dataclass(frozen=True)
+class Version:
+    n: int
+    sha256: str
+    size: int
+    saved: str
+    by: str
+    note: str
+
+
+@dataclass(frozen=True)
+class Approval:
+    version: int
+    sha256: str
+    at: str
+    by: str
+
+
+@dataclass(frozen=True)
+class Prd:
+    id: str
+    title: str
+    folder: str
+    name: str      # the file's name in the project, without .md; it never changes
+    created: str
+    versions: tuple[Version, ...]
+    approved: Approval | None
+
+    @property
+    def latest(self) -> Version:
+        return self.versions[-1]
+
+    @property
+    def state(self) -> str:
+        """ "draft", "approved" (the newest version is) or "changed" (an older one is)."""
+        if self.approved is None:
+            return "draft"
+        return "approved" if self.approved.version == self.latest.n else "changed"
+
+
+# --- what is taken -------------------------------------------------------------------------
+
+
+def clean(text: str) -> str:
+    """``text`` as it is stored: LF line ends, no byte-order mark, one line end at the end."""
+    text = text.removeprefix("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
+    if not text.strip():
+        raise PrdRefused("The document is empty. Write something first.")
+    text = text.rstrip("\n") + "\n"
+    try:
+        size = len(text.encode("utf-8"))
+    except UnicodeEncodeError:
+        raise PrdRefused("The document is not valid UTF-8 text.") from None
+    if size > MAX_BYTES:
+        raise PrdRefused(f"The document is larger than {MAX_BYTES // 1024} KiB. Move large parts "
+                         "into files of the project and name them here.")
+    if text.count("\n") > MAX_LINES:
+        raise PrdRefused(f"The document has more than {MAX_LINES:,} lines.")
+    found = _CONTROL.search(text)
+    if found:
+        line = text.count("\n", 0, found.start()) + 1
+        raise PrdRefused(f"Line {line} has a control character ({name_of(found[0])}). Remove it "
+                         "and save again.")
+    return text
+
+
+def _line(value: str, what: str, limit: int, empty: bool = False) -> str:
+    value = value.strip()
+    if not value and not empty:
+        raise PrdRefused(f"Enter {what}.")
+    if len(value) > limit:
+        raise PrdRefused(f"Shorten {what} to {limit} characters.")
+    if any(invisible(c) or c in "\n\t" for c in value):
+        raise PrdRefused(f"Use plain characters only for {what}.")
+    return value
+
+
+def _title(value: str) -> str:
+    return _line(value, "a title", MAX_TITLE)
+
+
+def _note(value: str) -> str:
+    return _line(value, "the note", MAX_NOTE, empty=True)
+
+
+def _folder(value: str) -> str:
+    if not _FOLDER.fullmatch(value.strip()):
+        raise PrdRefused("Enter the project's folder: its name in /work, with letters, digits, "
+                         "dots, dashes and underscores only.")
+    return value.strip()
+
+
+def _slug(title: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:56].strip("-") or "prd"
+
+
+# --- the documents -------------------------------------------------------------------------
+
+
+def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("a field twice")
+    return out
+
+
+def _parse(rid: str, data: bytes) -> Prd:
+    """The record in ``data``; an exception unless every field has its fixed shape."""
+    doc = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
+    if set(doc) != {"schema", "id", "title", "folder", "name", "created", "versions", "approved"} \
+            or doc["schema"] != SCHEMA or doc["id"] != rid:
+        raise ValueError("not a record of this document")
+    versions = tuple(Version(**v) for v in doc["versions"])
+    approved = None if doc["approved"] is None else Approval(**doc["approved"])
+    if not versions or not _AT.fullmatch(doc["created"]) or not _NAME.fullmatch(doc["name"]) \
+            or _title(doc["title"]) != doc["title"] or _folder(doc["folder"]) != doc["folder"]:
+        raise ValueError("a field")
+    for i, v in enumerate(versions, 1):
+        if type(v.n) is not int or v.n != i or not _SHA.fullmatch(v.sha256) \
+                or type(v.size) is not int or not 0 < v.size <= MAX_BYTES \
+                or not _AT.fullmatch(v.saved) or not _BY.fullmatch(v.by) \
+                or _note(v.note) != v.note:
+            raise ValueError("a version")
+    if approved is not None and (
+            type(approved.version) is not int or not 1 <= approved.version <= len(versions)
+            or versions[approved.version - 1].sha256 != approved.sha256
+            or not _AT.fullmatch(approved.at) or not _BY.fullmatch(approved.by)):
+        raise ValueError("the approval")
+    return Prd(rid, doc["title"], doc["folder"], doc["name"], doc["created"], versions, approved)
+
+
+class Prds:
+    """``store`` is the app's data directory, ``handover`` the directory the workspace reads.
+    Reading raises PrdRefused; writing raises PrdRefused or StoreError."""
+
+    def __init__(self, store: Store, handover: str | os.PathLike,
+                 clock: Callable[[], float] = time.time):
+        self._data, self.handover, self.clock = store, str(handover), clock
+        self._lock = threading.Lock()
+
+    def _store(self) -> Store:
+        return self._data.directory(DIRECTORY, 0o700)
+
+    def _now(self) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
+
+    # -- reading ---------------------------------------------------------------------------
+
+    def _ids(self) -> list[str]:
+        try:
+            names = os.listdir(self._store().root)
+        except OSError as exc:
+            raise StoreError(f"cannot list the PRDs: {exc.strerror}") from None
+        return sorted(n[:-5] for n in names if n.endswith(".json") and _ID.fullmatch(n[:-5]))
+
+    def list(self) -> tuple[list[Prd], int]:
+        """The readable documents, the last saved first, and how many are damaged."""
+        docs, damaged = [], 0
+        for rid in self._ids()[:MAX_DOCUMENTS]:
+            try:
+                docs.append(self.get(rid))
+            except PrdRefused:
+                damaged += 1
+        docs.sort(key=lambda d: (d.latest.saved, d.id), reverse=True)
+        return docs, damaged
+
+    def get(self, rid: object) -> Prd:
+        try:
+            data = self._store().read(f"{rid}.json", MAX_RECORD) \
+                if isinstance(rid, str) and _ID.fullmatch(rid) else None
+            doc = None if data is None else _parse(rid, data)
+        except (StoreError, PrdRefused, ValueError, TypeError, KeyError, AttributeError,
+                RecursionError):
+            raise PrdRefused("This document's record is damaged and cannot be read. Restore it "
+                             "from a backup.", "damaged") from None
+        if doc is None:
+            raise PrdRefused("There is no such document.", "absent")
+        return doc
+
+    def text(self, doc: Prd, n: int) -> str:
+        """Version ``n`` exactly as it was saved."""
+        if type(n) is not int or not 1 <= n <= len(doc.versions):
+            raise PrdRefused("There is no such version.", "absent")
+        try:
+            data = self._store().read(f"{doc.id}.v{n:04d}.md", MAX_BYTES)
+        except StoreError:
+            data = None
+        if data is None or hashlib.sha256(data).hexdigest() != doc.versions[n - 1].sha256:
+            raise PrdRefused(f"Version {n} is damaged: its text is missing or is not what was "
+                             "saved. Restore it from a backup, or use another version.",
+                             "damaged")
+        return data.decode("utf-8")
+
+    # -- writing ---------------------------------------------------------------------------
+
+    def _write(self, doc: Prd) -> Prd:
+        out = json.dumps({"schema": SCHEMA, **dataclasses.asdict(doc)}, ensure_ascii=False,
+                         indent=1)
+        self._store().write(f"{doc.id}.json", out.encode("utf-8") + b"\n")
+        return doc
+
+    def _version(self, rid: str, n: int, text: str, note: str, by: str) -> Version:
+        data = text.encode("utf-8")
+        self._store().write(f"{rid}.v{n:04d}.md", data)
+        return Version(n, hashlib.sha256(data).hexdigest(), len(data), self._now(), by, note)
+
+    def _names(self, folder: str, but: str = "") -> set[str]:
+        return {d.name for d in self.list()[0] if d.folder == folder and d.id != but}
+
+    def create(self, title: str, folder: str, text: str, note: str, by: str) -> Prd:
+        title, folder, note, text = _title(title), _folder(folder), _note(note), clean(text)
+        with self._lock:
+            if len(self._ids()) >= MAX_DOCUMENTS:
+                raise PrdRefused(f"There are {MAX_DOCUMENTS} PRDs, the most this page keeps.",
+                                 "full")
+            taken, name, i = self._names(folder), _slug(title), 1
+            while name in taken:
+                i += 1
+                name = f"{_slug(title)}-{i}"
+            rid = secrets.token_hex(16)
+            version = self._version(rid, 1, text, note, by)
+            return self._write(Prd(rid, title, folder, name, version.saved, (version,), None))
+
+    def save(self, rid: str, base: int, title: str, folder: str, text: str, note: str,
+             by: str) -> Prd:
+        """A new version made from version ``base``, which must still be the newest."""
+        title, folder, note, text = _title(title), _folder(folder), _note(note), clean(text)
+        with self._lock:
+            doc = self.get(rid)
+            newest = doc.latest.n
+            if base != newest:
+                raise PrdRefused(f"Version {newest} was saved while you were writing. Nothing of "
+                                 "yours was saved, and your text is still here. Compare it with "
+                                 f"version {newest}, then save it as the next version.",
+                                 "conflict")
+            if folder != doc.folder and doc.name in self._names(folder, doc.id):
+                raise PrdRefused(f"Another PRD of the folder {folder} already uses the file name "
+                                 f"{doc.name}.md.")
+            versions = doc.versions
+            if hashlib.sha256(text.encode("utf-8")).hexdigest() != doc.latest.sha256:
+                if newest >= MAX_VERSIONS:
+                    raise PrdRefused(f"This PRD has {MAX_VERSIONS} versions, the most this page "
+                                     "keeps. Start a new PRD from its text.", "full")
+                versions += (self._version(rid, newest + 1, text, note, by),)
+            elif (title, folder) == (doc.title, doc.folder):
+                raise PrdRefused("Nothing changed, so no version was saved.", "unchanged")
+            doc = self._write(dataclasses.replace(doc, title=title, folder=folder,
+                                                  versions=versions))
+            self._hand(doc)  # it names the title
+            return doc
+
+    def approve(self, rid: str, n: int, sha256: str, by: str, record: Callable[[], None]) -> Prd:
+        """Approve version ``n`` with the SHA-256 that the page showed. ``record`` (the audit
+        line) runs first; when it raises, nothing is approved."""
+        with self._lock:
+            doc = self.get(rid)
+            if type(n) is not int or not 1 <= n <= len(doc.versions) \
+                    or doc.versions[n - 1].sha256 != sha256:
+                raise PrdRefused("This is not the version that was shown. Nothing was approved. "
+                                 "Open it and read it again.", "changed")
+            self.text(doc, n)
+            record()
+            doc = self._write(dataclasses.replace(
+                doc, approved=Approval(n, sha256, self._now(), by)))
+            self._hand(doc)
+            return doc
+
+    def withdraw(self, rid: str, sha256: str, record: Callable[[], None]) -> Prd:
+        with self._lock:
+            doc = self.get(rid)
+            if doc.approved is None or doc.approved.sha256 != sha256:
+                raise PrdRefused("That approval is no longer there. Nothing was changed.",
+                                 "changed")
+            record()
+            doc = self._write(dataclasses.replace(doc, approved=None))
+            self._hand(doc)
+            return doc
+
+    # -- the file for the workspace --------------------------------------------------------
+
+    def _expected(self, doc: Prd) -> bytes | None:
+        if doc.approved is None:
+            return None
+        a = doc.approved
+        out = {"schema": HANDED_SCHEMA, "id": doc.id, "title": doc.title, "name": doc.name,
+               "version": a.version, "sha256": a.sha256, "approved_at": a.at, "by": a.by,
+               "text": self.text(doc, a.version)}
+        return (json.dumps(out, sort_keys=True) + "\n").encode("ascii")
+
+    def handed(self, doc: Prd) -> bool:
+        """Whether the workspace sees exactly what the record says: the approved version, or
+        nothing."""
+        try:
+            want = self._expected(doc)
+            fd = os.open(os.path.join(self.handover, f"prd-{doc.id}.json"),
+                         os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except FileNotFoundError:
+            return doc.approved is None
+        except (OSError, PrdRefused):
+            return False
+        with os.fdopen(fd, "rb") as file:
+            info = os.fstat(fd)
+            return (want is not None and stat.S_ISREG(info.st_mode)
+                    and stat.S_IMODE(info.st_mode) == HANDED_MODE
+                    and file.read(len(want) + 1) == want)
+
+    def _hand(self, doc: Prd) -> None:
+        """Make the workspace's file follow the record. A failure is not raised: the approval
+        stands, handed() tells the page, and the next start tries again."""
+        if self.handed(doc):
+            return
+        final = os.path.join(self.handover, f"prd-{doc.id}.json")
+        try:
+            data = self._expected(doc)
+            if data is None:
+                os.unlink(final)
+            else:
+                # Approvals.sweep() removes a temporary file that a killed write leaves here.
+                temp = os.path.join(self.handover, f".prd-{doc.id}.{secrets.token_hex(8)}.tmp")
+                fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                             HANDED_MODE)
+                try:
+                    with os.fdopen(fd, "wb") as file:
+                        os.fchmod(fd, HANDED_MODE)  # whatever the umask
+                        file.write(data)
+                        file.flush()
+                        os.fsync(fd)
+                    os.rename(temp, final)
+                except OSError:
+                    os.unlink(temp)
+                    raise
+            dfd = os.open(self.handover, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except (OSError, PrdRefused):
+            pass
+
+    def sync(self) -> None:
+        """At start: each approved document's file is there, and no other. StoreError when the
+        records cannot be listed; then no file is touched."""
+        with self._lock:
+            self._store().sweep()
+            approved = {doc.id: doc for doc in self.list()[0] if doc.approved is not None}
+            for doc in approved.values():
+                self._hand(doc)
+            try:
+                for name in os.listdir(self.handover):
+                    found = _HANDED.fullmatch(name)
+                    if found and found[1] not in approved:
+                        os.unlink(os.path.join(self.handover, name))
+            except OSError:
+                pass
+
+
+# --- the comparison ------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Row:
+    kind: str            # "same", "gone" or "new"
+    old: int | None      # line numbers
+    new: int | None
+    text: str
+
+
+def _middle(a: list[str], b: list[str]) -> list[tuple[str, str]]:
+    """The shortest edit from ``a`` to ``b`` (Myers), when it has at most MAX_CHANGED lines;
+    otherwise every old line and then every new one. difflib has no such bound."""
+    n, m = len(a), len(b)
+    zero = min(n + m, MAX_CHANGED) + 1     # the place of diagonal 0 in ``far``
+    far = [0] * (2 * zero + 1)             # the furthest line of ``a`` on each diagonal
+    steps = []
+    for d in range(zero):
+        steps.append(far[zero - d - 1:zero + d + 2])
+        for k in range(-d, d + 1, 2):
+            at = zero + k
+            down = k == -d or (k != d and far[at - 1] < far[at + 1])
+            x = far[at + 1] if down else far[at - 1] + 1
+            while x < n and x - k < m and a[x] == b[x - k]:
+                x += 1
+            far[at] = x
+            if k == n - m and x >= n:
+                return _path(a, b, steps)
+    return [("gone", line) for line in a] + [("new", line) for line in b]
+
+
+def _path(a: list[str], b: list[str], steps: list[list[int]]) -> list[tuple[str, str]]:
+    x, y, out = len(a), len(b), []
+    for d in range(len(steps) - 1, 0, -1):
+        far, k = steps[d], x - y
+        at = d + 1 + k                     # steps[d] starts at diagonal -d - 1
+        down = k == -d or (k != d and far[at - 1] < far[at + 1])
+        from_x = far[at + 1] if down else far[at - 1]
+        from_y = from_x - (k + 1 if down else k - 1)
+        while x > from_x + (not down):
+            x -= 1
+            out.append(("same", a[x]))
+        out.append(("new", b[from_y]) if down else ("gone", a[from_x]))
+        x, y = from_x, from_y
+    out += [("same", line) for line in reversed(a[:x])]
+    return out[::-1]
+
+
+def compare(old: str, new: str) -> list[tuple[str, str]]:
+    """Both texts line by line, each line once: ("same" | "gone" | "new", line)."""
+    a, b = old.split("\n"), new.split("\n")
+    size, head, tail = min(len(a), len(b)), 0, 0
+    while head < size and a[head] == b[head]:
+        head += 1
+    while tail < size - head and a[-1 - tail] == b[-1 - tail]:
+        tail += 1
+    return ([("same", line) for line in a[:head]]
+            + _middle(a[head:len(a) - tail], b[head:len(b) - tail])
+            + [("same", line) for line in a[len(a) - tail:]])
+
+
+def changes(old: str, new: str) -> list[list[Row]]:
+    """The changed places, each with CONTEXT lines before and after it."""
+    rows, i, j = [], 0, 0
+    for kind, line in compare(old.removesuffix("\n"), new.removesuffix("\n")):
+        i, j = i + (kind != "new"), j + (kind != "gone")
+        rows.append(Row(kind, None if kind == "new" else i, None if kind == "gone" else j, line))
+    out, end = [], 0
+    for at, row in enumerate(rows):
+        if row.kind == "same":
+            continue
+        start = max(at - CONTEXT, 0)
+        if out and start <= end:
+            start = end
+        else:
+            out.append([])
+        end = at + CONTEXT + 1
+        out[-1] += rows[start:end]
+    return out

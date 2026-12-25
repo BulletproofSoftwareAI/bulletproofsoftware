@@ -1,0 +1,82 @@
+# The PRD tool
+
+The dashboard's PRD page writes, imports, revises and approves a PRD (product requirements
+document). The Conductor then builds from the approved version. This page says how that works
+and which limits it has.
+
+## Where a PRD lives
+
+- **The dashboard keeps the drafts**, every saved version and the approval, in `prd/` of its own
+  data directory (`bphome-data`, which the backup saves). Each PRD has an id of 32 hex digits
+  that never changes; the Design page can link to it later.
+- **The project's repository holds the approved copy**, `docs/prd/<name>.md`, beside
+  `docs/prd/<name>.approval.json` (id, version, SHA-256, date, approver id). That copy is the
+  source of truth for the project: the Conductor and every other tool read it there, and it is
+  committed with the code.
+- An edit made in the repository comes back by importing the file as a new version.
+
+## Who may write, and through which boundary
+
+The dashboard cannot read or write `/work`, and this tool does not change that.
+
+1. On approval the dashboard writes one file, `prd-<id>.json`, with the approved text and its
+   SHA-256, into the volume in which it already hands its decisions to the workspace. The
+   workspace mounts that volume read-only. No new volume or mount is needed.
+2. The user runs `bp-prd place <id> <sha256>` in the Terminal, inside the project's folder. It
+   runs as the workspace's own user and writes the two files above.
+
+`bp-prd` accepts a handed-over file only when the dashboard's account owns it, it is one regular
+file, its id and SHA-256 are the ones asked for, and the text has that SHA-256. It never follows
+a link. It does not overwrite a copy that was edited in the project unless told to
+(`--replace`).
+
+## Versions and approval
+
+- A save makes a new version. A version never changes afterwards.
+- **Approved** means: the signed-in admin approved one version, named by its number and the
+  SHA-256 of its exact bytes, both carried in the form that showed it. Each approval and
+  withdrawal has a line in the audit log, written before it takes effect.
+- **An edit after approval** makes a newer version that is not approved. The approval stays on
+  the old bytes, and the page says that the newest version differs and shows the difference.
+- **Withdrawing** removes the handed-over file. A copy already placed in a project stays there;
+  `bp-prd check` then reports that it is not approved.
+- When the dashboard starts it writes the handed-over files again from its own record.
+
+## How the build is tied to the approved bytes
+
+`bp-prd place` checks the SHA-256 before it writes. The Conductor records the SHA-256 of the PRD
+that it read (`prd_intake.sha256` in `conductor-state.json`). `bp-prd check <file>` compares the
+three: the approval, the file in the project, and the Conductor's record. The Conductor itself
+does not check an approval today, so a person can still start it from any file, and the page
+says so.
+
+## Concurrent edits, limits and damaged files
+
+- A save names the version it started from. When a newer one exists, nothing is saved, the
+  typed text is shown again, and the user can compare.
+- 256 KiB and 10,000 lines for each version, 200 versions for each PRD, 100 PRDs. The front door
+  takes a larger form on `/prd/save` only. Every other form keeps its 8 KB limit.
+- Text must be UTF-8 without control characters; the refusal names the line. Line ends are
+  stored as LF.
+- Every read checks a version against its recorded SHA-256. A damaged version is named as
+  damaged and cannot be shown, approved or used as a base. A damaged record affects that PRD
+  only.
+
+## Hostile text
+
+A PRD may come from anywhere, and both a browser and agents read it.
+
+- The preview is a small renderer of the app's own. It escapes everything, passes no HTML
+  through, loads no image, links only `http` and `https`, and shows each link's address.
+- What an agent would read and a person would miss is made visible: HTML comments, invisible
+  characters and characters that reverse the reading direction.
+- The renderer and the comparison take bounded time on any input.
+- The command to paste holds only an id, a SHA-256 and a checked folder name, never PRD text.
+- None of this makes the text safe to obey. An approver must read it: the agents treat an
+  approved PRD as the request to build.
+
+## Section 3.6, Intent Engineering
+
+The template has all sections of the Conductor's `prd/v1` list, 3.6 included. The page lists the
+sections that are missing or empty and the bracketed places still to fill in. A missing 3.6 is a
+warning and never blocks an approval; the Conductor asks for the intent or derives it.
