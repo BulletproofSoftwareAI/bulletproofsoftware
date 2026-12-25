@@ -25,6 +25,7 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bphome import app as home_app  # noqa: E402
+from bphome import codehardener_scans  # noqa: E402
 from bphome import gate as gate_module  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, Result, Source  # noqa: E402
@@ -497,9 +498,15 @@ def test_auth_answers_never_depend_on_request_headers():
     assert (gate_module.SETUP_PATH, gate_module.LOGIN_PATH) == ("/setup", "/login")
     app_code = (REPO_ROOT / "home" / "bphome" / "app.py").read_text()
     locations = set(re.findall(r'"location": ([A-Za-z_.]+)', app_code))
-    # Task 5.2: a decision lands back on the approvals view, a constant too.
+    # Task 5.2: a decision lands back on the approvals view, a constant too. A started scan
+    # lands on its own page: the constant path, and the id Code Hardener gave it in the query.
     assert locations == {"location", "SETUP_PATH", "LOGIN_PATH", "AFTER_SIGN_IN",
-                         "APPROVALS_PATH"}, locations
+                         "APPROVALS_PATH", "ch_scans.address"}, locations
+    assert app_code.count("ch_scans.address(") == 1 == app_code.count("ch_scans.address(made)")
+    assert app_code.count("made = await scans.start(chosen, kind)") == 1
+    for hostile in ("//evil.example", "https://evil.example/", "\r\nX: 1", "../login"):
+        where = codehardener_scans.address(hostile)
+        assert re.fullmatch(r"/codehardener\?scan=[A-Za-z0-9%.+_-]+", where), where
     assert home_app.APPROVALS_PATH == "/approvals"
     assert home_app.AFTER_SIGN_IN == "/"
     assert "next" not in re.findall(r'form\["([a-z0-9_]+)"\]', app_code)

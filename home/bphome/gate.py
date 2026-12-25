@@ -42,6 +42,8 @@ LOGOUT_PATH = "/logout"
 # Task 5.2: an approval or a denial of a governance request. Like /logout it needs a
 # session, so it is not an open path; app.py asks for the session again.
 DECIDE_PATH = "/approvals/decide"
+# The Code hardener view's "Start scan". It needs a session, as DECIDE_PATH does.
+SCAN_PATH = "/codehardener/scan"
 # This container's own health (data/check and the gateway's relay probe ask it; Caddy does
 # not route it) and the whole stack's one-line health.
 HEALTH_PATHS = ("/healthz", "/healthz/home")
@@ -51,7 +53,7 @@ HEALTH_PATHS = ("/healthz", "/healthz/home")
 # complete (app.py).
 OPEN_PATHS = (SETUP_PATH, LOGIN_PATH, *HEALTH_PATHS)
 # The only paths that take a POST (app.ReadOnly); every other path is GET and HEAD.
-FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH, DECIDE_PATH)
+FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH, DECIDE_PATH, SCAN_PATH)
 AUTH_CHECK = "/auth/check"
 AUTH_READY = "/auth/ready"
 # The question Caddy asks before it relays /docs/* (Task 3.4 and W12, docs/trust.md): the

@@ -1,10 +1,12 @@
 {# The Code hardener view (the owner's ruling, 2026-11-30: "Own stack, auto-joined"): Code
-   Hardener's own summary, read server-side with this app's read-only key (codehardener.py): the
-   quality score, the totals, the open findings by severity and the newest scans; or truthfully
-   why none is shown. Every value from Code Hardener is untrusted text: autoescaped, never a
-   link, class or request. Nothing on it acts. #}
+   Hardener's own summary, read server-side with this app's key (codehardener.py): the
+   quality score, the totals and the open findings by severity; or truthfully why none is shown.
+   With ``work`` (codehardener_scans.index_view), a form that starts a scan of a project Code
+   Hardener has, and the scans, each opening its own view. Every value from Code Hardener is
+   untrusted text: autoescaped, never a class or a request; a link holds a checked id only. #}
 {% extends "base.html" %}
 {% block main %}
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 <p class="lead">Findings across every project, from Code hardener.</p>
 <div class="grid">
 <section class="panel c12" data-panel="ch-summary" data-state="{{ ch.state }}" aria-labelledby="ch-summary-title">
@@ -22,7 +24,66 @@
 {% include "codehardener_state.html" %}
 {% endif %}
 </section>
-{% if ch.state == "live" %}
+{% if work %}
+<section class="panel c4" data-panel="ch-start" aria-labelledby="ch-start-title">
+<header><h2 id="ch-start-title">Start a scan</h2></header>
+{% if work.projects_trouble %}
+<div class="live"><p class="reason">The projects cannot be listed, so no scan can be started here. {{ work.projects_trouble.line }}</p><p class="fix">Fix: {{ work.projects_trouble.fix }}</p></div>
+{% elif work.projects.rows %}
+<form method="post" action="/codehardener/scan" class="form">
+<input type="hidden" name="csrf" value="{{ scan_token }}">
+<div class="field"><label for="scan-project">Project</label>
+<select id="scan-project" name="project" autocomplete="off" required>
+{% for p in work.projects.rows %}
+<option value="{{ p.id }}"{% if p.id == work.project %} selected{% endif %}>{{ p.label }}</option>
+{% endfor %}
+</select>
+{% if work.projects.more %}<p class="hint">{{ work.projects.more }} more are not in this list.</p>{% endif %}
+</div>
+<div class="field"><label for="scan-kind">Kind of scan</label>
+<select id="scan-kind" name="kind" autocomplete="off" required>
+{% for key, label, _ in work.kinds %}
+<option value="{{ key }}"{% if key == work.kind %} selected{% endif %}>{{ label }}</option>
+{% endfor %}
+</select></div>
+<button type="submit" class="action">Start scan</button>
+</form>
+<details class="more kinds"><summary>What each kind checks</summary>
+<dl>
+{% for _, label, checks in work.kinds %}
+<div><dt>{{ label }}</dt><dd>{{ checks }}</dd></div>
+{% endfor %}
+</dl>
+</details>
+{% else %}
+<div class="empty"><p><strong>Code hardener has no project yet.</strong></p><p>A project is a folder under <code>/work</code>. In the Terminal, run the conductor on it: its hardening step registers the folder with Code hardener. It then appears here.</p></div>
+{% endif %}
+</section>
+<section class="panel c8" data-panel="ch-scans" aria-labelledby="ch-scans-title">
+<header><h2 id="ch-scans-title">Scans</h2></header>
+{% if work.scans_trouble %}
+<div class="live"><p class="reason">The list of scans cannot be read. {{ work.scans_trouble.line }}</p></div>
+{% if ch.scans %}
+<p class="hint">The newest ones, from the summary:</p>
+<ul class="scans">
+{% for scan in ch.scans %}
+<li class="scan"><strong>{{ scan.project }}</strong> <span class="cap">{{ scan.status }}, {{ scan.when }}, {{ scan.findings }}</span></li>
+{% endfor %}
+</ul>
+{% endif %}
+{% elif work.scans.rows %}
+<ul class="ledger">
+{% for scan in work.scans.rows %}
+<li class="scan"><span class="tag" data-kind="{{ scan.look }}">{{ scan.status }}</span><div><a href="{{ scan.href }}">{{ scan.project }}</a><p class="cap">{{ scan.kind }} scan, {{ scan.when }}</p></div>
+<p class="found">{% if scan.over %}{{ scan.found }}{% for label, kind, n in scan.worst %} <span class="tag" data-kind="{{ kind }}">{{ n }} {{ label }}</span>{% endfor %}{% endif %}</p></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{% if work.scans.pages %}There is no scan on this page.{% else %}Code hardener has no scan yet. Start one here.{% endif %}</p>
+{% endif %}
+{% if work.scans %}{% set pages = work.scans.pages %}{% set pages_of = "Pages of scans" %}{% include "codehardener_pages.html" %}{% endif %}
+</section>
+{% elif ch.state == "live" %}
 <section class="panel c12" data-panel="ch-scans" aria-labelledby="ch-scans-title">
 <header><span class="dot" data-state="green" aria-hidden="true"></span><h2 id="ch-scans-title">Newest scans</h2></header>
 {% if ch.scans %}

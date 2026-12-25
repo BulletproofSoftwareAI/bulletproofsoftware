@@ -3,8 +3,10 @@
 
 Code Hardener runs as its own compose project beside BPS.ai. Its API answers on the agent
 network at codehardener:4000 (HOST and PORT: constants, no setting). Its pairing step writes a
-read-only API key into this app's secrets directory, KEY_FILE in /secrets/bphome (the key's
-permissions: projects, scans, findings, reports and dashboard, each read; any write is 403).
+API key into this app's secrets directory, KEY_FILE in /secrets/bphome (the key's permissions:
+projects, scans, findings, reports and dashboard, each read, and scans:write, which starts a
+scan; any other write is 403). This module only reads; starting a scan, and one scan or one
+finding in full, are codehardener_scans.py's.
 The key is read through the stack's one secret reader (secrets.SecretStore) at every round,
 and is sent as "Authorization: ApiKey <key>" on one request only. Two requests go at once:
 
@@ -83,8 +85,9 @@ KEY_UNUSABLE = "the home app's read key for Code hardener cannot be used"
 # the setup keeps a key that works and replaces one that does not (codehardener-pair).
 REPAIR_FIX = (f"Run {INSTALL_COMMAND} again from the release: it keeps a key that works and "
               "replaces one that does not")
-DOWN_FIX = ("Code hardener runs as its own stack beside BPS.ai. Check that its containers are "
-            "running (docker ps lists them); this page checks again every few seconds")
+DOWN_FIX = ("Check that Code hardener's own containers are running (docker ps). To start them, run "
+            f"{INSTALL_COMMAND} in the folder where you installed the stack; scans and findings "
+            "are kept")
 STALE_FIX = ("This view has not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
 # A scan's time: ISO 8601 ("2026-11-30T23:43:08.487Z"), or a timestamptz as Postgres prints it

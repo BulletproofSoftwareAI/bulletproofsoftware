@@ -416,6 +416,84 @@ h1,h2,h3,p{margin:0}
 .sev li[data-kind="crit"] b{color:var(--fail)}
 .sev li[data-kind="high"]{background:var(--hold-wash)}
 .sev li[data-kind="high"] b{color:var(--hold)}
+/* the Code hardener view as a tool: the scans, one scan, its findings, one finding */
+.tag{display:inline-block;font-size:12.5px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--idle-wash);color:var(--ink-2);white-space:nowrap}
+.tag[data-kind="ok"]{background:var(--pass-wash);color:var(--pass)}
+.tag[data-kind="run"]{background:var(--blue-wash);color:var(--blue-deep)}
+.tag[data-kind="high"],.tag[data-kind="wait"]{background:var(--hold-wash);color:var(--hold)}
+.tag[data-kind="crit"],.tag[data-kind="fail"]{background:var(--fail-wash);color:var(--fail)}
+.crumb{display:flex;flex-wrap:wrap;gap:4px 20px;margin:0 0 14px;font-size:14px;font-weight:600}
+.ledger{list-style:none;margin:0;padding:0}
+.ledger li{display:grid;grid-template-columns:92px minmax(0,1fr) auto;gap:4px 14px;align-items:baseline;padding:11px 0;border-top:1px solid var(--line-2)}
+.ledger li:first-child{border-top:0;padding-top:2px}
+.ledger li > .tag{justify-self:start}
+.ledger li > div{min-width:0;overflow-wrap:anywhere}
+.ledger li > div > a,.ledger strong{font-weight:600}
+.ledger .found{font-size:13px;color:var(--ink-2);text-align:right}
+[data-panel^="ch-"] .cap{font-size:13px;color:var(--ink-3);overflow-wrap:anywhere}
+.place{font:13px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-wrap:anywhere}
+.pages{display:flex;align-items:center;gap:16px;margin-top:14px;padding-top:12px;border-top:1px solid var(--line-2);font-size:13.5px;color:var(--ink-2)}
+.pages a{font-weight:600;padding:4px 0}
+[data-panel="ch-start"] .action{width:100%}
+[data-panel="ch-start"] .empty p{overflow-wrap:anywhere}
+.kinds{margin-top:16px}
+.kinds dl{margin:0}
+.kinds dl div{padding:7px 0}
+.kinds dt{font-size:13px;font-weight:600}
+.kinds dd{margin:0;font-size:13px;color:var(--ink-2)}
+#scan-live{display:flex;flex-direction:column;gap:18px}
+[data-panel="ch-scan"] > .again{margin:18px 0}
+[data-panel="ch-scan"] > .figures + .cap{margin-top:10px}
+/* the three steps of a scan, on one rail: a filled part is behind it */
+.stages{list-style:none;margin:20px 0 18px;padding:0;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.stages li{border-top:5px solid var(--line);padding-top:9px;min-width:0;font-size:13px;color:var(--ink-3);overflow-wrap:anywhere}
+.stages b{display:block;font-size:14.5px;font-weight:600;color:var(--ink-3)}
+.stages li:first-child{border-top-left-radius:3px;border-bottom-left-radius:3px}
+.stages li[data-step="done"]{border-top-color:var(--pass)}
+.stages li[data-step="current"]{border-top-color:var(--blue)}
+.stages li[data-step="stopped"]{border-top-color:var(--fail)}
+.stages li:not([data-step="todo"]){color:var(--ink-2)}
+.stages li:not([data-step="todo"]) b{color:var(--ink)}
+.stages li[data-step="stopped"] b{color:var(--fail)}
+@media (prefers-reduced-motion:no-preference){.stages li[data-step="current"]{animation:working 2s ease-in-out infinite}}
+@keyframes working{50%{border-top-color:var(--blue-wash)}}
+.failure .reason{font-size:15px;font-weight:600;color:var(--ink)}
+.failure .cap{margin-top:8px}
+[data-panel^="ch-"] pre{margin:0;padding:12px 14px;border-radius:9px;background:var(--line-2);color:var(--ink);font:13px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;overflow-x:auto;tab-size:4}
+[data-panel^="ch-"] pre.said{white-space:pre-wrap;overflow-wrap:anywhere}
+/* the severities are the filter: a count and its name, the chosen one ringed */
+.filter ul{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:8px}
+.filter a{display:block;border-radius:9px;padding:8px 11px;background:var(--line-2);color:var(--ink-2);font-size:13px;border:2px solid transparent}
+.filter a:hover{text-decoration:none;border-color:var(--line)}
+.filter b{display:block;font:600 22px/1.15 var(--fig);font-variant-numeric:tabular-nums;color:var(--ink)}
+.filter a[data-kind="crit"]{background:var(--fail-wash)}
+.filter a[data-kind="crit"] b{color:var(--fail)}
+.filter a[data-kind="high"]{background:var(--hold-wash)}
+.filter a[data-kind="high"] b{color:var(--hold)}
+.filter a[aria-current]{border-color:var(--blue-deep);color:var(--ink);font-weight:600}
+.which{display:flex;flex-wrap:wrap;gap:4px 16px;margin:14px 0 12px;font-size:13.5px;color:var(--ink-3)}
+.which a{padding:3px 0;font-weight:600}
+.which a[aria-current]{color:var(--ink);box-shadow:inset 0 -2px 0 var(--blue)}
+.one-finding{max-width:900px}
+.one-finding > header{margin-bottom:8px}
+.one-finding h2{font-size:21px;line-height:1.3;min-width:0;overflow-wrap:anywhere}
+.one-finding h3{font-size:14px;font-weight:650;margin:22px 0 6px}
+.one-finding .prose{max-width:74ch;white-space:pre-wrap;overflow-wrap:anywhere}
+.one-finding .prose + .prose,.one-finding .prose + pre{margin-top:10px}
+.one-finding .hint{margin-top:6px}
+.facts{margin:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:12px 18px}
+.facts div{min-width:0}
+.facts dt{font-size:12.5px;color:var(--ink-3)}
+.facts dd{margin:0;font-size:14px;overflow-wrap:anywhere}
+.refs{margin:0;padding-left:20px;font-size:13.5px;color:var(--ink-2);overflow-wrap:anywhere}
+@media (max-width:640px){
+  .ledger li{grid-template-columns:minmax(0,1fr) auto}
+  .ledger li > div{grid-column:1 / -1;grid-row:2}
+  .ledger li > .found{grid-column:1 / -1;grid-row:3;text-align:left}
+  .filter ul{grid-template-columns:repeat(6,minmax(0,1fr))}
+  .filter li{grid-column:span 2}
+  .filter li:nth-child(n+4){grid-column:span 3}
+}
 /* AgentXDR's checks (C5.3): one row each, its status as a dot and a word */
 .checks{list-style:none;margin:12px 0 0;padding:0}
 .checks li{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;padding:6px 0;border-top:1px solid var(--line-2);font-size:13px;min-width:0}

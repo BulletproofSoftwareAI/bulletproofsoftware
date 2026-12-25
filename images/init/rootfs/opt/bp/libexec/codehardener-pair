@@ -16,6 +16,9 @@ Code Hardener 0.2.2 makes no account at install and an API key cannot make keys,
   3. for each of the two keys in KEYS, keep the one BPS already holds when its probe (a GET
      with `Authorization: ApiKey`) answers 200; replace it only when Code Hardener refuses it
      (401 or 403); any other answer, or none, stops the run with exit 1 and changes nothing.
+     The dashboard's key must also be allowed to start scans, which a key from an earlier
+     release is not: may_start_scans asks, starts nothing, and only the refusal that names
+     the permission replaces the key;
      A new key (POST /api/v1/api-keys, with the session) is stored with `secret --put`, which
      writes <service>/<name> with the service's group and mode 0440, as init does for
      everything it writes; then every other key of the service account with the same name is
@@ -54,8 +57,12 @@ EMAIL = "bps-conductor@bps.invalid"
 NAME = "BPS (conductor and dashboard)"
 CONDUCTOR_PERMISSIONS = ["projects:read", "projects:write", "scans:read", "scans:write",
                          "findings:read", "reports:read", "reports:write"]
-READER_PERMISSIONS = ["projects:read", "scans:read", "findings:read", "reports:read",
-                      "dashboard:read"]
+# The dashboard reads, and starts a scan of a project that is there. It changes nothing else:
+# no projects:write, so it can neither add a folder nor alter a project's settings.
+SCANS = "/api/v1/scans"
+START_SCANS = "scans:write"
+READER_PERMISSIONS = ["projects:read", "scans:read", START_SCANS, "findings:read",
+                      "reports:read", "dashboard:read"]
 # (BPS service, file name, key name in Code Hardener, permissions, a GET the key must pass)
 KEYS = (("workspace", "codehardener-api-key", "BPS conductor", CONDUCTOR_PERMISSIONS,
          "/api/v1/projects"),
@@ -218,6 +225,16 @@ def revoke_others(bearer: str, label: str, keep_id: str) -> None:
                 say(f"warning: could not revoke an older {label} key (HTTP {gone})")
 
 
+def may_start_scans(key: str) -> bool:
+    """False only when Code Hardener says the key lacks scans:write. An empty body starts
+    nothing: the permission is checked first, and what passes it fails on its missing fields.
+    The monthly limit is a 403 too, so the refusal must name the permission."""
+    status, doc = call("POST", SCANS, {}, auth=f"ApiKey {key}")
+    error = doc.get("error")
+    message = error.get("message") if isinstance(error, dict) else None
+    return not (status == 403 and isinstance(message, str) and START_SCANS in message)
+
+
 def pair() -> int:
     wait_ready()
     bearer = None
@@ -226,9 +243,11 @@ def pair() -> int:
         if current is not None:
             status = call("GET", probe, auth=f"ApiKey {current}")[0]
             if status == 200:
-                say(f"kept {service}/{name} (it still works)")
-                continue
-            if status not in (401, 403):
+                if permissions is not READER_PERMISSIONS or may_start_scans(current):
+                    say(f"kept {service}/{name} (it still works)")
+                    continue
+                say(f"{service}/{name} may not start scans: replacing it")
+            elif status not in (401, 403):
                 raise Refused(f"checking {service}/{name} answered HTTP {status}, not 200 or a "
                               "refusal; nothing was changed, run codehardener-setup.sh again")
         if bearer is None:
