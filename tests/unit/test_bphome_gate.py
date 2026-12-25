@@ -499,7 +499,8 @@ def test_auth_answers_never_depend_on_request_headers():
     locations = set(re.findall(r'"location": ([A-Za-z_.]+)', app_code))
     # Task 5.2: a decision lands back on the approvals view, a constant too.
     assert locations == {"location", "SETUP_PATH", "LOGIN_PATH", "AFTER_SIGN_IN",
-                         "APPROVALS_PATH", "prdpage.address", "designpage.address"}, locations
+                         "APPROVALS_PATH", "PRD_PATH", "prdpage.address", "DESIGN_PATH",
+                         "designpage.address"}, locations
     # The PRD page lands on the document that was saved: a constant and that record's id, which
     # the home app made (tests/unit/test_bphome_prd.py), never the text of a request.
     page_code = (REPO_ROOT / "home" / "bphome" / "prdpage.py").read_text()

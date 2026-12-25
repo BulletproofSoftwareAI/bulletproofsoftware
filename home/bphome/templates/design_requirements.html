@@ -21,9 +21,9 @@
 {% elif requirements.state == "empty" %}
 <p>The PRD has no requirement ids such as FR-001, so there is nothing to compare.</p>
 {% elif requirements.state == "gone" %}
-<p class="prd-note">The linked PRD cannot be compared. {{ requirements.line }} To link another one, <a href="/design?id={{ doc.id }}&amp;view=edit">edit the design</a>.</p>
+<p class="prd-note">The linked PRD cannot be compared. {{ requirements.line }}{% if not doc.archived %} To link another one, <a href="/design?id={{ doc.id }}&amp;view=edit">edit the design</a>.{% endif %}</p>
 {% else %}
-<p>No PRD is linked, so there is nothing to compare. <a href="/design?id={{ doc.id }}&amp;view=edit">Edit the design</a> to choose one.</p>
+<p>No PRD is linked, so there is nothing to compare.{% if not doc.archived %} <a href="/design?id={{ doc.id }}&amp;view=edit">Edit the design</a> to choose one.{% endif %}</p>
 {% endif %}
 {% if requirements.state in ("none", "gone") and requirements.named %}
 <p>This design names {% for r in requirements.named %}<b>{{ r.id }}</b> ({{ place(r) }}){{ "" if loop.last else ", " }}{% endfor %}.</p>

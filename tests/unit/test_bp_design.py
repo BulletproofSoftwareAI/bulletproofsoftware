@@ -65,6 +65,9 @@ class Desk:
     def place(self, doc, *more) -> int:
         return self.run("place", doc.id, doc.approved.sha256, *more)
 
+    def check(self, doc, file=None) -> int:
+        return self.run("check", doc.id, doc.approved.sha256, file or PLACED)
+
     def file(self, doc) -> Path:
         return self.handover / f"design-{doc.id}.json"
 
@@ -100,14 +103,15 @@ def test_place_writes_the_text_the_images_and_their_record(desk, capsys):
     out = capsys.readouterr().out
     assert "2 images" in out and "The Conductor has no option for a design" in out
     assert desk.place(doc) == 0, "twice is the same as once"
-    assert desk.run("check", PLACED) == 0
+    assert desk.check(doc) == 0
     assert "does not record which design it read" in capsys.readouterr().out
 
 
 def test_a_design_without_images_makes_no_folder(desk):
-    assert desk.place(desk.approved()) == 0
+    doc = desk.approved()
+    assert desk.place(doc) == 0
     assert sorted(os.listdir("docs/design")) == ["tea-shop.approval.json", "tea-shop.md"]
-    assert desk.run("check", PLACED) == 0
+    assert desk.check(doc) == 0
 
 
 def test_a_newer_approval_replaces_and_removes_what_it_placed(desk, capsys):
@@ -116,11 +120,11 @@ def test_a_newer_approval_replaces_and_removes_what_it_placed(desk, capsys):
     newer = desk.designs.attach(doc.id, 2, [("b.jpg", jpeg())], BY)
     newer = desk.approve(desk.designs.remove(doc.id, 3, newer.latest.images[0].sha256, BY))
     assert desk.place(doc) == 1, "the old command no longer names the approval"
-    assert desk.run("check", PLACED) == 1
+    assert desk.check(doc) == 1 and desk.check(newer) == 1
     assert "b.jpg is missing" in capsys.readouterr().out
     assert desk.place(newer) == 0
     assert os.listdir("docs/design/tea-shop") == ["b.jpg"]
-    assert desk.run("check", PLACED) == 0
+    assert desk.check(newer) == 0
 
 
 @pytest.mark.parametrize("edited", [PLACED, IMAGE])
@@ -149,7 +153,7 @@ def test_an_image_edited_here_is_not_removed(desk, capsys):
     doc = desk.approve(desk.designs.remove(doc.id, 2, doc.latest.images[0].sha256, BY))
     assert desk.place(doc) == 0
     assert Path(IMAGE).read_text() == "mine\n"
-    assert desk.run("check", PLACED) == 1
+    assert desk.check(doc) == 1
     assert "also has 'login.png', which is not approved" in capsys.readouterr().out
 
 
@@ -175,7 +179,9 @@ def test_another_design_s_copy_is_never_replaced(desk, capsys):
 @pytest.mark.parametrize("argv", [(), ("place",), ("place", "../a", "0" * 64), ("check",),
                                   ("place", "0" * 32, "0" * 63), ("rm", "x"),
                                   ("place", "0" * 32, "0" * 64, "--force"),
-                                  ("check", "/etc/passwd"), ("check", "docs/design/../x.md")])
+                                  ("check", PLACED),
+                                  ("check", "0" * 32, "0" * 64, "/etc/passwd"),
+                                  ("check", "0" * 32, "0" * 64, "docs/design/../x.md")])
 def test_other_words_are_refused(desk, capsys, argv):
     assert desk.run(*argv) == 2
     assert "bp-design place" in capsys.readouterr().err and os.listdir(".") == []
@@ -185,7 +191,7 @@ def test_an_unapproved_or_withdrawn_design_is_not_placed(desk, capsys):
     doc = desk.approved()
     assert desk.run("place", "0" * 32, doc.approved.sha256) == 1
     assert desk.run("place", doc.id, "0" * 64) == 1
-    desk.designs.withdraw(doc.id, doc.approved.sha256, lambda: None)
+    desk.designs.withdraw(doc.id, doc.approved.version, doc.approved.sha256, lambda: None)
     assert desk.place(doc) == 1
     assert "not approved" in capsys.readouterr().err and os.listdir(".") == []
 
@@ -236,15 +242,15 @@ def test_check_names_every_difference(desk, capsys):
     Path("docs/design/tea-shop/b.jpg").unlink()
     Path("docs/design/tea-shop/\x1b[31m").write_text("x")
     capsys.readouterr()
-    assert desk.run("check", PLACED) == 1
+    assert desk.check(doc) == 1
     out = capsys.readouterr().out
     for line in ("tea-shop.md has other bytes", "login.png has other bytes", "b.jpg is missing",
                  "also has '\\x1b[31m'"):
         assert line in out, out
     assert "\x1b" not in out
-    desk.designs.withdraw(doc.id, doc.approved.sha256, lambda: None)
-    assert desk.run("check", PLACED) == 1
-    assert desk.run("check", "docs/design/none.md") == 1
+    desk.designs.withdraw(doc.id, doc.approved.version, doc.approved.sha256, lambda: None)
+    assert desk.check(doc) == 1
+    assert desk.check(doc, "docs/design/none.md") == 1
 
 
 def test_it_works_in_a_project_folder_only(desk, tmp_path, monkeypatch):
@@ -252,3 +258,21 @@ def test_it_works_in_a_project_folder_only(desk, tmp_path, monkeypatch):
     for place in (desk.work, tmp_path):
         monkeypatch.chdir(place)
         assert desk.place(doc) == 1 and not (place / "docs").exists()
+
+
+def test_check_believes_the_command_and_never_the_project_s_record(desk, capsys):
+    """An agent can write every file of the project, the approval record too."""
+    doc = desk.approved()
+    other = desk.approve(desk.designs.create("Cups", "shop", "# Cups\n", "", BY))
+    desk.place(doc)
+    desk.place(other)
+    record = json.loads(Path(RECORD).read_text())
+    Path(PLACED).write_text("# Cups\n")
+    Path(RECORD).write_text(json.dumps({**record, "id": other.id,
+                                        "sha256": other.approved.sha256}))
+    assert desk.check(doc) == 1
+    assert "tea-shop.md has other bytes" in capsys.readouterr().out
+    assert desk.check(other) == 1, "that approval is for another file"
+    assert "docs/design/cups.md" in capsys.readouterr().err
+    assert desk.check(other, "docs/design/cups.md") == 0
+    assert desk.run("check", doc.id, "0" * 64, PLACED) == 1

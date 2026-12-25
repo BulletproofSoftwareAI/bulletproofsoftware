@@ -1,0 +1,19 @@
+{# A version whose text is missing or was altered (designpage.view): what can still be read. #}
+{% extends "base.html" %}
+{% block main %}
+{% set at = "damaged" %}
+{% include "design_head.html" %}
+<p class="alert" role="alert">{{ line }}</p>
+<div class="grid">
+<section class="panel c12" aria-labelledby="design-left-title">
+<header><h2 id="design-left-title">Versions</h2><span class="sub push">{{ doc.versions|length }}</span></header>
+<ol class="prd-versions">
+{% for v in doc.versions|reverse %}
+<li>{% if v.n in whole %}<a href="/design?id={{ doc.id }}&amp;v={{ v.n }}">Version {{ v.n }}</a>{% else %}Version {{ v.n }} <span class="chip" data-kind="hold">Damaged</span>{% endif %} <span class="sub">{{ v.saved[:16]|replace("T", " ") }} UTC</span>
+{% if v.note %}<p>{{ v.note }}</p>{% endif %}</li>
+{% endfor %}
+</ol>
+{% if whole and not doc.archived %}<p class="prd-note"><a href="/design?id={{ doc.id }}&amp;view=edit&amp;v={{ whole[0] }}">Edit from version {{ whole[0] }}</a> to make its text the next version. The images stay those of version {{ doc.latest.n }}.</p>{% endif %}
+</section>
+</div>
+{% endblock %}

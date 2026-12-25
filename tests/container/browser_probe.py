@@ -6,6 +6,7 @@ container of the Playwright image on the stack's edge network, installs the lock
   python3 -I browser_probe.py check BASE PATHS_JSON
   python3 -I browser_probe.py shots BASE SHOTS_JSON
   python3 -I browser_probe.py setup BASE SETUP_JSON
+  python3 -I browser_probe.py prd BASE TITLE_JSON
 Task 3.2: every page needs a session, so the test also streams session.json, the stack's
 session cookie; it is read from that file, never from an argument.
 It prints one JSON object on stdout (screenshots as base64 PNG) and asserts nothing itself:
@@ -416,9 +417,93 @@ def setup(base: str, plan: dict) -> dict:
     return out
 
 
+PRD_TITLES = "els => els.map(e => e.textContent)"
+PRD_SAVE = "#prd-form button[value=save]"
+
+
+def prd(base: str, title: str) -> dict:
+    """The PRD editor's Save: a double click, a second click and the Enter key while the first
+    save waits for a slow dashboard, a dashboard that does not answer, and a save again after
+    the Back button. For each: the address, the text in the editor (None when the page has
+    none), and how many documents of that title there are. ``warned``: the fields whose change
+    makes the browser ask before the page is left ("" for no change)."""
+    out = {}
+    text = "# Shop\n\nLONG WORK\n"
+    with sync_playwright() as p:
+        browser = launch(p, base)
+        ctx = context(browser, base)
+        page = ctx.new_page()
+        page.set_default_timeout(15000)
+
+        def write(name: str) -> None:
+            page.goto(base + "/prd?new=import", wait_until="networkidle")
+            page.fill("#prd-title", f"{title} {name}")
+            page.fill("#prd-folder", "shop")
+            page.fill("#prd-text", text)
+
+        def seen(name: str) -> dict:
+            page.wait_for_timeout(1500)
+            editor = page.query_selector("#prd-text")
+            found = {"path": page.url[len(base):], "text": editor and editor.input_value()}
+            other = ctx.new_page()
+            other.goto(base + "/prd")
+            titles = other.eval_on_selector_all(".prd-list li > a", PRD_TITLES)
+            other.close()
+            return {**found, "documents": titles.count(f"{title} {name}")}
+
+        write("double")
+        page.dblclick(PRD_SAVE)
+        out["double"] = seen("double")
+
+        # Held by the page itself, so that the clicks go on while the first save waits.
+        write("slow")
+        page.evaluate("(() => { const real = window.fetch; window.fetch = (...a) =>"
+                      " new Promise(r => setTimeout(r, 800)).then(() => real(...a)); })()")
+        page.click(PRD_SAVE, no_wait_after=True)
+        page.wait_for_timeout(250)
+        page.click(PRD_SAVE, no_wait_after=True)
+        page.press("#prd-title", "Enter", no_wait_after=True)
+        out["slow"] = seen("slow")
+
+        write("down")
+        page.route("**/prd?new=import", lambda route: route.abort())
+        page.click(PRD_SAVE)
+        out["down"] = seen("down")
+        page.unroute("**/prd?new=import")
+        page.click(PRD_SAVE)
+        out["up"] = seen("down")
+
+        # From the saved document into its editor, save, Back to that editor and save again.
+        page.goto(base + "/prd", wait_until="networkidle")
+        page.click(f"text={title} down")
+        page.click("text=Edit")
+        page.fill("#prd-text", text + "MORE\n")
+        page.click(PRD_SAVE)
+        page.wait_for_selector(".prd-versions")
+        page.go_back(wait_until="networkidle")
+        page.fill("#prd-text", text + "MORE\nAFTER BACK\n")
+        page.click(PRD_SAVE)
+        out["back"] = seen("down")
+
+        editor = base + out["up"]["path"] + "&view=edit"
+        out["warned"] = []
+        for field in ("", "title", "folder", "note", "text"):
+            leaving = ctx.new_page()
+            leaving.on("dialog", lambda dialog, field=field: (out["warned"].append(field),
+                                                              dialog.accept()))
+            leaving.goto(editor, wait_until="networkidle")
+            leaving.click(f"#prd-{field or 'title'}")
+            if field:
+                leaving.keyboard.type("x")
+            leaving.close(run_before_unload=True)
+            page.wait_for_timeout(500)
+        browser.close()
+    return out
+
+
 def main() -> int:
     mode, base, arg = sys.argv[1:4]
-    modes = {"check": check, "shots": shots, "setup": setup}
+    modes = {"check": check, "shots": shots, "setup": setup, "prd": prd}
     result = modes[mode](base, json.loads(arg))
     print(json.dumps(result))
     return 0

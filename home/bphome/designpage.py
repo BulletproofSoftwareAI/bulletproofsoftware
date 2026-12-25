@@ -10,15 +10,16 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterable
+from functools import partial
 from pathlib import Path
 
 import markupsafe
 
-from . import markdown, pictures, prdsections
+from . import markdown, pictures, prdpage, prdsections
 from .design import MAX_IMAGES, MAX_TOTAL, Design, Designs
-from .prd import MAX_BYTES, MAX_LINES, MAX_NOTE, MAX_TITLE, PrdRefused, Prds, clean
-from .prdpage import (_BASE, _ID, _NUMBER, MAX_FORM, STATUS, STEPS, Asked,  # noqa: F401
-                      _rows)
+from .prd import MAX_BYTES, MAX_LINES, MAX_NOTE, MAX_TITLE, PrdRefused, Prds, _folder, _title
+from .prdpage import (_ID, _NUMBER, MAX_FORM, STATUS, STEPS, Asked, _rows,  # noqa: F401
+                      _whole)
 from .store import StoreError
 
 SAVE_FIELDS = frozenset({"csrf", "step", "id", "base", "title", "folder", "prd", "note", "text"})
@@ -31,9 +32,11 @@ NO_PAGE = "There is no such page of a design."
 TEMPLATE = (Path(__file__).parent / "design-template.md").read_text("utf-8")
 REQUIRED = prdsections.required(TEMPLATE)
 
+NAMES = {**prdpage.NAMES, "prd": "PRD"}
 _SHA = re.compile(r"[0-9a-f]{64}")
 _VIEWS = {None: "design_document.html", "edit": "design_editor.html",
-          "source": "design_source.html", "compare": "design_compare.html"}
+          "source": "design_source.html", "compare": "design_compare.html",
+          "remove": "design_remove.html"}
 
 # A requirement's id as the PRD template writes it (FR-001, NFR-S001) or the Conductor's tracker
 # does (REQ-001). Each id is counted as it is written: a range such as "FR-001 to FR-004" names
@@ -92,28 +95,43 @@ def view(designs: Designs, prds: Prds, want: Asked, prd: str, by: str) -> dict:
     """The fields of ``want``'s template, for the admin ``by``."""
     if want.template == "design.html":
         docs, damaged = designs.list()
-        titles = {p.id: p.title for p in prds.list()[0]}
-        return {"docs": docs, "damaged": damaged, "titles": titles}
+        titles = {p.id: p.title for kind in (False, True) for p in prds.list(kind)[0]}
+        return {"docs": docs, "damaged": damaged, "titles": titles,
+                "archived": designs.list(archived=True)[0]}
     if want.new is not None:
         linked = prds.get(prd) if prd else None
         return editor(prds, title=linked.title if linked else "",
                       folder=linked.folder if linked else "", note="", base=0, kind=want.new,
                       prd=prd, text=TEMPLATE if want.new == "template" else "")
     doc = designs.get(want.id)
+    if doc.archived is not None and want.template in ("design_editor.html", "design_remove.html"):
+        raise PrdRefused("This design is archived. Restore it first.", "archived")
+    if want.template == "design_remove.html":
+        return {"doc": doc}
+    try:
+        return _document(designs, prds, doc, want, by)
+    except PrdRefused as refused:
+        if refused.kind == "damaged":
+            refused.fields = {"doc": doc, "line": refused.line, "whole": _whole(designs, doc)}
+        raise
+
+
+def _document(designs: Designs, prds: Prds, doc: Design, want: Asked, by: str) -> dict:
     n = want.v if want.v is not None else doc.latest.n
     if want.template == "design_compare.html":
         return _comparison(designs, doc, n)
     text = designs.text(doc, n)
     if want.template == "design_editor.html":
         return editor(prds, title=doc.title, folder=doc.folder, note="", base=doc.latest.n,
-                      text=text, rid=doc.id, doc=doc, source=n, prd=doc.prd)
+                      text=text, rid=doc.id, doc=doc, source=n, prd=doc.prd,
+                      was=(doc.title, doc.folder, doc.prd))
     version = doc.versions[n - 1]
     if want.template == "design_source.html":
         return {"doc": doc, "version": version, "text": markupsafe.Markup(markdown.text(text))}
     read = reading(text)
     linked = link(prds, doc.prd)
     return {"doc": doc, "version": version, "by": by, "handed": designs.handed(doc),
-            "newest": version.n == doc.latest.n, "linked": linked,
+            "newest": version.n == doc.latest.n and doc.archived is None, "linked": linked,
             "commands": commands(doc, linked), "requirements": requirements(
                 prds, linked, text, read["headings"]),
             "limits": {"images": MAX_IMAGES, "mib": pictures.MAX_BYTES // 1024 ** 2,
@@ -151,11 +169,12 @@ def linked_to(designs: Designs, rid: str) -> list[Design]:
 def commands(doc: Design, linked: dict | None) -> dict | None:
     """What to paste to build with the approved design. Ids, a hash and names of fixed shapes
     only (design.py checks them), never a design's own words."""
-    if doc.approved is None:
+    if doc.approved is None or doc.archived is not None:
         return None
     path, folder = f"docs/design/{doc.name}.md", f"/work/{doc.folder}"
     prd = linked["doc"] if linked else None
-    ready = prd is not None and prd.approved is not None and prd.folder == doc.folder
+    ready = prd is not None and prd.approved is not None and prd.archived is None \
+        and prd.folder == doc.folder
     images = doc.versions[doc.approved.version - 1].images
     said = f"The approved design is {path}" + (
         f", with its images in docs/design/{doc.name}/" if images else "")
@@ -168,7 +187,8 @@ def commands(doc: Design, linked: dict | None) -> dict | None:
             "place_prd": f"cd {folder} && bp-prd place {prd.id} {prd.approved.sha256}"
                          if ready else "",
             "start": f"/conductor-dev:conduct new {start}",
-            "check": f"cd {folder} && bp-design check {path}"}
+            "check": f"cd {folder} && bp-design check {doc.id} "
+                     f"{doc.approved.sha256} {path}"}
 
 
 def _comparison(designs: Designs, doc: Design, n: int) -> dict:
@@ -266,43 +286,64 @@ def running(band: dict) -> dict:
 
 def editor(prds: Prds, *, title: str, folder: str, note: str, base: int, text: str, prd: str,
            rid: str = "", doc: Design | None = None, source: int | None = None, kind: str = "",
-           message: str = "", difference: dict | None = None) -> dict:
-    """The editor with these values in its fields and ``text`` in the preview. ``base`` is the
-    newest version that the writer has seen."""
+           message: str = "", difference: dict | None = None,
+           was: tuple[str, ...] | None = None, moved: tuple = ()) -> dict:
+    """prdpage.editor for a design, with the PRDs it can be linked to."""
     try:
         choices = [{"id": p.id, "title": p.title, "folder": p.folder} for p in prds.list()[0]]
+        # An archived PRD is offered only where a design has it already.
+        choices += [{"id": p.id, "title": f"{p.title}, archived", "folder": p.folder}
+                    for p in prds.list(archived=True)[0]
+                    if p.id == prd or (doc is not None and p.id == doc.prd)]
     except StoreError:  # what was typed is shown again whatever the state of the PRDs
         choices = []
     if prd and prd not in {c["id"] for c in choices}:
         choices.append({"id": prd, "title": "A PRD that cannot be read", "folder": ""})
+    titles = {"": "none", **{c["id"]: c["title"] for c in choices}}
+    moved = tuple((label, *(titles.get(value, "a PRD that is not in the list")
+                            if label == NAMES["prd"] else value for value in values))
+                  for label, *values in moved)
     return {"doc": doc, "rid": rid, "title_field": title, "folder": folder, "note": note,
-            "base": base, "text": text, "source": source, "kind": kind, "message": message,
+            "base": base, "moved": moved,
+            "began": f"{base} {was[1]} {was[2] or '-'} {was[0]}" if was else str(base),
+            "text": text, "source": source, "kind": kind, "message": message,
             "prd": prd, "choices": choices, "difference": difference, "limits": {
                 "title": MAX_TITLE, "note": MAX_NOTE, "bytes": MAX_BYTES,
                 "kib": MAX_BYTES // 1024, "lines": MAX_LINES},
             **reading(text.replace("\r\n", "\n"))}
 
 
+def began(form: dict[str, str]) -> tuple[int, tuple[str, ...] | None]:
+    """prdpage.began for a design: "<version> <folder> <the PRD's id, or -> <title>"."""
+    base, _, rest = form["base"].partition(" ")
+    folder, _, rest = rest.partition(" ")
+    prd, _, title = rest.partition(" ")
+    return int(base), (title, folder, "" if prd == "-" else prd) if rest else None
+
+
 def known(form: dict[str, str]) -> bool:
     """Whether the hidden fields and the choice are ones that a form of this page sends."""
-    return (form["step"] in STEPS and bool(_BASE.fullmatch(form["base"]))
-            and (form["prd"] == "" or bool(_ID.fullmatch(form["prd"])))
-            and (form["base"] == "0" if form["id"] == "" else bool(_ID.fullmatch(form["id"]))))
+    if form["step"] not in STEPS or not (form["prd"] == "" or _ID.fullmatch(form["prd"])):
+        return False
+    if form["id"] == "":
+        return form["base"] == "0"
+    base, _, rest = form["base"].partition(" ")
+    folder, _, rest = rest.partition(" ")
+    prd, _, title = rest.partition(" ")
+    try:
+        return bool(_ID.fullmatch(form["id"]) and _NUMBER.fullmatch(base)
+                    and _folder(folder) == folder and (prd == "-" or _ID.fullmatch(prd))
+                    and _title(title) == title)
+    except PrdRefused:
+        return False
 
 
 def save(designs: Designs, prds: Prds, form: dict[str, str],
          by: str) -> tuple[Design | None, dict, str]:
-    """Act on the editor's form: (the saved design, {}, "") or, for a preview or a refusal,
-    (None, the editor's fields, the refusal's kind or ""). StoreError when it cannot be saved."""
-    title, folder, prd, note, text = (form[k] for k in ("title", "folder", "prd", "note", "text"))
-    rid, base = form["id"], int(form["base"])
-    fields = {"title": title, "folder": folder, "note": note, "base": base, "text": text,
-              "rid": rid, "prd": prd}
-    doc = None
-    try:
-        doc = designs.get(rid) if rid else None
-        if form["step"] == "preview":
-            return None, editor(prds, **fields, doc=doc), ""
+    """prdpage.save for a design."""
+    prd = form["prd"]
+
+    def check(doc: Design | None) -> None:
         # A link that is new must lead somewhere; one that broke later may stay.
         if prd and (doc is None or doc.prd != prd):
             try:
@@ -310,26 +351,8 @@ def save(designs: Designs, prds: Prds, form: dict[str, str],
             except PrdRefused:
                 raise PrdRefused("The chosen PRD cannot be read. Choose another one, or "
                                  "none.") from None
-        if doc is None:
-            return designs.create(title, folder, text, note, by, prd), {}, ""
-        return designs.save(rid, base, title, folder, text, note, by, prd), {}, ""
-    except PrdRefused as refused:
-        fields.update(message=refused.line)
-        if refused.kind == "absent":
-            fields.update(rid="", base=0, message=f"{refused.line} Your text is still here: save "
-                                                  "it as a new design.")
-        if refused.kind == "conflict":
-            try:
-                doc = designs.get(rid)
-                newest = doc.latest.n
-                fields.update(base=newest, message=(
-                    f"Version {newest} was saved while you were writing. Nothing of yours was "
-                    f"saved, and your text is still here. Compare it with version {newest}, then "
-                    "save it as the next version."), difference={
-                        "old": doc.latest, **_rows(designs.text(doc, newest), clean(text))})
-            except PrdRefused as also:
-                fields.update(message=f"{refused.line} {also.line}")
-        return None, editor(prds, **fields, doc=doc), refused.kind
+
+    return prdpage.save(designs, form, by, NAMES, partial(editor, prds), began, check)
 
 
 def attach(designs: Designs, content_type: str, body: bytes, by: str, check) -> Design:
@@ -348,11 +371,8 @@ def attach(designs: Designs, content_type: str, body: bytes, by: str, check) -> 
 
 
 def decide(designs: Designs, form: dict[str, str], by: str, record) -> Design:
-    """Approve, withdraw or remove an image, as the forms of design_document.html ask."""
-    if form["decision"] == "withdraw":
-        return designs.withdraw(form["id"], form["sha"], record)
-    if form["decision"] not in ("approve", "remove") or not _NUMBER.fullmatch(form["version"]):
-        raise PrdRefused("That is not an approval, a withdrawal or a removal.")
-    if form["decision"] == "remove":
+    """Do what a form of design_document.html or design_remove.html asks: remove an image, or one
+    of prdpage.DECISIONS."""
+    if form["decision"] == "remove" and _NUMBER.fullmatch(form["version"]):
         return designs.remove(form["id"], int(form["version"]), form["sha"], by)
-    return designs.approve(form["id"], int(form["version"]), form["sha"], by, record)
+    return prdpage.decide(designs, form, by, record)

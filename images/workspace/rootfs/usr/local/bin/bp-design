@@ -2,7 +2,7 @@
 """bp-design: build from an approved design (docs/design/design-tool.md of the suite).
 
     bp-design place <id> <sha256> [--replace]   put the approved version in this project
-    bp-design check <file>                      compare the approval with the project's files
+    bp-design check <id> <sha256> <file>        compare the approval with the project's files
 
 The dashboard's Design page shows both commands ready to paste. Run them in the project's folder.
 
@@ -11,8 +11,10 @@ only read, and it counts by the same rules as a PRD's: this program uses bp-prd'
 Its SHA-256 covers the text and every image. place writes docs/design/<name>.md, the images in
 docs/design/<name>/ and docs/design/<name>.approval.json; it follows no link, keeps a file that was
 edited here unless --replace is given, and takes away an image it placed that the approved version
-no longer has. check exits 0 only when the project has exactly the approved files. The Conductor
-records nothing about a design, so check cannot say what it read.
+no longer has. check takes the id and the SHA-256 from the dashboard's page, never from the project:
+they and the file's name must be those of an approval that is still valid. It exits 0 only when the
+project has exactly the approved files. The Conductor records nothing about a design, so check
+cannot say what it read.
 """
 
 import base64
@@ -41,7 +43,7 @@ IMAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,55}\.(?:png|jpg|webp)")
 FILE = re.compile(r"(?:\./)?docs/design/([a-z0-9][a-z0-9-]{0,63})\.md")
 USAGE = """usage, in the project's folder:
   bp-design place <id> <sha256> [--replace]
-  bp-design check docs/design/<name>.md
+  bp-design check <id> <sha256> docs/design/<name>.md
 The dashboard's Design page shows the commands of an approved design."""
 
 
@@ -84,6 +86,15 @@ def approval(rid):
     return found
 
 
+def asked_for(rid, sha256):
+    """approval(rid), when it is still for ``sha256``."""
+    found = approval(rid)
+    if found["sha256"] != sha256:
+        raise Refused(f"The dashboard now has version {found['version']} approved, which is not "
+                      "the one this command names. Copy the command from the Design page again.")
+    return found
+
+
 def folder(*steps, make):
     """The folder ``steps`` of this project, opened step by step without following a link."""
     at = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
@@ -119,10 +130,7 @@ def placed_images(record):
 
 def place(rid, sha256, replace):
     here = prd.in_project()
-    found = approval(rid)
-    if found["sha256"] != sha256:
-        raise Refused(f"The dashboard now has version {found['version']} approved, which is not "
-                      "the one this command names. Copy the command from the Design page again.")
+    found = asked_for(rid, sha256)
     name, files = found["name"], found["files"]
     text, note = f"{name}.md", f"{name}.approval.json"
     directory, beside = folder("docs", "design", make=True), None
@@ -173,18 +181,19 @@ def place(rid, sha256, replace):
     return 0
 
 
-def check(name):
+def check(rid, sha256, name):
     prd.in_project()
+    found = asked_for(rid, sha256)
+    if found["name"] != name:
+        raise Refused(f"That approval is for docs/design/{found['name']}.md, not for "
+                      f"docs/design/{name}.md. Copy the command from the Design page again.")
     directory, beside, have = folder("docs", "design", make=False), None, {}
     try:
         beside = images_folder(name, make=False)
         text = read(f"{name}.md", MAX_FILE, directory)
-        note = read(f"{name}.approval.json", MAX_FILE, directory)
         there = sorted(os.listdir(beside)) if beside is not None else []
-        placed = fields_of(note) if note is not None else {}
-        if text is None or not shaped("id", placed.get("id")):
-            raise Refused(f"docs/design/{name}.md was not placed here by bp-design place.")
-        found = approval(placed["id"])
+        if text is None:
+            raise Refused(f"docs/design/{name}.md is not in this project. Place it first.")
         have = {n: read(n, MAX_FILE, beside) for n in found["files"] if n in there}
     finally:
         for fd in (directory, beside):
@@ -214,9 +223,9 @@ def main(argv):
         if len(argv) in (3, 4) and argv[0] == "place" and argv[3:] in ([], ["--replace"]) \
                 and shaped("id", argv[1]) and shaped("sha256", argv[2]):
             return place(argv[1], argv[2], bool(argv[3:]))
-        named = FILE.fullmatch(argv[1]) if len(argv) == 2 and argv[0] == "check" else None
-        if named:
-            return check(named[1])
+        named = FILE.fullmatch(argv[3]) if len(argv) == 4 and argv[0] == "check" else None
+        if named and shaped("id", argv[1]) and shaped("sha256", argv[2]):
+            return check(argv[1], argv[2], named[1])
     except Refused as refused:
         print(f"bp-design: {refused}", file=sys.stderr)
         return 1

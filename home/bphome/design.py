@@ -17,23 +17,22 @@ to is a detail like the title: it is not part of what is approved.
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import hashlib
 import json
 import os
 import re
-import secrets
 from dataclasses import dataclass
 
 from . import pictures
-from .prd import (_AT, _BY, _ID, _NAME, _SHA, MAX_BYTES, MAX_NOTE, MAX_VERSIONS, Approval, Prd,
-                  PrdRefused, Prds, _folder, _note, _slug, _title, _unique, clean)
+from .prd import (_AT, _BY, _ID, _NAME, _SHA, MAX_BYTES, MAX_NOTE, Approval, Prd, PrdRefused,
+                  Prds, _folder, _history, _note, _title, _unique)
 from .store import StoreError
 
 DIRECTORY = "design"
 SCHEMA = "bp-design/1"
 HANDED_SCHEMA = "bp-design-approved/1"
-MAX_DOCUMENTS = 100
 MAX_RECORD = 1024 * 1024
 MAX_IMAGES = pictures.MAX_FILES
 # All images of one version together, and all that are stored.
@@ -90,7 +89,7 @@ def _parse(rid: str, data: bytes) -> Design:
     """The record in ``data``; an exception unless every field has its fixed shape."""
     doc = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
     if set(doc) != {"schema", "id", "title", "folder", "name", "created", "versions", "approved",
-                    "prd"} or doc["schema"] != SCHEMA or doc["id"] != rid:
+                    "was_approved", "archived", "prd"} or doc["schema"] != SCHEMA or doc["id"] != rid:
         raise ValueError("not a record of this design")
     versions = tuple(Version(**{**v, "images": tuple(Image(**i) for i in v["images"])})
                      for v in doc["versions"])
@@ -113,13 +112,8 @@ def _parse(rid: str, data: bytes) -> Design:
                 raise ValueError("an image")
         if v.sha256 != manifest(v.text, v.images):
             raise ValueError("a version's SHA-256")
-    if approved is not None and (
-            type(approved.version) is not int or not 1 <= approved.version <= len(versions)
-            or versions[approved.version - 1].sha256 != approved.sha256
-            or not _AT.fullmatch(approved.at) or not _BY.fullmatch(approved.by)):
-        raise ValueError("the approval")
     return Design(rid, doc["title"], doc["folder"], doc["name"], doc["created"], versions,
-                  approved, doc["prd"])
+                  approved, doc["prd"], **_history(doc, versions, approved))
 
 
 class Designs(Prds):
@@ -127,26 +121,20 @@ class Designs(Prds):
     which must still be the newest: the second of two open tabs is told so and loses nothing."""
 
     directory = DIRECTORY
-    kind = "design"
+    kind = word = "design"
+    details = "The title, the project folder or the PRD"
+    made = Design
     schema = SCHEMA
     max_record = MAX_RECORD
     _parse = staticmethod(_parse)
 
-    # -- reading ---------------------------------------------------------------------------
+    def _details(self, doc: Design) -> tuple[str, ...]:
+        return doc.title, doc.folder, doc.prd
 
-    def text(self, doc: Design, n: int) -> str:
-        """The text of version ``n`` exactly as it was saved."""
-        if type(n) is not int or not 1 <= n <= len(doc.versions):
-            raise PrdRefused("There is no such version.", "absent")
-        try:
-            data = self._store().read(f"{doc.id}.v{n:04d}.md", MAX_BYTES)
-        except StoreError:
-            data = None
-        if data is None or hashlib.sha256(data).hexdigest() != doc.versions[n - 1].text:
-            raise PrdRefused(f"Version {n} is damaged: its text is missing or is not what was "
-                             "saved. Restore it from a backup, or use another version.",
-                             "damaged")
-        return data.decode("utf-8")
+    def _text_sha(self, version: Version) -> str:
+        return version.text
+
+    # -- reading ---------------------------------------------------------------------------
 
     def image(self, doc: Design, sha256: str) -> tuple[Image, bytes]:
         """An image that some version of ``doc`` shows, with its bytes as they were saved."""
@@ -178,60 +166,26 @@ class Designs(Prds):
         return Version(n, manifest(sha, images), sha, len(data), self._now(), by, note, images)
 
     def _base(self, rid: str, base: int) -> Design:
-        doc = self.get(rid)
+        doc = self._current(rid)
         newest = doc.latest.n
         if base != newest:
             raise PrdRefused(f"Version {newest} was saved in the meantime. Nothing of yours was "
                              f"saved. Look at version {newest} first.", "conflict")
         return doc
 
-    def _room(self, doc: Design) -> None:
-        if doc.latest.n >= MAX_VERSIONS:
-            raise PrdRefused(f"This design has {MAX_VERSIONS} versions, the most this page keeps. "
-                             "Start a new design from its text.", "full")
-
     def _next(self, doc: Design, text: str, note: str, by: str,
-              images: tuple[Image, ...]) -> tuple[Version, ...]:
-        self._room(doc)
-        return (*doc.versions, self._version(doc.id, doc.latest.n + 1, text, note, by, images))
+              images: tuple[Image, ...] | None = None) -> Version:
+        return self._version(doc.id, doc.latest.n + 1, text, note, by,
+                             doc.latest.images if images is None else images)
 
     def create(self, title: str, folder: str, text: str, note: str, by: str,
                prd: str = "") -> Design:
-        title, folder, note, text = _title(title), _folder(folder), _note(note), clean(text)
-        prd = _prd(prd)
-        with self._lock:
-            if len(self._ids()) >= MAX_DOCUMENTS:
-                raise PrdRefused(f"There are {MAX_DOCUMENTS} designs, the most this page keeps.",
-                                 "full")
-            stem = _slug(title) if re.search(r"[a-z0-9]", title.lower()) else "design"
-            taken, name, i = self._names(folder), stem, 1
-            while name in taken:
-                i += 1
-                name = f"{stem}-{i}"
-            rid = secrets.token_hex(16)
-            version = self._version(rid, 1, text, note, by)
-            return self._write(Design(rid, title, folder, name, version.saved, (version,), None,
-                                      prd))
+        return super().create(title, folder, text, note, by, prd=_prd(prd))
 
     def save(self, rid: str, base: int, title: str, folder: str, text: str, note: str, by: str,
-             prd: str = "") -> Design:
+             was: tuple[str, ...] | None = None, prd: str = "") -> Design:
         """A new version with this text and the images of the newest one."""
-        title, folder, note, text = _title(title), _folder(folder), _note(note), clean(text)
-        prd = _prd(prd)
-        with self._lock:
-            doc = self._base(rid, base)
-            if folder != doc.folder and doc.name in self._names(folder, doc.id):
-                raise PrdRefused(f"Another design of the folder {folder} already uses the file "
-                                 f"name {doc.name}.md.")
-            versions = doc.versions
-            if hashlib.sha256(text.encode("utf-8")).hexdigest() != doc.latest.text:
-                versions = self._next(doc, text, note, by, doc.latest.images)
-            elif (title, folder, prd) == (doc.title, doc.folder, doc.prd):
-                raise PrdRefused("Nothing changed, so no version was saved.", "unchanged")
-            doc = self._write(dataclasses.replace(doc, title=title, folder=folder, prd=prd,
-                                                  versions=versions))
-            self._hand(doc)  # it names the title
-            return doc
+        return super().save(rid, base, title, folder, text, note, by, was, prd=_prd(prd))
 
     def attach(self, rid: str, base: int, files: list[tuple[str, bytes]], by: str) -> Design:
         """A new version with ``files``, (the name it came with, its bytes), added. All of them
@@ -248,7 +202,7 @@ class Designs(Prds):
                                  f"added. {refused.line}") from None
         with self._lock:
             doc = self._base(rid, base)
-            self._room(doc)
+            self._space(doc)
             images, new = list(doc.latest.images), {}
             for given, data, found in looked:
                 sha = hashlib.sha256(data).hexdigest()
@@ -279,8 +233,8 @@ class Designs(Prds):
                 store.write(sha, data)
             note = "Added " + ", ".join(name for name, _ in new.values())
             note = note if len(note) <= MAX_NOTE else f"Added {len(new)} images"
-            return self._write(dataclasses.replace(doc, versions=self._next(
-                doc, text, note, by, tuple(images))))
+            return self._write(dataclasses.replace(doc, versions=(
+                *doc.versions, self._next(doc, text, note, by, tuple(images)))))
 
     def remove(self, rid: str, base: int, sha256: str, by: str) -> Design:
         """A new version without one image. Earlier versions keep it."""
@@ -290,14 +244,27 @@ class Designs(Prds):
             if gone is None:
                 raise PrdRefused("The newest version has no such image. Nothing was changed.",
                                  "changed")
+            self._space(doc)
             left = tuple(i for i in doc.latest.images if i != gone)
-            return self._write(dataclasses.replace(doc, versions=self._next(
-                doc, self.text(doc, doc.latest.n), f"Removed {gone.name}", by, left)))
+            return self._write(dataclasses.replace(doc, versions=(*doc.versions, self._next(
+                doc, self.text(doc, doc.latest.n), f"Removed {gone.name}", by, left))))
+
+    def _remove(self, doc: Design) -> None:
+        """Remove a deleted design, and those of its images that no other design shows. While a
+        record cannot be read, no image is removed: it may be that design's."""
+        super()._remove(doc)
+        with contextlib.suppress(StoreError, OSError):
+            others, damaged = self._all()
+            kept = {i.sha256 for d in others for v in d.versions for i in v.images}
+            root = self._store().root
+            for sha in {i.sha256 for v in doc.versions for i in v.images} - kept:
+                if not damaged:
+                    os.unlink(os.path.join(root, sha))
 
     # -- the file for the workspace --------------------------------------------------------
 
     def _expected(self, doc: Design) -> bytes | None:
-        if doc.approved is None:
+        if doc.approved is None or doc.archived is not None:
             return None
         a = doc.approved
         images = [{"name": i.name, "sha256": i.sha256, "data": base64.b64encode(

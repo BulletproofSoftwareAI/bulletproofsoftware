@@ -6,9 +6,10 @@
 <p class="sub">Project folder /work/{{ doc.folder }}</p>
 <nav class="picks" aria-label="This PRD">
 <a href="/prd?id={{ doc.id }}"{% if at == "read" %} aria-current="page"{% endif %}>Read</a>
-<a href="/prd?id={{ doc.id }}&amp;view=edit"{% if at == "edit" %} aria-current="page"{% endif %}>Edit</a>
+{% if not doc.archived %}<a href="/prd?id={{ doc.id }}&amp;view=edit"{% if at == "edit" %} aria-current="page"{% endif %}>Edit</a>{% endif %}
 {% if doc.versions|length > 1 %}<a href="/prd?id={{ doc.id }}&amp;view=compare&amp;v={{ doc.latest.n }}"{% if at == "compare" %} aria-current="page"{% endif %}>Compare</a>{% endif %}
 <a href="/prd?id={{ doc.id }}&amp;view=source"{% if at == "source" %} aria-current="page"{% endif %}>Exact text</a>
+{% if not doc.archived %}<a href="/prd?id={{ doc.id }}&amp;view=remove"{% if at == "remove" %} aria-current="page"{% endif %}>{{ "Archive" if doc.was_approved else "Delete" }}</a>{% endif %}
 {% if at == "read" %}<a class="prd-jump" href="#approval">Approval and build</a>{% endif %}
 </nav>
 </div>

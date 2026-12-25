@@ -265,6 +265,8 @@ FORMS = {
                           'formnovalidate>',
                           '<button type="submit" name="step" value="save" class="action">'])],
     "prd_document.html": [('<form method="post" action="/prd/approve" class="signoff">',
+                           ['<button type="submit" name="decision" value="restore" class="action">']),
+                          ('<form method="post" action="/prd/approve" class="signoff">',
                            ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">',
                             '<button type="submit" name="decision" value="approve" class="action">'])],
     "design_editor.html": [('<form method="post" action="/design/save" class="editor" id="prd-form" '
@@ -279,8 +281,17 @@ FORMS = {
         ('<form method="post" action="/design/images" enctype="multipart/form-data" '
          'class="design-upload">', ['<button type="submit" class="prd-quiet">']),
         ('<form method="post" action="/design/decide" class="signoff">',
+         ['<button type="submit" name="decision" value="restore" class="action">']),
+        ('<form method="post" action="/design/decide" class="signoff">',
          ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">',
           '<button type="submit" name="decision" value="approve" class="action">'])],
+    # The question before a PRD or a design is deleted or archived.
+    "design_remove.html": [('<form method="post" action="/design/decide" class="signoff">',
+                            ['<button type="submit" name="decision" value="archive" class="action">',
+                             '<button type="submit" name="decision" value="delete" class="action">'])],
+    "prd_remove.html": [('<form method="post" action="/prd/approve" class="signoff">',
+                         ['<button type="submit" name="decision" value="archive" class="action">',
+                          '<button type="submit" name="decision" value="delete" class="action">'])],
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 RECONNECT_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'

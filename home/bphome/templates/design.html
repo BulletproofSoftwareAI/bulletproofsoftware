@@ -23,6 +23,10 @@
 {% elif not damaged %}
 <div class="empty"><strong>No design yet</strong><p>Start from the template, import a Markdown file you already have, or open a PRD and start its design there.</p></div>
 {% endif %}
+{% if archived %}
+<details class="tbl"><summary>Archived ({{ archived|length }})</summary>
+<ul>{% for d in archived %}<li><a href="/design?id={{ d.id }}">{{ d.title }}</a> <span class="sub">/work/{{ d.folder }}, archived {{ d.archived[:16]|replace("T", " ") }} UTC</span></li>{% endfor %}</ul></details>
+{% endif %}
 </section>
 <div class="col c4">
 <section class="panel" aria-labelledby="design-how-title">

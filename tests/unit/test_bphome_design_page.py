@@ -19,7 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_bphome import secrets_dir  # noqa: E402,F401
 from test_bphome_pictures import form as multipart  # noqa: E402
 from test_bphome_pictures import jpeg, png, webp  # noqa: E402
-from test_bphome_prd_page import ORIGIN, Site  # noqa: E402
+from test_bphome_prd_page import ADMIN, NOW, ORIGIN, Site  # noqa: E402
 
 from bphome import designpage  # noqa: E402
 
@@ -36,7 +36,11 @@ class Desk(Site):
         return got.text
 
     def write(self, text=TEXT, step="save", rid="", base="0", title="Shop design", folder="shop",
-              prd="", note="", **extra):
+              prd="", note="", was=None, **extra):
+        # A form that was opened on version ``base``, by default with the details it now sends.
+        if base.isdigit() and rid:
+            was_title, was_folder, was_prd = was or (title, folder, prd)
+            base = f"{base} {was_folder} {was_prd or '-'} {was_title}"
         return self.post("/design/save", {"step": step, "id": rid, "base": base, "title": title,
                                           "folder": folder, "prd": prd, "note": note,
                                           "text": text, **extra})
@@ -303,7 +307,7 @@ def test_an_approval_covers_the_images(desk):
     desk.send(rid, ("b.webp", webp()), base=2)
     assert "Version 2 is approved, not this one." in words(desk.page(f"?id={rid}"))
     assert json.loads((desk.handover / f"design-{rid}.json").read_text()) == handed
-    assert desk.act(rid, 3, both, "withdraw").status_code == 303
+    assert desk.act(rid, 2, both, "withdraw").status_code == 303
     assert not (desk.handover / f"design-{rid}.json").exists()
 
 
@@ -311,7 +315,7 @@ def test_a_decision_needs_the_origin_and_a_known_word(desk):
     rid = desk.design()
     sha = desk.sha(rid)
     assert desk.act(rid, 1, sha, origin="http://evil.example").status_code == 403
-    for version, word in (("1", "delete"), ("0", "approve"), ("x", "remove"), ("1", "")):
+    for version, word in (("1", "destroy"), ("0", "approve"), ("x", "remove"), ("1", "")):
         assert desk.act(rid, version, sha, word).status_code == 400
     assert not list(desk.handover.iterdir())
 
@@ -378,3 +382,117 @@ def test_the_page_says_that_the_design_rules_are_not_connected(desk):
     text = words(desk.page())
     assert "The gate's rules and their tests are not connected to this page." in text
     assert "cat .conductor/design.json" in text
+
+
+# --- what must not get lost ----------------------------------------------------------------
+
+
+def field(html, name):
+    return htmllib.unescape(re.search(rf'name="{name}"[^>]* value="([^"]*)"', html)[1])
+
+
+def test_details_changed_in_another_tab_are_shown_and_never_put_back(desk):
+    prd = desk.made(PRD, title="Shop PRD")
+    rid = desk.design()
+    older = field(desk.page(f"?id={rid}&view=edit"), "base")
+    assert older == "1 shop - Shop design"
+    # The other tab changes the title and the link and keeps the text: no new version.
+    desk.design(rid=rid, base=older, title="Shop & more", prd=prd)
+    got = desk.write(TEXT + "Mine.\n", rid=rid, base=older)
+    assert got.status_code == 409 and "Mine." in got.text
+    shown = words(got.text)
+    assert "Title: now Shop & more, before Shop design" in shown
+    assert "PRD: now Shop PRD, before none" in shown
+    assert field(got.text, "title") == "Shop & more" and f'value="{prd}" selected' in got.text
+    assert field(got.text, "base") == f"1 shop {prd} Shop & more"
+    assert desk.lines()[-1].startswith("design-refused reason=changed")
+    page = desk.page(f"?id={rid}")
+    assert "Shop &amp; more" in page and "Mine." not in page
+
+
+def test_a_form_of_an_earlier_sign_in_keeps_the_typed_text(desk):
+    old = {"csrf": desk.token(), "step": "save", "id": "", "base": "0", "title": "Shop design",
+           "folder": "shop", "prd": "", "note": "Mine", "text": TEXT}
+    desk.client.cookies.set("bp_session", desk.app.state.sessions.issue(ADMIN, NOW))
+    got = desk.client.post("/design/save", data=old, headers={"origin": ORIGIN})
+    assert got.status_code == 403 and "your text is still here" in words(got.text)
+    assert field(got.text, "note") == "Mine" and "basket service" in got.text
+    assert "No design yet" in desk.page(), "nothing was saved"
+    again = {**old, "csrf": field(got.text, "csrf")}
+    for data, sent in ((old, "http://evil"), ({**old, "base": "x"}, ORIGIN),
+                       ({**old, "more": "1"}, ORIGIN)):
+        bad = desk.client.post("/design/save", data=data, headers={"origin": sent})
+        assert bad.status_code == 403 and "<textarea" not in bad.text
+    assert desk.client.post("/design/save", data=again,
+                            headers={"origin": ORIGIN}).status_code == 303
+
+
+def test_a_damaged_version_leaves_the_way_to_the_others(desk):
+    rid = desk.design()
+    desk.design(TEXT + "Second.\n", rid=rid, base="1")
+    (desk.data / "design" / f"{rid}.v0002.md").write_text("tampered\n")
+    for query in (f"?id={rid}", f"?id={rid}&view=edit", f"?id={rid}&view=compare&v=2"):
+        page = desk.page(query, 503)
+        assert "Version 2 is damaged" in words(page), query
+        assert f'href="/design?id={rid}&amp;v=1"' in page and "Shop design" in page
+        assert f'href="/design?id={rid}&amp;view=remove"' in page
+    assert "basket service" in desk.page(f"?id={rid}&v=1")
+    assert "Shop design" in desk.page(), "the list still has it"
+
+
+def test_a_draft_is_deleted_after_a_question(desk):
+    rid = desk.design()
+    sha = desk.sha(rid)
+    asked = desk.page(f"?id={rid}&view=remove")
+    assert "Delete this design?" in asked and "cannot be undone" in words(asked)
+    assert 'value="delete"' in asked and 'value="archive"' not in asked
+    assert desk.act(rid, 1, "0" * 64, "delete").status_code == 409
+    got = desk.act(rid, 1, sha, "delete")
+    assert (got.status_code, got.headers["location"]) == (303, "/design")
+    assert desk.lines()[-1] == f"design-delete id={rid} version=1 sha256={sha} by={ADMIN} ip=invalid"
+    assert "No design yet" in desk.page()
+    desk.page(f"?id={rid}", 404)
+
+
+def test_what_was_approved_once_is_archived_and_can_come_back(desk):
+    rid = desk.design()
+    sha = desk.sha(rid)
+    handed = desk.handover / f"design-{rid}.json"
+    desk.act(rid, 1, sha)
+    assert desk.lines()[-1] == f"design-approve id={rid} version=1 sha256={sha} by={ADMIN} ip=invalid"
+    desk.act(rid, 1, sha, "withdraw")
+    assert desk.lines()[-1].startswith(f"design-withdraw id={rid} version=1 sha256={sha} by=")
+    assert desk.act(rid, 1, sha, "delete").status_code == 400, "it was approved once"
+    desk.act(rid, 1, sha)
+    asked = desk.page(f"?id={rid}&view=remove")
+    assert "Archive this design?" in asked and 'value="delete"' not in asked
+    assert desk.act(rid, 1, sha, "archive").status_code == 303 and not handed.exists()
+    assert desk.lines()[-1].startswith(f"design-archive id={rid} version=1 sha256={sha} by=")
+    page = desk.page(f"?id={rid}")
+    assert "This design is archived" in words(page) and 'value="restore"' in page
+    for gone in ("bp-design place", "view=edit", 'value="approve"', 'action="/design/images"',
+                 'value="remove"'):
+        assert gone not in page, gone
+    assert "Archived (1)" in words(desk.page())
+    # An old tab changes nothing, and a typed text stays on the screen.
+    got = desk.write(TEXT + "Mine.\n", rid=rid, base="1")
+    assert got.status_code == 409 and "Mine." in got.text
+    assert desk.send(rid, ("a.png", png())).status_code == 409
+    assert desk.act(rid, 1, sha).status_code == 409
+    assert "Restore it first" in desk.page(f"?id={rid}&view=edit", 409)
+    assert desk.act(rid, 1, sha, "restore").status_code == 303 and handed.exists()
+    assert f"bp-design check {rid} {sha} docs/design/shop-design.md" in desk.page(f"?id={rid}")
+
+
+def test_a_design_keeps_the_name_of_an_archived_prd(desk):
+    prd = desk.made(PRD, title="Shop PRD")
+    rid = desk.design(prd=prd)
+    sha = re.search(r'name="sha" value="([0-9a-f]{64})"', desk.get(f"?id={prd}"))[1]
+    desk.decide(prd, 1, sha)
+    desk.decide(prd, 1, sha, "archive")
+    assert "For the PRD Shop PRD" in words(desk.page())
+    page = desk.page(f"?id={rid}")
+    assert "cannot be compared" not in words(page) and "--prd" not in page
+    edit = desk.page(f"?id={rid}&view=edit")
+    assert f'<option value="{prd}" selected>' in edit and "Shop PRD" in edit
+    assert "Shop PRD" not in desk.page("?new=template"), "a new design is not offered it"

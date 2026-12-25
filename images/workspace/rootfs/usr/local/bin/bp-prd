@@ -2,7 +2,7 @@
 """bp-prd: build from an approved PRD (docs/design/prd-tool.md of the suite).
 
     bp-prd place <id> <sha256> [--replace]   put the approved version in this project
-    bp-prd check <file>                      compare the approval, the file and the Conductor
+    bp-prd check <id> <sha256> <file>        compare the approval, the file and the Conductor
 
 The dashboard's PRD page shows both commands ready to paste. Run them in the project's folder.
 
@@ -10,8 +10,11 @@ An approval is a file that the dashboard wrote, prd-<id>.json, in a volume this 
 read. It counts only when the dashboard's account owns it, it is one regular file, and its text has
 the SHA-256 it names. place writes docs/prd/<name>.md and docs/prd/<name>.approval.json as the
 user who runs it; it follows no link and keeps a copy that was edited here unless --replace is
-given. check exits 0 only when the approval, the project's file and the Conductor's own record
-(prd_intake.sha256 in conductor-state.json) are the same bytes.
+given. check takes the id and the SHA-256 from the dashboard's page, never from the project: they
+and the file's name must be those of an approval that is still valid. It exits 0 only when the
+approval, the project's file and the Conductor's own record (prd_intake.sha256 in
+conductor-state.json) have that SHA-256. That is a comparison, not a proof: an agent can write
+conductor-state.json.
 """
 
 import hashlib
@@ -36,7 +39,7 @@ SHAPES = {"id": r"[0-9a-f]{32}", "sha256": r"[0-9a-f]{64}", "name": r"[a-z0-9][a
 FILE = re.compile(r"(?:\./)?docs/prd/([a-z0-9][a-z0-9-]{0,63})\.md")
 USAGE = """usage, in the project's folder:
   bp-prd place <id> <sha256> [--replace]
-  bp-prd check docs/prd/<name>.md
+  bp-prd check <id> <sha256> docs/prd/<name>.md
 The dashboard's PRD page shows the commands of an approved PRD."""
 
 
@@ -148,12 +151,18 @@ def publish(name, data, directory):
     os.fsync(directory)
 
 
-def place(rid, sha256, replace):
-    here = in_project()
+def asked_for(rid, sha256):
+    """approval(rid), when it is still for ``sha256``."""
     found = approval(rid)
     if found["sha256"] != sha256:
         raise Refused(f"The dashboard now has version {found['version']} approved, which is not "
                       "the one this command names. Copy the command from the PRD page again.")
+    return found
+
+
+def place(rid, sha256, replace):
+    here = in_project()
+    found = asked_for(rid, sha256)
     text, note = f"{found['name']}.md", f"{found['name']}.approval.json"
     directory = folder(make=True)
     try:
@@ -180,19 +189,20 @@ def place(rid, sha256, replace):
     return 0
 
 
-def check(name):
+def check(rid, want, name):
     in_project()
+    found = asked_for(rid, want)
+    if found["name"] != name:
+        raise Refused(f"That approval is for docs/prd/{found['name']}.md, not for "
+                      f"docs/prd/{name}.md. Copy the command from the PRD page again.")
     directory = folder(make=False)
     try:
         text = read(f"{name}.md", MAX_FILE, directory)
-        record = read(f"{name}.approval.json", MAX_FILE, directory)
     finally:
         os.close(directory)
-    placed = fields_of(record) if record is not None else {}
-    if text is None or not shaped("id", placed.get("id")):
-        raise Refused(f"docs/prd/{name}.md was not placed here by bp-prd place.")
-    found = approval(placed["id"])
-    want, have = found["sha256"], digest(text)
+    if text is None:
+        raise Refused(f"docs/prd/{name}.md is not in this project. Place it first.")
+    have = digest(text)
     state = read(STATE, MAX_STATE)
     intake = fields_of(state).get("prd_intake") if state is not None else None
     built = intake.get("sha256") if isinstance(intake, dict) else None
@@ -207,7 +217,9 @@ def check(name):
     elif built != want:
         print("The Conductor read other bytes than the approved version.")
     if have == want == built:
-        print("The Conductor started from exactly the approved version.")
+        print("All three are the same: the Conductor's record names the approved version. The "
+              f"record is\n{STATE}, which an agent can write, so this is a comparison and not a "
+              "proof.")
         return 0
     return 1
 
@@ -217,9 +229,9 @@ def main(argv):
         if len(argv) in (3, 4) and argv[0] == "place" and argv[3:] in ([], ["--replace"]) \
                 and shaped("id", argv[1]) and shaped("sha256", argv[2]):
             return place(argv[1], argv[2], bool(argv[3:]))
-        named = FILE.fullmatch(argv[1]) if len(argv) == 2 and argv[0] == "check" else None
-        if named:
-            return check(named[1])
+        named = FILE.fullmatch(argv[3]) if len(argv) == 4 and argv[0] == "check" else None
+        if named and shaped("id", argv[1]) and shaped("sha256", argv[2]):
+            return check(argv[1], argv[2], named[1])
     except Refused as refused:
         print(f"bp-prd: {refused}", file=sys.stderr)
         return 1

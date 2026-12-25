@@ -6,7 +6,9 @@
 <div class="grid">
 <section class="panel c12" aria-labelledby="prd-source-title">
 <header><h2 id="prd-source-title">Version {{ version.n }}, exact text</h2><span class="sub push">{{ "{:,}".format(version.size) }} bytes</span></header>
-<pre class="prd-source" tabindex="0">{{ text }}</pre>
+{# The first line end after <pre> is not part of its text (HTML), so a text may start with one. #}
+<pre class="prd-source" tabindex="0">
+{{ text }}</pre>
 </section>
 </div>
 {% endblock %}

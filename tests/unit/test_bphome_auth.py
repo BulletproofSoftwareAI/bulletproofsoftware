@@ -670,17 +670,20 @@ ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset",
                 "approval-not-synced",
                 # The PRD page (tests/unit/test_bphome_prd_page.py).
                 "prd-saved", "prd-approve", "prd-withdraw", "prd-not-saved",
+                "prd-delete", "prd-archive", "prd-restore",
                 "prd-refused reason=csrf", "prd-refused reason=malformed",
                 "prd-refused reason=changed", "prd-refused reason=not-saved",
                 # The Design page (tests/unit/test_bphome_design_page.py).
                 "design-saved", "design-approve", "design-withdraw", "design-not-saved",
+                "design-delete", "design-archive", "design-restore",
                 "design-refused reason=csrf", "design-refused reason=malformed",
                 "design-refused reason=changed", "design-refused reason=not-saved"}
 REQUEST_ID = "0123456789abcdef0123456789abcdef"
 ADMIN_ID = "EXAMPLE-admin-id-22chr"
 STAMP = "2027-01-15T08:00:00Z"  # NOW
 LINE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z bphome "
-                  r"[a-z-]+( reason=[a-z-]+)?( id=[0-9a-f]{32} by=[A-Za-z0-9_-]{22})? "
+                  r"[a-z-]+( reason=[a-z-]+)?( id=[0-9a-f]{32}"
+                  r"( version=[0-9]{1,3} sha256=[0-9a-f]{64})? by=[A-Za-z0-9_-]{22})? "
                   r"ip=([0-9a-f.:]+|invalid)\n")
 
 
@@ -714,8 +717,19 @@ def test_audit_takes_only_the_fixed_events(data, capsys):
     log = Audit(data)
     for event in sorted(audit.EVENTS):
         if event in audit.DECISIONS:   # Task 5.2: the line names the request and the admin
-            line = log.write(event, "172.18.0.1", NOW, rid=REQUEST_ID, by=ADMIN_ID)
-            assert line == (f"{STAMP} bphome {event} id={REQUEST_ID} by={ADMIN_ID} "
+            what, more = "", {}
+            if event in audit.VERSIONED:   # and the PRD's version, with its SHA-256
+                more = {"version": 12, "sha256": "ab" * 32}
+                what = f" version=12 sha256={'ab' * 32}"
+                for bad in ({}, {**more, "version": "12"}, {**more, "version": 0},
+                            {**more, "version": True}, {**more, "sha256": "x ip=10.0.0.1"}):
+                    with pytest.raises(ValueError):
+                        log.write(event, "172.18.0.1", NOW, rid=REQUEST_ID, by=ADMIN_ID, **bad)
+            else:
+                with pytest.raises(ValueError):
+                    log.write(event, "172.18.0.1", NOW, rid=REQUEST_ID, by=ADMIN_ID, version=1)
+            line = log.write(event, "172.18.0.1", NOW, rid=REQUEST_ID, by=ADMIN_ID, **more)
+            assert line == (f"{STAMP} bphome {event} id={REQUEST_ID}{what} by={ADMIN_ID} "
                             "ip=172.18.0.1\n") and LINE.fullmatch(line)
             continue
         line = log.write(event, "172.18.0.1", NOW)

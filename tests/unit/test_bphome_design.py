@@ -134,9 +134,9 @@ def test_a_stale_tab_changes_nothing(place):
 def test_the_link_to_a_prd_is_a_detail_and_no_part_of_the_approval(place):
     designs, _, _ = place
     doc = approve(designs, made(designs))
-    linked = designs.save(doc.id, 2, "Shop", "shop", TEXT, "", BY, "b" * 32)
+    linked = designs.save(doc.id, 2, "Shop", "shop", TEXT, "", BY, prd="b" * 32)
     assert linked.prd == "b" * 32 and linked.latest.n == 2 and linked.approved == doc.approved
-    refused("malformed", designs.save, doc.id, 2, "Shop", "shop", TEXT, "", BY, "../x")
+    refused("malformed", designs.save, doc.id, 2, "Shop", "shop", TEXT, "", BY, None, "../x")
 
 
 def test_the_approved_design_is_handed_over_with_its_images(place):
@@ -152,7 +152,7 @@ def test_the_approved_design_is_handed_over_with_its_images(place):
     # A new version leaves the approved one in place; a withdrawal takes it away.
     doc = designs.save(doc.id, 2, "Shop", "shop", "Other\n", "", BY)
     assert doc.state == "changed" and json.loads(path.read_text()) == out
-    doc = designs.withdraw(doc.id, out["sha256"], lambda: None)
+    doc = designs.withdraw(doc.id, 2, out["sha256"], lambda: None)
     assert not path.exists() and designs.handed(doc)
 
 
@@ -217,3 +217,37 @@ def test_two_designs_of_one_folder_get_two_file_names(place):
     names = [designs.create(t, f, TEXT, "", BY).name
              for t, f in (("Shop", "shop"), ("shop!", "shop"), ("Shop", "other"), ("\u8a2d", "shop"))]
     assert names == ["shop", "shop-2", "shop", "design"]
+
+
+def test_a_deleted_design_takes_only_the_images_no_other_one_uses(place):
+    designs, root, _ = place
+    doc, other = made(designs), designs.create("Other", "shop", TEXT, "", BY)
+    designs.attach(other.id, 1, [("same.png", png())], BY)
+    shared, own = (i.sha256 for i in doc.latest.images)
+    designs.delete(doc.id, 2, doc.latest.sha256, lambda: None)
+    assert (root / shared).exists() and not (root / own).exists()
+    assert [d.id for d in designs.list()[0]] == [other.id]
+
+
+def test_what_was_approved_once_is_never_deleted(place):
+    designs, root, handover = place
+    doc = approve(designs, made(designs))
+    designs.withdraw(doc.id, 2, doc.latest.sha256, lambda: None)
+    with pytest.raises(prd.PrdRefused):
+        designs.delete(doc.id, 2, doc.latest.sha256, lambda: pytest.fail("recorded"))
+    designs.archive(doc.id, 2, doc.latest.sha256, lambda: None)
+    refused("archived", designs.save, doc.id, 2, "Shop", "shop", "x\n", "", BY)
+    refused("archived", designs.attach, doc.id, 2, [("c.webp", webp())], BY)
+    refused("archived", designs.remove, doc.id, 2, doc.latest.images[0].sha256, BY)
+    refused("archived", designs.approve, doc.id, 2, doc.latest.sha256, BY, lambda: None)
+
+
+def test_the_number_of_designs_and_versions_has_a_limit(place, monkeypatch):
+    designs, _, _ = place
+    doc = made(designs)
+    monkeypatch.setattr(prd, "MAX_VERSIONS", 2)
+    monkeypatch.setattr(prd, "MAX_DOCUMENTS", 1)
+    refused("full", designs.create, "Two", "shop", TEXT, "", BY)
+    refused("full", designs.save, doc.id, 2, "Shop", "shop", "x\n", "", BY)
+    refused("full", designs.attach, doc.id, 2, [("c.webp", webp())], BY)
+    refused("full", designs.remove, doc.id, 2, doc.latest.images[0].sha256, BY)

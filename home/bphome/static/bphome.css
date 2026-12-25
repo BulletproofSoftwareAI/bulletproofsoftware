@@ -589,6 +589,7 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .col > .panel > p.prd-note,.prd-note{font-size:13px;color:var(--ink-2);border-left:3px solid var(--hold);padding-left:10px;margin:12px 0 0;overflow-wrap:anywhere}
 .prd-hash code{display:block;margin-top:4px;padding:6px 8px;overflow-wrap:anywhere}
 .signoff{margin:0}
+.signoff .prd-bar{margin-top:16px}
 .prd-cmd{margin:6px 0 0;border:1px solid var(--line);border-radius:8px;background:var(--line-2);padding:9px 11px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 .prd-cmd code{background:none;padding:0;user-select:all;-webkit-user-select:all}
 .prd-versions li{padding:9px 0 9px 12px;border-top:1px solid var(--line-2);font-size:14px}
@@ -621,6 +622,7 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .prd-sum{border-bottom:1px solid var(--line);margin-bottom:16px;padding-bottom:10px}
 .prd-sum > summary{cursor:pointer;font-size:13.5px;font-weight:600;color:var(--blue-deep);margin-bottom:8px}
 .prd-clash{margin-bottom:18px}
+.prd-moved{margin:0 0 18px;padding-left:18px;overflow-wrap:anywhere}
 /* the rendered text */
 .prose{max-width:74ch;font-size:15px;line-height:1.65;overflow-wrap:anywhere}
 .prose > :first-child{margin-top:0}
