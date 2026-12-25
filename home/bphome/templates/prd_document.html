@@ -42,7 +42,7 @@
 <li>Start Claude Code in that folder and give it this command:<pre class="prd-cmd" tabindex="0"><code>{{ commands.start }}</code></pre></li>
 <li>Once the Conductor runs, compare the approval, the project's file and what the Conductor read:<pre class="prd-cmd" tabindex="0"><code>{{ commands.check }}</code></pre></li>
 </ol>
-<p class="prd-note">The Conductor does not check the approval itself, so step 3 is the proof. This page cannot see the project's files. Commit <code>{{ commands.path }}</code> with the code.</p>
+<p class="prd-note">The Conductor does not check the approval itself. Step 3 is a comparison: what the Conductor read comes from <code>conductor-state.json</code>, a file that an agent can write. This page cannot see the project's files. Commit <code>{{ commands.path }}</code> with the code.</p>
 {% else %}
 <p>{% if approved %}The approved version has to reach the Terminal first.{% else %}Approve a version, and the commands that start the Conductor from it appear here.{% endif %}</p>
 {% endif %}

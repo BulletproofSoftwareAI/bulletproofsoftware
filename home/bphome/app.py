@@ -269,6 +269,8 @@ OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codeh
 HEALTH_ROUTE = "/healthz/home"
 PROJECT_PATH = "/project"
 PRD_PATH = "/prd"
+PRD_OLD_FORM = ("You signed in again after this form was opened, so nothing was saved. Read your "
+                "text through and save it again: your text is still here.")
 PRD_NOT_SAVED = ("The home app cannot write its data directory. Nothing was changed. Run docker "
                  "compose logs bphome.")
 # Task 5.2: the approvals view, and the list it and the overview keep live: server-sent
@@ -427,11 +429,14 @@ def absent_panel(collector: Collector, light: str, now: float, **empty) -> dict 
 
 class FormRefused(Exception):
     """A form post that is not acted on. ``kind`` is "csrf" (the origin or the token) or
-    "malformed" (the body or its fields); ``status`` and ``line`` are the answer."""
+    "malformed" (the body or its fields); ``status`` and ``line`` are the answer. ``form`` is
+    what was sent when only its token is not good: this origin sent it, so the PRD editor may
+    show it again."""
 
-    def __init__(self, kind: str, status: int = 403, line: str = FORM_EXPIRED):
+    def __init__(self, kind: str, status: int = 403, line: str = FORM_EXPIRED,
+                 form: dict[str, str] | None = None):
         super().__init__(kind)
-        self.kind, self.status, self.line = kind, status, line
+        self.kind, self.status, self.line, self.form = kind, status, line, form or {}
 
 
 def header_value(value: object) -> bool:
@@ -723,7 +728,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             raise FormRefused("malformed") from None
         bound = bind(form.get("csrf"))
         if bound is None:
-            raise FormRefused("csrf")
+            raise FormRefused("csrf", form=form)
         if isinstance(fields, dict):
             fields = fields.get(form.get("step", ""), frozenset())
         if not fields or set(form) != fields:
@@ -950,7 +955,16 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         except FormRefused as refused:
             if refused.status == 302:
                 return Response(status_code=302, headers={"location": LOGIN_PATH})
-            return prd_refused(refused.line, refused.status)
+            session, form = access.session(request.scope), refused.form
+            if session is None or set(form) != prdpage.SAVE_FIELDS or not prdpage.known(form):
+                return prd_refused(refused.line, refused.status)
+            # The form of an earlier sign-in: nothing is saved, and the text is shown again.
+            async with one_prd:
+                _none, fields, _kind = await asyncio.to_thread(
+                    prdpage.save, prds, {**form, "step": "preview"}, session[1])
+            return page("prd_editor.html", PRD_PATH, dict(NAV)[PRD_PATH], request=request,
+                        status=refused.status, token=csrf.token(key, session[0]),
+                        **{**fields, "message": PRD_OLD_FORM})
         if not prdpage.known(form):
             note(audit.PRD_REFUSED_MALFORMED, ip, now)
             return prd_refused(FORM_EXPIRED, 400)

@@ -39,22 +39,30 @@ a link. It does not overwrite a copy that was edited in the project unless told 
 - **An edit after approval** makes a newer version that is not approved. The approval stays on
   the old bytes, and the page says that the newest version differs and shows the difference.
 - **Withdrawing** removes the handed-over file. A copy already placed in a project stays there;
-  `bp-prd check` then reports that it is not approved.
+  `bp-prd check` then fails and says that it is not approved.
 - When the dashboard starts it writes the handed-over files again from its own record.
 
 ## How the build is tied to the approved bytes
 
 `bp-prd place` checks the SHA-256 before it writes. The Conductor records the SHA-256 of the PRD
-that it read (`prd_intake.sha256` in `conductor-state.json`). `bp-prd check <file>` compares the
-three: the approval, the file in the project, and the Conductor's record, and ends with status 0 only when all
-three match. The Conductor itself
-does not check an approval today, so a person can still start it from any file, and the page
-says so.
+that it read (`prd_intake.sha256` in `conductor-state.json`). `bp-prd check <id> <sha256> <file>`
+compares the three: the approval, the file in the project, and the Conductor's record, and ends
+with status 0 only when all three match.
+
+The id and the SHA-256 come from the PRD page's command, never from the project, where an agent
+can write every file. They and the file's name must all be those of an approval that is still
+valid; a withdrawn or replaced one fails.
+
+This is a comparison, not a proof. The Conductor's record is a file that an agent can write, so a
+match says what the record names and not what was built. The Conductor itself does not check an
+approval today, so a person can still start it from any file. The page says both.
 
 ## Concurrent edits, limits and damaged files
 
 - A save names the version it started from. When a newer one exists, nothing is saved, the
   typed text is shown again, and the user can compare.
+- One save runs at a time, however often the button is pressed. A form that was opened before a new
+  sign-in saves nothing, and the typed text is shown again with a form that is good.
 - 256 KiB and 10,000 lines for each version, 200 versions for each PRD, 100 PRDs. The front door
   takes a larger form on `/prd/save` only. Every other form keeps its 8 KB limit.
 - Text must be UTF-8 without control characters; the refusal names the line. Line ends are

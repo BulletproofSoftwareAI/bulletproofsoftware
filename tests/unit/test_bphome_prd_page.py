@@ -228,6 +228,23 @@ def test_a_refused_save_keeps_the_typed_text(site):
     assert "No PRD yet" in site.get()
 
 
+def test_a_form_of_an_earlier_sign_in_keeps_the_typed_text(site):
+    old = {"csrf": site.token(), "step": "save", "id": "", "base": "0", "title": "Tea shop",
+           "folder": "shop", "note": "Mine", "text": TEXT}
+    site.client.cookies.set("bp_session", site.app.state.sessions.issue(ADMIN, NOW))
+    got = site.client.post("/prd/save", data=old, headers={"origin": ORIGIN})
+    assert got.status_code == 403 and textarea(got.text) == TEXT
+    assert "your text is still here" in words(got.text) and 'value="Mine"' in got.text
+    assert "No PRD yet" in site.get(), "nothing was saved"
+    assert site.lines()[-1].startswith("prd-refused reason=csrf")
+    again = {**old, "csrf": CSRF.search(got.text).group(1)}
+    for data, sent in ((old, "http://evil"), ({**old, "base": "x"}, ORIGIN),
+                       ({**old, "more": "1"}, ORIGIN)):
+        bad = site.client.post("/prd/save", data=data, headers={"origin": sent})
+        assert bad.status_code == 403 and "<textarea" not in bad.text
+    assert site.client.post("/prd/save", data=again, headers={"origin": ORIGIN}).status_code == 303
+
+
 def test_a_save_over_a_newer_version_saves_nothing_and_shows_the_difference(site):
     rid = site.made()
     site.made(CHANGED, rid=rid, base="1")
@@ -311,7 +328,7 @@ def test_an_approval_binds_the_shown_bytes_and_hands_them_over(site):
     assert (f"mkdir -p /work/shop &amp;&amp; cd /work/shop &amp;&amp; bp-prd place {rid} {SHA}"
             in page)
     assert "/conductor-dev:conduct new --prd docs/prd/tea-shop.md" in page
-    assert "bp-prd check docs/prd/tea-shop.md" in page
+    assert f"cd /work/shop &amp;&amp; bp-prd check {rid} {SHA} docs/prd/tea-shop.md" in page
     assert "Approve version 1" not in page and "Withdraw the approval" in page
 
 
@@ -321,6 +338,7 @@ def test_the_page_does_not_promise_a_check_the_conductor_does_not_make(site):
     page = words(site.get(f"?id={rid}"))
     assert "The Conductor does not check the approval itself" in page
     assert "This page cannot see the project's files" in page
+    assert "the proof" not in page and "a file that an agent can write" in page
 
 
 @pytest.mark.parametrize("change,status,kind", [

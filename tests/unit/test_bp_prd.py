@@ -68,6 +68,9 @@ class Desk:
     def run(self, *argv) -> int:
         return self.program.main([str(a) for a in argv])
 
+    def check(self, doc, text=TEXT, path=PLACED) -> int:
+        return self.run("check", doc.id, sha(text), path)
+
     def read_by_conductor(self, digest):
         (self.project / "conductor-state.json").write_text(
             json.dumps({"prd_intake": {"path": PLACED, "sha256": digest}}))
@@ -208,18 +211,19 @@ def test_check_compares_the_approval_the_file_and_the_conductor(desk, capsys):
     doc = desk.approved()
     desk.run("place", doc.id, sha(TEXT))
     capsys.readouterr()
-    assert desk.run("check", PLACED) == 1
+    assert desk.check(doc) == 1
     assert "has not recorded a PRD" in capsys.readouterr().out
     desk.read_by_conductor(sha(TEXT))
-    assert desk.run("check", PLACED) == 0
+    assert desk.check(doc) == 0
     out = capsys.readouterr().out
-    assert "version 1" in out and out.count(sha(TEXT)) == 3 and "from exactly the approved" in out
+    assert "version 1" in out and out.count(sha(TEXT)) == 3
+    assert "names the approved version" in out and "an agent can write" in out
     desk.read_by_conductor(sha(NEWER))
-    assert desk.run("check", PLACED) == 1
+    assert desk.check(doc) == 1
     assert "The Conductor read other bytes" in capsys.readouterr().out
     desk.read_by_conductor(sha(TEXT))
     Path(PLACED).write_text(NEWER)
-    assert desk.run("check", PLACED) == 1
+    assert desk.check(doc) == 1
     assert "The project's file has other bytes" in capsys.readouterr().out
 
 
@@ -228,10 +232,12 @@ def test_check_says_that_an_approval_is_gone_or_newer(desk, capsys):
     desk.run("place", doc.id, sha(TEXT))
     desk.read_by_conductor(sha(TEXT))
     desk.newer(doc)
-    assert desk.run("check", PLACED) == 1
-    assert "version 2" in capsys.readouterr().out
+    assert desk.check(doc) == 1
+    assert "version 2" in capsys.readouterr().err
+    assert desk.check(doc, NEWER) == 1, "the project has the older bytes"
+    assert "The project's file has other bytes" in capsys.readouterr().out
     desk.prds.withdraw(doc.id, sha(NEWER), lambda: None)
-    assert desk.run("check", PLACED) == 1
+    assert desk.check(doc, NEWER) == 1
     assert "not approved" in capsys.readouterr().err
 
 
@@ -241,7 +247,7 @@ def test_check_never_passes_on_a_state_it_cannot_read(desk, state):
     doc = desk.approved()
     desk.run("place", doc.id, sha(TEXT))
     Path("conductor-state.json").write_text(state)
-    assert desk.run("check", PLACED) == 1
+    assert desk.check(doc) == 1
 
 
 @pytest.mark.parametrize("path", ["docs/prd/none.md", "tea-shop.txt", "docs/prd/TEA.md",
@@ -251,5 +257,33 @@ def test_check_takes_a_placed_prd_only(desk, path, capsys):
     desk.run("place", doc.id, sha(TEXT))
     desk.read_by_conductor(sha(TEXT))
     capsys.readouterr()
-    assert desk.run("check", path) in (1, 2)
-    assert "exactly the approved" not in capsys.readouterr().out
+    assert desk.check(doc, path=path) in (1, 2)
+    assert "names the approved version" not in capsys.readouterr().out
+
+
+def test_check_believes_the_command_and_never_the_project_s_own_record(desk, capsys):
+    """An agent can write everything in the project: the text, approval.json and the Conductor's
+    state. Another PRD's approval, still valid, must not make the check pass."""
+    doc, other = desk.approved(), desk.approved(NEWER, "Other thing")
+    desk.run("place", doc.id, sha(TEXT))
+    Path(PLACED).write_text(NEWER)
+    Path(RECORD).write_text(json.dumps({**json.loads(Path(RECORD).read_text()), "id": other.id,
+                                        "sha256": sha(NEWER)}))
+    desk.read_by_conductor(sha(NEWER))
+    assert desk.check(doc) == 1
+    assert "The project's file has other bytes" in capsys.readouterr().out
+    assert desk.check(other, NEWER) == 1, "the id and the hash are the other PRD's, not the name"
+    assert "is for docs/prd/other-thing.md" in capsys.readouterr().err
+    assert desk.run("check", PLACED) == 2, "without the id and the hash it compares nothing"
+    desk.prds.withdraw(doc.id, sha(TEXT), lambda: None)
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    assert "not approved" in capsys.readouterr().err
+
+
+def test_check_needs_no_record_in_the_project(desk):
+    doc = desk.approved()
+    desk.run("place", doc.id, sha(TEXT))
+    desk.read_by_conductor(sha(TEXT))
+    Path(RECORD).unlink()
+    assert desk.check(doc) == 0

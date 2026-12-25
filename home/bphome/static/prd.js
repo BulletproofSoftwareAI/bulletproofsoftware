@@ -6,12 +6,14 @@
  * the browser and sent only with the form.
  *
  * Before a save the page asks the server whether the session still lives and takes a new form
- * token, so a session that ended (the dashboard was restarted) does not cost the typed text. The
+ * token, so a session that ended (the dashboard was restarted) does not cost the typed text. One
+ * save runs at a time: a second click does nothing until the first is answered or has failed. The
  * text is kept in no browser storage.
  */
 (function () {
   "use strict";
   var WAIT_MS = 900;
+  var SAVE_MS = 20000;
   var form = document.getElementById("prd-form");
   var text = document.getElementById("prd-text");
   var status = document.getElementById("prd-status");
@@ -24,6 +26,12 @@
   // that is not saved.
   var unsaved = window.location.pathname !== "/prd";
   var leaving = false;
+  var saving = false;
+  var late = null;
+  // form.submit() sends no button, so this field names the step, once however often it is saved.
+  var step = document.createElement("input");
+  step.type = "hidden";
+  step.name = "step";
 
   function say(line) {
     status.textContent = line;
@@ -68,12 +76,26 @@
       });
   }
 
-  function save(button) {
+  // The save ended without a new page. Another one may start.
+  function ended(line) {
+    window.clearTimeout(late);
+    saving = false;
+    leaving = false;
+    text.readOnly = false;
+    step.remove();
+    say(line);
+  }
+
+  function save() {
+    if (saving) {
+      return;
+    }
+    saving = true;
     say("Saving");
-    window.fetch("/prd?new=import", { redirect: "manual" })
+    window.fetch("/prd?new=import", { redirect: "manual", signal: AbortSignal.timeout(SAVE_MS) })
       .then(function (answer) {
         if (answer.type === "opaqueredirect") {
-          say("You are signed out. Sign in in another tab, then save again here. Your text is still here.");
+          ended("You are signed out. Sign in in another tab, then save again here. Your text is still here.");
           return null;
         }
         if (!answer.ok) {
@@ -82,23 +104,26 @@
         return answer.text();
       })
       .then(function (html) {
-        var fresh, step;
+        var fresh;
         if (html === null) {
           return;
         }
         fresh = new DOMParser().parseFromString(html, "text/html")
           .querySelector("#prd-form input[name=csrf]");
         form.elements.csrf.value = fresh.value;
-        step = document.createElement("input");
-        step.type = "hidden";
-        step.name = "step";
-        step.value = button.value;
+        step.value = "save";
         form.appendChild(step);
         leaving = true;
+        text.readOnly = true; // what is typed from here on would not be in the save
         form.submit();
+        // Stopped, or not answered: the page is still here, and so is the text.
+        late = window.setTimeout(function () {
+          ended("The dashboard has not answered yet. Your text is still here. Look at the list of " +
+            "PRDs in another tab before you save again: it may be saved.");
+        }, SAVE_MS);
       })
       .catch(function () {
-        say("The dashboard does not answer. Nothing was saved, and your text is still here.");
+        ended("The dashboard does not answer. Nothing was saved, and your text is still here.");
       });
   }
 
@@ -127,7 +152,7 @@
   form.addEventListener("submit", function (event) {
     event.preventDefault();
     if (event.submitter && event.submitter.value === "save") {
-      save(event.submitter);
+      save();
     } else {
       preview();
     }
@@ -141,6 +166,11 @@
     file.value = ""; // so that the same file can be chosen again
     if (chosen && (!dirty() || window.confirm("Replace the text with " + chosen.name + "?"))) {
       read(chosen);
+    }
+  });
+  window.addEventListener("pageshow", function (event) {
+    if (event.persisted) { // the Back button brought this page back as it was left
+      ended("");
     }
   });
   window.addEventListener("beforeunload", function (event) {
