@@ -317,6 +317,24 @@ AGENTXDR_ASSETS = ("agentxdr/agentxdr.bps.yaml",)
 PICKER_ASSETS = ("bulletproof-install.sh", "catalog.json")
 
 
+CHANGES = f"""# Changelog
+
+## Unreleased
+
+- Not in this release.
+
+## {VERSION} - 2026-12-25
+
+### Fixed
+
+- A fault that people saw.
+
+## 1.2.2 - 2026-12-01
+
+- An older change.
+"""
+
+
 def make_world(tmp_path):
     repo, stubdir, bindir, home = (tmp_path / n for n in ("repo", "stub", "bin", "home"))
     for d in (repo / "build" / "components", repo / "tests" / "container", stubdir, bindir,
@@ -330,6 +348,7 @@ def make_world(tmp_path):
     shutil.copy(PLACEHOLDERS, PLACEHOLDERS_IN(repo))
     (repo / "build" / "stage_component.py").write_text(STAGE, encoding="utf-8")
     (repo / "build" / "gitleaks-allow.lock").write_text("# no finding is accepted here\n")
+    (repo / "CHANGELOG.md").write_text(CHANGES)
     # The real list and the real script, so the real lock's two hash lines; no entry.
     (repo / "build" / "placeholder-allow.lock").write_text(
         "# no hit is accepted here\n" + "".join(
@@ -650,6 +669,10 @@ def test_the_tests_step_runs_the_suite_natively_and_the_smoke_test_emulated(worl
         assert re.findall(r"^BP_VERSION=(.*)$", env_log.read_text(), re.M) == [VERSION]
     notes = (world.work / "release" / "notes.md").read_text()
     assert f"linux/{native} (native)" in notes and f"linux/{other} (emulated)" in notes
+    # The release page says what changed: the version's own section of CHANGELOG.md, before the
+    # install steps, and nothing of the sections around it.
+    changed = notes.split("## What changed\n", 1)[1].split("\n## Install\n", 1)[0]
+    assert changed.strip() == ("Released 2026-12-25.\n\n### Fixed\n\n- A fault that people saw.")
 
 
 def native_and_other() -> tuple[str, str]:
@@ -779,6 +802,26 @@ def test_a_dirty_tree_is_refused(world):
     (world.repo / "untracked.txt").write_text("x\n")
     proc = run(world, "all")
     assert proc.returncode == 1 and "uncommitted or untracked" in proc.stderr
+    assert not any(a.startswith("buildx bake") for _, a in calls(world))
+
+
+@pytest.mark.parametrize("changelog", [
+    None,                                                          # no file
+    "# Changelog\n\n## Unreleased\n\n- x\n",                     # the version has no section
+    f"# Changelog\n\n## {VERSION}\n\n- x\n",                      # no date
+    f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n## 1.2.2 - 2026-12-01\n\n- x\n",  # empty
+    f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n### Fixed\n",   # only a heading
+    f"# Changelog\n\n## {VERSION}0 - 2026-12-25\n\n- x\n",        # another version
+    f"# Changelog\n\n## {VERSION} - 2026-12-25\n\n- x\n\n## {VERSION} - 2026-12-26\n\n- y\n",  # twice
+])
+def test_a_version_without_its_changelog_section_is_refused_before_the_build(world, changelog):
+    path = world.repo / "CHANGELOG.md"
+    path.unlink() if changelog is None else path.write_text(changelog)
+    git(world.repo, "add", "--all")
+    git(world.repo, "commit", "-q", "-m", "changelog")
+    git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    proc = run(world, "all")
+    assert proc.returncode == 1 and "CHANGELOG.md" in proc.stderr
     assert not any(a.startswith("buildx bake") for _, a in calls(world))
 
 

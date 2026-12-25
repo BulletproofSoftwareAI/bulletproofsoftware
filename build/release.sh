@@ -525,6 +525,16 @@ files_matching() {
 
 # --- steps ------------------------------------------------------------------------------------
 
+# changelog_section: this version's section of the commit's CHANGELOG.md, for the release page,
+# in $tmpdir/changes. A step can run on its own, so the folder is made here.
+changelog_section() {
+    need_tmpdir
+    git show "$commit:CHANGELOG.md" >"$tmpdir/changelog" 2>/dev/null ||
+        die "CHANGELOG.md could not be read from commit $commit."
+    py changelog "$tmpdir/changelog" "$version" >"$tmpdir/changes" ||
+        die "CHANGELOG.md needs one section \"## $version - YYYY-MM-DD\" that says what changed; the release page shows it."
+}
+
 step_preflight() {
     say "Preflight for v$version at commit $commit"
     check_tree
@@ -532,6 +542,9 @@ step_preflight() {
         *" personal "* | *" manifest "*) check_patterns ;;
     esac
     need_tool python3 "$MIN_PYTHON" python3 --version
+    case " $run_steps " in
+        *" manifest "*) changelog_section ;;
+    esac
     need_tool docker "$MIN_DOCKER" docker --version
     need_tool "docker buildx" "$MIN_BUILDX" docker buildx version
     need_tool trivy "$MIN_TRIVY" trivy --version
@@ -1065,9 +1078,11 @@ step_manifest() {
     done
     cp "$work/sbom"/sbom-*.spdx.json "$_out/"
     cp "$work/licences/licences.md" "$_out/licences.md"
+    changelog_section
     {
-        printf '%s\n' "# bulletproofsoftware v$version" "" "Commit: $commit" "" \
-            "## Install" "" \
+        printf '%s\n' "# bulletproofsoftware v$version" "" "Commit: $commit" "" "## What changed" ""
+        cat "$tmpdir/changes"
+        printf '%s\n' "" "## Install" "" \
             "Download compose.yaml and images.lock from this release, then:" "" \
             "    docker compose --env-file images.lock up -d" "" \
             "## Images (linux/amd64 and linux/arm64, named by digest)" ""
