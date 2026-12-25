@@ -49,7 +49,8 @@ UID = "7100"
 # user's Ollama light is not one of the stack's, and /healthz does not count it.
 # The AAB release (2026-12-09) added authz-broker's (Agent authorization): 20.
 # G6 added markdown-for-agents' (Page converter): 21.
-LIGHTS = 21
+# v1.0.8 added agent-economics' (Token use records): 22.
+LIGHTS = 22
 
 
 def router_token(stack) -> str:
@@ -389,11 +390,11 @@ QUIET_WINDOW_S = 65
 # terminal's light), and since F3 memory-mcp's (memory's MCP server for the terminal). The
 # page's twentieth, ollama, is not a stack light and /healthz does not count it. The AAB
 # release (2026-12-09) adds authz-broker's ("Agent authorization"): 20 stack lights. G6 adds
-# markdown-for-agents' ("Page converter"): 21.
+# markdown-for-agents' ("Page converter"): 21; v1.0.8 agent-economics' ("Token use records"): 22.
 SHIPPED_LIGHTS = {"first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
                   "authz-broker", "markdown-for-agents", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
                   "docs-portal", "memory", "memory-dashboard", "memory-mcp", "ollama-relay",
-                  "workspace", "bphome", "front"}
+                  "workspace", "bphome", "front", "agent-economics"}
 ANY_LIGHT = re.compile(r'<li class="light" data-light="([a-z0-9-]+)" data-state="([a-z]+)">')
 # The app's own log format (app/main.py: "%(asctime)s %(levelname)s %(name)s %(message)s").
 APP_ERROR = re.compile(r"^\S+ \S+ (?:ERROR|CRITICAL) ", re.M)
@@ -472,8 +473,8 @@ def test_event_router_runs_without_the_economics_bridge(stack):
         **{n: "absent" for n in EXPECTED_OUTSIDE_ABSENT}}, lights
     status, html = stack.http("/economics")
     assert status == 200, status
-    # Economics is mocked up (the owner's ruling W24): its view shows sample data, labelled.
-    assert '<span class="sample">Preview · sample data</span>' in html
+    # Economics shows recorded data only (v1.0.8), whether an event has reached it yet or not.
+    assert "sample data" not in html
     assert "Not installed in this build" not in html
     # The one amber mark is the bar's dot of all the lights (base.html), amber for the two
     # above; nothing on the page is red.

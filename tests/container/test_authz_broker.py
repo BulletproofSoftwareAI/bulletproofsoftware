@@ -39,7 +39,7 @@ SERVICE = "authz-broker"
 UID = "7111"
 # test_runtime_security.py's count, with the AAB release's own light.
 # G6 added markdown-for-agents' (Page converter): 21.
-LIGHTS = 21
+LIGHTS = 22
 LIGHT = re.compile(r'<li class="light" data-light="authz-broker" data-state="([a-z]+)">'
                    r'(.*?)</li>', re.S)
 ADMIN = "/opt/bp/libexec/authz-broker-admin"

@@ -2,7 +2,8 @@
 
 Every long-running compose service has a light, and since plan Revision 8 every service
 runs in its own container, so there is no s6 bundle to expand and no light covers another.
-The one-shots init, firststart, memory-setup, claude-install and judge-dir have none
+The one-shots init, firststart, memory-setup, economics-setup, claude-install and judge-dir
+have none
 (tests/unit/test_bphome.py states that rule).
 markdown-for-agents (G6) is the one service container without a gateway: it runs the
 component's own release image, so its light is its own probe of GET /health
@@ -114,6 +115,11 @@ LIGHTS: tuple[LightSpec, ...] = (
     LightSpec("docs-portal", "Documentation portal", "docs-portal",
               "Run docker compose logs docs-portal to see why, then docker compose up -d "
               "docs-portal", tool="docs-portal"),
+    # v1.0.8: the record of measured token use, through its own container's gateway. No tool,
+    # as authz-broker: the stack always runs it, also where the tool of its name was left out.
+    LightSpec("agent-economics", "Token use records", "agent-economics",
+              "Run docker compose logs economics-setup and docker compose logs agent-economics to "
+              "see why, then docker compose up -d agent-economics"),
     LightSpec("memory", "Memory", "memory",
               "Run docker compose logs memory-setup and docker compose logs memory to see why, "
               "then docker compose up -d memory", tool="memory"),

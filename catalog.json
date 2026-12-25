@@ -520,7 +520,8 @@
         "a2a-gateway",
         "runtime-security",
         "docs-portal",
-        "authz-broker"
+        "authz-broker",
+        "agent-economics"
       ],
       "install": {
         "command": "docker compose --env-file {stack_env} --env-file tools.env pull && docker compose --env-file {stack_env} --env-file tools.env up -d",

@@ -124,7 +124,8 @@ def test_the_tools_are_the_optional_services_and_code_hardener():
                      "memory": ["memory", "memory-mcp", "memory-dashboard", "ollama-relay"],
                      "codehardener": ["codehardener"], "agentxdr": ["agentxdr"]}
     assert set(CORE_STACK) == {"first-start", "postgres", "qdrant", "valkey", "egress",
-                               "project-state", "bphome", "front", "workspace", "authz-broker"}
+                               "project-state", "bphome", "front", "workspace", "authz-broker",
+                               "agent-economics"}
     assert lights_module.WORDS[ABSENT] == "Not installed"
     for tool in TOOLS:
         assert lights_module.add_line(tool) == add_line(tool)

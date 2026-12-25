@@ -6,16 +6,18 @@ measured is said to be missing, never filled in:
 
 1. Cost events. metrics-engine keeps the ``cost.recorded`` events event-router hands on,
    each with its tokens and its price, and answers the newest at GET /api/cost-events
-   (through its gateway relay and with the token outcomes.py uses). The one sender of these
-   events is agent-economics, which this suite does not start, so a new install has none;
-   the page then says so and shows no zero as if it were measured.
+   (through its gateway relay and with the token outcomes.py uses). agent-economics sends
+   them: it takes the terminal's token counts (bp-usage-report, in the workspace container)
+   and prices them. Until the first count a new install has none; the page then says so and
+   shows no zero as if it were measured.
 2. The current run's own figures, when its conductor-state.json holds some (project.usage_of).
    The run's agents wrote them, so they are an estimate and are labelled as one.
 3. Conductor's own token count. It lies in the home directory of the user who runs
    Conductor, which no page can read; the view names the command that shows it.
 
-Every dollar figure is the API-equivalent value of the tokens, not a bill: on a subscription
-nothing is paid per token. This app holds no price list; it adds up the prices the events carry.
+Every dollar figure is an estimate, the API-equivalent value of the tokens, not a bill: on a
+subscription nothing is paid per token. This app holds no price list; it adds up the prices the
+events carry. The price of an event covers its cache reads; its token figures do not.
 
 Freshness is the outcomes panel's: the collector asks every 10 s, the pages render from the
 cache, and figures older than 30 s are not shown as live. An event's numbers are checked for
@@ -29,6 +31,7 @@ import time
 from dataclasses import dataclass
 
 from .collector import ProbeError, Result, Source
+from .lights import LIGHTS
 from .outcomes import FIX, HOST, PORT, STALE_AFTER_S, TOKEN_FIX, TOKEN_REFUSED
 from .project import MAX_FIGURE, Redactions, iso_seconds
 from .project import text as clean_text
@@ -44,13 +47,19 @@ NO_AGENT = "No agent named"
 MISSING = "Not measured"
 STALE_FIX = ("The cost events have not been refreshed. Run docker compose logs bphome, then "
              "docker compose restart bphome")
+VALUE = "Estimated value"
 VALUE_NOTE = "API-equivalent value, not a bill"
-BASIS = ("Dollar figures are the API-equivalent value of the tokens, not a bill: on a "
+BASIS = ("Dollar figures are estimates: the API-equivalent value of the tokens, not a bill. On a "
          "subscription you do not pay per token. Each event carries its own value, its tokens "
-         "times the price list of the tool that sent it. This page only adds them up.")
-EMPTY = ("No cost event has been recorded. They come from the agent-economics tool, which this "
-         "release of the suite does not start, so there is no total to show here.")
+         "times the price list of the tool that sent it. This page only adds them up. The value "
+         "includes cache reads, which the token figures leave out.")
+SERVICE = "agent-economics"
+EMPTY = ("Nothing recorded yet. While Claude Code works in the dashboard's terminal, its token "
+         "counts arrive here every few minutes. Use from before this version was installed is not "
+         "added.")
+NOT_RECORDING = "New token use is not being recorded now"
 COUNT_COMMAND = "/conductor-dev:conduct status"
+SERVICE_FIX = next(spec.fix for spec in LIGHTS if spec.name == SERVICE)
 EMPTY_FIX = (f"For the tokens of a Conductor run, type {COUNT_COMMAND} in Claude Code, in the "
              "run's project folder.")
 
@@ -210,8 +219,22 @@ def day_of(t: float) -> str:
 # --- the views ---------------------------------------------------------------------------
 
 
-def cost_view(entry, cache: CostCache, now: float, when) -> dict:
-    """The recorded cost events as the pages show them now."""
+def not_recording(service, now: float) -> dict | None:
+    """Why the service that records token use cannot do so now, from its light; None while it
+    works or was not asked yet."""
+    if service is None:
+        return None
+    if now - service.checked_at > STALE_AFTER_S:
+        return {"line": f"{SERVICE}: no answer for {int(now - service.checked_at)} s",
+                "fix": STALE_FIX}
+    if service.state == "green":
+        return None
+    return {"line": service.reason, "fix": service.fix or SERVICE_FIX}
+
+
+def cost_view(entry, cache: CostCache, now: float, when, service=None) -> dict:
+    """The recorded cost events as the pages show them now. SERVICE is the light of the
+    service that records them: without it, no new event arrives."""
     if entry is None:
         return {"state": "checking", "word": "Checking"}
     if now - entry.checked_at > STALE_AFTER_S:
@@ -235,17 +258,24 @@ def cost_view(entry, cache: CostCache, now: float, when) -> dict:
     checked = when(cache.fetched_at)
     left_out = (f"{skipped} event{' was' if skipped == 1 else 's were'} left out: no usable time "
                 "or figure.") if skipped else None
+    broken = not_recording(service, now)
+    if not events and broken is not None:
+        return {"state": "empty", "word": "Not connected", "left_out": left_out,
+                "line": f"{NOT_RECORDING}: {broken['line']}.", "fix": f"Fix: {broken['fix']}",
+                "checked": checked}
     if not events:
-        return {"state": "empty", "word": "Not connected", "line": EMPTY, "fix": EMPTY_FIX,
-                "left_out": left_out, "checked": checked}
+        # Connected only when the service was asked and works.
+        return {"state": "empty", "word": "Checking" if service is None else "Connected",
+                "line": EMPTY, "fix": EMPTY_FIX, "left_out": left_out, "checked": checked}
     first, last = day_of(events[-1]["at"]), day_of(events[0]["at"])
     span = f"on {last}" if first == last else f"{first} to {last}"
     n = len(events)
     return {"state": "live", "word": "Live", "checked": checked, "left_out": left_out,
+            "broken": broken and f"{NOT_RECORDING}: {broken['line']}. Fix: {broken['fix']}",
             "span": (f"The newest {n} events, {span}. Older ones are not counted here."
                      if cache.events["full"] else
                      f"{n} recorded event{'' if n == 1 else 's'}, {span}."),
-            "tiles": [("Value", dollars(_sum(events, "cents")),
+            "tiles": [(VALUE, dollars(_sum(events, "cents")),
                        f"{VALUE_NOTE}, {_measured(events, 'cents')}"),
                       ("Input tokens", tokens(_sum(events, "input")), _measured(events, "input")),
                       ("Output tokens", tokens(_sum(events, "output")),
@@ -269,5 +299,5 @@ def run_view(band: dict) -> dict:
     cost = usage["cost_usd"]
     return {"figures": [("Input tokens", tokens(usage["input_tokens"])),
                         ("Output tokens", tokens(usage["output_tokens"])),
-                        ("Value", dollars(None if cost is None else cost * 100))],
+                        (VALUE, dollars(None if cost is None else cost * 100))],
             "title": band["title"], "line": None}

@@ -47,7 +47,7 @@ UID = "7102"
 # The user's Ollama light is not a stack light.
 # The AAB release (2026-12-09) added authz-broker's (Agent authorization): 20.
 # G6 added markdown-for-agents' (Page converter): 21.
-LIGHTS = 21
+LIGHTS = 22
 API = "/api/runtime-security"
 DASHBOARD = f"{API}/api/security/dashboard"
 JSON = {"Content-Type": "application/json"}

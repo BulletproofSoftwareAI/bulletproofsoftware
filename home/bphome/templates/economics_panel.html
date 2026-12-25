@@ -7,7 +7,7 @@
 <div><dt>{{ label }}</dt><dd><b>{{ figure }}</b></dd></div>
 {% endfor %}
 </dl>
-<div class="live" data-state="green"><p class="reason">{{ cost.span }} The value is an API equivalent, not a bill.</p><p class="checked">Checked: {{ cost.checked }}</p></div>
+<div class="live" data-state="green"><p class="reason">{{ cost.span }} The value is an estimate, an API equivalent, not a bill.</p>{% if cost.broken %}<p class="fix">{{ cost.broken }}</p>{% endif %}<p class="checked">Checked: {{ cost.checked }}</p></div>
 {% else %}
 {% include "economics_state.html" %}
 {% endif %}
