@@ -3334,7 +3334,7 @@ does and what it does not cover.
 | Where | What | Runs |
 |---|---|---|
 | `tests/unit/test_personal_hooks.py` | the pinned Claude Code, a fake API, stand-in guards: Bash, Write, Edit, Monitor, tool server and subagent calls; a missing, crashing and slow guard; masking; an unchanged call judged once | with `BP_TEST_CLAUDE`; CI has no copy of the program, so it prints them as skipped with the reason (`-rs`) |
-| `tests/unit/test_recheck_mod.py` | the module run by node with a stand-in for Claude Code: every answer a guard can give, the guards and command lines per tool, masking, a failing check, a PermissionRequest hook's change; the list of hooks | offline (the first part needs node) |
+| `tests/unit/test_recheck_module.py` | the module run by node with a stand-in for Claude Code: every answer a guard can give, the guards and command lines per tool, masking, a failing check, a PermissionRequest hook's change; the list of hooks | offline (the first part needs node) |
 | `tests/unit/test_managed_guards_build.py` | what the image build refuses | offline |
 | `tests/container/test_recheck_mod.py` | loading as the organisation's, the real guards, a PermissionRequest hook's change, masking beside a personal hook, user settings, `--safe-mode`, `--bare`, the folder's permissions | with the images; all passed on 2026-12-24 (arm64, images built from the change) |
 
