@@ -171,6 +171,15 @@ def test_the_newest_200_are_said_not_to_be_everything(home):
         in words(home.main())
 
 
+def test_by_day_says_that_it_shows_the_newest_14_days(home):
+    home.answer = {"events": [event(at=f"2027-01-{day:02d}T07:00:00+00:00")
+                              for day in range(1, 16)]}
+    home.round()
+    days = words(section(home.main(), "econ-days"))
+    assert "2027-01-15" in days and "2027-01-02" in days and "2027-01-01" not in days
+    assert economics.MAX_DAYS == 14 and "The newest 14 days with events" in days
+
+
 def test_more_agents_than_fit_are_folded_and_still_counted(home):
     home.answer = {"events": [event(agent=f"agent-{i}", put=100 + i, out=0, cents=1)
                               for i in range(12)]}

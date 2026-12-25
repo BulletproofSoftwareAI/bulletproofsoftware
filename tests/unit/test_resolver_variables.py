@@ -148,8 +148,14 @@ PROGRAMS: dict[str, object] = {
     # The owner's ruling, 2026-11-30: Code Hardener's read key to codehardener:4000, from the
     # home app's collector (and bp status's, which builds the same sources).
     "home/bphome/codehardener.py": via(HOME_APP, "it runs in the home app's process"),
+    # The same key and address, while a page is made: scans, findings, and starting a scan.
+    "home/bphome/codehardener_scans.py": via(HOME_APP, "it runs in the home app's process"),
+    "home/bphome/static/codehardener.js": NO_CREDENTIAL,
     "home/bphome/agentxdr.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/outcomes.py": via(HOME_APP, "it runs in the home app's process"),
+    # The costs (the metrics engine's token, as outcomes.py) and the activity feed.
+    "home/bphome/economics.py": via(HOME_APP, "it runs in the home app's process"),
+    "home/bphome/activity.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/project.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/sanitize.py": via(HOME_APP, "it runs in the home app's process"),
     "home/bphome/secretfile.py": LOCAL,

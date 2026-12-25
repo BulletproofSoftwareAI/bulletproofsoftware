@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import html as htmllib
+import io
 import json
 import re
 import sys
@@ -30,6 +31,7 @@ from bphome.collector import Collector, Result, Source  # noqa: E402
 from bphome.project import ProjectCache  # noqa: E402
 from bphome.projectstatus import ProjectHistory  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
+from bphome.store import Store  # noqa: E402
 
 try:
     from bphome import activity  # noqa: E402
@@ -77,6 +79,20 @@ def test_the_audit_log_in_plain_words_without_the_address():
     assert "203.0.113.9" not in json.dumps(out)
     assert out["rows"][0]["when"] == "2026-11-30 11:59 UTC"
     assert out["rows"][0]["iso"] == "2026-11-30T11:59:00Z" and out["rows"][0]["age"] == "1 min ago"
+
+
+def test_every_line_the_audit_log_writes_is_in_the_feed(tmp_path):
+    """The log's own lines, so a line that names a thing (id=, by=) is read as it is written."""
+    folder = tmp_path / "data"
+    folder.mkdir()
+    log = audit.Audit(Store(folder), stream=io.StringIO())
+    for event in sorted(audit.EVENTS - audit.DECISIONS):
+        named = {"rid": RID, "by": "EXAMPLE-admin-id-22chr"} if event in audit.NAMED else {}
+        out = feed(log.write(event, "203.0.113.9", NOW - 60, **named))
+        source = ("Code hardener" if event.startswith("codehardener-") else
+                  "Approvals" if event.startswith("approval-") else "Dashboard")
+        assert texts(out) == [(source, activity.WORDS[event])], event
+        assert "EXAMPLE-admin" not in json.dumps(out) and RID not in json.dumps(out)
 
 
 def test_a_decision_is_listed_once_and_a_waiting_request_too():

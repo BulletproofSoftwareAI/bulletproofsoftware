@@ -6,6 +6,8 @@ reads, with the record's own time:
 
 - Dashboard: the sign-in audit log (audit.py): sign-ins, refusals, setup, resets. The address
   of the client is left out; it stays in the log.
+- Code hardener, also from the audit log: the scans asked for from this dashboard, and the
+  starts that were refused or not confirmed. The ids in a line are left out as the address is.
 - Approvals: the requests that wait (approvals.py) and the decisions of the audit log.
 - Project: the changes this app recorded of the newest project (projectstatus.py): tasks,
   gates, decisions, releases.
@@ -59,8 +61,18 @@ WORDS = {
     "approval-refused reason=not-waiting": "Decision refused: the request no longer waited",
     "approval-refused reason=changed": "Decision refused: the request had changed",
     "approval-refused reason=not-saved": "Decision refused: it could not be saved",
+    "codehardener-scan-start": "Scan asked for from the dashboard",
+    "codehardener-scan-not-started": "Scan not started: Code hardener refused it or was not "
+                                     "reachable",
+    "codehardener-scan-not-confirmed": "Scan not confirmed: it may have started",
+    "codehardener-scan-refused reason=csrf": "Scan refused: the form had expired",
+    "codehardener-scan-refused reason=malformed": "Scan refused: the form was not complete or "
+                                                  "not valid",
+    "codehardener-scan-refused reason=rate-limited": "Scan refused: too many started in a short "
+                                                     "time",
 }
-_LINE = re.compile(rf"([0-9TZ:-]{{20}}) {SERVICE} ([a-z-]+(?: reason=[a-z-]+)?) ip=\S+")
+_LINE = re.compile(rf"([0-9TZ:-]{{20}}) {SERVICE} ([a-z-]+(?: reason=[a-z-]+)?)"
+                   r"(?: id=[0-9a-f]{32} by=[A-Za-z0-9_-]{22})? ip=\S+")
 # What this app cannot read at all in this release, and where to look instead.
 UNREAD = (
     ("Event router", "Not connected",
@@ -83,8 +95,9 @@ def audit_rows(audit_log: str) -> list[dict]:
         found = _LINE.fullmatch(line)
         at = iso_seconds(found[1]) if found else None
         if at is not None and found[2] in WORDS:
-            out.append({"at": at, "source": APPROVALS if found[2].startswith("approval-")
-                        else DASHBOARD, "text": WORDS[found[2]]})
+            source = (APPROVALS if found[2].startswith("approval-") else
+                      CODE_HARDENER if found[2].startswith("codehardener-") else DASHBOARD)
+            out.append({"at": at, "source": source, "text": WORDS[found[2]]})
     return out
 
 

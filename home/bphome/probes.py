@@ -66,7 +66,7 @@ from typing import Mapping
 import pg8000.exceptions
 import pg8000.native
 
-from .collector import ProbeError, Result, Source
+from .collector import ProbeError, Result, Source, describe
 from .lights import ABSENT, BY_NAME, LIGHTS
 
 __all__ = ["FRONT_HEALTH", "MFA_HEALTH", "ProbeError", "SELF", "absent_source",
@@ -103,32 +103,62 @@ def _header_safe(value: str) -> str:
     return value
 
 
+class TooLarge(ProbeError):
+    """An answer longer than its caller's limit: the other side works, the answer is not read."""
+
+
+class NotSent(ProbeError):
+    """A request that never left: there was no connection to send it on."""
+
+
 async def http_get(host: str, port: int, path: str,
                    headers: tuple[tuple[str, str], ...] = (),
                    limit: int = MAX_RESPONSE) -> tuple[int, bytes]:
     """One HTTP/1.0 GET; returns the status and the body (at most ``limit`` bytes, 64 KiB
     unless the caller allows more)."""
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), TIMEOUT_S)
+    return await _exchange(reader, writer, "GET", host, port, path, headers, limit, TIMEOUT_S)
+
+
+async def http_post(host: str, port: int, path: str, body: bytes,
+                    headers: tuple[tuple[str, str], ...] = (), limit: int = MAX_RESPONSE,
+                    timeout: float = TIMEOUT_S) -> tuple[int, bytes]:
+    """One HTTP/1.0 POST of a JSON ``body``. NotSent when there was no connection, so the
+    caller can tell "nothing happened" from every later failure, where it may have."""
     try:
-        lines = [f"GET {path} HTTP/1.0", f"Host: {host}:{port}", "User-Agent: bphome-light",
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port),
+                                                min(timeout, TIMEOUT_S))
+    except TimeoutError:
+        raise NotSent("no connection in time") from None
+    except OSError as exc:
+        raise NotSent(describe(exc)) from None
+    headers = (("Content-Type", "application/json"), ("Content-Length", str(len(body))), *headers)
+    return await _exchange(reader, writer, "POST", host, port, path, headers, limit, timeout, body)
+
+
+async def _exchange(reader, writer, method: str, host: str, port: int, path: str,
+                    headers: tuple[tuple[str, str], ...], limit: int, timeout: float,
+                    send: bytes = b"") -> tuple[int, bytes]:
+    try:
+        lines = [f"{method} {path} HTTP/1.0", f"Host: {host}:{port}", "User-Agent: bphome-light",
                  "Accept: */*", *(f"{k}: {_header_safe(v)}" for k, v in headers)]
-        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + send)
         await writer.drain()
-        data = b""
+        data = bytearray()
         while True:
-            chunk = await asyncio.wait_for(reader.read(16384), TIMEOUT_S)
+            chunk = await asyncio.wait_for(reader.read(16384), timeout)
             if not chunk:
                 break
             data += chunk
             if len(data) > limit:
-                raise ProbeError(f"GET {path} answered more than {limit // 1024} KiB")
+                raise TooLarge(f"{method} {path} answered more than {limit // 1024} KiB")
     finally:
         writer.close()
-    head, sep, body = data.partition(b"\r\n\r\n")
+    head, sep, body = bytes(data).partition(b"\r\n\r\n")
     status_line = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ", 2)
     if not sep or len(status_line) < 2 or not status_line[0].startswith("HTTP/1.") \
             or not status_line[1].isdigit():
-        raise ProbeError(f"GET {path} did not answer HTTP")
+        raise ProbeError(f"{method} {path} did not answer HTTP")
     return int(status_line[1]), body
 
 

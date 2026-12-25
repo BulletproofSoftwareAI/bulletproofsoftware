@@ -639,7 +639,8 @@ def test_home_is_read_only(home):
     # Task 5.2 adds the fourth, an approval or a denial, POST only like /logout.
     assert home_app.FORM_METHODS == {"/setup": ("GET", "HEAD", "POST"),
                                      "/login": ("GET", "HEAD", "POST"), "/logout": ("POST",),
-                                     "/approvals/decide": ("POST",)}
+                                     "/approvals/decide": ("POST",),
+                                     "/codehardener/scan": ("GET", "HEAD", "POST")}
     for path, allowed in home_app.FORM_METHODS.items():
         for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             r = client.request(method, path)
@@ -1682,3 +1683,38 @@ def test_the_terminal_reason_fix_matches_the_workspace_checks_sentence():
              / "workspace" / "data" / "check").read_text()
     sentence = re.search(r'^NOT_SIGNED_IN = "([^"]+)"', check, re.M).group(1)
     assert ("workspace", sentence) in {(n, e) for n, e, _ in lights_module.REASON_FIXES}
+
+
+def test_serve_gives_the_app_every_cache_its_sources_fill_and_the_scans_client(
+        tmp_path, monkeypatch):
+    """serve() alone joins the sources to the pages: a cache left out of create_app is an
+    empty one there, and the page says "Checking" for good; without ``scans`` the Code
+    hardener view cannot start or list a scan. Neither shows in a test of the app."""
+    import uvicorn
+
+    from bphome import codehardener_scans, economics, probes, setupform
+
+    folder = tmp_path / "bphome"
+    folder.mkdir()
+    (folder / home_app.KEY_FILE).write_text("EXAMPLE-" + "k" * 40 + "\n")
+    (folder / home_app.KEY_FILE).chmod(0o440)
+    listed = tmp_path / "placeholders.txt"
+    listed.write_text("EXAMPLE-placeholder-line\n")
+    monkeypatch.setenv("BP_HOME_SECRETS", str(folder))
+    monkeypatch.setattr(setupform, "PLACEHOLDERS_FILE", str(listed))
+    filled, given, served = {}, {}, []
+    real = probes.default_sources
+
+    def sources(store, project, **caches):
+        filled.update(caches, project=project)
+        return real(store, project, **caches)
+
+    monkeypatch.setattr(probes, "default_sources", sources)
+    monkeypatch.setattr(home_app, "create_app", lambda collector, **kw: given.update(kw) or "app")
+    monkeypatch.setattr(uvicorn, "run", lambda app, **kw: served.append(app))
+    assert home_app.serve() == 0 and served == ["app"]
+    assert type(filled["costs"]) is economics.CostCache
+    for name, cache in filled.items():
+        assert given.get(name) is cache, f"serve() does not give the app its {name}"
+    assert type(given.get("scans")) is codehardener_scans.Client
+    assert (given["scans"].host, given["scans"].port) == ("codehardener", 4000)

@@ -148,7 +148,7 @@ Either way, the setup downloads Code Hardener 0.2.2's source release from GitHub
 
 ```
 codehardener-pair: made workspace/codehardener-api-key (projects:read, projects:write, scans:read, scans:write, findings:read, reports:read, reports:write)
-codehardener-pair: made bphome/codehardener-read-key (projects:read, scans:read, findings:read, reports:read, dashboard:read)
+codehardener-pair: made bphome/codehardener-read-key (projects:read, scans:read, scans:write, findings:read, reports:read, dashboard:read)
 codehardener-pair: paired: the terminal and the BPS Code Hardener page can reach http://codehardener:4000
 codehardener-setup: done: in the Terminal, type exit and press Reconnect; the conductor's hardening step and the Code Hardener page use it
 ```
@@ -157,7 +157,7 @@ On a later run, the two `made` lines read `kept ... (it still works)`. What it s
 
 - **Nothing listens on your machine.** Code Hardener publishes no port. The stack reaches it inside Docker as `http://codehardener:4000`.
 - **It reads your projects, read-only.** Code Hardener sees the Terminal's `/work` folder, so a project at `/work/<name>` is scanned as `file:///host-code/<name>`.
-- **Two keys.** The Terminal gets a key that can create projects and scans and read findings and reports. The dashboard gets a read-only key. Neither key can create other keys.
+- **Two keys.** The Terminal gets a key that can create projects and scans and read findings and reports. The dashboard gets a key that reads projects, scans, findings and reports and can start scans. Code Hardener has one permission for every change to a scan, so the same key could also cancel a scan or run one again; the dashboard itself only starts scans. It cannot change projects, findings or reports. If you installed Code Hardener before the dashboard could start scans, run `sh codehardener-setup.sh` again: it replaces the dashboard's old key and keeps the rest. Neither key can create other keys.
 - **Your code is not sent to an AI model.** The conductor creates its projects with Code Hardener's LLM consent set to `denied`. Code Hardener's own scanners still run.
 - **It has no way out.** Code Hardener's own network has no route to the internet, so nothing in the Terminal can use it to reach a site the stack's egress list does not allow. It scans the projects in `/work` only: not a remote repository or an outside web address. Its scanners use the vulnerability data in its images, which is as new as the images you pulled.
 

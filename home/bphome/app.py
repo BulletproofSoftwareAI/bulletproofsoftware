@@ -4,7 +4,9 @@ setup-only gate of Task 3.1 (/setup, /auth/check and /auth/ready; gate.py), sinc
 sign-in (/login and /logout, and a session for every page) and since Task 3.3 the setup
 form on /setup.
 
-Every page renders from the collector's cache and never waits on a source. A
+Every page renders from the collector's cache and never waits on a source, but the Code
+hardener view: its projects, scans and findings are asked for while it is made, each request cut
+off after 3 s (codehardener_scans.py). A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
 with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
@@ -21,9 +23,10 @@ nothing. The Economics view and panel show the cost events metrics-engine record
 current run's own figures (economics.py), and the activity feed, on the overview and the
 System view, the records this app reads (activity.py); what is not measured or not connected
 says so. The PRD and Design views are previews (PREVIEWS). Every route answers GET and HEAD
-only, and any other method gets 405 before routing, except that exactly /setup, /login and
-/logout also take a form post. Pages carry no script and no style of their own, the only
-forms are the setup form's steps, the sign-in form and the sign-out control in the rail,
+only, and any other method gets 405 before routing, except that exactly the paths of
+gate.FORM_PATHS also take a form post. Pages carry no inline script or style, the only
+forms are the setup form's steps, the sign-in form, the sign-out control in the rail, an
+approval's two buttons and the Code hardener view's "Start scan",
 and every value from a source is escaped by Jinja2's autoescape.
 
 /healthz is the whole stack: 200 only when every light of the stack is green and fresh (the
@@ -98,6 +101,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from . import approvals as approvals_module
+from . import codehardener_scans as ch_scans
 from . import audit, csrf, identity, ollama, setupform, shares, totp
 from . import activity, economics
 from . import gate as gates
@@ -115,7 +119,7 @@ from .codehardener import CodeHardenerCache
 from .codehardener import panel_view as codehardener_view
 from .collector import STATES, Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
-                   LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
+                   LOGOUT_PATH, SCAN_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
 from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view, reason_fix
 from .memory import HOST as MEMORY_LIGHT
 from .memory import MemoryCache
@@ -141,7 +145,8 @@ PORT = 8001
 ALLOWED = ("GET", "HEAD")
 # The methods of the form paths (gate.FORM_PATHS); every other path is ALLOWED.
 FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD", "POST"),
-                LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",)}
+                LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",),
+                SCAN_PATH: ("GET", "HEAD", "POST")}
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
@@ -499,6 +504,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                costs: economics.CostCache | None = None,
                memory: MemoryCache | None = None,
                codehardener: CodeHardenerCache | None = None,
+               scans: ch_scans.Client | None = None,
                agentxdr: AgentXDRCache | None = None,
                history: ProjectHistory | None = None,
                gate: Gate | None = None, session_key: bytes | None = None,
@@ -522,7 +528,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     docs-portal's token (serve() reads bphome's copy at every call, so a rotated value is
     picked up); None, the default, and /auth/docs-portal never opens (503, Task 3.4).
     ``codehardener`` is the Code hardener view's cache, filled by its source with its light
-    (codehardener.py); None makes an empty one, so the view says "Checking". ``agentxdr`` is
+    (codehardener.py); None makes an empty one, so the view says "Checking". ``scans``
+    asks Code Hardener for that view's projects, scans and findings and starts a scan
+    (codehardener_scans.py); None, and the view shows the summary alone. ``agentxdr`` is
     the AgentXDR panel's cache, filled by its source with its light (agentxdr.py); None makes
     an empty one, so the panel says "Checking". ``history`` is what the band's source recorded
     of each project (projectstatus.py); None, and the Project view has no recorded days."""
@@ -902,10 +910,77 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route(CODEHARDENER_PATH)
     async def codehardener_page(request: Request) -> HTMLResponse:
+        query = request.query_params
+        if scans is None or not ("scan" in query or "finding" in query):
+            return await scans_page(request)
+        template, values, status = await ch_scans.chosen_view(
+            scans, query, when(codehardener.fetched_at), clock())
+        return page(template, CODEHARDENER_PATH, dict(NAV)[CODEHARDENER_PATH], request=request,
+                    status=status, scan_token=scan_token(request), **values)
+
+    def scan_token(request: Request) -> str | None:
+        session = access.session(request.scope)
+        return csrf.token(key, session[0]) if session else None
+
+    async def scans_page(request: Request, message: str | None = None, status: int = 200,
+                         project_id: str = "", kind: str = "") -> HTMLResponse:
+        """The view with its summary, the "Start scan" form and the scans. ``project_id`` and
+        ``kind`` are what a refused start had chosen."""
         ch = codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
                                when)
+        work = None
+        if scans is not None and ch["state"] == "live":
+            work = await ch_scans.index_view(scans, request.query_params, project_id, kind)
         return page("codehardener.html", CODEHARDENER_PATH, dict(NAV)[CODEHARDENER_PATH],
-                    request=request, ch=ch)
+                    request=request, status=status, ch=ch, work=work, message=message,
+                    scan_token=scan_token(request))
+
+    @route(SCAN_PATH)
+    async def scan_form_address() -> Response:
+        """A refused start is answered at the form's address: opened again, it is the page."""
+        return Response(status_code=303, headers={"location": CODEHARDENER_PATH})
+
+    @app.post(SCAN_PATH, include_in_schema=False)
+    async def start_scan(request: Request) -> Response:
+        """Start one scan, for the signed-in admin. The audit line is written before Code
+        Hardener is asked: a start that cannot be logged is not made."""
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already; never trust one check
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        ip, now, title = client_ip(request), clock(), dict(NAV)[CODEHARDENER_PATH]
+        try:
+            form = await read_form(request, session[0], frozenset({"csrf", "project", "kind"}))
+        except FormRefused as refused:
+            note(audit.SCAN_REFUSED_CSRF if refused.kind == "csrf"
+                 else audit.SCAN_REFUSED_MALFORMED, ip, now)
+            return notice(refused.status, title, refused.line, CODEHARDENER_PATH,
+                          "Open Code hardener")
+        chosen, kind = form["project"], form["kind"]
+        if scans is None or not ch_scans.UUID.fullmatch(chosen) or kind not in ch_scans.KIND_KEYS:
+            note(audit.SCAN_REFUSED_MALFORMED, ip, now)
+            return notice(400, title, ch_scans.UNKNOWN_CHOICE, CODEHARDENER_PATH,
+                          "Open Code hardener")
+        wait = scans.starts.wait(now)
+        if wait:
+            note(audit.SCAN_REFUSED_RATE_LIMITED, ip, now)
+            return await scans_page(
+                request, f"The scan was not started: this page starts at most {ch_scans.STARTS} "
+                f"scans in {ch_scans.STARTS_WINDOW_S // 60} minutes. Try again in "
+                f"{ch_scans.span(wait)}.", 429, chosen, kind)
+        named = {"rid": chosen.replace("-", ""), "by": session[1]}
+        try:
+            log.write(audit.SCAN_START, ip, now, **named)
+        except StoreError:
+            return await scans_page(request, ch_scans.NOT_LOGGED, 503, chosen, kind)
+        try:
+            made = await scans.start(chosen, kind)
+        except ch_scans.NotStarted as refused:
+            # The start's own line is in the log: say what became of it.
+            with contextlib.suppress(StoreError, ValueError):
+                log.write(audit.SCAN_NOT_CONFIRMED if refused.unconfirmed
+                          else audit.SCAN_NOT_STARTED, ip, now, **named)
+            return await scans_page(request, refused.line, 502, chosen, kind)
+        return Response(status_code=303, headers={"location": ch_scans.address(made)})
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
     # the same cache as the overview's band (the exporter's summary, never /work): the band
@@ -1360,8 +1435,9 @@ def serve() -> int:
                                           history=history, costs=costs),
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
-                     codehardener=codehardener, agentxdr=agentxdr, history=history,
-                     costs=costs, session_key=key, placeholders=placeholders,
+                     codehardener=codehardener, scans=ch_scans.Client(store),
+                     agentxdr=agentxdr, history=history, costs=costs,
+                     session_key=key, placeholders=placeholders,
                      docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
                      compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE),
                      share_files=True)

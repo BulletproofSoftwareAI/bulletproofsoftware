@@ -667,7 +667,12 @@ ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset",
                 "approval-refused reason=changed", "approval-refused reason=not-saved",
                 "approval-not-saved",
                 # Code Hardener: a decision published whose directory was not synced.
-                "approval-not-synced"}
+                "approval-not-synced",
+                # The Code hardener view: a scan asked for, and what became of it.
+                "codehardener-scan-start", "codehardener-scan-not-started",
+                "codehardener-scan-not-confirmed", "codehardener-scan-refused reason=csrf",
+                "codehardener-scan-refused reason=malformed",
+                "codehardener-scan-refused reason=rate-limited"}
 REQUEST_ID = "0123456789abcdef0123456789abcdef"
 ADMIN_ID = "EXAMPLE-admin-id-22chr"
 STAMP = "2027-01-15T08:00:00Z"  # NOW
@@ -705,7 +710,7 @@ def test_audit_takes_only_the_fixed_events(data, capsys):
     assert audit.EVENTS == SPEC_EVENTS | ADDED_EVENTS
     log = Audit(data)
     for event in sorted(audit.EVENTS):
-        if event in audit.DECISIONS:   # Task 5.2: the line names the request and the admin
+        if event in audit.NAMED:   # Task 5.2: the line names the request and the admin
             line = log.write(event, "172.18.0.1", NOW, rid=REQUEST_ID, by=ADMIN_ID)
             assert line == (f"{STAMP} bphome {event} id={REQUEST_ID} by={ADMIN_ID} "
                             "ip=172.18.0.1\n") and LINE.fullmatch(line)

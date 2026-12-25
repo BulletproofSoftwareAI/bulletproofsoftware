@@ -250,7 +250,8 @@ def cost_view(entry, cache: CostCache, now: float, when) -> dict:
                       ("Input tokens", tokens(_sum(events, "input")), _measured(events, "input")),
                       ("Output tokens", tokens(_sum(events, "output")),
                        _measured(events, "output"))],
-            "days": by_day(events), "agents": by_agent(events)}
+            "days": by_day(events), "max_days": MAX_DAYS,
+            "agents": by_agent(events)}
 
 
 def run_view(band: dict) -> dict:
