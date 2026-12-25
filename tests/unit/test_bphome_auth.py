@@ -667,7 +667,11 @@ ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset",
                 "approval-refused reason=changed", "approval-refused reason=not-saved",
                 "approval-not-saved",
                 # Code Hardener: a decision published whose directory was not synced.
-                "approval-not-synced"}
+                "approval-not-synced",
+                # The PRD page (tests/unit/test_bphome_prd_page.py).
+                "prd-saved", "prd-approve", "prd-withdraw", "prd-not-saved",
+                "prd-refused reason=csrf", "prd-refused reason=malformed",
+                "prd-refused reason=changed", "prd-refused reason=not-saved"}
 REQUEST_ID = "0123456789abcdef0123456789abcdef"
 ADMIN_ID = "EXAMPLE-admin-id-22chr"
 STAMP = "2027-01-15T08:00:00Z"  # NOW

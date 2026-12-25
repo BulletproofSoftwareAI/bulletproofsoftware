@@ -24,8 +24,9 @@ TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
 LABEL = "Preview · sample data"
 # Every template that draws a preview, named here so none is missed.
 # Code hardener is no preview since the owner's ruling of 2026-11-30: its view and panel show
-# Code Hardener's own summary (tests/unit/test_bphome_codehardener.py).
-PREVIEW_TEMPLATES = ("prd.html", "design.html", "economics.html",
+# Code Hardener's own summary (tests/unit/test_bphome_codehardener.py). PRD is a tool of its own
+# (tests/unit/test_bphome_prd_page.py).
+PREVIEW_TEMPLATES = ("design.html", "economics.html",
                      "preview_activity.html", "preview_economics.html", "preview_services.html")
 # The System view's service cards (one template, included by system.html), each under its
 # service's own anchor, the name of its light.
@@ -40,10 +41,6 @@ OLD_WORDS = ("Not built yet", "Release two", "Not connected in this build",
              "This tool is planned next", "This is part of release two")
 # A few lines of each view's sample data, as the landing page has them.
 SAMPLES = {
-    "/prd": ("Requirements documents", "Payments, rev. 3", "Receipts, rev. 1", "Accounts, rev. 2",
-             "Draft · 8 requirements", "Every paid order gets a receipt e-mail within a minute",
-             "Refunds send an updated receipt", "Send for review", "Approval trail",
-             "Linked design screens"),
     "/design": ("Card details", "3-D Secure", "Card declined", "Order paid",
                 "Review of “Card declined”", "Critic",
                 "The retry message should say the card was not charged", "Components"),
@@ -53,8 +50,7 @@ SAMPLES = {
                    "Tasks this month", "Anomalies"),
 }
 # (view, panel): the count its header states, which is the number of rows its first list has.
-COUNTS = {("/prd", "prd-documents"): 3, ("/prd", "prd-receipts"): 8,
-          ("/design", "design-review"): 3, ("/design", "design-components"): 4,
+COUNTS = {("/design", "design-review"): 3, ("/design", "design-components"): 4,
           ("/economics", "econ-agents"): 4,
           ("/system", "svc-runtime-security"): 5, ("/system", "svc-a2a-gateway"): 4}
 

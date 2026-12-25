@@ -258,6 +258,15 @@ FORMS = {
     "approvals_list.html": [('<form method="post" action="/approvals/decide" class="decide">',
                              ['<button type="submit" name="decision" value="approve" class="action">',
                               '<button type="submit" name="decision" value="deny" class="theme">'])],
+    # The PRD page: the editor, and the approval of a version or its withdrawal.
+    "prd_editor.html": [('<form method="post" action="/prd/save" class="editor" id="prd-form" '
+                         'data-bytes="{{ limits.bytes }}">',
+                         ['<button type="submit" name="step" value="preview" class="prd-quiet" '
+                          'formnovalidate>',
+                          '<button type="submit" name="step" value="save" class="action">'])],
+    "prd_document.html": [('<form method="post" action="/prd/approve" class="signoff">',
+                           ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">',
+                            '<button type="submit" name="decision" value="approve" class="action">'])],
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 RECONNECT_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
@@ -272,16 +281,17 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
     # The theme script in base.html; Task 5.2: approvals.js, the live approvals list, on the
     # two pages that show it (overview.html, approvals.html); the Terminal page (M4 slice S9)
     # adds its own script, an ES module that imports ghostty-web (the owner's ruling W2); the
-    # Project page adds project.js, the keyboard for its progress chart. Every
+    # Project page adds project.js, the keyboard for its progress chart, and the PRD editor
+    # prd.js. Every
     # one a file of /static, the added ones deferred (a module is deferred by itself); no other
     # script file, no inline one.
     assert re.findall(r"<script\b[^>]*>", base, re.I) == ['<script src="/static/theme.js">']
     assert sorted(re.findall(r"<script\b[^>]*>", allt, re.I)) == sorted(
         ['<script src="/static/theme.js">'] + ['<script src="/static/approvals.js" defer>'] * 2
-        + ['<script src="/static/project.js" defer>']
+        + ['<script src="/static/prd.js" defer>', '<script src="/static/project.js" defer>']
         + ['<script type="module" src="/static/terminal.js">'])
     assert (len(re.findall(r"<script\b", allt, re.I))
-            == len(re.findall(r"</script>", allt, re.I)) == 5)
+            == len(re.findall(r"</script>", allt, re.I)) == 6)
     assert not re.search(r"<script\b[^>]*>[^<]", allt, re.I), "an inline script"
     found = {}
     buttons_in_forms = 0
@@ -294,8 +304,9 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
         assert text.count("<form") == len(forms), path.name
         for tag, body in forms:
             # Each form posts to this origin, carries its token, and labels what it asks.
-            assert re.fullmatch(r'<form method="post" action="/(setup|login|logout|approvals/decide)" '
-                                r'class="[a-z]+">', tag), tag
+            assert re.fullmatch(r'<form method="post" action="/(setup|login|logout|approvals/decide|'
+                                r'prd/save|prd/approve)" class="[a-z]+"'
+                                r'( id="prd-form" data-bytes="{{ limits.bytes }}")?>', tag), tag
             assert body.count('<input type="hidden" name="csrf" value="{{') == 1, (path.name, tag)
             for field in re.findall(r"<input\b[^>]*>", body):
                 if 'type="hidden"' in field:

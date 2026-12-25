@@ -64,6 +64,11 @@ def test_the_template_has_the_conductor_s_sections_with_intent_engineering():
     assert wanted[0] == ("", "Document Control") and wanted[-1] == ("12", "Approvals")
     found = prdsections.check(prdsections.TEMPLATE)
     assert not [s for s in found if s.state == "missing"]
+    # Bracketed text alone says nothing: the Conductor's own check refuses the untouched template
+    # for these 22 sections, and warns about two parts of the intent.
+    lacking = [s for s in found if s.blank]
+    assert [len([s for s in lacking if s.intent is intent]) for intent in (False, True)] == [22, 2]
+    assert "2.1 Business Problem Statement" in [s.label for s in lacking]
     # A new document says how much of it is still the template's own words.
     assert sum(s.open for s in found) > 60
     assert prd.clean(prdsections.TEMPLATE) == prdsections.TEMPLATE
@@ -82,6 +87,8 @@ def test_missing_empty_and_unfinished_sections_are_told_apart():
     assert by["1.1 Purpose"].state == "empty"
     assert by["1.2 Project Overview"].state == "missing"
     assert by["1.3 Business Case Summary"].state == "written"
+    assert by["1.1 Purpose"].blank and by["1.2 Project Overview"].blank
+    assert not by["1.3 Business Case Summary"].blank and by["2.3 Strategic Alignment"].blank
     assert (by["2.3 Strategic Alignment"].state, by["2.3 Strategic Alignment"].open) == ("open", 1)
     assert by["1 Executive Summary"].state == "open", "1.2's bracket is under a heading of its own"
     # A bracket under a feature's own heading belongs to the section around it.

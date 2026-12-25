@@ -28,7 +28,7 @@ The dashboard cannot read or write `/work`, and this tool does not change that.
 `bp-prd` accepts a handed-over file only when the dashboard's account owns it, it is one regular
 file, its id and SHA-256 are the ones asked for, and the text has that SHA-256. It never follows
 a link. It does not overwrite a copy that was edited in the project unless told to
-(`--replace`).
+(`--replace`), and it never replaces the copy of another PRD.
 
 ## Versions and approval
 
@@ -46,7 +46,8 @@ a link. It does not overwrite a copy that was edited in the project unless told 
 
 `bp-prd place` checks the SHA-256 before it writes. The Conductor records the SHA-256 of the PRD
 that it read (`prd_intake.sha256` in `conductor-state.json`). `bp-prd check <file>` compares the
-three: the approval, the file in the project, and the Conductor's record. The Conductor itself
+three: the approval, the file in the project, and the Conductor's record, and ends with status 0 only when all
+three match. The Conductor itself
 does not check an approval today, so a person can still start it from any file, and the page
 says so.
 

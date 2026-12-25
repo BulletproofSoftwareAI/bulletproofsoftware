@@ -19,10 +19,13 @@ each component's own pages (W12, FRAMES and templates/frame.html), or, when the 
 tool is not installed (FRAME_LIGHTS), say so with the one command that adds it and frame
 nothing. Every other panel and navigation view says truthfully that
 it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
-only, and any other method gets 405 before routing, except that exactly /setup, /login and
-/logout also take a form post. Pages carry no script and no style of their own, the only
-forms are the setup form's steps, the sign-in form and the sign-out control in the rail,
-and every value from a source is escaped by Jinja2's autoescape.
+only, and any other method gets 405 before routing, except that exactly the paths of
+FORM_METHODS take a form post. Pages carry no inline script and no style of their own, and every
+value from a source is escaped by Jinja2's autoescape.
+
+The PRD page (/prd; docs/design/prd-tool.md, prd.py, prdpage.py) writes, imports, compares and
+approves product requirements documents. They live in this app's data directory; an approved
+version is also written for the workspace, beside the governance decisions.
 
 /healthz is the whole stack: 200 only when every light of the stack is green and fresh (the
 user's Ollama is outside it and is not counted: health.py, Task 3.5). It is open
@@ -96,7 +99,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from . import approvals as approvals_module
-from . import audit, csrf, identity, ollama, setupform, shares, totp
+from . import audit, csrf, identity, ollama, prdpage, setupform, shares, totp
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
@@ -112,7 +115,7 @@ from .codehardener import CodeHardenerCache
 from .codehardener import panel_view as codehardener_view
 from .collector import Collector, ProbeError
 from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
-                   LOGOUT_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
+                   LOGOUT_PATH, PRD_APPROVE_PATH, PRD_SAVE_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
 from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view, reason_fix
 from .memory import HOST as MEMORY_LIGHT
 from .memory import MemoryCache
@@ -120,6 +123,7 @@ from .memory import panel_view as memory_panel_view
 from .outcomes import HOST as OUTCOMES_LIGHT
 from .outcomes import KEY as OUTCOMES_KEY
 from .outcomes import OutcomesCache, panel_view
+from .prd import PrdRefused, Prds
 from .project import BAND_ENTRY, ProjectCache, band_view
 from .projectpage import page_view, picked
 from .projectstatus import ProjectHistory, approval_log, status_page
@@ -136,7 +140,8 @@ PORT = 8001
 ALLOWED = ("GET", "HEAD")
 # The methods of the form paths (gate.FORM_PATHS); every other path is ALLOWED.
 FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD", "POST"),
-                LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",)}
+                LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",),
+                PRD_SAVE_PATH: ("POST",), PRD_APPROVE_PATH: ("POST",)}
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
@@ -193,7 +198,7 @@ FRAME_LIGHTS = {"/memory": MEMORY_LIGHT, "/compliance": "compliance", "/docs": "
 # also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
 # data and the PREVIEW label; static, it reads from no service and acts on nothing.
 PREVIEW = "Preview · sample data"
-PREVIEWS = {"/prd": "prd.html", "/design": "design.html", "/economics": "economics.html"}
+PREVIEWS = {"/design": "design.html", "/economics": "economics.html"}
 # The overview's panels that are mocked up the same way, each its own template.
 PANEL_PREVIEWS = {"activity": "preview_activity.html",
                   "economics": "preview_economics.html"}
@@ -263,6 +268,9 @@ OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codeh
 # the gateway's probe; never sent here by Caddy.
 HEALTH_ROUTE = "/healthz/home"
 PROJECT_PATH = "/project"
+PRD_PATH = "/prd"
+PRD_NOT_SAVED = ("The home app cannot write its data directory. Nothing was changed. Run docker "
+                 "compose logs bphome.")
 # Task 5.2: the approvals view, and the list it and the overview keep live: server-sent
 # events. A browser's EventSource asks with "Accept: text/event-stream" and gets the list,
 # then each change, for at most STREAM_SECONDS (the gateway's relay drops a connection
@@ -442,8 +450,7 @@ def client_ip(request: Request) -> str | None:
 
 class ReadOnly:
     """GET and HEAD only, on every path, before routing (plan Revision 6, call 11), and a
-    form post on exactly /setup, /login, /logout and (Task 5.2) /approvals/decide, by the
-    exact path (FORM_METHODS);
+    form post on exactly the paths of FORM_METHODS, by the exact path;
     the common headers on every response; no body on HEAD."""
 
     def __init__(self, app):
@@ -522,6 +529,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
     store = gate.store
+    prds = Prds(store, approvals.decisions_dir, clock)
+
+    def sync_prds() -> None:
+        """The workspace's copies of the approved PRDs follow the data directory (prd.py)."""
+        try:
+            prds.sync()
+        except StoreError as exc:
+            print(f"bphome: {exc.reason}", file=sys.stderr)
 
     def publish_shares() -> None:
         """W12c and W12 (shares.py): the step-up TOTP copy and the Ollama address follow the
@@ -555,6 +570,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def lifespan(app: FastAPI):
         # A recreated volume or a changed record is repaired at the next start (shares.py).
         await asyncio.to_thread(publish_shares)
+        await asyncio.to_thread(sync_prds)
         task = asyncio.create_task(collector.run_forever()) if start_collector else None
         app.state.collector_task = task
         try:
@@ -664,14 +680,15 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                     link_label=link_label)
 
     async def read_form(request: Request, bound: str | None,
-                        fields: frozenset[str] | dict[str, frozenset[str]]) -> dict[str, str]:
+                        fields: frozenset[str] | dict[str, frozenset[str]],
+                        limit: int = csrf.MAX_BODY) -> dict[str, str]:
         """The fields of a form post, when it comes from this origin, arrived whole, is
         exactly ``fields`` (or, for a table of them, the set its "step" field names) and
         carries the token of ``bound`` (the session id, for the sign-out control and a
         decision). FormRefused otherwise; nothing is acted on."""
         form, _bound = await bound_form(
             request, fields,
-            lambda submitted: bound if csrf.check_token(key, bound, submitted) else None)
+            lambda submitted: bound if csrf.check_token(key, bound, submitted) else None, limit)
         return form
 
     async def read_cookie_form(request: Request,
@@ -687,20 +704,21 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                                 lambda submitted: csrf.match_cookie(key, values, submitted))
 
     async def bound_form(request: Request, fields: frozenset[str] | dict[str, frozenset[str]],
-                         bind: Callable[[object], str | None]) -> tuple[dict[str, str], str]:
+                         bind: Callable[[object], str | None],
+                         limit: int = csrf.MAX_BODY) -> tuple[dict[str, str], str]:
         """The checks of read_form, in its order: (the fields, the value their token is bound
         to). ``bind`` gives, for the form's csrf field, that value, or None for a token that
         is not good."""
         if not csrf.check_origin(request.headers.items()):
             raise FormRefused("csrf")
         try:
-            body = await csrf.read_body(request.scope["headers"], request.receive)
+            body = await csrf.read_body(request.scope["headers"], request.receive, limit)
         except csrf.BodyRefused as refused:
             raise FormRefused("malformed", refused.status, FORM_TOO_LARGE if refused.status == 413
                               else FORM_CUT_SHORT) from None
         types = request.headers.getlist("content-type")
         try:
-            form = csrf.parse_form(types[0] if len(types) == 1 else None, body)
+            form = csrf.parse_form(types[0] if len(types) == 1 else None, body, limit)
         except csrf.FormError:
             raise FormRefused("malformed") from None
         bound = bind(form.get("csrf"))
@@ -880,6 +898,117 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return page("project.html", PROJECT_PATH, "Project", request=request, band=band,
                     band_empty=BAND_EMPTY, project_status=project_status,
                     view=page_view(project_status, band, picked(request.query_params), clock()))
+
+    # The PRD page (docs/design/prd-tool.md): prd.py keeps the documents, prdpage.py makes what
+    # is drawn. One text is rendered or compared at a time: a large one takes a while.
+    one_prd = asyncio.Semaphore(1)
+
+    def prd_refused(line: str, status: int, rid: str = "") -> HTMLResponse:
+        known = rid and status != 404
+        return notice(status, dict(NAV)[PRD_PATH], line,
+                      f"{PRD_PATH}?id={rid}" if known else PRD_PATH,
+                      "Open the PRD" if known else "Open the PRDs")
+
+    @route(PRD_PATH)
+    async def prd_view(request: Request) -> Response:
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        try:
+            want = prdpage.asked(request.query_params.multi_items())
+            async with one_prd:
+                fields = await asyncio.to_thread(prdpage.view, prds, want, session[1])
+        except PrdRefused as refused:
+            return prd_refused(refused.line, prdpage.STATUS.get(refused.kind, 400))
+        except StoreError:
+            return prd_refused("The home app cannot read its data directory. Run docker compose "
+                               "logs bphome.", 503)
+        return page(want.template, PRD_PATH, dict(NAV)[PRD_PATH], request=request,
+                    token=csrf.token(key, session[0]), **fields)
+
+    async def prd_form(request: Request, fields: frozenset[str],
+                       limit: int = csrf.MAX_BODY) -> tuple[tuple[str, str], dict[str, str]]:
+        """(the session, the form) of a post by the PRD page; FormRefused, with its audit line,
+        for one that is not acted on."""
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already; never trust one check
+            raise FormRefused("csrf", 302)
+        try:
+            return session, await read_form(request, session[0], fields, limit)
+        except FormRefused as refused:
+            note(audit.PRD_REFUSED_CSRF if refused.kind == "csrf"
+                 else audit.PRD_REFUSED_MALFORMED, client_ip(request), clock())
+            raise
+
+    @app.post(PRD_SAVE_PATH, include_in_schema=False)
+    async def prd_save(request: Request) -> Response:
+        """The editor's form: the typed text again with its preview, or a new version. A refused
+        save shows the typed text again too: nothing that was written is lost."""
+        ip, now = client_ip(request), clock()
+        try:
+            session, form = await prd_form(request, prdpage.SAVE_FIELDS, prdpage.MAX_FORM)
+        except FormRefused as refused:
+            if refused.status == 302:
+                return Response(status_code=302, headers={"location": LOGIN_PATH})
+            return prd_refused(refused.line, refused.status)
+        if not prdpage.known(form):
+            note(audit.PRD_REFUSED_MALFORMED, ip, now)
+            return prd_refused(FORM_EXPIRED, 400)
+        try:
+            async with one_prd:
+                saved, fields, kind = await asyncio.to_thread(prdpage.save, prds, form, session[1])
+        except StoreError:
+            note(audit.PRD_REFUSED_NOT_SAVED, ip, now)
+            saved, kind = None, "damaged"
+            fields = prdpage.editor(
+                **{name: form[name] for name in ("title", "folder", "note", "text")},
+                base=int(form["base"]), rid=form["id"], message=PRD_NOT_SAVED)
+        else:
+            if kind:
+                note(audit.PRD_REFUSED_CHANGED if kind == "conflict"
+                     else audit.PRD_REFUSED_MALFORMED, ip, now)
+        if saved is None:
+            return page("prd_editor.html", PRD_PATH, dict(NAV)[PRD_PATH], request=request,
+                        status=prdpage.STATUS.get(kind, 400) if kind else 200,
+                        token=csrf.token(key, session[0]), **fields)
+        with contextlib.suppress(StoreError):  # the version is saved; the line is in the log
+            log.write(audit.PRD_SAVED, ip, now, rid=saved.id, by=session[1])
+        return Response(status_code=303, headers={"location": prdpage.address(saved)})
+
+    @app.post(PRD_APPROVE_PATH, include_in_schema=False)
+    async def prd_approve(request: Request) -> Response:
+        """The approval of one version, or its withdrawal, by the signed-in admin. The audit
+        line is written first: what cannot be logged is not done."""
+        ip, now = client_ip(request), clock()
+        try:
+            session, form = await prd_form(request, prdpage.APPROVE_FIELDS)
+        except FormRefused as refused:
+            if refused.status == 302:
+                return Response(status_code=302, headers={"location": LOGIN_PATH})
+            return prd_refused(refused.line, refused.status)
+        recorded = False
+
+        def record() -> None:
+            nonlocal recorded
+            log.write(audit.PRD_WITHDRAW if form["decision"] == "withdraw" else audit.PRD_APPROVE,
+                      ip, now, rid=form["id"], by=session[1])
+            recorded = True
+
+        try:
+            doc = await asyncio.to_thread(prdpage.decide, prds, form, session[1], record)
+        except PrdRefused as refused:
+            note(audit.PRD_REFUSED_MALFORMED if refused.kind == "malformed"
+                 else audit.PRD_REFUSED_CHANGED, ip, now)
+            return prd_refused(refused.line, prdpage.STATUS.get(refused.kind, 400),
+                               form["id"] if refused.kind == "changed" else "")
+        except StoreError:
+            if recorded:  # its line is in the log: say that it was not done
+                with contextlib.suppress(StoreError):
+                    log.write(audit.PRD_NOT_SAVED, ip, now, rid=form["id"], by=session[1])
+            else:
+                note(audit.PRD_REFUSED_NOT_SAVED, ip, now)
+            return prd_refused(PRD_NOT_SAVED, 503)
+        return Response(status_code=303, headers={"location": prdpage.address(doc)})
 
     @route(TERMINAL_PATH)
     async def terminal(request: Request) -> HTMLResponse:

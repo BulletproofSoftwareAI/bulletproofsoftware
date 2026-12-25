@@ -636,10 +636,12 @@ def test_home_is_read_only(home):
         assert get.headers["cache-control"] == "no-store", path
     # Task 3.2 (spec 2.2 b): a form post is taken on exactly these paths, by the exact
     # path; every other method there, and a post on any other spelling, is still 405.
-    # Task 5.2 adds the fourth, an approval or a denial, POST only like /logout.
+    # Task 5.2 adds the fourth, an approval or a denial, POST only like /logout; the PRD page
+    # adds two (tests/unit/test_bphome_prd_page.py).
     assert home_app.FORM_METHODS == {"/setup": ("GET", "HEAD", "POST"),
                                      "/login": ("GET", "HEAD", "POST"), "/logout": ("POST",),
-                                     "/approvals/decide": ("POST",)}
+                                     "/approvals/decide": ("POST",),
+                                     "/prd/save": ("POST",), "/prd/approve": ("POST",)}
     for path, allowed in home_app.FORM_METHODS.items():
         for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             r = client.request(method, path)
@@ -728,7 +730,8 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
             assert re.findall(r"<iframe\b[^>]*>", html) == [
                 f"<iframe class=\"component\" src=\"{home_app.FRAMES[path]}\" title=\"{dict(home_app.NAV)[path]}\" "
                 "referrerpolicy=\"same-origin\">"], path
-        assert "version" not in lower, path
+        # The PRD page speaks of a document's versions, not of the suite's.
+        assert "version" not in lower or path == home_app.PRD_PATH, path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower
         # Every navigation entry is a link to its own path on this origin.
         for nav_path, label in home_app.NAV:
@@ -794,10 +797,11 @@ def test_every_other_panel_tells_the_truth(home):
     # tests/unit/test_bphome_approvals.py), a component's own pages in the frame (W12), or a
     # mocked view of a tool still to come (the owner's ruling W24:
     # tests/unit/test_bphome_previews.py), or Code hardener's own summary
-    # (tests/unit/test_bphome_codehardener.py). None is a placeholder; none says "not installed".
+    # (tests/unit/test_bphome_codehardener.py), or the PRD tool
+    # (tests/unit/test_bphome_prd_page.py). None is a placeholder; none says "not installed".
     assert {path for path, _ in home_app.NAV} == {
         "/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project", *home_app.FRAMES,
-        *home_app.PREVIEWS, home_app.CODEHARDENER_PATH}
+        *home_app.PREVIEWS, home_app.CODEHARDENER_PATH, home_app.PRD_PATH}
     for path, label in home_app.NAV:
         view = client.get(path)
         assert view.status_code == 200, path
@@ -1643,15 +1647,17 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
 def test_prd_and_design_are_staged_in_the_navigation():
     """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
     navigation entries now, after Documentation, with honest pages; the tools come after the
-    four real pages. The PRD, Design and Economics views are mocked up (the owner's ruling
-    W24): tests/unit/test_bphome_previews.py; Code hardener shows its own summary (the owner's
+    four real pages. The PRD page is a real tool now: tests/unit/test_bphome_prd_page.py. The
+    Design and Economics views are mocked up (the owner's ruling W24):
+    tests/unit/test_bphome_previews.py; Code hardener shows its own summary (the owner's
     ruling, 2026-11-30): tests/unit/test_bphome_codehardener.py."""
     paths = [path for path, _ in home_app.NAV]
     assert paths.index("/prd") == paths.index("/docs") + 1
     assert paths.index("/design") == paths.index("/prd") + 1
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
-    for path in ("/prd", "/design", "/economics"):
+    for path in ("/design", "/economics"):
         assert path in home_app.PREVIEWS, path
+    assert home_app.PRD_PATH == "/prd" not in home_app.PREVIEWS
     assert home_app.CODEHARDENER_PATH == "/codehardener" not in home_app.PREVIEWS
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()
     home_line = next(line for line in caddy.splitlines() if "@home path" in line).split()

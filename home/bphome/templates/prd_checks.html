@@ -1,0 +1,18 @@
+{# What to know before relying on a PRD's text (prdpage.reading): the places a reader could miss,
+   and the sections. #}
+{% if hidden %}
+<div class="prd-warn"><h3>Easy to miss</h3>
+<p>An agent reads these places, and a person reading the page could overlook them.</p>
+<ul>{% for line, what in hidden %}<li>Line {{ line }}: {{ what }}</li>{% endfor %}</ul></div>
+{% endif %}
+<ol class="prd-map" aria-hidden="true">{% for s in sections %}<li data-state="{{ s.state }}"></li>{% endfor %}</ol>
+<p class="prd-count"><b>{{ written }} of {{ sections|length }}</b> sections of the template are written{% if to_fill %}, and {{ to_fill|length }} still {{ "has" if to_fill|length == 1 else "have" }} places in square brackets to fill in{% endif %}.</p>
+{% if lacking %}
+<details class="tbl"><summary>The Conductor refuses a PRD without these {{ lacking|length }}</summary>
+<ul>{% for s in lacking %}<li>{{ s.label }}{% if s.state != "missing" %} <span class="sub">(empty)</span>{% endif %}</li>{% endfor %}</ul></details>
+{% endif %}
+{% if to_fill %}
+<details class="tbl"><summary>Sections to fill in</summary>
+<ul>{% for s in to_fill %}<li>{% if s.at %}<a href="#{{ s.at }}">{{ s.label }}</a>{% else %}{{ s.label }}{% endif %} <span class="sub">({{ s.open }})</span></li>{% endfor %}</ul></details>
+{% endif %}
+{% if no_intent %}<p class="prd-note">The intent (3.6) is not written in full. That blocks nothing: the Conductor asks for it, or derives it in an unattended run.</p>{% endif %}

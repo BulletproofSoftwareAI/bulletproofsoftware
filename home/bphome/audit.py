@@ -24,6 +24,9 @@ admin who decided, each checked against its fixed shape (a request id is 32 hex 
 admin id the store's 22 characters), so it is still no text a client typed:
 
     <UTC time> bphome approval-approve id=<request id> by=<admin id> ip=<address>
+
+The PRD page's saves, approvals and withdrawals (prd.py) are written the same way, with the
+document's id, also 32 hex digits.
 """
 
 from __future__ import annotations
@@ -69,9 +72,21 @@ APPROVAL_NOT_SAVED = "approval-not-saved"
 # A decision that was published but whose directory could not be synced: it takes effect,
 # and a power loss before the disk catches up can still lose it.
 APPROVAL_NOT_SYNCED = "approval-not-synced"
-# The events whose line names the request and the approver (write(..., rid=, by=)).
+# The PRD page: a version saved (written after the save), an approval and a withdrawal
+# (written before they take effect), and one of those two that then could not be saved.
+PRD_SAVED = "prd-saved"
+PRD_APPROVE = "prd-approve"
+PRD_WITHDRAW = "prd-withdraw"
+PRD_NOT_SAVED = "prd-not-saved"
+PRD_REFUSED_CSRF = "prd-refused reason=csrf"
+PRD_REFUSED_MALFORMED = "prd-refused reason=malformed"
+PRD_REFUSED_CHANGED = "prd-refused reason=changed"
+PRD_REFUSED_NOT_SAVED = "prd-refused reason=not-saved"
+# The events whose line names the request or the document, and the admin
+# (write(..., rid=, by=)).
 DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED,
-                       APPROVAL_NOT_SYNCED})
+                       APPROVAL_NOT_SYNCED, PRD_SAVED, PRD_APPROVE, PRD_WITHDRAW,
+                       PRD_NOT_SAVED})
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _ADMIN_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
@@ -81,7 +96,9 @@ EVENTS = frozenset({
     SETUP_REFUSED_FIRST_START, SETUP_REFUSED_CSRF, SETUP_REFUSED_CODE, OLLAMA_URL_SET,
     LOGIN_FAILURES_RESET, ADMIN_RESET, APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_REFUSED_CSRF,
     APPROVAL_REFUSED_MALFORMED, APPROVAL_REFUSED_STALE, APPROVAL_REFUSED_CHANGED,
-    APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED, APPROVAL_NOT_SYNCED})
+    APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED, APPROVAL_NOT_SYNCED, PRD_SAVED,
+    PRD_APPROVE, PRD_WITHDRAW, PRD_NOT_SAVED, PRD_REFUSED_CSRF, PRD_REFUSED_MALFORMED,
+    PRD_REFUSED_CHANGED, PRD_REFUSED_NOT_SAVED})
 
 
 def client_ip(text: object) -> str:

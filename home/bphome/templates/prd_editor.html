@@ -1,0 +1,52 @@
+{# The editor: a new PRD, a new version, and the answer to a preview or a refused save, which holds
+   the typed text again (prdpage.editor). Without static/prd.js, Preview and Save are form posts;
+   with it the preview follows the typing and a file can be read into the text. #}
+{% extends "base.html" %}
+{% block head %}<script src="/static/prd.js" defer></script>{% endblock %}
+{% block main %}
+<div class="prd-head">
+<p>{% if doc %}<a href="/prd?id={{ doc.id }}">Back to {{ doc.title }}</a>{% else %}<a href="/prd">All PRDs</a>{% endif %}</p>
+<h2>{% if doc %}Edit {{ doc.title }}{% elif kind == "import" %}Import a PRD{% else %}New PRD{% endif %}</h2>
+{% if source and source != base %}<p class="sub">Starts from the text of version {{ source }}. Saving makes it version {{ base + 1 }}.</p>{% endif %}
+</div>
+{% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if difference %}
+<section class="panel prd-clash" aria-labelledby="prd-clash-title">
+<header><h2 id="prd-clash-title">Version {{ difference.old.n }} to your text</h2></header>
+{% with groups = difference.groups, rows = difference.rows, shown = difference.shown %}{% include "prd_diff.html" %}{% endwith %}
+</section>
+{% endif %}
+<form method="post" action="/prd/save" class="editor" id="prd-form" data-bytes="{{ limits.bytes }}"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ rid }}"><input type="hidden" name="base" value="{{ base }}">
+<section class="panel" aria-label="Details">
+<div class="prd-fields">
+<div class="field"><label for="prd-title">Title</label><input id="prd-title" name="title" type="text" value="{{ title_field }}" maxlength="{{ limits.title }}" autocomplete="off" required></div>
+<div class="field"><label for="prd-folder">Project folder in /work</label><input id="prd-folder" name="folder" type="text" value="{{ folder }}" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" required></div>
+<div class="field"><label for="prd-note">What changed (optional)</label><input id="prd-note" name="note" type="text" value="{{ note }}" maxlength="{{ limits.note }}" autocomplete="off"></div>
+</div>
+<div class="prd-bar">
+<button type="submit" name="step" value="preview" class="prd-quiet" formnovalidate>Preview</button>
+<button type="submit" name="step" value="save" class="action">Save version {{ base + 1 }}</button>
+<div class="prd-file" id="prd-import" hidden><label for="prd-file">{{ "Replace the text with a file" if doc else "Import a Markdown file" }}</label><input id="prd-file" type="file" accept=".md,.markdown,.txt,text/markdown,text/plain" autocomplete="off"></div>
+<p class="sub" id="prd-status" role="status"></p>
+</div>
+</section>
+<div class="prd-pair">
+<section class="panel" aria-labelledby="prd-text-label">
+<header><h2 id="prd-text-label"><label for="prd-text">Text, in Markdown</label></h2><span class="sub push">Up to {{ limits.kib }} KiB</span></header>
+{% if kind == "import" %}<p class="hint">Choose the file above, or paste its text here.</p>{% endif %}
+{# The first line end after <textarea> is not part of its text (HTML), so a text may start with one. #}
+<textarea id="prd-text" name="text" spellcheck="true" autocomplete="off">
+{{ text }}</textarea>
+</section>
+<section class="panel" id="preview" aria-labelledby="prd-preview-title">
+<header><h2 id="prd-preview-title">Preview</h2></header>
+<div class="prd-scroll" tabindex="0" role="region" aria-label="Preview of the text">
+<details class="prd-sum"><summary>{{ written }} of {{ sections|length }} sections written{% if to_fill %}, {{ to_fill|length }} to fill in{% endif %}{% if hidden %}, {{ hidden|length }} {{ "place" if hidden|length == 1 else "places" }} easy to miss{% endif %}</summary>
+{% include "prd_checks.html" %}
+</details>
+<article class="prose">{{ html }}</article>
+</div>
+</section>
+</div>
+</form>
+{% endblock %}

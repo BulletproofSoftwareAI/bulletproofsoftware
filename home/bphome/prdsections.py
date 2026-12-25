@@ -41,6 +41,7 @@ class Section:
     state: str   # "written", "open" (brackets left to fill in), "empty" or "missing"
     open: int    # how many brackets
     line: int    # of its heading; 0 when it is missing
+    blank: bool  # it says nothing (brackets alone do not count): the Conductor refuses it
 
     @property
     def label(self) -> str:
@@ -176,7 +177,8 @@ def check(text: str) -> list[Section]:
     out = []
     for (number, title), found in zip(REQUIRED, matches):
         count = sum(brackets[i] for i in found)
-        state = ("missing" if not found else "open" if count
-                 else "written" if any(says[i] for i in found) else "empty")
-        out.append(Section(number, title, state, count, headings[found[0]]["line"] if found else 0))
+        blank = not any(says[i] for i in found)
+        state = ("missing" if not found else "open" if count else "empty" if blank else "written")
+        out.append(Section(number, title, state, count,
+                           headings[found[0]]["line"] if found else 0, blank))
     return out

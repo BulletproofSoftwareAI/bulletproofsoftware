@@ -15,7 +15,8 @@ the only code that touches it, so the rules live in one place:
   synced. A reader sees the old file or the new one, never half of either, and a crash
   cannot empty a file. A temp file a killed write leaves behind is removed by sweep(),
   which the app calls once at start, before anything else writes here.
-- One subdirectory, judge/ (0750; Marc's ruling, 2026-11-20): the setup form's choice of
+- Two subdirectories. prd/ (0700) holds the PRD page's documents (prd.py).
+  judge/ (0750; Marc's ruling, 2026-11-20) holds the setup form's choice of
   validation-gate's judge model, judge/model.json (0640), which the terminal's container
   reads through the home app's group from its read-only mount of that subdirectory alone
   (compose.yaml, bphome-data subpath judge). directory() makes it (or opens it without

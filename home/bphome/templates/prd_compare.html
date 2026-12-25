@@ -1,0 +1,13 @@
+{# Two versions of a PRD side by side in time: the approved one and the one asked for. #}
+{% extends "base.html" %}
+{% block main %}
+{% set at = "compare" %}
+{% include "prd_head.html" %}
+<div class="grid">
+<section class="panel c12" aria-labelledby="prd-diff-title">
+<header><h2 id="prd-diff-title">From version {{ old.n }}{% if doc.approved and doc.approved.version == old.n %} (approved){% endif %} to version {{ new.n }}{% if doc.approved and doc.approved.version == new.n %} (approved){% endif %}</h2>
+<span class="sub push"><a href="/prd?id={{ doc.id }}&amp;v={{ new.n }}">Read version {{ new.n }}</a></span></header>
+{% include "prd_diff.html" %}
+</section>
+</div>
+{% endblock %}

@@ -3,8 +3,8 @@ slice S1: Caddy and the home app are two containers; Task 3.1: the setup-only ga
 
 Caddy runs every request through one ordered "route" block (Milestone 3 spec 2.2): it
 removes X-Bp-* headers, refuses a Host that is not this stack's, answers /healthz/front
-itself and /auth/* with 404, relays the open paths to the home app (the four form paths
-with a body of at most 8 KB), asks the home app's /auth/ready before relaying one of the two
+itself and /auth/* with 404, relays the open paths to the home app (the form paths
+with a body of at most 8 KB, the PRD editor's of at most 1 MB), asks the home app's /auth/ready before relaying one of the two
 token-only service APIs (event-router, the keyed a2a-gateway routes) and its /auth/check
 before every other path, the four signed-in service APIs included, and only then relays the
 home routes or answers 404. The order is the rule,
@@ -29,6 +29,7 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 
 from bphome import app as home_app  # noqa: E402
 from bphome import gate as home_gate  # noqa: E402
+from bphome import prdpage  # noqa: E402
 
 FRONT = REPO_ROOT / "images" / "front" / "rootfs"
 CADDYFILE = FRONT / "etc" / "caddy" / "Caddyfile"
@@ -37,11 +38,15 @@ HEALTHCHECK = FRONT / "opt" / "bp" / "bin" / "healthcheck"
 READ_ONLY = ["@write not method GET HEAD", 'header @write Allow "GET, HEAD"',
              'respond @write "method not allowed" 405']
 TO_HOME = ["reverse_proxy bphome:8180 {", "header_up X-Bp-Client-Ip {remote_host}", "}"]
-# Task 3.2: the four form paths also take a POST, and nothing else does.
+# Task 3.2: the form paths also take a POST, and nothing else does.
 FORMS = ["@other not method GET HEAD POST", 'header @other Allow "GET, HEAD, POST"',
          'respond @other "method not allowed" 405']
-# The body limit of the four form paths. No other statement has one.
+# The body limit of the form paths.
 BODY_LIMIT = ["request_body {", "max_size 8KB", "}"]
+# The PRD editor's form carries a document's whole text: POST only, at most 1 MB.
+PRD_SAVE = ["@prd_not_post not method POST", 'header @prd_not_post Allow "POST"',
+            'respond @prd_not_post "method not allowed" 405',
+            "request_body {", "max_size 1MB", "}"]
 # Release-one blocker 0: Caddy answers /favicon.ico itself, 204 with no upstream and no cookie.
 FAVICON = [*READ_ONLY, "respond 204"]
 KEYED = ("/api/a2a-gateway/api/v1/agents /api/a2a-gateway/api/v1/agents/*/invoke "
@@ -302,8 +307,10 @@ def test_every_request_goes_through_the_gate_in_order():
         ('respond @auth "Not found" 404', []),
         ("@open path /healthz /static/*", []),
         ("handle @open {", [*READ_ONLY, *TO_HOME]),
-        ("@forms path /setup /login /logout /approvals/decide", []),
+        ("@forms path /setup /login /logout /approvals/decide /prd/approve", []),
         ("handle @forms {", [*FORMS, *BODY_LIMIT, *TO_HOME]),
+        ("@prd_save path /prd/save", []),
+        ("handle @prd_save {", [*PRD_SAVE, *TO_HOME]),
         ("@event_router path /api/event-router/*", []),
         ("route @event_router {", [*ask("/auth/ready"), *ROUTER_CLOSED_LINES,
                                    "uri strip_prefix /api/event-router",
@@ -331,27 +338,31 @@ def test_the_open_paths_are_the_gate_s_own():
     """What Caddy relays without asking is what the home app's gate leaves open, and nothing
     else: /healthz and the static files (GET and HEAD), and /setup and /login (Task 3.2:
     these also take a POST). /logout is relayed with them, because a POST passes on exactly
-    the app's four form paths; the app itself asks for the session there. The app's own
+    the app's form paths; the app itself asks for the session there. The app's own
     check, /healthz/home, is open in the app (its container asks it) and not routed here;
     /auth/* is never relayed as a client's request."""
     rows = dict(statements())
     read_only = next(first for first in rows if first.startswith("@open path ")).split()[2:]
-    forms = next(first for first in rows if first.startswith("@forms path ")).split()[2:]
+    forms = [path for first in rows if first.startswith(("@forms path ", "@prd_save path "))
+             for path in first.split()[2:]]
     opened = read_only + forms
     assert set(forms) == set(home_gate.FORM_PATHS) == set(home_app.FORM_METHODS)
-    # /logout and (Task 5.2) /approvals/decide need a session; the app asks for it.
-    assert set(opened) - {"/logout", "/approvals/decide"} == (
+    # /logout, (Task 5.2) /approvals/decide and the PRD page's two need a session; the app asks
+    # for it.
+    signed_in = {"/logout", "/approvals/decide", "/prd/save", "/prd/approve"}
+    assert set(opened) - signed_in == (
         set(home_gate.OPEN_PATHS) - {home_app.HEALTH_ROUTE}) | {"/static/*"}
     assert "/logout" not in home_gate.OPEN_PATHS, "sign-out needs the session it ends"
     assert "/approvals/decide" not in home_gate.OPEN_PATHS, "a decision needs a session"
     assert home_gate.STATIC_PREFIX == "/static/"
-    # POST passes in one block only; every other block that reaches the home app is GET
+    assert not signed_in & set(home_gate.OPEN_PATHS)
+    # POST passes in the forms' two blocks only; every other block that reaches the home app is GET
     # and HEAD.
     assert rows["handle @forms {"][:3] == FORMS
     posts = [first for first, inner in statements() if any("POST" in line for line in inner)]
     # DEC-17 (a): and the broker console's two sign-in records (AUTHZ); every other method
     # there is answered 403 by Caddy itself.
-    assert posts == ["handle @forms {", "route @authz {", "route @memory_frame {",
+    assert posts == ["handle @forms {", "handle @prd_save {", "route @authz {", "route @memory_frame {",
                      "route @compliance_frame {"]
     home = next(first for first in rows if first.startswith("@home path ")).split()[2:]
     assert set(home) == set(home_app.FRONT_ROUTES) - {"/healthz"}
@@ -364,7 +375,7 @@ def test_the_open_paths_are_the_gate_s_own():
 def test_the_body_limit_covers_the_form_paths_only():
     """The 8 KB request_body limit is the form paths' own (/setup, /login, /logout: the home
     app reads at most 8 KiB of a form, csrf.py). It sits inside "handle @forms", before the
-    relay, and nowhere else: the service API routes had no limit before Milestone 3, and an
+    relay, and nowhere else but the PRD editor's own, larger one: the service API routes had no limit before Milestone 3, and an
     event, an invoke or an MCP request larger than 8 KB must reach its service as before
     (tests/container/test_gate.py::test_api_bodies_have_no_front_door_limit)."""
     rows = statements()
@@ -373,12 +384,15 @@ def test_the_body_limit_covers_the_form_paths_only():
     # W12: and memory's search, at most 64 KB, inside its own frame route; DEC-17 (a): and the
     # broker's two admin writes, at most 8 KB, inside its API route (the broker reads a body
     # before it checks the token, and it refuses both writes).
-    assert limited == ["handle @forms {", "route @authz {", "route @memory_frame {"], limited
+    # And the PRD editor's form, at most 1 MB: the home app reads at most MAX_FORM of it.
+    assert limited == ["handle @forms {", "handle @prd_save {", "route @authz {",
+                       "route @memory_frame {"], limited
+    assert prdpage.MAX_FORM < 1_000_000
     forms = dict(rows)["handle @forms {"]
     assert forms == [*FORMS, *BODY_LIMIT, *TO_HOME]
     assert forms.index("request_body {") < forms.index("reverse_proxy bphome:8180 {")
     code = code_of(CADDYFILE.read_text())
-    assert code.count("request_body") == 3 and code.count("max_size") == 3, code
+    assert code.count("request_body") == 4 and code.count("max_size") == 4, code
     # Every statement that relays to a service's own gateway is free of the limit, but
     # memory's frame route and the broker's API route.
     api = [(first, inner) for first, inner in rows
@@ -422,7 +436,8 @@ def test_caddy_sends_exactly_the_home_routes_to_bphome():
                          code, re.S)
     # Slice S9: one more question to the home app, the terminal route's /auth/check; W12:
     # one per frame route; DEC-17 (a): one per broker route.
-    n = 3 + len(SERVICE_ROUTES) + len(AUTHZ_RELAYS) + len(FRAME_RELAYS) + 1 + 1
+    # One more: the PRD editor's form.
+    n = 4 + len(SERVICE_ROUTES) + len(AUTHZ_RELAYS) + len(FRAME_RELAYS) + 1 + 1
     assert len(to_home) == code.count("bphome:8180") == n, to_home
     for block in to_home:
         assert "header_up X-Bp-Client-Ip {remote_host}" in block, block
@@ -509,6 +524,7 @@ def test_no_service_is_sent_the_browser_s_cookie():
               if line.startswith("reverse_proxy ")]
     assert [(first, block[0].split()[1]) for first, block in relays] == [
         ("handle @open {", "bphome:8180"), ("handle @forms {", "bphome:8180"),
+        ("handle @prd_save {", "bphome:8180"),
         *SERVICE_ROUTES, *AUTHZ_RELAYS, *FRAME_RELAYS, ("route @terminal_ws {", "workspace:8180"),
         ("handle @home {", "bphome:8180")]
     for first, block in relays:
@@ -571,9 +587,9 @@ def test_no_service_is_sent_the_browser_s_cookie():
     assert cookie_lines_to_home(statements(text.replace(
         check, check + "\t\t\theader_up -Cookie\n", 1))) == ["header_up -Cookie"]
     relay = "\t\t\treverse_proxy bphome:8180 {\n"
-    assert text.count(relay) == 3
+    assert text.count(relay) == 4
     assert cookie_lines_to_home(statements(text.replace(
-        relay, relay + "\t\t\t\theader_up -Cookie\n"))) == ["header_up -Cookie"] * 3
+        relay, relay + "\t\t\t\theader_up -Cookie\n"))) == ["header_up -Cookie"] * 4
     passing = text.replace("reverse_proxy event-router:8180 {\n\t\t\t\theader_up -Cookie\n"
                            "\t\t\t}\n", "reverse_proxy event-router:8180\n", 1)
     assert passing != text

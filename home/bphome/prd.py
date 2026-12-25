@@ -369,11 +369,17 @@ class Prds:
             return doc.approved is None
         except (OSError, PrdRefused):
             return False
-        with os.fdopen(fd, "rb") as file:
+        try:
             info = os.fstat(fd)
-            return (want is not None and stat.S_ISREG(info.st_mode)
-                    and stat.S_IMODE(info.st_mode) == HANDED_MODE
-                    and file.read(len(want) + 1) == want)
+            if want is None or not stat.S_ISREG(info.st_mode) \
+                    or stat.S_IMODE(info.st_mode) != HANDED_MODE:
+                return False
+            with os.fdopen(fd, "rb", closefd=False) as file:
+                return file.read(len(want) + 1) == want
+        except OSError:
+            return False
+        finally:
+            os.close(fd)
 
     def _hand(self, doc: Prd) -> None:
         """Make the workspace's file follow the record. A failure is not raised: the approval
