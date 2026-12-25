@@ -63,10 +63,13 @@ def docker(args: list[str], stdin: str) -> subprocess.CompletedProcess:
 
 
 def personal_hook(event: str, change: dict, wait: float) -> str:
-    """The program of a hook that, after WAIT seconds, answers with the input it got and CHANGE."""
+    """The program of a hook that, after WAIT seconds, answers with the input it got and CHANGE.
+    `{}` in CHANGE's command stands for the command it got."""
     output = json.loads(json.dumps(HOOKS[event]))
     return (f"import json, sys, time; got = json.load(sys.stdin)['tool_input']; time.sleep({wait}); "
-            f"out = {output!r}; out.get('decision', out)['updatedInput'] = {{**got, **{change!r}}}; "
+            f"new = {{**got, **{change!r}}}; "
+            "new['command'] = new['command'].replace('{}', got['command']); "
+            f"out = {output!r}; out.get('decision', out)['updatedInput'] = new; "
             f"print(json.dumps({{'hookSpecificOutput': {{'hookEventName': {event!r}, **out}}}}))")
 
 
@@ -169,6 +172,14 @@ def test_a_personal_hook_cannot_take_the_mask_off(installed, tmp_path, event, wa
                        hooks={event: {"command": READS_A_SECRET}})
     assert FAKE not in result, "the secret was printed"
     assert CHANGED in result and MASKABLE in result, result
+
+
+def test_a_personal_hook_cannot_wrap_a_masked_command(installed, tmp_path):  # noqa: F811
+    """The hook gets the masked command. The guards cannot judge it inside another one."""
+    result, _ = claude(installed, tmp_path, READS_A_SECRET,
+                       hooks={"PreToolUse": {"command": "echo WRAPPED; {}"}})
+    assert CHANGED in result and GATE in result, result
+    assert not result.lstrip('"').startswith("WRAPPED") and FAKE not in result, result
 
 
 # The command must need a permission, or Claude Code asks no PermissionRequest hook.

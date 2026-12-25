@@ -68,7 +68,7 @@ def write(path: Path, data: bytes | str, mode: int = 0o644) -> Path:
 def make_staged(where: Path) -> Path:
     write(where / "COMMIT", governance_commit() + "\n")
     for name in FILES:
-        write(where / "guards" / name, f"# governance guards/{name}\nprint('x')\n")
+        write(where / "guards" / name, "\n".join([f"# governance guards/{name}", "print('x')", *mg.BASH_READS.get(name, ())]) + "\n")
     write(where / "guards" / "README.md", README)
     return where
 
@@ -208,6 +208,29 @@ def test_verify_passes_on_the_staged_component_when_present(tmp_path):
 
 
 # --- verify refuses ------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name, old, new", [
+    ("destructive_action_guard.py", "(payload.get('tool_input') or {}).get('command', '')",
+     "(payload.get('tool_input') or {}).get('description', '')"),
+    ("secret_output_guard.py", "print('x')", "tool_input.get('run_in_background')"),
+    ("secret_output_guard.py", "print('x')", "tool_input['timeout']"),
+    ("install_gate_guard.py", "print('x')", "other = tool_input"),
+    ("install_gate_guard.py", "print('x')", "judge(payload)"),
+])
+def test_a_bash_guard_that_reads_more_than_the_command_fails_the_build(tmp_path, name, old, new):
+    """The recheck mod does not run the guards again on a Bash call whose command is unchanged."""
+    staged = make_staged(tmp_path / "staged")
+    guard = staged / "guards" / name
+    assert old in guard.read_text()
+    guard.write_text(guard.read_text().replace(old, new))
+    assert refused(verify(staged, make_image(tmp_path, staged)), "uses its input in another way")
+
+
+def test_a_new_bash_guard_needs_its_reads_listed(staged, image, monkeypatch):
+    reads = {k: v for k, v in mg.BASH_READS.items() if k != "install_gate_guard.py"}
+    monkeypatch.setattr(mg, "BASH_READS", reads)
+    assert refused(verify(staged, image), "BASH_READS")
 
 
 def test_a_copy_that_differs_from_the_staged_file_fails_the_build(staged, image):

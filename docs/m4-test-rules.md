@@ -3322,7 +3322,8 @@ does and what it does not cover.
   So the input the mod notes already has the secret-output guard's mask. The guards cannot judge
   the mask: one would mask it again, and the install gate refuses the `eval` in it. They read only
   `command` of a Bash call, so a Bash call whose command is still the noted one is not judged
-  again. A guard that reads another field of a Bash call needs a change here.
+  again. `build/managed_guards.py` (`BASH_READS`) fails the image build when one of those guards
+  uses its input in another way: change the mod first, then the list.
 - A name in the list of hooks is the program or the script it runs, never an argument, and holds
   only letters, digits and `. _ -`.
 - Seen on Claude Code 2.1.317 and to be checked again when the pin moves: the order of the events,
@@ -3335,7 +3336,7 @@ does and what it does not cover.
 | `tests/unit/test_personal_hooks.py` | the pinned Claude Code, a fake API, stand-in guards: Bash, Write, Edit, Monitor, tool server and subagent calls; a missing, crashing and slow guard; masking; an unchanged call judged once | with `BP_TEST_CLAUDE`; CI has no copy of the program, so it prints them as skipped with the reason (`-rs`) |
 | `tests/unit/test_recheck_mod.py` | the module run by node with a stand-in for Claude Code: every answer a guard can give, the guards and command lines per tool, masking, a failing check, a PermissionRequest hook's change; the list of hooks | offline (the first part needs node) |
 | `tests/unit/test_managed_guards_build.py` | what the image build refuses | offline |
-| `tests/container/test_recheck_mod.py` | loading as the organisation's, the real guards, a PermissionRequest hook's change, masking beside a personal hook, user settings, `--safe-mode`, `--bare`, the folder's permissions | with the images; 20 passed on 2026-12-24 (arm64, images built from the change) |
+| `tests/container/test_recheck_mod.py` | loading as the organisation's, the real guards, a PermissionRequest hook's change, masking beside a personal hook, user settings, `--safe-mode`, `--bare`, the folder's permissions | with the images; all passed on 2026-12-24 (arm64, images built from the change) |
 
 Run the container tests with the workspace images built from the same commit:
 `python3 -m pytest -q -m container tests/container/test_recheck_mod.py -p no:cacheprovider`. They

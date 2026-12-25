@@ -44,6 +44,9 @@ Usage:
         UID's, 0755; the recheck mod's GUARDS are the managed registrations (name and matcher,
         in order), its limit is longer than the launcher's, and the managed file allows, adds,
         enables and prepends that mod, with the built-in sec-default kept after it.
+      - each guard that judges Bash calls uses its input exactly as BASH_READS lists. The mod does
+        not judge a Bash call again while its command is the same, so a guard that starts to read
+        another field must fail here: change the mod first, then the list.
       So none of the image's users (7300, 7400, 7401) can change a guard, the launcher, the
       recheck mod or the directories they are in, a guard copy is byte for byte governance's at the locked commit,
       and the managed file starts exactly the launcher on exactly the shipped guards.
@@ -124,6 +127,43 @@ POLICY_FILES = (".claude-plugin/marketplace.json", "plugins/recheck/.claude-plug
 HOOK_LIST = "/opt/bp/libexec/bp-hook-list"
 # prependPlugins replaces Claude Code's own list, so its built-in guard must be named too.
 PREPENDED = [RECHECK, "sec-default@builtin"]
+# Every use of `payload` and `tool_input` in the guards that judge Bash calls. Of a Bash call
+# they read only `command`; the other fields are those of the memory tools (destructive-action).
+BASH_READS = {
+    "destructive_action_guard.py": (
+        "(payload.get('tool_input') or {}).get('command', '')",
+        "isinstance(tool_input, dict)",
+        "isinstance(tool_input, dict)",
+        "json.dumps(tool_input)[:300]",
+        "memory_curation_verdict(low, tool_input)",
+        "payload.get('tool_input') or {}",
+        "payload.get('tool_name') or ''",
+        "record_child_curation(tool, tool_input)",
+        "tool_input.get('confirm')",
+        "tool_input.get('confirm')",
+        "tool_input.get('memory_ids')",
+        "tool_input.get('memory_ids')",
+        "tool_input.get('mode') or ''",
+        "tool_input.get('mode') or ''",
+        "tool_input.get('query')",
+        "tool_input.get('query')",
+    ),
+    "install_gate_guard.py": (
+        "isinstance(payload, dict)",
+        "isinstance(tool_input, dict)",
+        "payload.get('cwd') or ''",
+        "payload.get('session_id') or ''",
+        "payload.get('tool_input')",
+        "payload.get('tool_name')",
+        "tool_input.get('command')",
+    ),
+    "secret_output_guard.py": (
+        "payload.get('tool_input') or {}",
+        "payload.get('tool_name')",
+        "tool_input.get('command', '')",
+        "{**tool_input, 'command': wrapped}",
+    ),
+}
 MAX_JSON_BYTES = 1024 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -401,6 +441,41 @@ def check_recheck(root: Path, managed: dict, launcher_limit: float, owner: int) 
     return bad
 
 
+def input_uses(source: str) -> list:
+    """Every use of the names `payload` and `tool_input`, with the reads chained to it."""
+    tree = ast.parse(source)
+    parent = {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
+    out = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Load) \
+                and node.id in ("payload", "tool_input"):
+            use = parent[node]
+            while isinstance(use, ast.Attribute) or isinstance(
+                    parent[use], (ast.Attribute, ast.BoolOp, ast.Subscript)):
+                use = parent[use]
+            out.append(ast.unparse(use))
+    return sorted(out)
+
+
+def check_reads(guard_dir: Path, managed: dict, guards: dict) -> list:
+    """The managed registrations are already checked."""
+    judging = {guards[entry["hooks"][0]["command"].split()[-1]] for entry in managed["hooks"][EVENT]
+               if entry["matcher"] == "" or "Bash" in entry["matcher"].split("|")}
+    if judging != set(BASH_READS):
+        return [f"the guards that judge Bash calls are {sorted(judging)}, not those of BASH_READS"]
+    bad = []
+    for name in sorted(judging):
+        try:
+            uses = input_uses((guard_dir / name).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            bad.append(f"cannot read guards/{name}: {exc}")
+            continue
+        if uses != sorted(BASH_READS[name]):
+            changed = sorted(set(uses) ^ set(BASH_READS[name])) or "the same uses, in other numbers"
+            bad.append(f"guards/{name} uses its input in another way than BASH_READS: {changed}")
+    return bad
+
+
 def positive(value: object) -> bool:
     """A finite int or float above 0 (not a bool, not a string)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) \
@@ -456,6 +531,7 @@ def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
                 bad += wrong
                 if not wrong:  # it reads the registrations just checked
                     bad += check_recheck(root, managed, limit, owner)
+                    bad += check_reads(guard_dir, managed, guards)
     libraries = documented_libraries(staged / "guards" / "README.md")
     for name in LIBRARIES:
         if name not in libraries:
