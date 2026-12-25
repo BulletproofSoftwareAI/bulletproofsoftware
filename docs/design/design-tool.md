@@ -1,0 +1,67 @@
+# The Design tool
+
+The dashboard's Design page writes, imports, revises and approves a design: how a product should
+be built and look. It works as the PRD page does and shares its code, so
+[prd-tool.md](prd-tool.md) also holds here for versions, two tabs, deleting and archiving,
+damaged files and the audit log. This page says what is different.
+
+## What a design is
+
+- **A text in Markdown.** The template has the sections context, architecture, data, interfaces,
+  security, visual language and tokens, decisions, and open questions.
+- **Reference images**, up to 12 for each version, 2 MiB each and 8 MiB together.
+- **A project folder**, and **a PRD or none**. The link is a detail like the title. It can change
+  without a new version and is no part of what is approved.
+
+The drafts, versions and approvals are in `design/` of the dashboard's own data directory
+(`bphome-data`, which the backup saves). An image is stored once, under its SHA-256, for all
+versions and designs that show it. The approved copy is in the project's repository:
+`docs/design/<name>.md`, its images in `docs/design/<name>/`, and
+`docs/design/<name>.approval.json`.
+
+## Requirements
+
+The page reads the requirement ids of the linked PRD (such as `FR-001` or `NFR-S001`), from its
+approved version if there is one and else from its newest one. For each it shows the section of the
+design that names it, or "Not named". It also lists ids in the design that the PRD does not have.
+
+This compares ids. Whether the design answers a requirement is for the reader to judge.
+
+## Images
+
+- Only PNG, JPEG and WebP are taken. The file's bytes decide, not its name or the type that the
+  browser sends. The file must be one whole image from its first byte to its last. SVG, HTML and
+  files with something behind the image are refused. The pixels are not decoded.
+- One bad file refuses the whole upload. Adding or removing images makes a new version.
+- Names are made from the uploaded ones with `a-z`, `0-9` and `-` only.
+- An image is served only to a signed-in session, only when the named version has it, with a
+  fixed content type, `nosniff` and a policy that runs nothing.
+- The front door takes a larger body on `/design/images` only (9 MB) and `/design/save` (1 MB).
+
+## Approval
+
+One SHA-256 covers the text and the names and bytes of all images, so an approval holds for exactly
+that version. It is refused when an image is damaged. On approval the dashboard writes
+`design-<id>.json`, with the text and the images, into the volume in which it already hands
+approved PRDs to the workspace.
+
+In the Terminal, in the project's folder:
+
+- `bp-design place <id> <sha256>` checks the hash and writes the files. It follows no link, keeps a
+  copy that was edited in the project unless told `--replace`, and takes away an image that it
+  placed and the approved version no longer has.
+- `bp-design check <id> <sha256> docs/design/<name>.md` ends with status 0 only when the project has
+  exactly the approved files. The id and the SHA-256 come from the page's command, never from the
+  project, where an agent can write every file.
+
+## What the Conductor does with it
+
+The Conductor has no option for a design file. The page gives a command that names the file in the
+run's description and asks for the architect to read it before writing `.conductor/design.json`.
+Nothing checks that this happened: the Conductor does not check or record the approval, and an
+agent may read the file or not. Look at the architect's plan before you accept it.
+
+`.conductor/design.json` holds the design gate's rules and tests. The state that the workspace
+exports to the dashboard names the run's gates and their results but not those rules. So the page
+shows the result of the design gate when the export has one, says that the rules are not connected,
+and gives the command that shows them in the Terminal.

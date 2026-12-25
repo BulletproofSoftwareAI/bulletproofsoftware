@@ -8,7 +8,7 @@ and which limits it has.
 
 - **The dashboard keeps the drafts**, every saved version and the approval, in `prd/` of its own
   data directory (`bphome-data`, which the backup saves). Each PRD has an id of 32 hex digits
-  that never changes; the Design page can link to it later.
+  that never changes; a design can link to it ([design-tool.md](design-tool.md)).
 - **The project's repository holds the approved copy**, `docs/prd/<name>.md`, beside
   `docs/prd/<name>.approval.json` (id, version, SHA-256, date, approver id). That copy is the
   source of truth for the project: the Conductor and every other tool read it there, and it is

@@ -587,6 +587,7 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .col > .panel > p{font-size:14px;color:var(--ink-2);margin:0 0 12px}
 .col > .panel > p:last-child{margin-bottom:0}
 .col > .panel > p.prd-note,.prd-note{font-size:13px;color:var(--ink-2);border-left:3px solid var(--hold);padding-left:10px;margin:12px 0 0;overflow-wrap:anywhere}
+.prd-note + p{margin-top:12px}
 .prd-hash code{display:block;margin-top:4px;padding:6px 8px;overflow-wrap:anywhere}
 .signoff{margin:0}
 .signoff .prd-bar{margin-top:16px}

@@ -14,7 +14,8 @@ The hook accepts a decision only from a file another account owns (uid 7108, thi
 a directory the requester cannot write, with no permission bit for other, one link, and
 bound to the request's id and to the SHA-256 of the request file's bytes. This module writes
 exactly that file and nothing else onto a volume the workspace mounts. (prd.py writes an approved
-PRD into the same directory as prd-<id>.json, a name that is no request's.)
+PRD into the same directory as prd-<id>.json and design.py an approved design as
+design-<id>.json, names that are no request's.)
 
 Everything under requests/ is written by the account the agent runs as, so it is untrusted
 here: a name that is not a request id is skipped, a file is read only when it is a regular

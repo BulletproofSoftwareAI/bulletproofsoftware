@@ -6,7 +6,7 @@ container of the Playwright image on the stack's edge network, installs the lock
   python3 -I browser_probe.py check BASE PATHS_JSON
   python3 -I browser_probe.py shots BASE SHOTS_JSON
   python3 -I browser_probe.py setup BASE SETUP_JSON
-  python3 -I browser_probe.py prd BASE TITLE_JSON
+  python3 -I browser_probe.py prd|design BASE TITLE_JSON
 Task 3.2: every page needs a session, so the test also streams session.json, the stack's
 session cookie; it is read from that file, never from an argument.
 It prints one JSON object on stdout (screenshots as base64 PNG) and asserts nothing itself:
@@ -421,8 +421,8 @@ PRD_TITLES = "els => els.map(e => e.textContent)"
 PRD_SAVE = "#prd-form button[value=save]"
 
 
-def prd(base: str, title: str) -> dict:
-    """The PRD editor's Save: a double click, a second click and the Enter key while the first
+def prd(base: str, title: str, home: str = "/prd") -> dict:
+    """The Save of the editor at ``home``: a double click, a second click and the Enter key while the first
     save waits for a slow dashboard, a dashboard that does not answer, and a save again after
     the Back button. For each: the address, the text in the editor (None when the page has
     none), and how many documents of that title there are. ``warned``: the fields whose change
@@ -436,7 +436,7 @@ def prd(base: str, title: str) -> dict:
         page.set_default_timeout(15000)
 
         def write(name: str) -> None:
-            page.goto(base + "/prd?new=import", wait_until="networkidle")
+            page.goto(base + home + "?new=import", wait_until="networkidle")
             page.fill("#prd-title", f"{title} {name}")
             page.fill("#prd-folder", "shop")
             page.fill("#prd-text", text)
@@ -446,7 +446,7 @@ def prd(base: str, title: str) -> dict:
             editor = page.query_selector("#prd-text")
             found = {"path": page.url[len(base):], "text": editor and editor.input_value()}
             other = ctx.new_page()
-            other.goto(base + "/prd")
+            other.goto(base + home)
             titles = other.eval_on_selector_all(".prd-list li > a", PRD_TITLES)
             other.close()
             return {**found, "documents": titles.count(f"{title} {name}")}
@@ -466,15 +466,15 @@ def prd(base: str, title: str) -> dict:
         out["slow"] = seen("slow")
 
         write("down")
-        page.route("**/prd?new=import", lambda route: route.abort())
+        page.route(f"**{home}?new=import", lambda route: route.abort())
         page.click(PRD_SAVE)
         out["down"] = seen("down")
-        page.unroute("**/prd?new=import")
+        page.unroute(f"**{home}?new=import")
         page.click(PRD_SAVE)
         out["up"] = seen("down")
 
         # From the saved document into its editor, save, Back to that editor and save again.
-        page.goto(base + "/prd", wait_until="networkidle")
+        page.goto(base + home, wait_until="networkidle")
         page.click(f"text={title} down")
         page.click("text=Edit")
         page.fill("#prd-text", text + "MORE\n")
@@ -501,9 +501,14 @@ def prd(base: str, title: str) -> dict:
     return out
 
 
+def design(base: str, title: str) -> dict:
+    """The same for the editor of a design."""
+    return prd(base, title, "/design")
+
+
 def main() -> int:
     mode, base, arg = sys.argv[1:4]
-    modes = {"check": check, "shots": shots, "setup": setup, "prd": prd}
+    modes = {"check": check, "shots": shots, "setup": setup, "prd": prd, "design": design}
     result = modes[mode](base, json.loads(arg))
     print(json.dumps(result))
     return 0
