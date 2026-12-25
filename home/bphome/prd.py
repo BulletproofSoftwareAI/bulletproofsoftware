@@ -9,6 +9,9 @@ the approval, and the approved text handed to the workspace.
                                     directory read-only: bp-prd (images/workspace) checks it and
                                     places it in the project
 
+A document that was never approved can be deleted. One that was is archived instead: its record
+and its texts stay, it leaves the list and the workspace, and it can be restored.
+
 The record is the truth here. The workspace's file is made from it after an approval, after a
 withdrawal and at every start (sync), so a lost or stray one is put right. A version is used only
 while it has the SHA-256 that its record names. The page is prdpage.py.
@@ -16,6 +19,7 @@ while it has the SHA-256 that its record names. The page is prdpage.py.
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import hashlib
 import json
@@ -25,7 +29,7 @@ import secrets
 import stat
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
 from .markdown import invisible, name_of
@@ -40,7 +44,7 @@ HANDED_MODE = stat.S_IRUSR | stat.S_IWUSR | stat.S_IRGRP
 MAX_BYTES = 256 * 1024
 MAX_LINES = 10_000
 MAX_VERSIONS = 200
-MAX_DOCUMENTS = 100
+MAX_DOCUMENTS = 100     # the archived ones not counted
 MAX_RECORD = 256 * 1024
 MAX_TITLE = 120
 MAX_NOTE = 200
@@ -61,8 +65,11 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 class PrdRefused(Exception):
     """Nothing was changed. ``line`` says why, for the page; ``kind`` is "malformed", "absent",
-    "damaged", "conflict" (a newer version exists), "unchanged", "full" or "changed" (not the
-    version that was shown)."""
+    "damaged", "conflict" (a newer version, title or folder exists), "unchanged", "full",
+    "archived" or "changed" (not the version that was shown). ``fields`` are those of the page
+    that names the versions left, for a damaged version (prdpage.view)."""
+
+    fields: dict | None = None
 
     def __init__(self, line: str, kind: str = "malformed"):
         super().__init__(line)
@@ -96,6 +103,8 @@ class Prd:
     created: str
     versions: tuple[Version, ...]
     approved: Approval | None
+    was_approved: bool = field(default=False, kw_only=True)   # once, even if withdrawn since
+    archived: str | None = field(default=None, kw_only=True)  # when
 
     @property
     def latest(self) -> Version:
@@ -178,7 +187,8 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
 def _parse(rid: str, data: bytes) -> Prd:
     """The record in ``data``; an exception unless every field has its fixed shape."""
     doc = json.loads(data.decode("utf-8"), object_pairs_hook=_unique)
-    if set(doc) != {"schema", "id", "title", "folder", "name", "created", "versions", "approved"} \
+    if set(doc) != {"schema", "id", "title", "folder", "name", "created", "versions", "approved",
+                    "was_approved", "archived"} \
             or doc["schema"] != SCHEMA or doc["id"] != rid:
         raise ValueError("not a record of this document")
     versions = tuple(Version(**v) for v in doc["versions"])
@@ -197,7 +207,12 @@ def _parse(rid: str, data: bytes) -> Prd:
             or versions[approved.version - 1].sha256 != approved.sha256
             or not _AT.fullmatch(approved.at) or not _BY.fullmatch(approved.by)):
         raise ValueError("the approval")
-    return Prd(rid, doc["title"], doc["folder"], doc["name"], doc["created"], versions, approved)
+    once, archived = doc["was_approved"], doc["archived"]
+    if type(once) is not bool or (approved is not None and not once) \
+            or (archived is not None and not (once and _AT.fullmatch(archived))):
+        raise ValueError("the approval's history")
+    return Prd(rid, doc["title"], doc["folder"], doc["name"], doc["created"], versions, approved,
+               was_approved=once, archived=archived)
 
 
 class Prds:
@@ -224,10 +239,15 @@ class Prds:
             raise StoreError(f"cannot list the PRDs: {exc.strerror}") from None
         return sorted(n[:-5] for n in names if n.endswith(".json") and _ID.fullmatch(n[:-5]))
 
-    def list(self) -> tuple[list[Prd], int]:
-        """The readable documents, the last saved first, and how many are damaged."""
+    def list(self, archived: bool = False) -> tuple[list[Prd], int]:
+        """The readable documents, or the archived ones, the last saved first, and how many
+        records are damaged (counted with the documents)."""
+        docs, damaged = self._all()
+        return [d for d in docs if bool(d.archived) is archived], 0 if archived else damaged
+
+    def _all(self) -> tuple[list[Prd], int]:
         docs, damaged = [], 0
-        for rid in self._ids()[:MAX_DOCUMENTS]:
+        for rid in self._ids():
             try:
                 docs.append(self.get(rid))
             except PrdRefused:
@@ -236,8 +256,9 @@ class Prds:
         return docs, damaged
 
     def get(self, rid: object) -> Prd:
+        store = self._store()  # its StoreError is not this document's damage
         try:
-            data = self._store().read(f"{rid}.json", MAX_RECORD) \
+            data = store.read(f"{rid}.json", MAX_RECORD) \
                 if isinstance(rid, str) and _ID.fullmatch(rid) else None
             doc = None if data is None else _parse(rid, data)
         except (StoreError, PrdRefused, ValueError, TypeError, KeyError, AttributeError,
@@ -252,8 +273,9 @@ class Prds:
         """Version ``n`` exactly as it was saved."""
         if type(n) is not int or not 1 <= n <= len(doc.versions):
             raise PrdRefused("There is no such version.", "absent")
+        store = self._store()
         try:
-            data = self._store().read(f"{doc.id}.v{n:04d}.md", MAX_BYTES)
+            data = store.read(f"{doc.id}.v{n:04d}.md", MAX_BYTES)
         except StoreError:
             data = None
         if data is None or hashlib.sha256(data).hexdigest() != doc.versions[n - 1].sha256:
@@ -276,14 +298,24 @@ class Prds:
         return Version(n, hashlib.sha256(data).hexdigest(), len(data), self._now(), by, note)
 
     def _names(self, folder: str, but: str = "") -> set[str]:
-        return {d.name for d in self.list()[0] if d.folder == folder and d.id != but}
+        return {d.name for d in self._all()[0] if d.folder == folder and d.id != but}
+
+    def _room(self) -> None:
+        docs, damaged = self.list()
+        if len(docs) + damaged >= MAX_DOCUMENTS:
+            raise PrdRefused(f"There are {MAX_DOCUMENTS} PRDs, the most this page keeps. Delete "
+                             "or archive one first, on its own page.", "full")
+
+    def _current(self, rid: str) -> Prd:
+        doc = self.get(rid)
+        if doc.archived is not None:
+            raise PrdRefused("This PRD is archived. Restore it first.", "archived")
+        return doc
 
     def create(self, title: str, folder: str, text: str, note: str, by: str) -> Prd:
         title, folder, note, text = _title(title), _folder(folder), _note(note), clean(text)
         with self._lock:
-            if len(self._ids()) >= MAX_DOCUMENTS:
-                raise PrdRefused(f"There are {MAX_DOCUMENTS} PRDs, the most this page keeps.",
-                                 "full")
+            self._room()
             taken, name, i = self._names(folder), _slug(title), 1
             while name in taken:
                 i += 1
@@ -293,17 +325,23 @@ class Prds:
             return self._write(Prd(rid, title, folder, name, version.saved, (version,), None))
 
     def save(self, rid: str, base: int, title: str, folder: str, text: str, note: str,
-             by: str) -> Prd:
-        """A new version made from version ``base``, which must still be the newest."""
+             by: str, was: tuple[str, str] | None = None) -> Prd:
+        """A new version made from version ``base``, which must still be the newest. ``was`` is
+        the title and the folder that the writer began from, which must still be the document's:
+        they can change without a new version."""
         title, folder, note, text = _title(title), _folder(folder), _note(note), clean(text)
         with self._lock:
-            doc = self.get(rid)
+            doc = self._current(rid)
             newest = doc.latest.n
             if base != newest:
                 raise PrdRefused(f"Version {newest} was saved while you were writing. Nothing of "
                                  "yours was saved, and your text is still here. Compare it with "
                                  f"version {newest}, then save it as the next version.",
                                  "conflict")
+            if was is not None and was != (doc.title, doc.folder):
+                raise PrdRefused("The title or the project folder was changed while you were "
+                                 "writing. Nothing of yours was saved, and your text is still "
+                                 "here. Check both fields, then save again.", "conflict")
             if folder != doc.folder and doc.name in self._names(folder, doc.id):
                 raise PrdRefused(f"Another PRD of the folder {folder} already uses the file name "
                                  f"{doc.name}.md.")
@@ -324,7 +362,7 @@ class Prds:
         """Approve version ``n`` with the SHA-256 that the page showed. ``record`` (the audit
         line) runs first; when it raises, nothing is approved."""
         with self._lock:
-            doc = self.get(rid)
+            doc = self._current(rid)
             if type(n) is not int or not 1 <= n <= len(doc.versions) \
                     or doc.versions[n - 1].sha256 != sha256:
                 raise PrdRefused("This is not the version that was shown. Nothing was approved. "
@@ -332,14 +370,14 @@ class Prds:
             self.text(doc, n)
             record()
             doc = self._write(dataclasses.replace(
-                doc, approved=Approval(n, sha256, self._now(), by)))
+                doc, approved=Approval(n, sha256, self._now(), by), was_approved=True))
             self._hand(doc)
             return doc
 
-    def withdraw(self, rid: str, sha256: str, record: Callable[[], None]) -> Prd:
+    def withdraw(self, rid: str, n: int, sha256: str, record: Callable[[], None]) -> Prd:
         with self._lock:
-            doc = self.get(rid)
-            if doc.approved is None or doc.approved.sha256 != sha256:
+            doc = self._current(rid)
+            if doc.approved is None or (doc.approved.version, doc.approved.sha256) != (n, sha256):
                 raise PrdRefused("That approval is no longer there. Nothing was changed.",
                                  "changed")
             record()
@@ -347,10 +385,72 @@ class Prds:
             self._hand(doc)
             return doc
 
+    # Each of these names the newest version, as its page showed it, and like an approval it is
+    # recorded in the audit log before it takes effect.
+
+    @staticmethod
+    def _shown(doc: Prd, n: int, sha256: str) -> None:
+        if (doc.latest.n, doc.latest.sha256) != (n, sha256):
+            raise PrdRefused("This PRD was changed after the page was opened. Nothing was done. "
+                             "Open it and look at it again.", "changed")
+
+    def delete(self, rid: str, n: int, sha256: str, record: Callable[[], None]) -> Prd:
+        """Remove a document that was never approved, with all its versions."""
+        with self._lock:
+            doc = self._current(rid)
+            if doc.was_approved:
+                raise PrdRefused("This PRD was approved, so it cannot be deleted. Archive it.")
+            self._shown(doc, n, sha256)
+            record()
+            self._remove(doc)
+            return doc
+
+    def _remove(self, doc: Prd) -> None:
+        """Remove the record, and then its texts. StoreError when the record is still there."""
+        try:
+            dfd = os.open(self._store().root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            try:
+                os.unlink(f"{doc.id}.json", dir_fd=dfd)  # from here on the document is gone
+                for version in doc.versions:
+                    with contextlib.suppress(OSError):
+                        os.unlink(f"{doc.id}.v{version.n:04d}.md", dir_fd=dfd)
+                with contextlib.suppress(OSError):
+                    os.fsync(dfd)
+            finally:
+                os.close(dfd)
+        except OSError as exc:
+            raise StoreError(f"cannot remove a PRD: {exc.strerror}") from None
+
+    def archive(self, rid: str, n: int, sha256: str, record: Callable[[], None]) -> Prd:
+        """Put away a document that was approved. Its record keeps the approval, and the
+        workspace does not get it any more."""
+        with self._lock:
+            doc = self._current(rid)
+            if not doc.was_approved:
+                raise PrdRefused("This PRD was never approved. Delete it instead.")
+            self._shown(doc, n, sha256)
+            record()
+            doc = self._write(dataclasses.replace(doc, archived=self._now()))
+            self._hand(doc)
+            return doc
+
+    def restore(self, rid: str, n: int, sha256: str, record: Callable[[], None]) -> Prd:
+        """Bring an archived document back, and its approval with it."""
+        with self._lock:
+            doc = self.get(rid)
+            if doc.archived is None:
+                raise PrdRefused("This PRD is not archived. Nothing was changed.", "changed")
+            self._shown(doc, n, sha256)
+            self._room()
+            record()
+            doc = self._write(dataclasses.replace(doc, archived=None))
+            self._hand(doc)
+            return doc
+
     # -- the file for the workspace --------------------------------------------------------
 
     def _expected(self, doc: Prd) -> bytes | None:
-        if doc.approved is None:
+        if doc.approved is None or doc.archived is not None:
             return None
         a = doc.approved
         out = {"schema": HANDED_SCHEMA, "id": doc.id, "title": doc.title, "name": doc.name,
@@ -361,13 +461,14 @@ class Prds:
     def handed(self, doc: Prd) -> bool:
         """Whether the workspace sees exactly what the record says: the approved version, or
         nothing."""
+        want = None
         try:
             want = self._expected(doc)
             fd = os.open(os.path.join(self.handover, f"prd-{doc.id}.json"),
                          os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
-            return doc.approved is None
-        except (OSError, PrdRefused):
+            return want is None
+        except (OSError, PrdRefused, StoreError):
             return False
         try:
             info = os.fstat(fd)
@@ -411,7 +512,7 @@ class Prds:
                 os.fsync(dfd)
             finally:
                 os.close(dfd)
-        except (OSError, PrdRefused):
+        except (OSError, PrdRefused, StoreError):
             pass
 
     def sync(self) -> None:

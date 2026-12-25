@@ -153,7 +153,7 @@ def test_an_unapproved_or_withdrawn_prd_is_not_placed(desk, capsys):
     doc = desk.approved()
     assert desk.run("place", "0" * 32, sha(TEXT)) == 1
     assert desk.run("place", doc.id, "0" * 64) == 1
-    desk.prds.withdraw(doc.id, sha(TEXT), lambda: None)
+    desk.prds.withdraw(doc.id, 1, sha(TEXT), lambda: None)
     assert desk.run("place", doc.id, sha(TEXT)) == 1
     assert "not approved" in capsys.readouterr().err and os.listdir(".") == []
 
@@ -236,7 +236,7 @@ def test_check_says_that_an_approval_is_gone_or_newer(desk, capsys):
     assert "version 2" in capsys.readouterr().err
     assert desk.check(doc, NEWER) == 1, "the project has the older bytes"
     assert "The project's file has other bytes" in capsys.readouterr().out
-    desk.prds.withdraw(doc.id, sha(NEWER), lambda: None)
+    desk.prds.withdraw(doc.id, 2, sha(NEWER), lambda: None)
     assert desk.check(doc, NEWER) == 1
     assert "not approved" in capsys.readouterr().err
 
@@ -275,7 +275,7 @@ def test_check_believes_the_command_and_never_the_project_s_own_record(desk, cap
     assert desk.check(other, NEWER) == 1, "the id and the hash are the other PRD's, not the name"
     assert "is for docs/prd/other-thing.md" in capsys.readouterr().err
     assert desk.run("check", PLACED) == 2, "without the id and the hash it compares nothing"
-    desk.prds.withdraw(doc.id, sha(TEXT), lambda: None)
+    desk.prds.withdraw(doc.id, 1, sha(TEXT), lambda: None)
     capsys.readouterr()
     assert desk.check(doc) == 1
     assert "not approved" in capsys.readouterr().err

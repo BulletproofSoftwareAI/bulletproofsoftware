@@ -924,7 +924,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             async with one_prd:
                 fields = await asyncio.to_thread(prdpage.view, prds, want, session[1])
         except PrdRefused as refused:
-            return prd_refused(refused.line, prdpage.STATUS.get(refused.kind, 400))
+            status = prdpage.STATUS.get(refused.kind, 400)
+            if refused.fields is not None:  # a damaged version: the page leads to the others
+                return page("prd_damaged.html", PRD_PATH, dict(NAV)[PRD_PATH], request=request,
+                            status=status, **refused.fields)
+            return prd_refused(refused.line, status,
+                               want.id if refused.kind == "archived" else "")
         except StoreError:
             return prd_refused("The home app cannot read its data directory. Run docker compose "
                                "logs bphome.", 503)
@@ -974,12 +979,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         except StoreError:
             note(audit.PRD_REFUSED_NOT_SAVED, ip, now)
             saved, kind = None, "damaged"
+            base, was = prdpage.began(form)
             fields = prdpage.editor(
                 **{name: form[name] for name in ("title", "folder", "note", "text")},
-                base=int(form["base"]), rid=form["id"], message=PRD_NOT_SAVED)
+                base=base, was=was, rid=form["id"], message=PRD_NOT_SAVED)
         else:
             if kind:
-                note(audit.PRD_REFUSED_CHANGED if kind == "conflict"
+                note(audit.PRD_REFUSED_CHANGED if kind in ("conflict", "archived")
                      else audit.PRD_REFUSED_MALFORMED, ip, now)
         if saved is None:
             return page("prd_editor.html", PRD_PATH, dict(NAV)[PRD_PATH], request=request,
@@ -991,8 +997,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @app.post(PRD_APPROVE_PATH, include_in_schema=False)
     async def prd_approve(request: Request) -> Response:
-        """The approval of one version, or its withdrawal, by the signed-in admin. The audit
-        line is written first: what cannot be logged is not done."""
+        """The approval of one version or its withdrawal, or the deleting, archiving or restoring
+        of a PRD, by the signed-in admin. The audit line is written first: what cannot be logged
+        is not done."""
         ip, now = client_ip(request), clock()
         try:
             session, form = await prd_form(request, prdpage.APPROVE_FIELDS)
@@ -1004,8 +1011,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
         def record() -> None:
             nonlocal recorded
-            log.write(audit.PRD_WITHDRAW if form["decision"] == "withdraw" else audit.PRD_APPROVE,
-                      ip, now, rid=form["id"], by=session[1])
+            # Only now, once the store has found this very version, are the two fields known.
+            log.write(f"prd-{form['decision']}", ip, now, rid=form["id"], by=session[1],
+                      version=int(form["version"]), sha256=form["sha"])
             recorded = True
 
         try:
@@ -1014,7 +1022,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             note(audit.PRD_REFUSED_MALFORMED if refused.kind == "malformed"
                  else audit.PRD_REFUSED_CHANGED, ip, now)
             return prd_refused(refused.line, prdpage.STATUS.get(refused.kind, 400),
-                               form["id"] if refused.kind == "changed" else "")
+                               form["id"] if refused.kind in ("changed", "archived") else "")
         except StoreError:
             if recorded:  # its line is in the log: say that it was not done
                 with contextlib.suppress(StoreError):
@@ -1022,7 +1030,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             else:
                 note(audit.PRD_REFUSED_NOT_SAVED, ip, now)
             return prd_refused(PRD_NOT_SAVED, 503)
-        return Response(status_code=303, headers={"location": prdpage.address(doc)})
+        return Response(status_code=303, headers={
+            "location": PRD_PATH if form["decision"] == "delete" else prdpage.address(doc)})
 
     @route(TERMINAL_PATH)
     async def terminal(request: Request) -> HTMLResponse:

@@ -35,12 +35,25 @@ a link. It does not overwrite a copy that was edited in the project unless told 
 - A save makes a new version. A version never changes afterwards.
 - **Approved** means: the signed-in admin approved one version, named by its number and the
   SHA-256 of its exact bytes, both carried in the form that showed it. Each approval and
-  withdrawal has a line in the audit log, written before it takes effect.
+  withdrawal has a line in the audit log with that number and SHA-256, written before it takes
+  effect.
 - **An edit after approval** makes a newer version that is not approved. The approval stays on
   the old bytes, and the page says that the newest version differs and shows the difference.
 - **Withdrawing** removes the handed-over file. A copy already placed in a project stays there;
   `bp-prd check` then fails and says that it is not approved.
 - When the dashboard starts it writes the handed-over files again from its own record.
+
+## Deleting and archiving
+
+Both start from the PRD's own page and ask first. Like an approval they are written to the audit log
+before they take effect, with the newest version's number and SHA-256, and a PRD that changed after
+the question was shown is asked about again.
+
+- A PRD that was **never approved** can be deleted, with all its versions. There is no way back.
+- A PRD that was approved once, even if the approval was withdrawn since, can only be **archived**.
+  It leaves the list and the handed-over file is removed, so `bp-prd` refuses it. Its versions and
+  its approval stay in its record. It can be read and restored, and nothing else; restoring brings
+  a standing approval back, and the file with it. Its file name in the project stays taken.
 
 ## How the build is tied to the approved bytes
 
@@ -59,17 +72,21 @@ approval today, so a person can still start it from any file. The page says both
 
 ## Concurrent edits, limits and damaged files
 
-- A save names the version it started from. When a newer one exists, nothing is saved, the
-  typed text is shown again, and the user can compare.
+- A save names the version, the title and the project folder it started from (the form's field
+  `base`: `<version> <folder> <title>`, or `0` for a new PRD). When a newer version exists, or the
+  title or the folder was changed without one, nothing is saved, the typed text is shown again, and
+  the page shows what changed. A title or folder that the user left alone takes its new value.
+- The editor asks before it is left with a change in any of its fields.
 - One save runs at a time, however often the button is pressed. A form that was opened before a new
   sign-in saves nothing, and the typed text is shown again with a form that is good.
-- 256 KiB and 10,000 lines for each version, 200 versions for each PRD, 100 PRDs. The front door
+- 256 KiB and 10,000 lines for each version, 200 versions for each PRD, 100 PRDs. Archived
+  ones do not count, and their number has no limit. The front door
   takes a larger form on `/prd/save` only. Every other form keeps its 8 KB limit.
 - Text must be UTF-8 without control characters; the refusal names the line. Line ends are
   stored as LF.
 - Every read checks a version against its recorded SHA-256. A damaged version is named as
-  damaged and cannot be shown, approved or used as a base. A damaged record affects that PRD
-  only.
+  damaged and cannot be shown, approved or used as a base; its page leads to the versions that
+  can still be read. A damaged record affects that PRD only.
 
 ## Hostile text
 

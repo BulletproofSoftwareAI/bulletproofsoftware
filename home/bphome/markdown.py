@@ -66,7 +66,7 @@ def invisible(c: str, before: str = "") -> bool:
         return False
     return (unicodedata.category(c) in ("Cf", "Cc", "Co", "Cn", "Cs", "Zl", "Zp")
             or "\ufe00" <= c <= "\ufe0f" or "\U000e0100" <= c <= "\U000e01ef"
-            or c in "\u115f\u1160\u3164\uffa0\u034f\u17b4\u17b5")
+            or c in "\u115f\u1160\u2800\u3164\uffa0\u034f\u17b4\u17b5")
 
 
 def name_of(c: str) -> str:

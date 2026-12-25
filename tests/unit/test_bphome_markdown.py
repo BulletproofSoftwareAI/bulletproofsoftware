@@ -118,6 +118,7 @@ def test_hidden_text_is_counted_for_the_page_s_warning():
     found = markdown.hidden("a\nb\u202ec\n<!-- x -->\n\U000e0041")
     assert [(line, what) for line, what in found] == [
         (2, "U+202E"), (3, "a hidden comment"), (4, "U+E0041")]
+    assert markdown.hidden("a\u2800b") == [(1, "U+2800")], "the blank Braille pattern"
 
 
 @pytest.mark.parametrize("piece", ["[", "![", "*", "**a", "_", "`", "``a", "<!--", "|", "> ", "- ",

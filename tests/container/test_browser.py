@@ -352,6 +352,7 @@ def check_prd(out: dict) -> None:
         assert out["back"]["text"] == "# Shop\n\nLONG WORK\nMORE\nAFTER BACK\n", out
     else:
         assert out["back"]["path"] == out["up"]["path"], out
+    assert out["warned"] == ["title", "folder", "note", "text"], out
 
 
 def test_a_prd_is_saved_once_and_its_text_is_never_lost(stack):

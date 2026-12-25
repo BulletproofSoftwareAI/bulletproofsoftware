@@ -171,6 +171,17 @@ def test_an_unchanged_text_makes_no_version_but_details_can_change(box):
     assert renamed.name == doc.name
 
 
+def test_a_title_or_folder_changed_meanwhile_is_not_put_back(box):
+    prds = box[0]
+    doc = make(prds, "same")
+    now = save(prds, doc, "same", title="New title", folder="store")   # one tab: no new version
+    line = refused("conflict", prds.save, doc.id, 1, doc.title, doc.folder, "mine", "", ADMIN,
+                   was=(doc.title, doc.folder))                         # the other, opened before
+    assert "title or the project folder was changed" in line and prds.get(doc.id) == now
+    mine = prds.save(doc.id, 1, now.title, now.folder, "mine", "", ADMIN, was=(now.title, now.folder))
+    assert (mine.title, mine.folder, mine.latest.n) == ("New title", "store", 2)
+
+
 def test_two_documents_of_one_folder_never_share_a_file_name(box):
     prds = box[0]
     names = [make(prds, title=t).name for t in ("Receipt mail", "Receipt: mail!", "\u6f22", "?")]
@@ -186,8 +197,80 @@ def test_the_numbers_of_documents_and_versions_are_limited(box, monkeypatch):
     monkeypatch.setattr(prd, "MAX_DOCUMENTS", 2)
     doc = save(prds, make(prds), "two")
     refused("full", save, prds, doc, "three")
-    make(prds)
-    refused("full", make, prds)
+    second = make(prds)
+    assert "Delete or archive" in refused("full", make, prds)
+    delete(prds, second)
+    archived = archive(prds, approve(prds, make(prds, title="Third")))
+    assert make(prds).archived is None, "an archived one leaves room"
+    refused("full", prds.restore, archived.id, 1, archived.latest.sha256, lambda: None)
+
+
+# --- delete, archive and restore ----------------------------------------------------------
+
+
+def newest(prds, how, doc, record=lambda: None):
+    return getattr(prds, how)(doc.id, doc.latest.n, doc.latest.sha256, record)
+
+
+def delete(prds, doc):
+    return newest(prds, "delete", doc)
+
+
+def archive(prds, doc):
+    return newest(prds, "archive", doc)
+
+
+def test_a_document_that_was_never_approved_can_be_deleted(box):
+    prds, data, _ = box
+    kept, doc = make(prds, title="Kept"), save(prds, make(prds), "two")
+    refused("changed", prds.delete, doc.id, 1, doc.versions[0].sha256, lambda: pytest.fail("logged"))
+    refused("malformed", archive, prds, doc)
+    # A damaged text does not keep the document there.
+    (data / "prd" / f"{doc.id}.v0002.md").unlink()
+
+    def fail():
+        raise StoreError("full")
+
+    with pytest.raises(StoreError):
+        newest(prds, "delete", doc, fail)
+    assert prds.get(doc.id) == doc, "what cannot be logged is not done"
+    delete(prds, doc)
+    refused("absent", prds.get, doc.id)
+    assert {p.name for p in (data / "prd").iterdir()} == {f"{kept.id}.json", f"{kept.id}.v0001.md"}
+
+
+def test_a_document_that_was_approved_is_archived_and_can_come_back(box):
+    prds, data, handover = box
+    doc = approve(prds, make(prds))
+    refused("malformed", delete, prds, doc)
+    withdrawn = prds.withdraw(doc.id, 1, doc.latest.sha256, lambda: None)
+    refused("malformed", delete, prds, withdrawn)
+    doc = approve(prds, doc)
+    away = archive(prds, doc)
+    assert away.archived and away.approved == doc.approved, "the approval stays in the record"
+    assert not list(handover.iterdir()) and prds.handed(away), "and no longer reaches the Terminal"
+    prd.Prds(Store(data), handover).sync()
+    assert not list(handover.iterdir()), "not at the next start either"
+    assert prds.list() == ([], 0) and prds.list(archived=True) == ([away], 0)
+    assert make(prds).name != doc.name, "its file name stays taken"
+    for call in (lambda: save(prds, away, "x"), lambda: approve(prds, away),
+                 lambda: prds.withdraw(doc.id, 1, doc.latest.sha256, lambda: None),
+                 lambda: archive(prds, away)):
+        refused("archived", call)
+    back = newest(prds, "restore", away)
+    assert back == doc and prds.handed(back) and list(handover.iterdir())
+    refused("changed", newest, prds, "restore", back)
+
+
+def test_an_unreadable_data_directory_is_not_called_a_damaged_document(box):
+    prds, data, _ = box
+    doc = make(prds)
+    (data / "prd").chmod(0)
+    try:
+        with pytest.raises(StoreError):
+            prds.get(doc.id)
+    finally:
+        (data / "prd").chmod(0o700)
 
 
 # --- the approval --------------------------------------------------------------------------
@@ -243,10 +326,11 @@ def test_an_approval_that_cannot_be_logged_is_not_made(box):
 def test_withdrawing_takes_the_file_away(box):
     prds, _, handover = box
     doc = approve(prds, make(prds))
-    refused("changed", prds.withdraw, doc.id, "0" * 64, lambda: None)
-    doc = prds.withdraw(doc.id, doc.approved.sha256, lambda: None)
+    refused("changed", prds.withdraw, doc.id, 1, "0" * 64, lambda: None)
+    refused("changed", prds.withdraw, doc.id, 2, doc.approved.sha256, lambda: None)
+    doc = prds.withdraw(doc.id, 1, doc.approved.sha256, lambda: None)
     assert doc.approved is None and not list(handover.iterdir()) and prds.handed(doc)
-    refused("changed", prds.withdraw, doc.id, doc.latest.sha256, lambda: None)
+    refused("changed", prds.withdraw, doc.id, 1, doc.latest.sha256, lambda: None)
 
 
 def test_a_handover_that_failed_is_said_and_made_good_at_the_next_start(box):
@@ -301,7 +385,9 @@ def test_a_record_with_a_wrong_field_is_damaged(box):
                    {"versions": [{**version, "n": True}]}, {"versions": [{**version, "note": 1}]},
                    {"versions": [{**version, "sha256": "x"}]}, {"approved": 1},
                    {"approved": {**approval, "version": 9}},
-                   {"approved": {**approval, "sha256": "0" * 64}}, {"more": 1}):
+                   {"approved": {**approval, "sha256": "0" * 64}}, {"more": 1},
+                   {"was_approved": False}, {"was_approved": 1}, {"archived": "today"},
+                   {"approved": None, "was_approved": False, "archived": whole["created"]}):
         path.write_text(json.dumps({**whole, **change}))
         refused("damaged", prds.get, doc.id)
     path.write_text(json.dumps(whole))

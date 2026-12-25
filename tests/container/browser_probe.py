@@ -425,7 +425,8 @@ def prd(base: str, title: str) -> dict:
     """The PRD editor's Save: a double click, a second click and the Enter key while the first
     save waits for a slow dashboard, a dashboard that does not answer, and a save again after
     the Back button. For each: the address, the text in the editor (None when the page has
-    none), and how many documents of that title there are."""
+    none), and how many documents of that title there are. ``warned``: the fields whose change
+    makes the browser ask before the page is left ("" for no change)."""
     out = {}
     text = "# Shop\n\nLONG WORK\n"
     with sync_playwright() as p:
@@ -483,6 +484,19 @@ def prd(base: str, title: str) -> dict:
         page.fill("#prd-text", text + "MORE\nAFTER BACK\n")
         page.click(PRD_SAVE)
         out["back"] = seen("down")
+
+        editor = base + out["up"]["path"] + "&view=edit"
+        out["warned"] = []
+        for field in ("", "title", "folder", "note", "text"):
+            leaving = ctx.new_page()
+            leaving.on("dialog", lambda dialog, field=field: (out["warned"].append(field),
+                                                              dialog.accept()))
+            leaving.goto(editor, wait_until="networkidle")
+            leaving.click(f"#prd-{field or 'title'}")
+            if field:
+                leaving.keyboard.type("x")
+            leaving.close(run_before_unload=True)
+            page.wait_for_timeout(500)
         browser.close()
     return out
 

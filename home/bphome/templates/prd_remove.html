@@ -1,0 +1,28 @@
+{# The question before a PRD is deleted (never approved) or archived. The form names the newest
+   version, so a PRD that changed meanwhile is asked about again. #}
+{% extends "base.html" %}
+{% block main %}
+{% set at = "remove" %}
+{% include "prd_head.html" %}
+<div class="grid">
+<section class="panel c8" aria-labelledby="prd-remove-title">
+{% if doc.was_approved %}
+<header><h2 id="prd-remove-title">Archive this PRD?</h2></header>
+<p>It leaves the list, and the Terminal does not get it any more. Its versions and its approval stay, and you can restore it. A copy that is already in a project stays there.</p>
+{% else %}
+<header><h2 id="prd-remove-title">Delete this PRD?</h2></header>
+<p>{{ "Its only version is" if doc.versions|length == 1 else "All " ~ doc.versions|length ~ " versions are" }} removed from the dashboard. This cannot be undone. It was never approved, so no project got it from here.</p>
+{% endif %}
+<form method="post" action="/prd/approve" class="signoff"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="version" value="{{ doc.latest.n }}"><input type="hidden" name="sha" value="{{ doc.latest.sha256 }}">
+<div class="prd-bar">
+{% if doc.was_approved %}
+<button type="submit" name="decision" value="archive" class="action">Archive</button>
+{% else %}
+<button type="submit" name="decision" value="delete" class="action">Delete</button>
+{% endif %}
+<a href="/prd?id={{ doc.id }}">Keep it</a>
+</div>
+</form>
+</section>
+</div>
+{% endblock %}

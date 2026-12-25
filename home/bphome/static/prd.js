@@ -20,6 +20,7 @@
   var file = document.getElementById("prd-file");
   var limit = Number(form.getAttribute("data-bytes"));
   var first = text.value;
+  var opened = typed();
   var timer = null;
   var turn = 0;
   // An answer that shows typed text again (a refusal, or a preview by a form post) holds text
@@ -37,8 +38,15 @@
     status.textContent = line;
   }
 
+  // Every field that a save keeps.
+  function typed() {
+    return JSON.stringify(["title", "folder", "note", "text"].map(function (name) {
+      return form.elements[name].value;
+    }));
+  }
+
   function dirty() {
-    return unsaved || text.value !== first;
+    return unsaved || typed() !== opened;
   }
 
   function preview() {
@@ -164,7 +172,7 @@
   file.addEventListener("change", function () {
     var chosen = file.files[0];
     file.value = ""; // so that the same file can be chosen again
-    if (chosen && (!dirty() || window.confirm("Replace the text with " + chosen.name + "?"))) {
+    if (chosen && ((!unsaved && text.value === first) || window.confirm("Replace the text with " + chosen.name + "?"))) {
       read(chosen);
     }
   });

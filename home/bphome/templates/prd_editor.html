@@ -10,13 +10,16 @@
 {% if source and source != base %}<p class="sub">Starts from the text of version {{ source }}. Saving makes it version {{ base + 1 }}.</p>{% endif %}
 </div>
 {% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if moved %}
+<ul class="prd-moved">{% for label, now, before in moved %}<li><b>{{ label }}:</b> now {{ now }}, before {{ before }}</li>{% endfor %}</ul>
+{% endif %}
 {% if difference %}
 <section class="panel prd-clash" aria-labelledby="prd-clash-title">
 <header><h2 id="prd-clash-title">Version {{ difference.old.n }} to your text</h2></header>
 {% with groups = difference.groups, rows = difference.rows, shown = difference.shown %}{% include "prd_diff.html" %}{% endwith %}
 </section>
 {% endif %}
-<form method="post" action="/prd/save" class="editor" id="prd-form" data-bytes="{{ limits.bytes }}"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ rid }}"><input type="hidden" name="base" value="{{ base }}">
+<form method="post" action="/prd/save" class="editor" id="prd-form" data-bytes="{{ limits.bytes }}"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ rid }}"><input type="hidden" name="base" value="{{ began }}">
 <section class="panel" aria-label="Details">
 <div class="prd-fields">
 <div class="field"><label for="prd-title">Title</label><input id="prd-title" name="title" type="text" value="{{ title_field }}" maxlength="{{ limits.title }}" autocomplete="off" required></div>

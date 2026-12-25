@@ -25,8 +25,11 @@ admin id the store's 22 characters), so it is still no text a client typed:
 
     <UTC time> bphome approval-approve id=<request id> by=<admin id> ip=<address>
 
-The PRD page's saves, approvals and withdrawals (prd.py) are written the same way, with the
-document's id, also 32 hex digits.
+The PRD page's lines (prd.py) are written the same way, with the document's id, also 32 hex
+digits. An approval, a withdrawal, a deletion, an archiving and a restoring also name the version
+and its SHA-256 (the newest version's for the last three):
+
+    <UTC time> bphome prd-approve id=<id> version=<n> sha256=<64 hex digits> by=<admin id> ip=<address>
 """
 
 from __future__ import annotations
@@ -72,11 +75,14 @@ APPROVAL_NOT_SAVED = "approval-not-saved"
 # A decision that was published but whose directory could not be synced: it takes effect,
 # and a power loss before the disk catches up can still lose it.
 APPROVAL_NOT_SYNCED = "approval-not-synced"
-# The PRD page: a version saved (written after the save), an approval and a withdrawal
-# (written before they take effect), and one of those two that then could not be saved.
+# The PRD page: a version saved (written after the save), the decisions about a PRD (written
+# before they take effect), and one of those that then could not be saved.
 PRD_SAVED = "prd-saved"
 PRD_APPROVE = "prd-approve"
 PRD_WITHDRAW = "prd-withdraw"
+PRD_DELETE = "prd-delete"
+PRD_ARCHIVE = "prd-archive"
+PRD_RESTORE = "prd-restore"
 PRD_NOT_SAVED = "prd-not-saved"
 PRD_REFUSED_CSRF = "prd-refused reason=csrf"
 PRD_REFUSED_MALFORMED = "prd-refused reason=malformed"
@@ -86,7 +92,10 @@ PRD_REFUSED_NOT_SAVED = "prd-refused reason=not-saved"
 # (write(..., rid=, by=)).
 DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED,
                        APPROVAL_NOT_SYNCED, PRD_SAVED, PRD_APPROVE, PRD_WITHDRAW,
-                       PRD_NOT_SAVED})
+                       PRD_DELETE, PRD_ARCHIVE, PRD_RESTORE, PRD_NOT_SAVED})
+# Those whose line names the version and its SHA-256 too (write(..., version=, sha256=)).
+VERSIONED = frozenset({PRD_APPROVE, PRD_WITHDRAW, PRD_DELETE, PRD_ARCHIVE, PRD_RESTORE})
+_SHA = re.compile(r"[0-9a-f]{64}")
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _ADMIN_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
@@ -97,7 +106,8 @@ EVENTS = frozenset({
     LOGIN_FAILURES_RESET, ADMIN_RESET, APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_REFUSED_CSRF,
     APPROVAL_REFUSED_MALFORMED, APPROVAL_REFUSED_STALE, APPROVAL_REFUSED_CHANGED,
     APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED, APPROVAL_NOT_SYNCED, PRD_SAVED,
-    PRD_APPROVE, PRD_WITHDRAW, PRD_NOT_SAVED, PRD_REFUSED_CSRF, PRD_REFUSED_MALFORMED,
+    PRD_APPROVE, PRD_WITHDRAW, PRD_DELETE, PRD_ARCHIVE, PRD_RESTORE, PRD_NOT_SAVED,
+    PRD_REFUSED_CSRF, PRD_REFUSED_MALFORMED,
     PRD_REFUSED_CHANGED, PRD_REFUSED_NOT_SAVED})
 
 
@@ -123,19 +133,27 @@ class Audit:
         self.stream = stream
 
     def write(self, event: str, ip: object, now: float, rid: str | None = None,
-              by: str | None = None) -> str:
+              by: str | None = None, version: int | None = None,
+              sha256: str | None = None) -> str:
         """Write one line and return it. ValueError when ``event`` is not in EVENTS, or
-        when ``rid`` and ``by`` are not given exactly for a decision (DECISIONS) in their
-        fixed shapes; StoreError when the log file cannot be appended to (the line has
+        when ``rid`` and ``by`` are not given exactly for a decision (DECISIONS), or
+        ``version`` and ``sha256`` exactly for one of VERSIONED, in their fixed shapes; StoreError when the log file cannot be appended to (the line has
         reached the stream by then)."""
         if type(event) is not str or event not in EVENTS:
             raise ValueError("not an audit event")
-        named = ""
+        named = what = ""
+        if event in VERSIONED:
+            if type(version) is not int or not 0 < version < 1000 \
+                    or type(sha256) is not str or not _SHA.fullmatch(sha256):
+                raise ValueError("this line needs the version and its SHA-256")
+            what = f" version={version} sha256={sha256}"
+        elif version is not None or sha256 is not None:
+            raise ValueError("this line names no version")
         if event in DECISIONS:
             if type(rid) is not str or not _REQUEST_ID.fullmatch(rid) \
                     or type(by) is not str or not _ADMIN_ID.fullmatch(by):
                 raise ValueError("a decision's line needs the request id and the admin id")
-            named = f" id={rid} by={by}"
+            named = f" id={rid}{what} by={by}"
         elif rid is not None or by is not None:
             raise ValueError("only a decision's line names a request")
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))

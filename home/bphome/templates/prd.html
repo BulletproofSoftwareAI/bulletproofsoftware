@@ -21,6 +21,10 @@
 {% elif not damaged %}
 <div class="empty"><strong>No PRD yet</strong><p>Start from the template, which has every section the Conductor reads, or import a Markdown file you already have.</p></div>
 {% endif %}
+{% if archived %}
+<details class="tbl"><summary>Archived ({{ archived|length }})</summary>
+<ul>{% for d in archived %}<li><a href="/prd?id={{ d.id }}">{{ d.title }}</a> <span class="sub">/work/{{ d.folder }}, archived {{ d.archived[:16]|replace("T", " ") }} UTC</span></li>{% endfor %}</ul></details>
+{% endif %}
 </section>
 <section class="panel c4" aria-labelledby="prd-how-title">
 <header><h2 id="prd-how-title">From a PRD to a build</h2></header>

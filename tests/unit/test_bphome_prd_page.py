@@ -40,6 +40,10 @@ CHANGED = TEXT.replace("tea", "coffee")
 SHA = hashlib.sha256(TEXT.encode()).hexdigest()
 
 
+def BASE(html: str) -> str:
+    return htmllib.unescape(re.search(r'name="base" value="([^"]*)"', html)[1])
+
+
 class Site:
     def __init__(self, tmp_path, secrets):
         self.clock, self.log = Clock(NOW), io.StringIO()
@@ -70,7 +74,11 @@ class Site:
                                 headers={"origin": ORIGIN, **headers})
 
     def save(self, text=TEXT, step="save", rid="", base="0", title="Tea shop", folder="shop",
-             note="", **extra):
+             note="", was=None, **extra):
+        """``was``: the (title, folder) that the form was opened with; the same ones by default."""
+        if base != "0" and " " not in base:
+            before, place = was or (title, folder)
+            base = f"{base} {place} {before}"
         return self.post("/prd/save", {"step": step, "id": rid, "base": base, "title": title,
                                        "folder": folder, "note": note, "text": text, **extra})
 
@@ -121,7 +129,8 @@ def test_the_list_names_each_document_its_folder_and_where_it_stands(site):
     assert f'href="/prd?id={draft}"' in page and f'href="/prd?id={other}"' in page
     assert "Cups &amp; &lt;b&gt;saucers&lt;/b&gt;" in page and "<b>saucers" not in page
     assert "/work/cups" in page and "Draft" in page and "Version 1 approved" in page
-    site.made(CHANGED, rid=other, base="1", title="Cups", folder="cups")
+    site.made(CHANGED, rid=other, base="1", title="Cups", folder="cups",
+              was=("Cups & <b>saucers</b>", "cups"))
     assert "Version 1 approved, version 2 is newer" in words(site.get())
 
 
@@ -171,10 +180,10 @@ def test_the_editor_starts_from_the_newest_version_or_the_one_asked_for(site):
     site.made(CHANGED, rid=rid, base="1")
     page = site.get(f"?id={rid}&view=edit")
     assert textarea(page) == CHANGED
-    assert '<input type="hidden" name="base" value="2">' in page
+    assert BASE(page) == "2 shop Tea shop"
     old = site.get(f"?id={rid}&view=edit&v=1")
     assert textarea(old) == "\n\n" + TEXT, "the first line ends survive the textarea"
-    assert '<input type="hidden" name="base" value="2">' in old
+    assert BASE(old) == "2 shop Tea shop"
 
 
 def test_the_preview_shows_the_typed_text_and_saves_nothing(site):
@@ -253,10 +262,48 @@ def test_a_save_over_a_newer_version_saves_nothing_and_shows_the_difference(site
     assert got.status_code == 409 and textarea(got.text) == mine
     assert "Version 2 was saved while you were writing" in words(got.text)
     assert "Sell *coffee*." in got.text and "Mine" in got.text
-    assert '<input type="hidden" name="base" value="2">' in got.text, "the next save is meant"
+    assert BASE(got.text) == "2 shop Tea shop", "the next save is meant"
     assert "Version 3" not in words(site.get(f"?id={rid}"))
     assert site.lines()[-1].startswith("prd-refused reason=changed")
     assert site.made(mine, rid=rid, base="2") == rid
+
+
+def test_a_title_changed_in_another_tab_is_shown_and_never_put_back(site):
+    rid = site.made()
+    older = BASE(site.get(f"?id={rid}&view=edit"))
+    assert older == "1 shop Tea shop"
+    site.made(rid=rid, base="1", title="Tea & more", was=("Tea shop", "shop"))
+    got = site.save(CHANGED, rid=rid, base=older)
+    assert got.status_code == 409 and textarea(got.text) == CHANGED
+    shown = words(got.text)
+    assert "The title or the project folder was changed while you were writing" in shown
+    assert "Title: now Tea & more, before Tea shop" in shown
+    assert 'name="title" type="text" value="Tea &amp; more"' in got.text, "the writer left it alone"
+    assert site.lines()[-1].startswith("prd-refused reason=changed")
+    assert BASE(got.text) == "1 shop Tea & more"
+    # A title that the writer changed too stays the writer's.
+    got = site.save(CHANGED, rid=rid, base=older, title="Mine")
+    assert got.status_code == 409 and 'name="title" type="text" value="Mine"' in got.text
+    site.made(CHANGED, rid=rid, base=BASE(got.text), title="Mine")
+    assert "Mine" in site.get(f"?id={rid}") and "Version 2" in site.get(f"?id={rid}")
+
+
+def test_a_damaged_newest_version_leaves_the_way_to_the_others(site):
+    rid = site.made()
+    site.made(CHANGED, rid=rid, base="1")
+    (site.data / "prd" / f"{rid}.v0002.md").write_text("tampered\n")
+    for query in (f"?id={rid}", f"?id={rid}&view=edit", f"?id={rid}&view=compare&v=2"):
+        page = site.get(query, 503)
+        assert "Version 2 is damaged" in words(page), query
+        assert f'href="/prd?id={rid}&amp;v=1"' in page and "Tea shop" in page
+        assert f'href="/prd?id={rid}&amp;view=remove"' in page
+    assert f"/prd?id={rid}&amp;view=edit&amp;v=1" in site.get(f"?id={rid}&v=1")
+    # A save from version 1 meets the damaged version once, and the next one is meant.
+    got = site.save("mine\n", rid=rid, base="1")
+    assert got.status_code == 409 and "Version 2 is damaged" in words(got.text)
+    assert BASE(got.text) == "2 shop Tea shop"
+    site.made("mine\n", rid=rid, base=BASE(got.text))
+    assert "Version 3" in site.get(f"?id={rid}")
 
 
 def test_a_large_document_is_taken_here_and_a_larger_one_is_refused(site):
@@ -305,7 +352,10 @@ def test_each_post_needs_the_session_the_origin_the_token_and_exactly_its_fields
 
 
 @pytest.mark.parametrize("change", [{"step": "x"}, {"base": "-1"}, {"base": "1e2"},
-                                    {"rid": "../x"}, {"rid": "", "base": "1"}])
+                                    {"rid": "../x"}, {"rid": "", "base": "1"},
+                                    {"rid": "0" * 32, "base": "1 "},
+                                    {"rid": "0" * 32, "base": "1 ../x Tea shop"},
+                                    {"rid": "0" * 32, "base": "1 shop a\nb"}])
 def test_a_save_with_a_field_no_form_of_ours_sends_is_refused(site, change):
     assert site.save(**change).status_code == 400
     assert "No PRD yet" in site.get()
@@ -321,7 +371,7 @@ def test_an_approval_binds_the_shown_bytes_and_hands_them_over(site):
     assert "bp-prd place" not in page, "nothing to start from before the approval"
     got = site.decide(rid)
     assert (got.status_code, got.headers["location"]) == (303, f"/prd?id={rid}")
-    assert site.lines()[-1] == f"prd-approve id={rid} by={ADMIN} ip=invalid"
+    assert site.lines()[-1] == f"prd-approve id={rid} version=1 sha256={SHA} by={ADMIN} ip=invalid"
     handed = json.loads(site.handed(rid).read_text())
     assert (handed["text"], handed["sha256"], handed["version"]) == (TEXT, SHA, 1)
     page = site.get(f"?id={rid}")
@@ -388,9 +438,48 @@ def test_a_withdrawal_takes_the_handed_file_away_and_says_what_stays(site):
     site.decide(rid)
     got = site.decide(rid, decision="withdraw")
     assert got.status_code == 303 and not site.handed(rid).exists()
-    assert site.lines()[-1].startswith("prd-withdraw id=")
+    assert site.lines()[-1] == f"prd-withdraw id={rid} version=1 sha256={SHA} by={ADMIN} ip=invalid"
     assert "bp-prd place" not in site.get(f"?id={rid}")
     assert site.decide(rid, decision="withdraw").status_code == 409
+
+
+def test_a_draft_is_deleted_after_a_question(site):
+    rid = site.made()
+    assert f'href="/prd?id={rid}&amp;view=remove"' in site.get(f"?id={rid}")
+    asked = site.get(f"?id={rid}&view=remove")
+    assert "Delete this PRD?" in asked and "cannot be undone" in words(asked)
+    assert 'value="delete"' in asked and 'value="archive"' not in asked
+    assert f'href="/prd?id={rid}"' in asked, "a way back"
+    assert site.decide(rid, sha="0" * 64, decision="delete").status_code == 409
+    assert site.decide(rid, decision="archive").status_code == 400
+    got = site.decide(rid, decision="delete")
+    assert (got.status_code, got.headers["location"]) == (303, "/prd")
+    assert site.lines()[-1] == f"prd-delete id={rid} version=1 sha256={SHA} by={ADMIN} ip=invalid"
+    assert "No PRD yet" in site.get() and not list((site.data / "prd").iterdir())
+    site.get(f"?id={rid}", 404)
+
+
+def test_an_approved_prd_is_archived_after_a_question_and_can_come_back(site):
+    rid = site.made()
+    site.decide(rid)
+    asked = site.get(f"?id={rid}&view=remove")
+    assert "Archive this PRD?" in asked and 'value="delete"' not in asked
+    assert site.decide(rid, decision="delete").status_code == 400
+    got = site.decide(rid, decision="archive")
+    assert (got.status_code, got.headers["location"]) == (303, f"/prd?id={rid}")
+    assert site.lines()[-1].startswith(f"prd-archive id={rid} version=1 sha256={SHA} by=")
+    assert not site.handed(rid).exists()
+    page = site.get(f"?id={rid}")
+    assert "This PRD is archived" in words(page) and "Version 1 was approved" in words(page)
+    assert "bp-prd place" not in page and "view=edit" not in page and 'value="approve"' not in page
+    listed = site.get()
+    assert "Archived (1)" in words(listed) and f'href="/prd?id={rid}"' in listed
+    assert "Restore it first" in site.get(f"?id={rid}&view=edit", 409)
+    got = site.save(CHANGED, rid=rid, base="1")
+    assert got.status_code == 409 and textarea(got.text) == CHANGED
+    assert site.decide(rid, decision="restore").status_code == 303
+    assert site.lines()[-1].startswith("prd-restore id=") and site.handed(rid).exists()
+    assert "bp-prd place" in site.get(f"?id={rid}")
 
 
 def test_a_handover_that_failed_is_said_loudly(site):
@@ -433,6 +522,9 @@ def test_the_exact_text_is_shown_as_text(site):
     rid = site.made("# <b>x</b>\n\n<!-- y -->\n")
     page = site.get(f"?id={rid}&view=source")
     assert "# &lt;b&gt;x&lt;/b&gt;" in page and "&lt;!-- y --&gt;" in page
+    # HTML drops one line end right after <pre>, so the page writes one more.
+    rid = site.made("\n\n# x\n", title="Other")
+    assert re.search(r'<pre class="prd-source"[^>]*>\n\n\n# x', site.get(f"?id={rid}&view=source"))
 
 
 def test_the_editor_script_is_a_file_of_this_app(site):
