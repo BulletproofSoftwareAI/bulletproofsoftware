@@ -98,13 +98,13 @@ def test_the_install_script_refuses_a_foreign_staging(tmp_path):
 
 def test_the_record_covers_every_package_and_is_cooled():
     text = RECORD.read_text().splitlines()
-    assert text[0] == "cutoff=2026-12-05" and text[1] == "scope=all", text[:2]
+    assert text[0] == "cutoff=2026-12-11" and text[1] == "scope=all", text[:2]
     # No exception line: memory's lock now has cross-spawn 7.1.2 (published 2026-11-29), older
     # than this cutoff, in place of the 7.1.1 the owner's ruling of 2026-12-07 admitted.
     # Every line: name, version, publish time, integrity; none published after the cutoff.
     for line in text[2:]:
         name, version, stamp, integrity = line.split()
-        assert stamp[:10] <= "2026-12-05", line
+        assert stamp[:10] <= "2026-12-11", line
         assert integrity.startswith("sha512-"), line
     names = {tuple(line.split()[:2]) for line in text[2:]}
     assert ("better-sqlite3", "13.2.0") in names and ("cross-spawn", "7.1.2") in names

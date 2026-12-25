@@ -23,12 +23,12 @@ node-services generic-api-key opt/bp/memory/dist/proof-config.js:54 sha256=b12e9
 # build of the 26.15.1-r0 re-pin: the same file, line and SHA-256 as in 26.13.1-r0.
 node-services generic-api-key usr/include/node/v8-internal.h:173 sha256=73db93bad8c49dd348aa3aa1f3778e4110be5a00474e992be5cb2154a51ca909
 
-# The conductor-dev plugin's agent docs (marketplace, components.lock), read again 2026-12-23:
+# The conductor-dev plugin's agent docs (marketplace, components.lock), read again 2026-12-25:
 # conductor-doc-gen.md line 1213 is a table row whose example GPG key ID is a placeholder
-# (`ABC...`); conductor-qa.md line 409 shows SonarQube's documented default login,
-# `curl -u admin:admin "http://localhost:9000/..."`. Both lines were one higher before.
+# (`ABC...`); conductor-qa.md line 393 shows SonarQube's documented default login,
+# `curl -u admin:admin "http://localhost:9000/..."`. The second was line 409 before.
 workspace generic-api-key opt/bp/claude-seed/marketplace/plugins/conductor-dev/agents/conductor-doc-gen.md:1213 sha256=f540ac350d8e94c4e5791166fdeebfaf87ce210bbceb95f6a27b063bb1cd3c16
-workspace curl-auth-user opt/bp/claude-seed/marketplace/plugins/conductor-dev/agents/conductor-qa.md:409 sha256=73ae91416b92952a5cc7f28e59da0cb69f4bf58baadcae3941e91d342c38d955
+workspace curl-auth-user opt/bp/claude-seed/marketplace/plugins/conductor-dev/agents/conductor-qa.md:393 sha256=72ac1f9b5f9901f6d4a1cc006dade109baa2382c15a2e8c68fb701690bd091d4
 
 # The governance plugin's list of the bulletproof-core files it carries (components.lock), read
 # 2026-12-23: lines 13 and 14 are the SHA-256 of two files whose names hold the words

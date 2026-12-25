@@ -23,6 +23,7 @@ NOTICE
 sbom.cdx.json
 docs/ADMINISTRATOR.md
 docs/conductor
+docs/DESIGN-GATE.md
 docs/gitleaks-v0.1.0.txt
 docs/HOW-TO-USE.md
 docs/INSTALL.md
