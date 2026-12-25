@@ -4,6 +4,7 @@
 {% set at = "damaged" %}
 {% include "prd_head.html" %}
 <p class="alert" role="alert">{{ line }}</p>
+{% if unfit %}{% include "prd_unfit.html" %}{% endif %}
 <div class="grid">
 <section class="panel c12" aria-labelledby="prd-left-title">
 <header><h2 id="prd-left-title">Versions</h2><span class="sub push">{{ doc.versions|length }}</span></header>

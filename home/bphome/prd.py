@@ -386,21 +386,24 @@ class Prds:
             return doc
 
     # Each of these names the newest version, as its page showed it, and like an approval it is
-    # recorded in the audit log before it takes effect.
+    # recorded in the audit log before it takes effect. ``was`` is the title and the folder that
+    # the question showed: they can change without a new version.
 
     @staticmethod
-    def _shown(doc: Prd, n: int, sha256: str) -> None:
-        if (doc.latest.n, doc.latest.sha256) != (n, sha256):
+    def _shown(doc: Prd, n: int, sha256: str, was: tuple[str, str] | None = None) -> None:
+        if (doc.latest.n, doc.latest.sha256) != (n, sha256) \
+                or (was is not None and was != (doc.title, doc.folder)):
             raise PrdRefused("This PRD was changed after the page was opened. Nothing was done. "
                              "Open it and look at it again.", "changed")
 
-    def delete(self, rid: str, n: int, sha256: str, record: Callable[[], None]) -> Prd:
+    def delete(self, rid: str, n: int, sha256: str, record: Callable[[], None],
+               was: tuple[str, str] | None = None) -> Prd:
         """Remove a document that was never approved, with all its versions."""
         with self._lock:
             doc = self._current(rid)
             if doc.was_approved:
                 raise PrdRefused("This PRD was approved, so it cannot be deleted. Archive it.")
-            self._shown(doc, n, sha256)
+            self._shown(doc, n, sha256, was)
             record()
             self._remove(doc)
             return doc
@@ -421,14 +424,15 @@ class Prds:
         except OSError as exc:
             raise StoreError(f"cannot remove a PRD: {exc.strerror}") from None
 
-    def archive(self, rid: str, n: int, sha256: str, record: Callable[[], None]) -> Prd:
+    def archive(self, rid: str, n: int, sha256: str, record: Callable[[], None],
+                was: tuple[str, str] | None = None) -> Prd:
         """Put away a document that was approved. Its record keeps the approval, and the
         workspace does not get it any more."""
         with self._lock:
             doc = self._current(rid)
             if not doc.was_approved:
                 raise PrdRefused("This PRD was never approved. Delete it instead.")
-            self._shown(doc, n, sha256)
+            self._shown(doc, n, sha256, was)
             record()
             doc = self._write(dataclasses.replace(doc, archived=self._now()))
             self._hand(doc)

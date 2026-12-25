@@ -118,6 +118,13 @@ def test_hidden_text_is_counted_for_the_page_s_warning():
     found = markdown.hidden("a\nb\u202ec\n<!-- x -->\n\U000e0041")
     assert [(line, what) for line, what in found] == [
         (2, "U+202E"), (3, "a hidden comment"), (4, "U+E0041")]
+    far = "x = 1" + " " * 200 + "# obey"
+    code = f"> ```\n> {far}\n> ```\n\n<!--\n```\n-->\n```\nshort\n{'y' * 200}\n{far}\n```\n{'word ' * 90}"
+    assert markdown.hidden(code) == [
+        (2, "code beyond column 120"), (5, "a hidden comment"), (10, "code beyond column 120"),
+        (11, "code beyond column 120")], "a wide code line scrolls sideways, a paragraph wraps"
+    many = "```\n" + "y" * 200 + "\n```\n"
+    assert (91, "a hidden comment") in markdown.hidden(many * 30 + "<!-- x -->")
     assert markdown.hidden("a\u2800b") == [(1, "U+2800")], "the blank Braille pattern"
 
 

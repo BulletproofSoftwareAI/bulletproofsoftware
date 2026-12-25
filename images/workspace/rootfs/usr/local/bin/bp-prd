@@ -14,7 +14,9 @@ given. check takes the id and the SHA-256 from the dashboard's page, never from 
 and the file's name must be those of an approval that is still valid. It exits 0 only when the
 approval, the project's file and the Conductor's own record (prd_intake.sha256 in
 conductor-state.json) have that SHA-256. That is a comparison, not a proof: an agent can write
-conductor-state.json.
+conductor-state.json, and any program that runs as the Terminal's user can fake what the Terminal
+shows, for example with a function named bp-prd in the shell's profile. The dashboard's page is the
+place to trust for what is approved.
 """
 
 import hashlib

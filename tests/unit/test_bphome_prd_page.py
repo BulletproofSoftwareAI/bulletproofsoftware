@@ -88,6 +88,8 @@ class Site:
         return re.fullmatch(r"/prd\?id=([0-9a-f]{32})", got.headers["location"]).group(1)
 
     def decide(self, rid, version=1, sha=SHA, decision="approve", **headers):
+        if decision in ("delete", "archive") and " " not in str(version):
+            version = f"{version} shop Tea shop"
         return self.post("/prd/approve", {"id": rid, "version": str(version), "sha": sha,
                                           "decision": decision}, **headers)
 
@@ -480,6 +482,46 @@ def test_an_approved_prd_is_archived_after_a_question_and_can_come_back(site):
     assert site.decide(rid, decision="restore").status_code == 303
     assert site.lines()[-1].startswith("prd-restore id=") and site.handed(rid).exists()
     assert "bp-prd place" in site.get(f"?id={rid}")
+
+
+def test_a_prd_renamed_after_the_question_is_not_deleted(site):
+    rid = site.made()
+    asked = htmllib.unescape(re.search(r'name="version" value="([^"]*)"',
+                                       site.get(f"?id={rid}&view=remove"))[1])
+    assert asked == "1 shop Tea shop"
+    site.made(rid=rid, base="1", title="Other", was=("Tea shop", "shop"))
+    assert site.decide(rid, version=asked, decision="delete").status_code == 409
+    assert "Other" in site.get(f"?id={rid}")
+    # Without what was asked about, or with it where nothing asks, the form is not this page's.
+    assert site.decide(rid, version="1 ", decision="delete").status_code == 400
+    assert site.decide(rid, version="1 shop Other", decision="approve").status_code == 400
+
+
+def test_a_damaged_approved_version_can_be_withdrawn_and_is_not_said_to_be_missing(site):
+    rid = site.made()
+    site.decide(rid)
+    site.made(CHANGED, rid=rid, base="1")
+    (site.data / "prd" / f"{rid}.v0001.md").write_text("tampered\n")
+    for query, status in ((f"?id={rid}&v=1", 503), (f"?id={rid}", 200)):
+        page = site.get(query, status)
+        said = words(page)
+        assert "bp-prd can still accept" in said, query
+        assert "did not reach the Terminal" not in said and "Restart the dashboard" not in said
+        assert "has to reach the Terminal first" not in said and "bp-prd place" not in page
+        form = re.search(r'<form method="post" action="/prd/approve"(?:(?!</form>).)*value="withdraw"',
+                         page, re.S)[0]
+        assert f'name="sha" value="{SHA}"' in form and 'name="version" value="1"' in form
+        assert re.search(r'name="csrf" value="[^"]+"', form)
+    assert site.handed(rid).exists()
+    assert site.decide(rid, decision="withdraw").status_code == 303
+    assert not site.handed(rid).exists()
+    assert "still accept" not in site.get(f"?id={rid}&v=1", 503)
+
+
+def test_the_page_says_that_the_terminal_can_be_made_to_lie(site):
+    rid = site.made()
+    site.decide(rid)
+    assert "can also fake what the Terminal shows" in words(site.get(f"?id={rid}"))
 
 
 def test_a_handover_that_failed_is_said_loudly(site):

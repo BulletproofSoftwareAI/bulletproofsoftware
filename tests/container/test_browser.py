@@ -352,6 +352,10 @@ def check_prd(out: dict) -> None:
         assert out["back"]["text"] == "# Shop\n\nLONG WORK\nMORE\nAFTER BACK\n", out
     else:
         assert out["back"]["path"] == out["up"]["path"], out
+    assert out["locked"] == ["title", "folder", "note", "text"], out
+    for name, said in (("large", "256 KiB"), ("lines", "10,000 lines")):
+        assert out[name]["path"] == "/prd?new=import" and out[name]["kept"], out
+        assert said in out[name]["said"], out
     assert out["warned"] == ["title", "folder", "note", "text"], out
 
 

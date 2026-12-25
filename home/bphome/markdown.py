@@ -7,9 +7,10 @@ tables, quotes, code, rules, bold, italic, code spans and links. Three rules hol
   tags and attributes in the result are the ones named in this file. HTML in the text shows as
   text. An image is named, never loaded. A link works only for http and https, opens apart from
   the dashboard and shows its address beside its words.
-- Nothing is hidden. An agent reads the file itself, so what a browser would not show is drawn
+- Nothing is left out. An agent reads the file itself, so what a browser would not show is drawn
   where it stands: an HTML comment, and each character that takes no room or turns the reading
-  direction (as its number, U+202E).
+  direction (as its number, U+202E). It can still be overlooked: a wide table or line of code
+  scrolls sideways. hidden() lists the comments, the characters and the code beyond WIDE columns.
 - The time is bounded. Each line is looked at a fixed number of times, the patterns never look
   past the next character of their own kind, and nesting ends at MAX_DEPTH.
 """
@@ -24,6 +25,7 @@ import markupsafe
 
 MAX_DEPTH = 6
 MAX_COLUMNS = 40
+WIDE = 120
 
 _HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?$")
 _FENCE = re.compile(r" {0,3}(`{3,}|~{3,})([^`]*)$")
@@ -161,10 +163,16 @@ def _indent(space: str) -> int:
     return len(space.expandtabs(4))
 
 
+def _bare(line: str) -> str:
+    """``line`` without what a quote puts before it, to find a line of code in the source."""
+    return line.lstrip("> \t").rstrip()
+
+
 class _Writer:
     def __init__(self):
         self.out: list[str] = []
         self.headings: list[Heading] = []
+        self.wide: set[str] = set()   # the lines of code that go beyond WIDE, as _bare gives them
 
     def blocks(self, lines: list[str], depth: int = 0) -> None:
         i, size, para = 0, len(lines), []
@@ -195,6 +203,7 @@ class _Writer:
                     body.append(lines[i])
                     i += 1
                 i += 1
+                self.wide.update(_bare(b) for b in body if len(b.rstrip().expandtabs()) > WIDE)
                 self.out.append('<pre tabindex="0"><code>' + "\n".join(map(text, body))
                                 + "</code></pre>\n")
                 continue
@@ -326,4 +335,12 @@ def hidden(source: str, limit: int = 20) -> list[tuple[int, str]]:
             found += [(number, name) for name in seen]
         if len(found) >= limit:
             break
-    return found[:limit]
+    del found[limit:]
+    if len(found) < limit:  # after the others, which matter more, and in the order of the lines
+        writer = _Writer()
+        writer.blocks(source.split("\n"))
+        wide = [(number, f"code beyond column {WIDE}")
+                for number, line in enumerate(source.split("\n"), 1)
+                if len(line) > WIDE // 8 and _bare(line) in writer.wide]
+        found = sorted(found + wide[:limit - len(found)], key=lambda place: place[0])
+    return found

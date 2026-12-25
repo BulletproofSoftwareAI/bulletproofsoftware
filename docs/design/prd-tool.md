@@ -47,7 +47,7 @@ a link. It does not overwrite a copy that was edited in the project unless told 
 
 Both start from the PRD's own page and ask first. Like an approval they are written to the audit log
 before they take effect, with the newest version's number and SHA-256, and a PRD that changed after
-the question was shown is asked about again.
+the question was shown, its title and folder included, is asked about again.
 
 - A PRD that was **never approved** can be deleted, with all its versions. There is no way back.
 - A PRD that was approved once, even if the approval was withdrawn since, can only be **archived**.
@@ -70,6 +70,11 @@ This is a comparison, not a proof. The Conductor's record is a file that an agen
 match says what the record names and not what was built. The Conductor itself does not check an
 approval today, so a person can still start it from any file. The page says both.
 
+A program that runs as the Terminal's user can also fake what the Terminal shows, for example with
+a function named `bp-prd` in the shell's profile. No code in the workspace can fully prevent that.
+The page in the dashboard is the place to trust for what is approved: the workspace can neither
+write its record nor the handed-over files.
+
 ## Concurrent edits, limits and damaged files
 
 - A save names the version, the title and the project folder it started from (the form's field
@@ -87,6 +92,14 @@ approval today, so a person can still start it from any file. The page says both
 - Every read checks a version against its recorded SHA-256. A damaged version is named as
   damaged and cannot be shown, approved or used as a base; its page leads to the versions that
   can still be read. A damaged record affects that PRD only.
+- When the approved version is the damaged one, `bp-prd` can still accept the copy that was handed
+  over before. The page says so and offers to withdraw the approval, which removes that copy.
+- The editor measures a pasted text before it sends it, as it does a chosen file. One that is too
+  large stays in the field.
+- The editor's fields are locked while a save waits. Just before it sends a save it asks whether the
+  dashboard answers. When the connection fails in the short moment after that, the browser shows
+  its own error page; the Back button leads to the editor, and it depends on the browser whether
+  the typed text is still in it.
 
 ## Hostile text
 
@@ -95,7 +108,9 @@ A PRD may come from anywhere, and both a browser and agents read it.
 - The preview is a small renderer of the app's own. It escapes everything, passes no HTML
   through, loads no image, links only `http` and `https`, and shows each link's address.
 - What an agent would read and a person would miss is made visible: HTML comments, invisible
-  characters and characters that reverse the reading direction.
+  characters and characters that reverse the reading direction. A wide line of code scrolls
+  sideways in the preview, so code beyond column 120 is listed with them. The list has at most 20
+  places; the exact text wraps and shows every line whole.
 - The renderer and the comparison take bounded time on any input.
 - The command to paste holds only an id, a SHA-256 and a checked folder name, never PRD text.
 - None of this makes the text safe to obey. An approver must read it: the agents treat an

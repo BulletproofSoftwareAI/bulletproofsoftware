@@ -426,7 +426,9 @@ def prd(base: str, title: str) -> dict:
     save waits for a slow dashboard, a dashboard that does not answer, and a save again after
     the Back button. For each: the address, the text in the editor (None when the page has
     none), and how many documents of that title there are. ``warned``: the fields whose change
-    makes the browser ask before the page is left ("" for no change)."""
+    makes the browser ask before the page is left ("" for no change). ``locked``: the fields
+    that cannot be changed while a save waits. ``large`` and ``lines``: a text over each limit,
+    pasted and saved."""
     out = {}
     text = "# Shop\n\nLONG WORK\n"
     with sync_playwright() as p:
@@ -461,6 +463,8 @@ def prd(base: str, title: str) -> dict:
                       " new Promise(r => setTimeout(r, 800)).then(() => real(...a)); })()")
         page.click(PRD_SAVE, no_wait_after=True)
         page.wait_for_timeout(250)
+        out["locked"] = page.eval_on_selector_all(
+            "#prd-form [name]", "els => els.filter(e => e.readOnly).map(e => e.name)")
         page.click(PRD_SAVE, no_wait_after=True)
         page.press("#prd-title", "Enter", no_wait_after=True)
         out["slow"] = seen("slow")
@@ -472,6 +476,14 @@ def prd(base: str, title: str) -> dict:
         page.unroute("**/prd?new=import")
         page.click(PRD_SAVE)
         out["up"] = seen("down")
+
+        for name, long in (("large", "\u20ac" * 400_000), ("lines", "\n" * 200_000 + "x")):
+            write(name)
+            page.eval_on_selector("#prd-text", "(e, long) => { e.value = long; }", long)
+            page.click(PRD_SAVE)
+            found = seen(name)
+            out[name] = {"path": found["path"], "kept": found["text"] == long,
+                         "said": found["path"] != "/prd/save" and page.inner_text("#prd-status")}
 
         # From the saved document into its editor, save, Back to that editor and save again.
         page.goto(base + "/prd", wait_until="networkidle")

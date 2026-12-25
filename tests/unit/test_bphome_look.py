@@ -269,6 +269,9 @@ FORMS = {
                           ('<form method="post" action="/prd/approve" class="signoff">',
                            ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">',
                             '<button type="submit" name="decision" value="approve" class="action">'])],
+    # A damaged approved version: on the document's page and on the damaged version's.
+    "prd_unfit.html": [('<form method="post" action="/prd/approve" class="signoff">',
+                        ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">'])],
     # The question before a PRD is deleted or archived.
     "prd_remove.html": [('<form method="post" action="/prd/approve" class="signoff">',
                          ['<button type="submit" name="decision" value="archive" class="action">',
