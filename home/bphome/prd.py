@@ -55,7 +55,6 @@ _BY = re.compile(r"[A-Za-z0-9_-]{22}")
 _FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-_HANDED = re.compile(r"prd-([0-9a-f]{32})\.json")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
@@ -202,7 +201,14 @@ def _parse(rid: str, data: bytes) -> Prd:
 
 class Prds:
     """``store`` is the app's data directory, ``handover`` the directory the workspace reads.
-    Reading raises PrdRefused; writing raises PrdRefused or StoreError."""
+    Reading raises PrdRefused; writing raises PrdRefused or StoreError. design.Designs keeps a
+    second kind of document the same way: what follows here is what differs."""
+
+    directory = DIRECTORY
+    kind = "prd"        # the start of a handed file's name
+    schema = SCHEMA
+    max_record = MAX_RECORD
+    _parse = staticmethod(_parse)
 
     def __init__(self, store: Store, handover: str | os.PathLike,
                  clock: Callable[[], float] = time.time):
@@ -210,7 +216,7 @@ class Prds:
         self._lock = threading.Lock()
 
     def _store(self) -> Store:
-        return self._data.directory(DIRECTORY, 0o700)
+        return self._data.directory(self.directory, 0o700)
 
     def _now(self) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
@@ -221,7 +227,7 @@ class Prds:
         try:
             names = os.listdir(self._store().root)
         except OSError as exc:
-            raise StoreError(f"cannot list the PRDs: {exc.strerror}") from None
+            raise StoreError(f"cannot list the documents: {exc.strerror}") from None
         return sorted(n[:-5] for n in names if n.endswith(".json") and _ID.fullmatch(n[:-5]))
 
     def list(self) -> tuple[list[Prd], int]:
@@ -237,9 +243,9 @@ class Prds:
 
     def get(self, rid: object) -> Prd:
         try:
-            data = self._store().read(f"{rid}.json", MAX_RECORD) \
+            data = self._store().read(f"{rid}.json", self.max_record) \
                 if isinstance(rid, str) and _ID.fullmatch(rid) else None
-            doc = None if data is None else _parse(rid, data)
+            doc = None if data is None else self._parse(rid, data)
         except (StoreError, PrdRefused, ValueError, TypeError, KeyError, AttributeError,
                 RecursionError):
             raise PrdRefused("This document's record is damaged and cannot be read. Restore it "
@@ -262,10 +268,14 @@ class Prds:
                              "damaged")
         return data.decode("utf-8")
 
+    def _whole(self, doc: Prd, n: int) -> None:
+        """PrdRefused unless version ``n`` is there as it was saved."""
+        self.text(doc, n)
+
     # -- writing ---------------------------------------------------------------------------
 
     def _write(self, doc: Prd) -> Prd:
-        out = json.dumps({"schema": SCHEMA, **dataclasses.asdict(doc)}, ensure_ascii=False,
+        out = json.dumps({"schema": self.schema, **dataclasses.asdict(doc)}, ensure_ascii=False,
                          indent=1)
         self._store().write(f"{doc.id}.json", out.encode("utf-8") + b"\n")
         return doc
@@ -329,7 +339,7 @@ class Prds:
                     or doc.versions[n - 1].sha256 != sha256:
                 raise PrdRefused("This is not the version that was shown. Nothing was approved. "
                                  "Open it and read it again.", "changed")
-            self.text(doc, n)
+            self._whole(doc, n)
             record()
             doc = self._write(dataclasses.replace(
                 doc, approved=Approval(n, sha256, self._now(), by)))
@@ -363,7 +373,7 @@ class Prds:
         nothing."""
         try:
             want = self._expected(doc)
-            fd = os.open(os.path.join(self.handover, f"prd-{doc.id}.json"),
+            fd = os.open(os.path.join(self.handover, f"{self.kind}-{doc.id}.json"),
                          os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
             return doc.approved is None
@@ -386,14 +396,14 @@ class Prds:
         stands, handed() tells the page, and the next start tries again."""
         if self.handed(doc):
             return
-        final = os.path.join(self.handover, f"prd-{doc.id}.json")
+        final = os.path.join(self.handover, f"{self.kind}-{doc.id}.json")
         try:
             data = self._expected(doc)
             if data is None:
                 os.unlink(final)
             else:
                 # Approvals.sweep() removes a temporary file that a killed write leaves here.
-                temp = os.path.join(self.handover, f".prd-{doc.id}.{secrets.token_hex(8)}.tmp")
+                temp = os.path.join(self.handover, f".{self.kind}-{doc.id}.{secrets.token_hex(8)}.tmp")
                 fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              HANDED_MODE)
                 try:
@@ -424,7 +434,7 @@ class Prds:
                 self._hand(doc)
             try:
                 for name in os.listdir(self.handover):
-                    found = _HANDED.fullmatch(name)
+                    found = re.fullmatch(rf"{self.kind}-([0-9a-f]{{32}})\.json", name)
                     if found and found[1] not in approved:
                         os.unlink(os.path.join(self.handover, name))
             except OSError:
