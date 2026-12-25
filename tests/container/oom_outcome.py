@@ -1,5 +1,6 @@
-"""What test_oom_kill_of_another_process_is_a_note accepts from the gateway's report, as a pure
-function, so a unit test can hand it wrong reports (tests/unit/test_oom_outcome.py).
+"""What the two tests in test_oom.py accept, as pure functions, so a unit test can hand them wrong
+reports (tests/unit/test_oom_outcome.py). check_note_outcome is for
+test_oom_kill_of_another_process_is_a_note, check_restarts for test_oom_killed_service_reported.
 
 The test's allocator raises its own oom_score_adj to 1000 and is killed (exit 137). Usually
 that is the only kill. But the kernel can take a second victim in the same episode
@@ -27,6 +28,14 @@ correct report, not a single victim, so:
 check_note_outcome raises AssertionError on any report that is wrong for its own kill count,
 and otherwise returns "single" or "multi". Only "single" passes the container test; "multi"
 is logged and the scenario runs again on a fresh stack.
+
+check_restarts tells the same kernel race in the other test (amd64 run of 2026-12-24, then 2 of 20
+repeats, with the kernel's log): the service is killed for memory and, 1 to 4 ms later, before its
+pages are given back, a process that is not scored up (runc for Docker's health check, or the
+gateway itself) asks for a page. The service is already marked, so only the gateway is left to
+choose. Its container ends with 137 and Docker starts it again. Docker's own "die" events are the
+proof: only when every end of the container was a 137 is it "gateway", which runs again on a fresh
+stack; a restart for any other reason, or one without an event, fails.
 """
 
 from __future__ import annotations
@@ -34,6 +43,19 @@ from __future__ import annotations
 import re
 
 ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
+
+
+def check_restarts(restart_count: int, exit_codes: list[int]) -> str:
+    """"single" if the container never ended (the claim), "gateway" if each of its ends was a
+    SIGKILL (137); AssertionError for any other end or for a restart no event explains.
+    A count one behind the events is a container that is just being started again."""
+    if restart_count == 0 and not exit_codes:
+        return "single"
+    seen = f"RestartCount {restart_count}, exit codes {exit_codes}"
+    assert exit_codes, f"the container restarted, and no event says why: {seen}"
+    assert set(exit_codes) == {137}, f"the container ended other than by SIGKILL: {seen}"
+    assert len(exit_codes) - 1 <= restart_count <= len(exit_codes), seen
+    return "gateway"
 
 
 def note_pattern(kills: int, service_kills: int) -> str:

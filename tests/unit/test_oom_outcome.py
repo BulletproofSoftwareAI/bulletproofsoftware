@@ -1,7 +1,7 @@
-"""Offline negative controls for tests/container/oom_outcome.py, the check behind
-test_oom_kill_of_another_process_is_a_note's retry (F-OOM, 2026-11-22): a report that is right
-for its own kill count is "single" or "multi"; one that is wrong fails, so a retry can never
-turn a wrong report into a pass."""
+"""Offline negative controls for tests/container/oom_outcome.py, the checks behind the retries in
+test_oom.py (F-OOM, 2026-11-22; the gateway's own kill, 2026-12-24): a report that is right for
+its own kill count is "single" or "multi"; one that is wrong fails, so a retry can never turn a
+wrong report into a pass. In the same way only a container that was killed runs again."""
 
 from __future__ import annotations
 
@@ -110,3 +110,29 @@ def test_a_wrong_report_fails(name):
     status, report = WRONG[name]
     with pytest.raises(AssertionError):
         check(SVC, status, report)
+
+
+@pytest.mark.parametrize("count, codes, outcome", [
+    (0, [], "single"),
+    (1, [137], "gateway"),
+    (2, [137, 137], "gateway"),
+    # The event is there before Docker counts the restart.
+    (0, [137], "gateway"),
+    (1, [137, 137], "gateway"),
+])
+def test_only_a_killed_container_runs_again(count, codes, outcome):
+    assert oom_outcome.check_restarts(count, codes) == outcome
+
+
+@pytest.mark.parametrize("count, codes", [
+    (1, []),            # a restart that no event explains
+    (1, [1]),           # the gateway gave up by itself
+    (1, [0]),
+    (1, [143]),         # somebody stopped it
+    (2, [137, 1]),      # one of two ends was not a kill
+    (2, [137]),         # an end is missing
+    (0, [137, 137]),
+])
+def test_any_other_restart_fails(count, codes):
+    with pytest.raises(AssertionError):
+        oom_outcome.check_restarts(count, codes)
