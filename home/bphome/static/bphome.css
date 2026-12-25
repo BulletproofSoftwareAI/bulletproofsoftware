@@ -180,6 +180,8 @@ h1,h2,h3,p{margin:0}
 .dot[data-state="none"]{background:transparent;border:1.5px solid var(--idle)}
 .word[data-state="none"]{font-size:12.5px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--idle-wash);color:var(--ink-2)}
 .band .word[data-state="none"]{background:transparent;padding:0}
+.band .word[data-state="hold"]{color:var(--band-hold)}
+.band .fix a{color:var(--band-ink);text-decoration:underline}
 .empty{flex:1;min-height:104px;border:1.5px dashed var(--line);border-radius:10px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;text-align:center;padding:16px 18px;color:var(--ink-2);font-size:13.5px}
 .empty p{max-width:46ch}
 /* a live panel: its service's light in full, then what is still to come */
@@ -458,6 +460,9 @@ h1,h2,h3,p{margin:0}
 .state-card[data-state="red"],.state-card[data-state="down"]{border-left-color:var(--fail)}
 .state-card p,.state-card .problems{margin:6px 0 0;font-size:14px;color:var(--ink-2);overflow-wrap:anywhere}
 .state-card .problems{padding-left:18px}
+.state-card .cmd code{display:inline-block;padding:8px 12px}
+.state-card .rows{margin-top:10px}
+.pill[data-kind="fail"]{background:var(--fail-wash);color:var(--fail)}
 .picks{display:flex;flex-wrap:wrap;gap:6px;margin-left:auto}
 .picks a{border:1px solid var(--line);border-radius:999px;padding:5px 12px;font-size:13px;font-weight:600;line-height:20px;color:var(--ink-2)}
 .picks a:hover{color:var(--ink);border-color:var(--ink-3);text-decoration:none}

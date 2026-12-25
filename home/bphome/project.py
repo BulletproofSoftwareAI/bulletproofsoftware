@@ -83,6 +83,12 @@ GATE_STATUSES = frozenset().union(*GATE_KINDS.values())
 STATUS_FORMS = {"passed": "pass", "failed": "fail", "blocked": "block"}
 MIN_PART = 4  # the shortest beginning of a secret value that is redacted at a cut
 UNNAMED = "unnamed"  # a gate whose name is empty
+# What holds a run up, as the exporter sends it (its SEVERITIES, MAX_FIGURE and RESUME). The
+# command is shown to be copied into a terminal, so nothing but its exact form is kept.
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")
+MAX_FIGURE = 10**15
+RESUME = re.compile(r"/conductor-dev:conduct resume --token-cap "
+                    r"(?:none|[0-9]{1,12}(?:\.[0-9]{1,3})?[kKmM]?)")
 STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 MAX_STATUS = 64
 
@@ -302,6 +308,47 @@ def optional_progress(value, secrets: list[str]) -> dict | None:
         return None
 
 
+def pause_of(value, secrets: list[str]) -> dict | None:
+    """The run's pause at its token cap. The exporter sends one only for a paused run, so a
+    detail that cannot be read is left out and the pause stays."""
+    if value is None:
+        return None
+    try:
+        since, note = time_of(value.get("since")), optional_text(value.get("text"), secrets)
+        command = value.get("resume")
+    except (ValueError, TypeError, AttributeError):
+        return {"since": None, "text": None, "resume": None}
+    return {"since": since, "text": note or None,
+            "resume": command if isinstance(command, str) and RESUME.fullmatch(command) else None}
+
+
+def must_fix_of(value, secrets: list[str]) -> dict | None:
+    """The findings that block the release, or None when none are sent or they cannot be
+    read."""
+    try:
+        found = [{**{k: optional_text(f.get(k), secrets) or None
+                     for k in ("id", "title", "phase", "gate")},
+                  "severity": f.get("severity") if f.get("severity") in SEVERITIES else None}
+                 for f in items(value["items"])[:MAX_ITEMS]]
+        return {"stopped": value.get("stopped") is True,
+                "total": max(len(found), count(value.get("total"))), "items": found}
+    except (ValueError, TypeError, AttributeError, KeyError):
+        return None
+
+
+def usage_of(value) -> dict | None:
+    """The token use the state file reports, or None without a single good figure."""
+    if not isinstance(value, dict):
+        return None
+    out = {}
+    for key, kinds in (("input_tokens", (int,)), ("output_tokens", (int,)),
+                       ("cost_usd", (int, float))):
+        figure = value.get(key)
+        # NaN is in no range.
+        out[key] = figure if type(figure) in kinds and 0 <= figure <= MAX_FIGURE else None
+    return out if any(v is not None for v in out.values()) else None
+
+
 def normalize(doc, secrets: list[str]) -> dict:
     """The exporter's answer, checked field by field; ValueError says what is wrong."""
     secrets = Redactions(secrets)
@@ -373,6 +420,9 @@ def normalize(doc, secrets: list[str]) -> dict:
         "decisions": decisions,
         "decisions_total": max(len(decisions or []), count(cur.get("decisions_total", 0))),
         "problems": [text(p, secrets) for p in items(cur.get("problems", []))[:MAX_PROBLEMS]],
+        "pause": pause_of(cur.get("pause"), secrets),
+        "must_fix": must_fix_of(cur.get("must_fix"), secrets),
+        "usage": usage_of(cur.get("usage")),
         "progress": optional_progress(cur.get("progress"), secrets),
     }
     return out
@@ -515,9 +565,11 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
     since = now - cur["updated_at"]
     old = since > RUN_LIVE_S
     partial = cur.get("progress") is not None and cur["progress"]["partial"]
-    return {**view, "state": "run", "word": f"Last update {age(since)}" if old else "Live",
+    paused = cur.get("pause") is not None
+    return {**view, "state": "run", "paused": paused,
+            "word": "Paused" if paused else f"Last update {age(since)}" if old else "Live",
             "run": cur, "title": cur["name"] or cur["folder"],
-            "age": None if old else age(since), "gates": gates,
+            "age": None if old and not paused else age(since), "gates": gates,
             "milestones": [{**m, "short": short_milestone(m["name"])}
                            for m in cur["milestones"] or []],
             "gates_more": max(0, cur["gates_total"] - len(gates)),

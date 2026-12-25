@@ -463,6 +463,41 @@ def task_bar(states: dict[str, int]) -> list[dict]:
     return out
 
 
+SEVERITY_WORDS = {"CRITICAL": ("Critical", "fail"), "HIGH": ("High", "fail"),
+                  "MEDIUM": ("Medium", "other"), "LOW": ("Low", "low"), "INFO": ("Info", "low"),
+                  None: ("Severity not recorded", "fail")}
+
+
+def pause_view(run: dict, now: float) -> dict | None:
+    """The run's pause at its token cap, with the command that goes on."""
+    if (pause := run.get("pause")) is None:
+        return None
+    since = pause["since"]
+    return {"since": f"{day_text(day_of(since), now)}, {clock(since)} UTC"
+            if since and since <= now else None,
+            "text": pause["text"], "resume": pause["resume"], "folder": run["folder"]}
+
+
+def must_fix_view(run: dict) -> dict | None:
+    """The open findings that block the release; None when there is none or none is known."""
+    found = run.get("must_fix")
+    if not found or not found["total"]:
+        return None
+    rows = []
+    for f in found["items"]:
+        word, kind = SEVERITY_WORDS[f["severity"]]
+        where = [f["gate"].replace("_", " ")] if f["gate"] else []
+        where += [f"phase {f['phase']}"] if f["phase"] else []
+        rows.append({"title": f["title"] or f["id"] or "A finding without a name",
+                     "id": f["id"] if f["title"] else None, "severity": word, "kind": kind,
+                     "where": ", ".join(where)})
+    one = found["total"] == 1
+    return {"stopped": found["stopped"], "items": rows, "more": found["total"] - len(rows),
+            "title": f"{plural(found['total'], 'finding')} stopped the run" if found["stopped"]
+            else f"{plural(found['total'], 'must-fix finding')} {'blocks' if one else 'block'} "
+                 "the release"}
+
+
 def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> dict:
     """Everything templates/project.html draws below the band. "live" is None whenever the
     data's is; the decisions come from the band when an older exporter sends no details."""
@@ -470,7 +505,9 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
     known = status["chart"]
     chart = progress_chart(status, now) if known and len(known["days"]) > 1 else None
     until = known["recorded_until"] if known else None
+    run = band.get("run") or {}
     out = {"live": None, "chart": chart,
+           "pause": pause_view(run, now), "must_fix": must_fix_view(run),
            "progress": progress_line(known, now) if known and not chart else None,
            "timeline": None, "plot_h": PLOT_H,
            "recorded_until": None if until is None else
