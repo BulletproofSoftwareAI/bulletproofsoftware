@@ -1,0 +1,50 @@
+# Changelog
+
+Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
+install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
+
+## Unreleased
+
+### Added
+
+- The dashboard's Project page shows the status of the current project: how much is complete (by estimated hours, or by tasks where there are no estimates), the likely finish, what waits for whom, blockers, progress over time, completion by area, a timeline, decisions, recent events and releases. The page only shows; decisions are still answered in the terminal.
+- New optional fields in `conductor-state.json` for tasks (estimate, start and finish times, what blocks them, whom they wait for), decisions and releases, and an optional `project-plan.json` beside it for tasks and estimates kept outside the conductor. The format is in `docs/project-status-data.md`. Older state files work unchanged.
+- The dashboard keeps one total per day and the recent events of up to eight projects on its own volume, for the progress chart and the forecast. The history starts when the new version first sees a project.
+
+### Changed
+
+- **A command that one of your own hooks changes is now checked again.** Claude Code lets a hook replace a command after the workspace's guards have passed the original. Until 1.0.7 the replacement ran unchecked. Now the same guards are meant to check the changed command before it runs, and to refuse it if they would have refused it from Claude. The message names the hooks that may have changed it. Your own hooks and plugins keep working, and harmless changes still go through.
+
+  When a session starts, Claude Code lists any hooks of yours that may be able to change a command. The list can be incomplete.
+
+  What this does not cover:
+  - A hook is a program: it can still do damage itself, or start other programs.
+  - A hook that runs when a session starts or the folder changes can write shell code to the file named in `CLAUDE_ENV_FILE`. Claude Code runs that code before each command, and the guards do not see it.
+  - A program that starts Claude Code and answers its permission questions can still change a command unchecked.
+  - `claude --safe-mode` switches the second check off, together with your own hooks and plugins. The guards themselves stay on.
+
+  SECURITY.md has the details.
+- The Current project band counts tasks the same way as the page below it, including those that only `task_queue` marks as finished or blocked. Its numbers can differ from 1.0.7.
+- The band says "Live" only when the run's last update is at most a day old; otherwise it says how long ago that was.
+- Milestones have short names, with the full name on hover and focus. Gates are below the milestones, in plain words.
+
+### Good to know
+
+- The forecast needs hour estimates and finished work of the last 14 days, and does not predict time spent waiting for decisions.
+- When tasks cannot be told apart or not all can be read, the page says so and leaves out the percentage and the forecast.
+
+## 1.0.7 - 2026-12-25
+
+Upgrade steps: [release page](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7).
+
+- **Memory moves from 1.1.31 to 3.1.0.** Your existing memories stay as they are.
+- **A new memory that looks like an attempt to give Claude hidden instructions is held back.** Recall does not find it. Nothing is deleted. Whoever runs Docker can list, release or reject held-back memories with one command ("Memories that memory held back" in docs/install.md). A release must name the text you looked at, with the `content_sha256` that the list shows. Releasing one makes it findable; it does not make it an instruction.
+- **"Confirmed by the user" can no longer be set by a tool call.** Such a memory is stored and found, but is not treated as an instruction. The suite has no way to confirm one yet; it is planned for a later release.
+- **The Terminal keeps running when the page loses its connection.** A reload, a closed tab or a network drop no longer ends what runs there, a Claude Code session included: open the page again and you are back in it, with its last output. Type `exit` to end it. Restarting the container still ends it, and signing out does not.
+- **You may see more permission prompts in the terminal.** The guards for credentials and secrets no longer approve a harmless call for you; your own permission rules decide.
+- **Governance keeps an audit trail in the terminal's volume:** your prompts, tool inputs and tool results, with secrets masked by pattern. Nothing removes old entries, and backups do not include it.
+- **The validation gate is stricter.** When Claude says "Done." or "all tests pass", it needs evidence from the same turn.
+- **Postgres, Qdrant and Valkey move to newer patch versions** that close known security findings. SECURITY.md lists what is left.
+- **If you set a tight memory limit on a container yourself,** Linux may stop the whole container when the memory runs out, not only one service in it. Docker then starts it again.
+- **Memory 3.1.1 is not in this release.** It came out after these images were signed. Its fixes, for example that a full delete also removes the copy in a Postgres cold tier, are planned for 1.0.8.
+- **Leave the optional `host-stores` profile off unless you need it.** It opens Qdrant to every program on your computer, and this version of Qdrant (1.20.2) does not have the ten security fixes of 1.20.3. We stay on 1.20.2 because going back to 1.0.6 does not work from 1.20.3.
