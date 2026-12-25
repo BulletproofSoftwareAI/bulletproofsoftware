@@ -33,9 +33,11 @@ check_restarts tells the same kernel race in the other test (amd64 run of 2026-1
 repeats, with the kernel's log): the service is killed for memory and, 1 to 4 ms later, before its
 pages are given back, a process that is not scored up (runc for Docker's health check, or the
 gateway itself) asks for a page. The service is already marked, so only the gateway is left to
-choose. Its container ends with 137 and Docker starts it again. Docker's own "die" events are the
-proof: only when every end of the container was a 137 is it "gateway", which runs again on a fresh
-stack; a restart for any other reason, or one without an event, fails.
+choose. Its container ends with 137 and Docker starts it again. Only when each of Docker's "die"
+events for the container is a 137 is it "gateway", which runs again on a fresh stack; a restart with
+any other exit code, or one without an event, fails. A 137 says SIGKILL, not who sent it or why: a
+gateway that only sometimes outgrows the limit by itself would be repeated too. One that always does
+fails, because every attempt ends that way.
 """
 
 from __future__ import annotations
@@ -45,11 +47,13 @@ import re
 ISO = r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ"
 
 
-def check_restarts(restart_count: int, exit_codes: list[int]) -> str:
+def check_restarts(restart_count: int, exit_codes: list[int], unanswered: str = "") -> str:
     """"single" if the container never ended (the claim), "gateway" if each of its ends was a
     SIGKILL (137); AssertionError for any other end or for a restart no event explains.
-    A count one behind the events is a container that is just being started again."""
+    A count one behind the events is a container that is just being started again.
+    unanswered is the last report read that failed: only a restart excuses one."""
     if restart_count == 0 and not exit_codes:
+        assert not unanswered, f"the gateway never restarted, but did not answer: {unanswered}"
         return "single"
     seen = f"RestartCount {restart_count}, exit codes {exit_codes}"
     assert exit_codes, f"the container restarted, and no event says why: {seen}"

@@ -225,7 +225,7 @@ def killed_attempt(stack_factory, tmp_path: Path, attempt: int) -> tuple[object,
         # The gateway's own report, as front reads it: red while down, the last exit, the count.
         # A gateway that Docker is starting again does not answer, or has seen no exit yet.
         deadline = time.monotonic() + 120
-        report = None
+        report, unanswered = None, ""
         while True:
             try:
                 status, report = services_report(stack)
@@ -233,7 +233,7 @@ def killed_attempt(stack_factory, tmp_path: Path, attempt: int) -> tuple[object,
                 if entry["state"] == "red" and entry["last_exit"]:
                     break
             except AssertionError as exc:
-                report = f"no answer: {exc}"
+                report = unanswered = f"no answer: {exc}"
             assert time.monotonic() < deadline, report
             time.sleep(1)
         assert status == 503 and entry["name"] == SERVICE, report
@@ -245,7 +245,8 @@ def killed_attempt(stack_factory, tmp_path: Path, attempt: int) -> tuple[object,
         assert f"stack-gateway: {SERVICE} out of memory (" in stack.logs(SERVICE)
         running, page = inspect(stack, "{{.State.Running}}"), stack.http("/system")[1]
         # Read last, so that a kill during the reads above counts too.
-        outcome = check_restarts(int(inspect(stack, "{{.RestartCount}}")), ends(stack.project))
+        outcome = check_restarts(int(inspect(stack, "{{.RestartCount}}")), ends(stack.project),
+                                 unanswered)
         if outcome == "single":
             assert running == "true"
             assert "out of memory" in page
@@ -258,12 +259,12 @@ def test_oom_killed_service_reported(stack_factory, tmp_path):
         stack, outcome = killed_attempt(stack_factory, tmp_path, attempt)
         if outcome == "single":
             break
-        warnings.warn(f"OOM report: attempt {attempt}: the kernel took the gateway right after "
-                      "the service, so run again on a fresh stack")
+        warnings.warn(f"OOM report: attempt {attempt}: the container itself ended by SIGKILL (137; "
+                      "who sent it is not checked), so run again on a fresh stack")
         down = stack.down()
         assert down.returncode == 0, f"down before the next attempt: {down.stderr.strip()}"
     else:
-        pytest.fail(f"the kernel took the gateway in each of {KILLED_ATTEMPTS} attempts")
+        pytest.fail(f"the container ended by SIGKILL in each of {KILLED_ATTEMPTS} attempts")
 
 
 def note_attempt(stack_factory, tmp_path: Path) -> tuple[object, str, dict]:

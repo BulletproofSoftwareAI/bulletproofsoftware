@@ -136,3 +136,9 @@ def test_only_a_killed_container_runs_again(count, codes, outcome):
 def test_any_other_restart_fails(count, codes):
     with pytest.raises(AssertionError):
         oom_outcome.check_restarts(count, codes)
+
+
+def test_only_a_restart_excuses_a_failed_report_read():
+    with pytest.raises(AssertionError, match="never restarted"):
+        oom_outcome.check_restarts(0, [], "no answer: refused")
+    assert oom_outcome.check_restarts(1, [137], "no answer: refused") == "gateway"
