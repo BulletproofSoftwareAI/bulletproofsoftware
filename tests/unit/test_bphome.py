@@ -637,11 +637,14 @@ def test_home_is_read_only(home):
     # Task 3.2 (spec 2.2 b): a form post is taken on exactly these paths, by the exact
     # path; every other method there, and a post on any other spelling, is still 405.
     # Task 5.2 adds the fourth, an approval or a denial, POST only like /logout; the PRD page
-    # adds two (tests/unit/test_bphome_prd_page.py).
+    # adds two (tests/unit/test_bphome_prd_page.py) and the Design page three
+    # (tests/unit/test_bphome_design_page.py).
     assert home_app.FORM_METHODS == {"/setup": ("GET", "HEAD", "POST"),
                                      "/login": ("GET", "HEAD", "POST"), "/logout": ("POST",),
                                      "/approvals/decide": ("POST",),
-                                     "/prd/save": ("POST",), "/prd/approve": ("POST",)}
+                                     "/prd/save": ("POST",), "/prd/approve": ("POST",),
+                                     "/design/save": ("POST",), "/design/images": ("POST",),
+                                     "/design/decide": ("POST",)}
     for path, allowed in home_app.FORM_METHODS.items():
         for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             r = client.request(method, path)
@@ -730,8 +733,8 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
             assert re.findall(r"<iframe\b[^>]*>", html) == [
                 f"<iframe class=\"component\" src=\"{home_app.FRAMES[path]}\" title=\"{dict(home_app.NAV)[path]}\" "
                 "referrerpolicy=\"same-origin\">"], path
-        # The PRD page speaks of a document's versions, not of the suite's.
-        assert "version" not in lower or path == home_app.PRD_PATH, path
+        # The PRD and the Design page speak of a document's versions, not of the suite's.
+        assert "version" not in lower or path in (home_app.PRD_PATH, home_app.DESIGN_PATH), path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower
         # Every navigation entry is a link to its own path on this origin.
         for nav_path, label in home_app.NAV:
@@ -798,10 +801,11 @@ def test_every_other_panel_tells_the_truth(home):
     # mocked view of a tool still to come (the owner's ruling W24:
     # tests/unit/test_bphome_previews.py), or Code hardener's own summary
     # (tests/unit/test_bphome_codehardener.py), or the PRD tool
-    # (tests/unit/test_bphome_prd_page.py). None is a placeholder; none says "not installed".
+    # (tests/unit/test_bphome_prd_page.py), or the Design tool
+    # (tests/unit/test_bphome_design_page.py). None is a placeholder; none says "not installed".
     assert {path for path, _ in home_app.NAV} == {
         "/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project", *home_app.FRAMES,
-        *home_app.PREVIEWS, home_app.CODEHARDENER_PATH, home_app.PRD_PATH}
+        *home_app.PREVIEWS, home_app.CODEHARDENER_PATH, home_app.PRD_PATH, home_app.DESIGN_PATH}
     for path, label in home_app.NAV:
         view = client.get(path)
         assert view.status_code == 200, path
@@ -827,7 +831,9 @@ def test_every_other_panel_tells_the_truth(home):
 # to this origin; a form that posts anywhere else is still blocked by the browser.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 PAGE_CSP = {"/terminal": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; "
-                         "frame-ancestors 'self'; base-uri 'none'; form-action 'self'"}
+                         "frame-ancestors 'self'; base-uri 'none'; form-action 'self'",
+            # An uploaded image, opened by itself, may load and run nothing.
+            "/design/image": "default-src 'none'; frame-ancestors 'none'; sandbox"}
 
 
 def test_every_response_carries_the_strict_csp(home):
@@ -1647,17 +1653,17 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
 def test_prd_and_design_are_staged_in_the_navigation():
     """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
     navigation entries now, after Documentation, with honest pages; the tools come after the
-    four real pages. The PRD page is a real tool now: tests/unit/test_bphome_prd_page.py. The
-    Design and Economics views are mocked up (the owner's ruling W24):
+    four real pages. Both are real tools now: tests/unit/test_bphome_prd_page.py and
+    test_bphome_design_page.py. The Economics view is mocked up (the owner's ruling W24):
     tests/unit/test_bphome_previews.py; Code hardener shows its own summary (the owner's
     ruling, 2026-11-30): tests/unit/test_bphome_codehardener.py."""
     paths = [path for path, _ in home_app.NAV]
     assert paths.index("/prd") == paths.index("/docs") + 1
     assert paths.index("/design") == paths.index("/prd") + 1
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
-    for path in ("/design", "/economics"):
-        assert path in home_app.PREVIEWS, path
+    assert "/economics" in home_app.PREVIEWS
     assert home_app.PRD_PATH == "/prd" not in home_app.PREVIEWS
+    assert home_app.DESIGN_PATH == "/design" not in home_app.PREVIEWS
     assert home_app.CODEHARDENER_PATH == "/codehardener" not in home_app.PREVIEWS
     caddy = (REPO_ROOT / "images/front/rootfs/etc/caddy/Caddyfile").read_text()
     home_line = next(line for line in caddy.splitlines() if "@home path" in line).split()

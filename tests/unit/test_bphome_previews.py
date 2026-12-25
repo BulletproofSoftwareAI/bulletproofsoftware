@@ -24,9 +24,9 @@ TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
 LABEL = "Preview · sample data"
 # Every template that draws a preview, named here so none is missed.
 # Code hardener is no preview since the owner's ruling of 2026-11-30: its view and panel show
-# Code Hardener's own summary (tests/unit/test_bphome_codehardener.py). PRD is a tool of its own
-# (tests/unit/test_bphome_prd_page.py).
-PREVIEW_TEMPLATES = ("design.html", "economics.html",
+# Code Hardener's own summary (tests/unit/test_bphome_codehardener.py). PRD and Design are tools of
+# their own (tests/unit/test_bphome_prd_page.py, test_bphome_design_page.py).
+PREVIEW_TEMPLATES = ("economics.html",
                      "preview_activity.html", "preview_economics.html", "preview_services.html")
 # The System view's service cards (one template, included by system.html), each under its
 # service's own anchor, the name of its light.
@@ -41,17 +41,13 @@ OLD_WORDS = ("Not built yet", "Release two", "Not connected in this build",
              "This tool is planned next", "This is part of release two")
 # A few lines of each view's sample data, as the landing page has them.
 SAMPLES = {
-    "/design": ("Card details", "3-D Secure", "Card declined", "Order paid",
-                "Review of “Card declined”", "Critic",
-                "The retry message should say the card was not charged", "Components"),
     "/economics": ("Value delivered this month", "$212", "notional API cost avoided this month",
                    "Local model", "By project", "Share of this month's value delivered",
                    "Notional API cost avoided, by agent", "4 agents · $212 avoided in all",
                    "Tasks this month", "Anomalies"),
 }
 # (view, panel): the count its header states, which is the number of rows its first list has.
-COUNTS = {("/design", "design-review"): 3, ("/design", "design-components"): 4,
-          ("/economics", "econ-agents"): 4,
+COUNTS = {("/economics", "econ-agents"): 4,
           ("/system", "svc-runtime-security"): 5, ("/system", "svc-a2a-gateway"): 4}
 
 
@@ -157,7 +153,7 @@ def test_the_preview_styles_use_only_the_theme_tokens():
     assert "  .preview .rows .src{width:84px}" in re.search(
         r"@media \(max-width:820px\)\{(.*?)\n\}", CSS, re.S).group(1)
     for selector in (".sample{", ".chip{", '.chip[data-kind="hold"]{', '.chip[data-kind="blue"]{',
-                     ".btn{", '.btn[data-kind="go"]{', ".preview .rows li{", ".frames{", ".mock{",
+                     ".btn{", '.btn[data-kind="go"]{', ".preview .rows li{",
                      ".btn:disabled{", '.btn[data-kind="go"]:disabled{'):
         assert selector in rules, selector
     assert "background:var(--hold-wash);color:var(--hold)" in rules

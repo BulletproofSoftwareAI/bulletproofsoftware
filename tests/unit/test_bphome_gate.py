@@ -499,11 +499,14 @@ def test_auth_answers_never_depend_on_request_headers():
     locations = set(re.findall(r'"location": ([A-Za-z_.]+)', app_code))
     # Task 5.2: a decision lands back on the approvals view, a constant too.
     assert locations == {"location", "SETUP_PATH", "LOGIN_PATH", "AFTER_SIGN_IN",
-                         "APPROVALS_PATH", "prdpage.address"}, locations
+                         "APPROVALS_PATH", "prdpage.address", "designpage.address"}, locations
     # The PRD page lands on the document that was saved: a constant and that record's id, which
     # the home app made (tests/unit/test_bphome_prd.py), never the text of a request.
     page_code = (REPO_ROOT / "home" / "bphome" / "prdpage.py").read_text()
     assert '    return f"/prd?id={doc.id}"\n' in page_code
+    # And the Design page likewise.
+    page_code = (REPO_ROOT / "home" / "bphome" / "designpage.py").read_text()
+    assert '    return f"/design?id={doc.id}"\n' in page_code
     assert home_app.APPROVALS_PATH == "/approvals"
     assert home_app.AFTER_SIGN_IN == "/"
     assert "next" not in re.findall(r'form\["([a-z0-9_]+)"\]', app_code)

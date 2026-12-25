@@ -1,6 +1,7 @@
-/* prd.js: the PRD editor (docs/design/prd-tool.md). The page works without it, by form posts.
+/* prd.js: the editor of a PRD and of a design (docs/design/prd-tool.md, design-tool.md). The pages
+ * work without it, by form posts.
  *
- * With it the preview follows the typing: the form is posted to /prd/save with step=preview, which
+ * With it the preview follows the typing: the form is posted to its own address with step=preview, which
  * stores nothing, and the preview of the answer takes the place of the old one. The markup is the
  * server's (bphome/markdown.py), never built here. A chosen file is read into the text field by
  * the browser and sent only with the form.
@@ -16,13 +17,14 @@
   var text = document.getElementById("prd-text");
   var status = document.getElementById("prd-status");
   var file = document.getElementById("prd-file");
+  var home = form.getAttribute("action").replace("/save", ""); // "/prd" or "/design"
   var limit = Number(form.getAttribute("data-bytes"));
   var first = text.value;
   var timer = null;
   var turn = 0;
   // An answer that shows typed text again (a refusal, or a preview by a form post) holds text
   // that is not saved.
-  var unsaved = window.location.pathname !== "/prd";
+  var unsaved = window.location.pathname !== home;
   var leaving = false;
 
   function say(line) {
@@ -70,7 +72,7 @@
 
   function save(button) {
     say("Saving");
-    window.fetch("/prd?new=import", { redirect: "manual" })
+    window.fetch(home + "?new=import", { redirect: "manual" })
       .then(function (answer) {
         if (answer.type === "opaqueredirect") {
           say("You are signed out. Sign in in another tab, then save again here. Your text is still here.");

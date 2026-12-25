@@ -1,0 +1,12 @@
+{# The exact text of one version, as it is placed in the project, with invisible characters drawn. #}
+{% extends "base.html" %}
+{% block main %}
+{% set at = "source" %}
+{% include "design_head.html" %}
+<div class="grid">
+<section class="panel c12" aria-labelledby="prd-source-title">
+<header><h2 id="prd-source-title">Version {{ version.n }}, exact text</h2><span class="sub push">{{ "{:,}".format(version.size) }} bytes</span></header>
+<pre class="prd-source" tabindex="0">{{ text }}</pre>
+</section>
+</div>
+{% endblock %}

@@ -47,6 +47,13 @@
 <p>{% if approved %}The approved version has to reach the Terminal first.{% else %}Approve a version, and the commands that start the Conductor from it appear here.{% endif %}</p>
 {% endif %}
 </section>
+<section class="panel" aria-labelledby="prd-designs-title">
+<header><h2 id="prd-designs-title">Designs</h2></header>
+{% if designs %}<ul class="design-links">{% for d in designs %}
+<li><a href="/design?id={{ d.id }}">{{ d.title }}</a> <span class="sub">{{ "version %d approved"|format(d.approved.version) if d.approved else "draft" }}</span></li>{% endfor %}
+</ul>{% else %}<p>No design is linked to this PRD.</p>{% endif %}
+<p><a href="/design?new=template&amp;prd={{ doc.id }}">Start a design for it</a></p>
+</section>
 <section class="panel" aria-labelledby="prd-checks-title">
 <header><h2 id="prd-checks-title">Sections</h2></header>
 {% include "prd_checks.html" %}

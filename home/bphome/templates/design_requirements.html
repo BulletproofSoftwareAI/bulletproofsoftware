@@ -1,0 +1,30 @@
+{# Which requirements of the linked PRD a design names (designpage.requirements). The words are
+   the PRD's own, shown as text. #}
+{% macro place(r) %}{% if r.at %}<a href="#{{ r.at }}">{{ r.section }}</a>{% else %}{{ r.section or "Before the first heading" }}{% endif %}{% endmacro %}
+{% if linked and linked.doc %}
+<p class="design-source">From the PRD <a href="/prd?id={{ linked.id }}">{{ linked.doc.title }}</a>{% if requirements.version %}, version {{ requirements.version }}, {{ "approved" if requirements.approved else "not approved" }}{% endif %}.</p>
+{% endif %}
+{% if requirements.state == "read" %}
+<div class="design-reqs" role="region" tabindex="0" aria-label="Requirements of the PRD">
+<table><thead><tr><th scope="col">Requirement</th><th scope="col">What the PRD asks</th><th scope="col">In this design</th></tr></thead>
+<tbody>
+{% for r in requirements.rows %}
+<tr data-met="{{ "yes" if r.met else "no" }}"><th scope="row">{{ r.id }}</th><td>{{ r.said }}</td><td>{% if r.met %}{{ place(r) }}{% else %}<b>Not named</b>{% endif %}</td></tr>
+{% endfor %}
+</tbody></table>
+</div>
+{% if requirements.rows|length < requirements.total %}<p class="prd-note">The first {{ requirements.rows|length }} of {{ requirements.total }} requirements are shown.</p>{% endif %}
+{% if requirements.extra %}
+<p class="prd-note">The design names {{ requirements.extra|length }} that the PRD does not have: {% for r in requirements.extra %}<b>{{ r.id }}</b> ({{ place(r) }}){{ "" if loop.last else ", " }}{% endfor %}.</p>
+{% endif %}
+<p class="sub">Named means that the design's text has the id. Whether it answers the requirement is for you to read.</p>
+{% elif requirements.state == "empty" %}
+<p>The PRD has no requirement ids such as FR-001, so there is nothing to compare.</p>
+{% elif requirements.state == "gone" %}
+<p class="prd-note">The linked PRD cannot be compared. {{ requirements.line }} To link another one, <a href="/design?id={{ doc.id }}&amp;view=edit">edit the design</a>.</p>
+{% else %}
+<p>No PRD is linked, so there is nothing to compare. <a href="/design?id={{ doc.id }}&amp;view=edit">Edit the design</a> to choose one.</p>
+{% endif %}
+{% if requirements.state in ("none", "gone") and requirements.named %}
+<p>This design names {% for r in requirements.named %}<b>{{ r.id }}</b> ({{ place(r) }}){{ "" if loop.last else ", " }}{% endfor %}.</p>
+{% endif %}

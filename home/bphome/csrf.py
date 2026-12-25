@@ -17,10 +17,12 @@ A form post is accepted only when three things hold; the routes of a later slice
    all, Sec-Fetch-Site: same-origin. A wrong Origin is never rescued by another header,
    and a header that arrives twice is refused.
 3. The body. Content-Type must be application/x-www-form-urlencoded (a charset=utf-8
-   parameter is allowed), the body at most 8 KiB of ASCII (``limit``: only the PRD
-   editor's form may be larger, prdpage.MAX_FORM), parsed by urllib.parse.parse_qs
-   with strict_parsing and at most 8 fields, each at most once and named. There is no
-   multipart parser in the image, on purpose (no python-multipart).
+   parameter is allowed), the body at most 8 KiB of ASCII (``limit``: only the
+   editors' forms may be larger, prdpage.MAX_FORM), parsed by urllib.parse.parse_qs
+   with strict_parsing and at most 8 fields (``most``: the design editor's form has 9),
+   each at most once and named. The one form
+   that is multipart brings a design's images; pictures.upload reads that shape and no
+   other (no python-multipart in the image, on purpose).
 
 read_body reads a form's body whole or not at all: Content-Length must be there, once, a
 plain number within the limit, and exactly that many bytes must arrive. Caddy relays the
@@ -298,7 +300,8 @@ def _is_form(content_type: object) -> bool:
     return parameter.strip().lower().replace(" ", "") in ("", "charset=utf-8")
 
 
-def parse_form(content_type: object, body: object, limit: int = MAX_BODY) -> dict[str, str]:
+def parse_form(content_type: object, body: object, limit: int = MAX_BODY,
+               most: int = MAX_FIELDS) -> dict[str, str]:
     """The fields of a URL-encoded form body, each name once; FormError otherwise."""
     if not _is_form(content_type):
         raise FormError(WRONG_TYPE)
@@ -309,7 +312,7 @@ def parse_form(content_type: object, body: object, limit: int = MAX_BODY) -> dic
     try:
         fields = urllib.parse.parse_qs(body.decode("ascii"), keep_blank_values=True,
                                        strict_parsing=True, encoding="utf-8", errors="strict",
-                                       max_num_fields=MAX_FIELDS)
+                                       max_num_fields=most)
     except ValueError:  # too many fields, a field without "=", bytes that are not UTF-8
         raise FormError(MALFORMED) from None
     if "" in fields:

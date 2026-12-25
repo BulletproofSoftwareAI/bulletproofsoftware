@@ -25,8 +25,8 @@ admin id the store's 22 characters), so it is still no text a client typed:
 
     <UTC time> bphome approval-approve id=<request id> by=<admin id> ip=<address>
 
-The PRD page's saves, approvals and withdrawals (prd.py) are written the same way, with the
-document's id, also 32 hex digits.
+The PRD page's and the Design page's saves, approvals and withdrawals (prd.py, design.py) are
+written the same way, with the document's id, also 32 hex digits.
 """
 
 from __future__ import annotations
@@ -82,11 +82,21 @@ PRD_REFUSED_CSRF = "prd-refused reason=csrf"
 PRD_REFUSED_MALFORMED = "prd-refused reason=malformed"
 PRD_REFUSED_CHANGED = "prd-refused reason=changed"
 PRD_REFUSED_NOT_SAVED = "prd-refused reason=not-saved"
+# The Design page's, the same way. An image added or removed is a version saved.
+DESIGN_SAVED = "design-saved"
+DESIGN_APPROVE = "design-approve"
+DESIGN_WITHDRAW = "design-withdraw"
+DESIGN_NOT_SAVED = "design-not-saved"
+DESIGN_REFUSED_CSRF = "design-refused reason=csrf"
+DESIGN_REFUSED_MALFORMED = "design-refused reason=malformed"
+DESIGN_REFUSED_CHANGED = "design-refused reason=changed"
+DESIGN_REFUSED_NOT_SAVED = "design-refused reason=not-saved"
 # The events whose line names the request or the document, and the admin
 # (write(..., rid=, by=)).
 DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED,
                        APPROVAL_NOT_SYNCED, PRD_SAVED, PRD_APPROVE, PRD_WITHDRAW,
-                       PRD_NOT_SAVED})
+                       PRD_NOT_SAVED, DESIGN_SAVED, DESIGN_APPROVE, DESIGN_WITHDRAW,
+                       DESIGN_NOT_SAVED})
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _ADMIN_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
@@ -98,7 +108,9 @@ EVENTS = frozenset({
     APPROVAL_REFUSED_MALFORMED, APPROVAL_REFUSED_STALE, APPROVAL_REFUSED_CHANGED,
     APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED, APPROVAL_NOT_SYNCED, PRD_SAVED,
     PRD_APPROVE, PRD_WITHDRAW, PRD_NOT_SAVED, PRD_REFUSED_CSRF, PRD_REFUSED_MALFORMED,
-    PRD_REFUSED_CHANGED, PRD_REFUSED_NOT_SAVED})
+    PRD_REFUSED_CHANGED, PRD_REFUSED_NOT_SAVED, DESIGN_SAVED, DESIGN_APPROVE, DESIGN_WITHDRAW,
+    DESIGN_NOT_SAVED, DESIGN_REFUSED_CSRF, DESIGN_REFUSED_MALFORMED, DESIGN_REFUSED_CHANGED,
+    DESIGN_REFUSED_NOT_SAVED})
 
 
 def client_ip(text: object) -> str:

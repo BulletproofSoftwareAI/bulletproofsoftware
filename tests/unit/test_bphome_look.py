@@ -267,6 +267,20 @@ FORMS = {
     "prd_document.html": [('<form method="post" action="/prd/approve" class="signoff">',
                            ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">',
                             '<button type="submit" name="decision" value="approve" class="action">'])],
+    "design_editor.html": [('<form method="post" action="/design/save" class="editor" id="prd-form" '
+                            'data-bytes="{{ limits.bytes }}">',
+                            ['<button type="submit" name="step" value="preview" class="prd-quiet" '
+                             'formnovalidate>',
+                             '<button type="submit" name="step" value="save" class="action">'])],
+    "design_document.html": [
+        ('<form method="post" action="/design/decide" class="signoff">',
+         ['<button type="submit" name="decision" value="remove" class="design-remove" '
+          'aria-label="Remove {{ i.name }}">']),
+        ('<form method="post" action="/design/images" enctype="multipart/form-data" '
+         'class="design-upload">', ['<button type="submit" class="prd-quiet">']),
+        ('<form method="post" action="/design/decide" class="signoff">',
+         ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">',
+          '<button type="submit" name="decision" value="approve" class="action">'])],
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 RECONNECT_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
@@ -281,17 +295,17 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
     # The theme script in base.html; Task 5.2: approvals.js, the live approvals list, on the
     # two pages that show it (overview.html, approvals.html); the Terminal page (M4 slice S9)
     # adds its own script, an ES module that imports ghostty-web (the owner's ruling W2); the
-    # Project page adds project.js, the keyboard for its progress chart, and the PRD editor
-    # prd.js. Every
+    # Project page adds project.js, the keyboard for its progress chart, and the editors of
+    # a PRD and of a design prd.js. Every
     # one a file of /static, the added ones deferred (a module is deferred by itself); no other
     # script file, no inline one.
     assert re.findall(r"<script\b[^>]*>", base, re.I) == ['<script src="/static/theme.js">']
     assert sorted(re.findall(r"<script\b[^>]*>", allt, re.I)) == sorted(
         ['<script src="/static/theme.js">'] + ['<script src="/static/approvals.js" defer>'] * 2
-        + ['<script src="/static/prd.js" defer>', '<script src="/static/project.js" defer>']
+        + ['<script src="/static/prd.js" defer>'] * 2 + ['<script src="/static/project.js" defer>']
         + ['<script type="module" src="/static/terminal.js">'])
     assert (len(re.findall(r"<script\b", allt, re.I))
-            == len(re.findall(r"</script>", allt, re.I)) == 6)
+            == len(re.findall(r"</script>", allt, re.I)) == 7)
     assert not re.search(r"<script\b[^>]*>[^<]", allt, re.I), "an inline script"
     found = {}
     buttons_in_forms = 0
@@ -305,22 +319,25 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
         for tag, body in forms:
             # Each form posts to this origin, carries its token, and labels what it asks.
             assert re.fullmatch(r'<form method="post" action="/(setup|login|logout|approvals/decide|'
-                                r'prd/save|prd/approve)" class="[a-z]+"'
-                                r'( id="prd-form" data-bytes="{{ limits.bytes }}")?>', tag), tag
+                                r'prd/save|prd/approve|design/save|design/decide)" class="[a-z]+"'
+                                r'( id="prd-form" data-bytes="{{ limits.bytes }}")?>', tag) or (
+                # The one form that carries files: the images of a design.
+                tag == '<form method="post" action="/design/images" '
+                       'enctype="multipart/form-data" class="design-upload">'), tag
             assert body.count('<input type="hidden" name="csrf" value="{{') == 1, (path.name, tag)
             for field in re.findall(r"<input\b[^>]*>", body):
                 if 'type="hidden"' in field:
                     continue
                 ident = re.search(r' id="([a-z0-9-]+)"', field)
                 assert ident and f'<label for="{ident.group(1)}">' in body, (path.name, field)
-                assert " autocomplete=" in field, (path.name, field)
+                assert " autocomplete=" in field or 'type="file"' in field, (path.name, field)
     assert found == FORMS
     # The only buttons outside a form are the theme switch, on the Terminal page (M4 slice
     # S9) Reconnect, which opens the page's one socket again and posts nothing, and the
     # disabled controls of the mocked views (W24), which carry the preview label.
     previews = [b for p in sorted(TEMPLATES.glob("*.html")) if "{{ sample }}" in p.read_text()
                 for b in re.findall(r"<button\b[^>]*>", p.read_text())]
-    assert previews and all(PREVIEW_BUTTON.fullmatch(b) for b in previews), previews
+    assert all(PREVIEW_BUTTON.fullmatch(b) for b in previews), previews
     assert sorted(re.findall(r"<button\b[^>]*>", allt)) == sorted(
         [THEME_BUTTON, RECONNECT_BUTTON] + previews
         + [b for forms in FORMS.values() for _, buttons in forms for b in buttons])

@@ -1,0 +1,14 @@
+{# The top of every page about one design: its title, where it belongs and the ways to look at it.
+   ``at`` is the page's own name. #}
+<div class="prd-head">
+<p><a href="/design">All designs</a></p>
+<h2>{{ doc.title }}</h2>
+<p class="sub">Project folder /work/{{ doc.folder }}</p>
+<nav class="picks" aria-label="This design">
+<a href="/design?id={{ doc.id }}"{% if at == "read" %} aria-current="page"{% endif %}>Read</a>
+<a href="/design?id={{ doc.id }}&amp;view=edit">Edit</a>
+{% if doc.versions|length > 1 %}<a href="/design?id={{ doc.id }}&amp;view=compare&amp;v={{ doc.latest.n }}"{% if at == "compare" %} aria-current="page"{% endif %}>Compare</a>{% endif %}
+<a href="/design?id={{ doc.id }}&amp;view=source"{% if at == "source" %} aria-current="page"{% endif %}>Exact text</a>
+{% if at == "read" %}<a class="prd-jump" href="#approval">Approval and build</a>{% endif %}
+</nav>
+</div>

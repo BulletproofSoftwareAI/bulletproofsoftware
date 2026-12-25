@@ -1,35 +1,55 @@
-{# The Design view (the owner's ruling W24: "Future developed tools should also be mocked up. That
-   is what a Demo is"): the tool as it will look, with fictional sample data, the same as the
-   landing page's Design view (governance's landing/welcome.html), and labelled as a preview. The
-   screens are drawn by the stylesheet, not loaded. Static: nothing on it is read from a service,
-   and nothing on it acts. #}
+{# The Design page (docs/design/design-tool.md): every design the dashboard keeps, how one reaches
+   the Conductor's architect, and what the running project's design gate holds. Titles and folders
+   are typed text, shown as text. #}
 {% extends "base.html" %}
 {% block main %}
-<div class="preview-lead" data-view="{{ current }}"><p class="lead">Screens and components, with their reviews.</p><span class="sample">{{ sample }}</span></div>
-<ul class="frames preview" aria-label="Screens">
-<li class="frame"><div class="mock" aria-hidden="true"><i class="m-bar"></i><i class="m-line"></i><i class="m-line short"></i><i class="m-field"></i><i class="m-field"></i><i class="m-btn"></i></div><b>Card details</b><span class="chip">Approved</span></li>
-<li class="frame"><div class="mock" aria-hidden="true"><i class="m-bar"></i><i class="m-box"></i><i class="m-line"></i><i class="m-btn"></i></div><b>3-D Secure</b><span class="chip">Approved</span></li>
-<li class="frame"><div class="mock" aria-hidden="true"><i class="m-bar"></i><i class="m-line"></i><i class="m-line short"></i><i class="m-note"></i><i class="m-btn"></i></div><b>Card declined</b><span class="chip" data-kind="hold">In review</span></li>
-<li class="frame"><div class="mock" aria-hidden="true"><i class="m-bar"></i><i class="m-check"></i><i class="m-line"></i><i class="m-line short"></i></div><b>Order paid</b><span class="chip" data-kind="blue">Draft</span></li>
+<div class="prd-lead"><p class="lead">Write how it should be built and look, approve one version, and give it to the Conductor with the PRD.</p>
+<nav class="picks" aria-label="Start a design"><a href="/design?new=import">Import a Markdown file</a><a class="action" href="/design?new=template">New design</a></nav></div>
+<div class="grid status">
+<section class="panel c8" aria-labelledby="design-list-title">
+<header><h2 id="design-list-title">Designs</h2>{% if docs %}<span class="sub push">{{ docs|length }}</span>{% endif %}</header>
+{% if damaged %}<p class="alert" role="alert">{{ damaged }} design{{ '' if damaged == 1 else 's' }} cannot be read: the record is damaged. Restore the dashboard's data from a backup.</p>{% endif %}
+{% if docs %}
+<ul class="prd-list">
+{% for d in docs %}
+<li><a href="/design?id={{ d.id }}">{{ d.title }}</a>
+{% if d.state == "approved" %}<span class="chip">Version {{ d.approved.version }} approved</span>
+{% elif d.state == "changed" %}<span class="chip" data-kind="hold">Version {{ d.approved.version }} approved, version {{ d.latest.n }} is newer</span>
+{% else %}<span class="chip" data-kind="blue">Draft</span>{% endif %}
+<span class="sub">{% if d.prd in titles %}For the PRD <a class="design-for" href="/prd?id={{ d.prd }}">{{ titles[d.prd] }}</a>{% elif d.prd %}For a PRD that cannot be read{% else %}No PRD linked{% endif %}</span>
+<span class="sub">/work/{{ d.folder }}, version {{ d.latest.n }}, {{ d.latest.images|length or "no" }} image{{ "" if d.latest.images|length == 1 else "s" }}, saved {{ d.latest.saved[:16]|replace("T", " ") }} UTC</span></li>
+{% endfor %}
 </ul>
-<div class="grid">
-<section class="panel preview c7" data-panel="design-review" aria-labelledby="design-review-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="design-review-title">Review of “Card declined”</h2><span class="sub push">3 notes · 1 open</span></header>
-<ul class="rows">
-<li><span class="src">Critic</span><span class="txt">The retry message should say the card was not charged</span><span class="meta"><span class="chip" data-kind="hold">Open</span></span></li>
-<li><span class="src">Accessibility</span><span class="txt">Contrast passes; the error is announced to screen readers</span><span class="meta"><span class="chip">Passed</span></span></li>
-<li><span class="src">Product owner</span><span class="txt">Keep “Try another card” as the first action</span><span class="meta"><span class="chip">Done</span></span></li>
-</ul>
-<p class="pill-row"><button type="button" class="btn" data-kind="go" disabled title="Preview">Approve the screen</button><button type="button" class="btn" disabled title="Preview">Ask the agent for a variant</button></p>
+{% elif not damaged %}
+<div class="empty"><strong>No design yet</strong><p>Start from the template, import a Markdown file you already have, or open a PRD and start its design there.</p></div>
+{% endif %}
 </section>
-<section class="panel preview c5" data-panel="design-components" aria-labelledby="design-components-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="design-components-title">Components</h2><span class="sub push">4 in use</span></header>
-<ul class="rows">
-<li><span class="txt">Primary button</span><span class="meta">3 screens</span></li>
-<li><span class="txt">Text field</span><span class="meta">1 screen</span></li>
-<li><span class="txt">Warning notice</span><span class="meta">1 screen</span></li>
-<li><span class="txt">Success mark</span><span class="meta">1 screen</span></li>
-</ul>
+<div class="col c4">
+<section class="panel" aria-labelledby="design-how-title">
+<header><h2 id="design-how-title">From a design to a build</h2></header>
+<ol class="prd-steps">
+<li><b>Write.</b> Name the PRD's requirements where the design meets them. The page shows which ones are left.</li>
+<li><b>Approve.</b> One SHA-256 covers the text and every image. A later change is a new version that is not approved.</li>
+<li><b>Build.</b> In the Terminal, <code>bp-design</code> places the design in the project, and you name the file when you start the Conductor.</li>
+</ol>
 </section>
+<section class="panel" aria-labelledby="design-gate-title">
+<header><h2 id="design-gate-title">The running project's design gate</h2></header>
+{% if running.state == "run" %}
+<p>{{ running.title }} <span class="sub">/work/{{ running.folder }}, {{ running.word|lower }}</span></p>
+{% for g in running.gates %}
+<p><span class="chip" data-kind="{{ "blue" if g.kind == "wait" else g.kind }}">{{ g.result }}</span> {{ g.says }}</p>
+{% else %}
+<p>The exported project state names no design gate for this run.</p>
+{% endfor %}
+{% elif running.state == "empty" %}
+<p>No Conductor run yet.</p>
+{% else %}
+<p>{{ running.word }}{% if running.line %}. {{ running.line }}{% endif %}</p>
+{% endif %}
+<p class="prd-note">The gate's rules and their tests are not connected to this page. In the project's folder, read them in the Terminal:</p>
+<pre class="prd-cmd" tabindex="0"><code>cat .conductor/design.json</code></pre>
+</section>
+</div>
 </div>
 {% endblock %}
