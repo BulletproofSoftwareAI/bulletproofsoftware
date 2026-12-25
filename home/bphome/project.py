@@ -26,6 +26,7 @@ the page does not know (not rooted in GATE_STATUSES) is shown, in the neutral co
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -47,7 +48,16 @@ MAX_BODY = 512 * 1024
 MAX_ITEMS = 24
 MAX_SKIPPED = 10
 MAX_PROBLEMS = 10
+# The limits of the exporter's "progress" (docs/project-status-data.md).
+MAX_TASKS = 1000
+MAX_CHOICES = 50
+MAX_HOURS = 10_000
+MAX_TIME = 4102444800  # 2100-01-01
+TASK_STATES = ("done", "in_progress", "blocked", "failed", "todo", "skipped")
+RECORD_WAIT_S = 1  # the longest the band waits for the history to be written
 STALE_AFTER_S = 30
+RUN_LIVE_S = 86400  # a run that was last updated longer ago is not called live
+MAX_STEP = 24  # characters of a milestone's name on the track
 STALE_FIX = ("The band has not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
 TOKEN_FIX = ("The home app and the exporter hold different tokens. Run docker compose up -d "
@@ -103,6 +113,23 @@ def collapse(value: str) -> str:
     return "".join(out)
 
 
+class Redactions(list):
+    """The secret values with their written forms worked out once, for a summary of many
+    texts; text() takes it wherever it takes the plain list."""
+
+    def __init__(self, secrets: list[str]):
+        super().__init__(secrets)
+        self.forms = forms_of(secrets)
+
+
+def forms_of(secrets: list[str]) -> list[str]:
+    # A secret value may hold a tab or a line break: it is looked for as it is, before
+    # the spaces are collapsed, and as it reads once collapsed (the exporter has already
+    # collapsed the text it sends).
+    forms = {f for v in secrets if v for f in _forms(v) if f}
+    return sorted(forms | {c for f in forms if (c := collapse(f))}, key=len, reverse=True)
+
+
 def text(value, secrets: list[str], partial: bool = True) -> str:
     """One untrusted string: control, format and line-separator characters become
     spaces, secret values are redacted (and, unless partial is False, the beginning of
@@ -110,11 +137,7 @@ def text(value, secrets: list[str], partial: bool = True) -> str:
     it), at most 300 characters."""
     if not isinstance(value, str):
         raise ValueError("a text field is not a string")
-    # A secret value may hold a tab or a line break: it is looked for as it is, before
-    # the spaces are collapsed, and as it reads once collapsed (the exporter has already
-    # collapsed the text it sends).
-    forms = {f for v in secrets if v for f in _forms(v) if f}
-    forms = sorted(forms | {c for f in forms if (c := collapse(f))}, key=len, reverse=True)
+    forms = secrets.forms if isinstance(secrets, Redactions) else forms_of(secrets)
     raw = value[:MAX_TEXT * 4]
     for form in forms:
         raw = raw.replace(form, REDACTED)
@@ -126,7 +149,8 @@ def text(value, secrets: list[str], partial: bool = True) -> str:
     # to show it: the beginning of a secret at the end of any text goes as well.
     ended = clean.endswith("…")
     body = clean[:-1] if ended else clean
-    part = max((k for form in forms for k in range(MIN_PART, len(form))
+    part = max((k for form in forms if form[:MIN_PART] in body
+                for k in range(MIN_PART, len(form))
                 if body.endswith(form[:k])), default=0) if partial else 0
     if part:
         body = body[:-part] + REDACTED
@@ -206,8 +230,81 @@ def gate_of(gate: dict, secrets: list[str]) -> dict | None:
     return {"name": text(gate.get("name"), secrets) or UNNAMED, "value": word}
 
 
+def time_of(value) -> int | None:
+    if value is None:
+        return None
+    if type(value) is not int or not 0 <= value <= MAX_TIME:
+        raise ValueError("a time is not Unix seconds")
+    return value
+
+
+def hours_of(value) -> int | float | None:
+    if value is None:
+        return None
+    # NaN is in no range.
+    if type(value) not in (int, float) or not 0 <= value <= MAX_HOURS:
+        raise ValueError("an estimate is not a number of hours")
+    return value
+
+
+def progress_of(value, secrets: list[str]) -> dict:
+    """The status page's part of the summary, checked field by field; ValueError says what
+    is wrong. Every field is present in the result, and unknown ones are left out."""
+    if not isinstance(value, dict):
+        raise ValueError("progress is not an object")
+    listed = items(value.get("tasks"))
+    tasks = [{"id": optional_text(t.get("id"), secrets), "name": text(t.get("name"), secrets),
+              "state": t.get("state") if t.get("state") in TASK_STATES else "todo",
+              "area": optional_text(t.get("area"), secrets),
+              "hours": hours_of(t.get("estimate_hours")),
+              "started_at": time_of(t.get("started_at")),
+              "completed_at": time_of(t.get("completed_at")),
+              "blocked_reason": optional_text(t.get("blocked_reason"), secrets),
+              "blocked_since": time_of(t.get("blocked_since")),
+              "waiting_for": optional_text(t.get("waiting_for"), secrets)}
+             for t in listed[:MAX_TASKS]]
+    decisions = [{**{k: optional_text(d.get(k), secrets)
+                     for k in ("id", "status", "owner", "choice", "decided_by")},
+                  "text": text(d.get("text"), secrets), "open": d.get("open") is True,
+                  "blocking": d.get("blocking") is True, "date": time_of(d.get("date"))}
+                 for d in items(value.get("decisions", []))[:MAX_CHOICES]]
+    releases = [{"version": text(r.get("version"), secrets),
+                 "released_at": time_of(r.get("released_at")),
+                 "summary": optional_text(r.get("summary"), secrets)}
+                for r in items(value.get("releases", []))[:MAX_ITEMS]]
+    phases = [{**{k: optional_text(p.get(k), secrets) for k in ("label", "name")},
+               **{k: time_of(p.get(k)) for k in ("started_at", "completed_at")}}
+              for p in items(value.get("phases", []))[:MAX_ITEMS]]
+    plan = value.get("plan")
+    if plan is not None:
+        updated = plan.get("updated_at")
+        if type(updated) not in (int, float) or not 0 <= updated <= MAX_TIME:
+            raise ValueError("the plan's time is not a time")
+        plan = {"updated_at": updated}
+    total = max(len(listed), count(value.get("tasks_total")))
+    return {"tasks": tasks, "tasks_total": total,
+            "partial": value.get("partial") is True or total > len(tasks),
+            "decisions": decisions,
+            "decisions_total": max(len(decisions), count(value.get("decisions_total", 0))),
+            "releases": releases,
+            "releases_total": max(len(releases), count(value.get("releases_total", 0))),
+            "phases": phases, "plan": plan,
+            "unread": [k for k in ("decisions", "releases") if k in items(value.get("unread", []))],
+            "problems": [text(p, secrets) for p in items(value.get("problems", []))[:MAX_PROBLEMS]]}
+
+
+def optional_progress(value, secrets: list[str]) -> dict | None:
+    """progress, or None when the exporter sends none or one this version cannot read: the
+    band and the rest of the page work without it."""
+    try:
+        return progress_of(value, secrets)
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
 def normalize(doc, secrets: list[str]) -> dict:
     """The exporter's answer, checked field by field; ValueError says what is wrong."""
+    secrets = Redactions(secrets)
     if not isinstance(doc, dict) or doc.get("schema") != SCHEMA:
         raise ValueError(f"the answer is not a {SCHEMA} document")
     skipped = [{"folder": text(s["folder"], secrets), "reason": text(s["reason"], secrets)}
@@ -276,6 +373,7 @@ def normalize(doc, secrets: list[str]) -> dict:
         "decisions": decisions,
         "decisions_total": max(len(decisions or []), count(cur.get("decisions_total", 0))),
         "problems": [text(p, secrets) for p in items(cur.get("problems", []))[:MAX_PROBLEMS]],
+        "progress": optional_progress(cur.get("progress"), secrets),
     }
     return out
 
@@ -284,9 +382,10 @@ def normalize(doc, secrets: list[str]) -> dict:
 
 
 def band_source(store, cache: ProjectCache, clock=time.time, host: str = EXPORTER[0],
-                port: int = EXPORTER[1]) -> Source:
+                port: int = EXPORTER[1], history=None) -> Source:
     """The band's data, and the band's own entry (BAND_ENTRY): GET /v1/summary with the
-    token, through the exporter's gateway."""
+    token, through the exporter's gateway. Each good summary is then recorded in
+    ``history`` (projectstatus.ProjectHistory), which can neither fail nor delay the band."""
     from .probes import _first_line, http_get
     name = BAND_ENTRY
 
@@ -310,10 +409,14 @@ def band_source(store, cache: ProjectCache, clock=time.time, host: str = EXPORTE
             return {name: Result("red", f"{name}: GET /v1/summary answered {status}")}
         secrets = store.values()
         try:
-            summary = normalize(json.loads(body), secrets)
+            # In a thread: a summary of 1000 tasks takes long enough to hold up a page.
+            summary = await asyncio.to_thread(lambda: normalize(json.loads(body), secrets))
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             raise ProbeError(f"the exporter's answer was refused: {exc}") from None
         cache.summary, cache.fetched_at = summary, clock()
+        if history is not None and summary["current"]:
+            await asyncio.wait({asyncio.ensure_future(asyncio.to_thread(
+                history.record, summary["current"], cache.fetched_at))}, timeout=RECORD_WAIT_S)
         run = "a current run" if summary["current"] else "no run yet"
         return {name: Result("green", f"{name}: ok: the project-state exporter read "
                                       f"/work ({run})")}
@@ -342,13 +445,35 @@ def gate_kind(value: str) -> str:
     return next((kind for kind, words in GATE_KINDS.items() if root in words), "idle")
 
 
-def tasks_line(tasks: dict) -> list[str]:
-    parts = []
+def task_counts(tasks: list[dict]) -> dict[str, int]:
+    """How many tasks are in each state: the numbers of the band and of the status page."""
+    return {state: sum(1 for t in tasks if t["state"] == state) for state in TASK_STATES}
+
+
+def tasks_line(run: dict) -> list[str]:
+    """The band's counts, from the tasks the status page counts. An older exporter sends only
+    the lengths of the state file's lists, which miss what its task_queue says."""
+    if (progress := run.get("progress")) is not None:
+        counts = task_counts(progress["tasks"])
+        return [f"{counts[k]:,} {k}" for k in ("done", "blocked", "failed")] \
+            if progress["tasks"] else []
+    tasks, parts = run["tasks"], []
     for key, word in (("completed", "done"), ("blocked", "blocked"), ("failed", "failed")):
         t = tasks.get(key)
         if t is not None:
-            parts.append(f"{t['count']}{'+' if t['more'] else ''} {word}")
+            parts.append(f"{t['count']:,}{'+' if t['more'] else ''} {word}")
     return parts
+
+
+def short_milestone(name: str) -> str:
+    """A milestone's name as the track has room for: without a leading "Milestone 2:", up to
+    its first bracket or semicolon, and whole words of at most MAX_STEP characters."""
+    rest = re.sub(r"(?i)^\s*(?:milestone|phase|step)\s+\d\w*\s*:\s*", "", name)
+    short = re.split(r"[(\[{;]", rest, maxsplit=1)[0].strip() or name
+    if len(short) <= MAX_STEP:
+        return short
+    cut = short[:MAX_STEP]
+    return (cut.rsplit(" ", 1)[0] if " " in cut else cut[:-1]).rstrip(" ,.:-") + "\u2026"
 
 
 def band_view(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> dict:
@@ -384,10 +509,17 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
     cur = summary["current"]
     if cur is None:
         return {**view, "state": "empty", "word": "No run yet"}
-    gates = [{**g, "kind": gate_kind(g["value"])} for g in cur["gates"] or []]
-    return {**view, "state": "run", "word": "Live", "run": cur,
-            "title": cur["name"] or cur["folder"],
-            "age": age(now - cur["updated_at"]), "gates": gates,
+    # Drawn in plain words; what the state file records stays beside them.
+    gates = [{**g, "kind": gate_kind(g["value"]), "says": g["name"].replace("_", " "),
+              "result": g["value"].replace("_", " ")} for g in cur["gates"] or []]
+    since = now - cur["updated_at"]
+    old = since > RUN_LIVE_S
+    partial = cur.get("progress") is not None and cur["progress"]["partial"]
+    return {**view, "state": "run", "word": f"Last update {age(since)}" if old else "Live",
+            "run": cur, "title": cur["name"] or cur["folder"],
+            "age": None if old else age(since), "gates": gates,
+            "milestones": [{**m, "short": short_milestone(m["name"])}
+                           for m in cur["milestones"] or []],
             "gates_more": max(0, cur["gates_total"] - len(gates)),
             "milestones_more": max(0, cur["milestones_total"] - len(cur["milestones"] or [])),
             "decisions": cur["decisions"],
@@ -396,4 +528,4 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
             "decisions_unreadable": cur["decisions"] is None and any(
                 p.startswith("open_decisions:") for p in cur["problems"]),
             "decisions_more": max(0, cur["decisions_total"] - len(cur["decisions"] or [])),
-            "tasks": tasks_line(cur["tasks"])}
+            "tasks": tasks_line(cur), "tasks_label": "Listed tasks" if partial else "Tasks"}

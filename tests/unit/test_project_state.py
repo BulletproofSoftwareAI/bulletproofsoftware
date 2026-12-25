@@ -174,7 +174,7 @@ def test_the_scrubbed_real_state_file_is_summarized(ps, tmp_path):
     # Nothing outside call 15's fields (and W12's decisions) reaches the summary.
     assert set(cur) == {"folder", "updated_at", "name", "milestones", "milestones_total", "step",
                         "tasks", "gates", "gates_total", "decisions", "decisions_total",
-                        "problems"}
+                        "problems", "progress"}
 
 
 @pytest.mark.parametrize("decisions", [["a decision"], [{"id": "d1", "detail": "x"}], []])
@@ -487,8 +487,10 @@ def test_every_open_uses_nofollow_and_nonblock(ps, tmp_path, monkeypatch):
 
     monkeypatch.setattr(ps.os, "open", spy)
     ps.scan(tmp_path)
-    # /work, the folder to order the runs, the folder again to read, the file.
-    assert [name for name, _ in flags] == [tmp_path.name, "a", "a", STATE]
+    # /work, the folder to order the runs, the folder again to read, the file; then the
+    # current run's folder and its plan file, which need not exist.
+    assert [name for name, _ in flags] == [tmp_path.name, "a", "a", STATE, "a",
+                                           "project-plan.json"]
     for name, flag in flags:
         assert flag & os.O_NOFOLLOW and flag & os.O_NONBLOCK, (name, flag)
 

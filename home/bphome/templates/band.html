@@ -11,18 +11,19 @@
 {% if current == "/" %}<a class="open" href="/project" aria-label="Open Project">Open</a>{% endif %}
 </div>
 {% set run = band.run %}
-<p class="now">{% if run.step %}Now: {% if run.step.number is not none %}step {{ run.step.number }}{% if run.step.name %}, {% endif %}{% endif %}{{ run.step.name or "" }}{% if run.step.status %} ({{ run.step.status }}){% endif %}.{% else %}The state file names no current step.{% endif %} Last update {{ band.age }}.</p>
+<p class="now">{% if run.step %}Now: {% if run.step.number is not none %}step {{ run.step.number }}{% if run.step.name %}, {% endif %}{% endif %}{{ run.step.name or "" }}{% if run.step.status %} ({{ run.step.status }}){% endif %}.{% else %}The state file names no current step.{% endif %}{% if band.age %} Last update {{ band.age }}.{% endif %}</p>
 {% if run.milestones %}
-<ol class="track" aria-label="Milestones">
-{% for m in run.milestones %}
-<li data-state="{{ m.state }}"{% if m.state == "current" %} aria-current="step"{% endif %}><span class="node" aria-hidden="true">{% if m.state != "done" %}{{ m.label }}{% endif %}</span><span class="ms">{{ m.name }}</span><span class="vh"> ({{ said[m.state] }})</span></li>
+{# A shortened name: drawn short, read in full, and shown in full on hover and focus. #}
+<div class="track-box"><ol class="track" aria-label="Milestones">
+{% for m in band.milestones %}
+<li data-state="{{ m.state }}"{% if m.state == "current" %} aria-current="step"{% endif %}{% if m.short != m.name %} tabindex="0"{% endif %}><span class="node" aria-hidden="true">{% if m.state != "done" %}{{ m.label }}{% endif %}</span>{% if m.short == m.name %}<span class="ms">{{ m.name }}</span>{% else %}<span class="ms" aria-hidden="true">{{ m.short }}</span><span class="full">{{ m.name }}</span>{% endif %}<span class="vh"> ({{ said[m.state] }})</span></li>
 {% endfor %}
-</ol>
+</ol></div>
 {% if band.milestones_more %}<p class="cap">The state file plans {{ band.milestones_more }} more milestones than shown.</p>{% endif %}
 {% elif run.milestones is none %}
 <p class="cap">The state file plans no milestones.</p>
 {% endif %}
-{% if band.tasks %}<p class="counts">Tasks: {{ band.tasks|join(", ") }}</p>{% endif %}
+{% if band.tasks %}<p class="counts">{{ band.tasks_label }}: {{ band.tasks|join(", ") }}</p>{% endif %}
 {% if run.problems %}
 <ul class="problems">
 {% for p in run.problems %}
@@ -61,7 +62,7 @@
 {% if band.state == "run" and band.gates %}
 <ul>
 {% for g in band.gates %}
-<li><span class="gname">{{ g.name }}</span> <span class="stamp" data-kind="{{ g.kind }}">{{ g.value }}</span></li>
+<li><span class="gname"{% if g.says != g.name %} title="{{ g.name }}"{% endif %}>{{ g.says }}</span> <span class="stamp" data-kind="{{ g.kind }}"{% if g.result != g.value %} title="{{ g.value }}"{% endif %}>{{ g.result }}</span>{% if g.says != g.name or g.result != g.value %}<span class="vh"> (recorded as {{ g.name }}: {{ g.value }})</span>{% endif %}</li>
 {% endfor %}
 </ul>
 {% if band.gates_more %}<p class="cap">The state file records {{ band.gates_more }} more gates than shown.</p>{% endif %}

@@ -88,10 +88,11 @@ def test_band_shows_latest_run(home, tmp_path):
     assert band.count('<span class="vh"> (done)</span>') == 1
     assert band.count('<span class="vh"> (current)</span>') == 1
     assert band.count('<span class="vh"> (to come)</span>') == 9
-    assert f"Tasks: {len(doc['completed_tasks'])} done, 0 blocked, 0 failed" in band
-    gates = re.findall(r'<li><span class="gname">([^<]*)</span> <span class="stamp" '
-                       r'data-kind="([a-z]+)">([^<]*)</span></li>', band)
-    assert ("spec_alignment", "ok", "pass") in gates and ("post_qa", "wait", "pending") in gates
+    # 23 in completed_tasks and 7 finished ones that only task_queue has.
+    assert "Tasks: 30 done, 0 blocked, 0 failed" in band
+    gates = re.findall(r'<li><span class="gname"[^>]*>([^<]*)</span> <span class="stamp" '
+                       r'data-kind="([a-z]+)"[^>]*>([^<]*)</span>', band)
+    assert ("spec alignment", "ok", "pass") in gates and ("post qa", "wait", "pending") in gates
     # workflow_initiator holds free text, not a status: it is not a gate, and no chip stands
     # in for its text.
     assert "workflow_initiator" not in band and "Text 325" not in band
@@ -101,11 +102,27 @@ def test_band_shows_latest_run(home, tmp_path):
     assert "in this milestone" not in band
 
 
-def test_band_counts_say_when_a_list_is_longer_than_200(home, tmp_path):
+def test_band_counts_the_tasks_of_the_queue_as_the_status_page_does(home, tmp_path):
+    """The lists alone say 1 done and 0 blocked here; the queue has the rest."""
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "p", "completed_tasks": ["one"], "blocked_tasks": [],
+                        "task_queue": [{"id": "2", "name": "two", "status": "completed"},
+                                       {"id": "3", "name": "three", "status": "blocked"},
+                                       {"id": "4", "name": "four", "status": "pending"}]},
+        mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    for path in ("/", "/project"):
+        assert "Tasks: 2 done, 1 blocked, 0 failed" in band_of(client.get(path).text)[1]
+
+
+def test_band_counts_of_an_older_exporter_say_when_a_list_is_longer_than_200(home, tmp_path):
     client, collector, clock, _ = home
     put(tmp_path, "p", {"project_name": "p", "completed_tasks": ["t"] * 250,
                         "failed_tasks": [{"x": 1}]}, mtime=clock.t)
-    seed(home, scan(tmp_path))
+    doc = scan(tmp_path)
+    del doc["current"]["progress"]
+    seed(home, doc)
     run_round(collector)
     _, band = band_of(client.get("/").text)
     assert "Tasks: 200+ done, 1 failed" in band
@@ -170,6 +187,91 @@ def test_band_lists_what_it_could_not_read(home, tmp_path):
     assert "Not read (1):" in band and "<li>broken: not valid JSON</li>" in band
 
 
+@pytest.mark.parametrize("ago, word", [(86400, "Live"), (86401, "Last update 1 day ago"),
+                                       (38 * 86400, "Last update 38 days ago")])
+def test_a_run_is_live_for_a_day_after_its_last_update(home, tmp_path, ago, word):
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "p"}, mtime=clock.t - ago)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    band = band_of(client.get("/").text)[1]
+    assert f'data-state="run">{word}</span>' in band and band.count("Last update") == 1
+
+
+@pytest.mark.parametrize("name, short", [
+    ("Plan", None),
+    ("Plan (BRD, design; two reviews)", "Plan"),
+    ("Build; then test", "Build"),
+    ("Gate [owner]", "Gate"),
+    ("Release and hand over the finished product", "Release and hand over…"),
+    ("(all) of it", None),
+    ("x" * 40, "x" * 23 + "…"),
+    ("Exactly twenty-four chars", "Exactly twenty-four…"),
+    ("Exactly twenty-four char", None),
+    ("Milestone 0: decisions and repo (three rulings)", "decisions and repo"),
+    ("Phase 12b: image", "image"), ("STEP 3 : Ship it", "Ship it"),
+    ("Phase 2:", None), ("Milestone reached: ship", None), ("Phase two", None)])
+def test_a_long_milestone_shows_its_short_name_and_keeps_the_full_one(home, tmp_path, name, short):
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "p", "milestones": [
+        {"id": 1, "name": name, "status": "in_progress"}]}, mtime=clock.t)
+    doc = scan(tmp_path)
+    doc["current"].update(milestones=[{"label": "1", "name": name, "state": "current"}],
+                          milestones_total=1)
+    seed(home, doc)
+    run_round(collector)
+    band = band_of(client.get("/").text)[1]
+    if short is None:
+        assert f'<span class="ms">{name}</span>' in band and 'class="full"' not in band
+    else:  # the short one is only drawn; the full one is read, and shown on hover and focus
+        assert f'<span class="ms" aria-hidden="true">{short}</span>' in band
+        assert f'<span class="full">{name}</span>' in band
+        assert re.search(r'<li [^>]*tabindex="0"', band)
+
+
+def test_gates_read_in_plain_words_and_keep_what_is_recorded(home, tmp_path):
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "p", "verification_status": {
+        "post_ciso": "advisory_pass_with_findings", "tests": "pass",
+        "a_\"b": "pass"}}, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    band = band_of(client.get("/").text)[1]
+    assert ('<li><span class="gname" title="post_ciso">post ciso</span> '
+            '<span class="stamp" data-kind="ok" title="advisory_pass_with_findings">'
+            'advisory pass with findings</span><span class="vh"> (recorded as post_ciso: '
+            'advisory_pass_with_findings)</span></li>') in band
+    assert ('<li><span class="gname">tests</span> <span class="stamp" data-kind="ok">pass</span>'
+            '</li>') in band
+    assert 'title="a_&#34;b"' in band
+
+
+def test_a_long_word_of_a_milestone_wraps_and_is_not_cut():
+    css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
+    rule = re.search(r"\.track \.ms\{([^}]*)\}", css)[1]
+    assert "overflow-wrap:anywhere" in rule
+    assert not re.search(r"ellipsis|overflow:hidden|line-clamp|height:\d+px", rule)
+
+
+def test_the_hidden_words_of_the_track_have_a_fixed_left_edge():
+    """The track's box, not the track that scrolls, holds its absolutely placed words. Without
+    a left edge each stays beside its own step, and the band is as wide as the whole track
+    (2087 px in 368: tests/container/test_browser.py, 2026-12-24)."""
+    css = re.sub(r"/\*.*?\*/", "", (Path(home_app.STATIC_DIR) / "bphome.css").read_text(),
+                 flags=re.S)
+    for name in ("full", "vh"):
+        rules = [body for selectors, body in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+                 if f".track .{name}" in [one.strip() for one in selectors.split(",")]]
+        assert any(re.search(r"(?:^|;)left:0(?:;|$)", body) for body in rules), (name, rules)
+
+
+def test_the_gates_are_below_the_milestones_in_columns():
+    css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
+    band = re.search(r"\.panel\.band\{([^}]*)\}", css)[1]
+    assert "grid-template-columns:minmax(0,1fr);" in band
+    assert re.search(r"\.band \.gates ul\{[^}]*grid-template-columns:repeat\(auto-fill,", css)
+
+
 def test_band_checking_before_the_first_answer(home):
     client, _, _, _ = home
     state, band = band_of(client.get("/").text)
@@ -190,8 +292,10 @@ def test_no_stale_as_live(home, tmp_path):
     run_round(collector)
     good_at = clock.t
     state, band = band_of(client.get("/").text)
-    assert (state, "a week-old run" in band, "Last update 7 days ago." in band) == ("run", True, True)
-    assert "Stale" not in band
+    assert (state, "a week-old run" in band) == ("run", True)
+    assert '<span class="word" data-state="run">Last update 7 days ago</span>' in band
+    assert "Stale" not in band and "Live" not in band
+    assert band.count("Last update") == 1
     clock.t += 30
     assert band_of(client.get("/").text)[0] == "run"
     clock.t += 1

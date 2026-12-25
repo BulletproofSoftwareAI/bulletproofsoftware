@@ -42,8 +42,8 @@ Until today the design described a home page with one light per service and a li
 |           +--------------------------------------------------------------+
 | Overview  |  CURRENT PROJECT (dark band, the one bold element)           |
 | Project   |  name, tier, gate mode, what it is doing now                 |
-| Memory    |  milestone track o--O--o--o--o ...     | gates on this step   |
-| Code hard.|  steps in this milestone ====----      | passed / waiting     |
+| Memory    |  milestone track o--O--o--o--o ...                           |
+| Code hard.|  gates, in columns: name passed / name waiting               |
 | Compliance+------------------------------+-------------------------------+
 | Docs      |  Needs you                   |  Activity (whole suite)       |
 | Economics +--------------------+---------+-----------+---------------------+
@@ -112,6 +112,10 @@ The design treats the Claude agent as untrusted, and says services never read `/
 - It finds each `conductor-state.json` one level under `/work`, validates it against the kernel schema, and serves a fixed, small summary on the internal network behind a generated token.
 - It accepts both shapes of `open_decisions` (strings per the schema, objects in practice) and both task shapes.
 - Limits: files over 2 MB are skipped; every string is cut to 300 characters; at most 20 projects and 200 tasks are returned.
+- For the project status page it also sends the current project's tasks with their areas, estimates and times, its decisions, releases and phases, and reads the optional plan file `project-plan.json` beside the state file: at most 1000 tasks and 240 KiB. The format and its limits are in `docs/project-status-data.md`.
+- The home app compares each summary with the last one and keeps what changed in its own volume: one total per day (400 at most) and the last 200 events of each of up to eight projects (`home/bphome/projectstatus.py`). The page shows the days and events from there; it never shows an old summary as live.
+- The band and the page count the tasks with one function (`task_counts` in `home/bphome/project.py`), so their numbers agree. The band says "Live" only when the run's last update is at most a day old, else "Last update 38 days ago".
+- The Project page (`/project`, `home/bphome/projectpage.py`, `templates/project.html`) shows below the band: completion and the likely finish, what waits for whom, blockers, the progress and forecast chart, completion by area, a timeline, decisions, recent events and releases. It only shows; decisions are answered in the terminal. The charts are SVG drawn by the server. Each has a table of the same numbers, except the bar of tasks by state, whose legend has them. So the page needs no script and no change to the Content-Security-Policy; `static/project.js` only adds the arrow keys to the chart and takes "Show all" away where nothing is cut. When data is old, missing or incomplete the page says so and leaves out the numbers that would no longer be true. It does not predict time spent waiting for decisions, and says that beside the date.
 - The "current" project is the one updated most recently. A switcher lists the others.
 - The home app treats every field as text written by an untrusted agent: escaped on output, never rendered as markup, never turned into a link, never used to build a request.
 

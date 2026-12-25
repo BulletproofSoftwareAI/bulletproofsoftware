@@ -202,9 +202,9 @@ def test_band_shows_latest_run(stack):
     assert "Now: step 10, Step name (in_progress). Last update 3 h ago." in body
     states = re.findall(r'<li data-state="([a-z]+)"', body)
     assert states == ["done", "current"] + ["upcoming"] * 9, states
-    assert f"Tasks: {len(doc['completed_tasks'])} done, 0 blocked, 0 failed" in body
-    assert ('<span class="gname">spec_alignment</span> <span class="stamp" data-kind="ok">'
-            'pass</span>') in body
+    assert "Tasks: 30 done, 0 blocked, 0 failed" in body  # completed_tasks and task_queue
+    assert ('<span class="gname" title="spec_alignment">spec alignment</span> '
+            '<span class="stamp" data-kind="ok">pass</span>') in body
     # workflow_initiator holds free text, not a status: not a gate, and no chip for it.
     assert "workflow_initiator" not in body and "Text 325" not in body
     # The band is read for each page; the light is the collector's last round, which can
