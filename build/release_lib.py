@@ -9,6 +9,9 @@ Usage:
   release_lib.py sha256 FILE                       print the file's SHA-256
   release_lib.py sums DIR                          print "SHA-256  name" for every file in DIR
                                                    except SHA256SUMS itself, sorted by name
+  release_lib.py changelog FILE VERSION            print the date and text of VERSION's section
+                                                   ("## VERSION - YYYY-MM-DD") of a changelog;
+                                                   1 when there is not exactly one, or no text
   release_lib.py trivy-verdict REPORT              0 when an operating system was detected and
                                                    there is no finding; else 1, findings printed
   release_lib.py sbom-check SBOM                   0 when the SPDX document lists a package
@@ -143,6 +146,32 @@ def cmd_sums(args: list[str]) -> int:
         raise InputError(f"cannot list {args[0]}: {exc}") from None
     for path in files:
         print(f"{sha256_file(str(path))}  {path.name}")
+    return 0
+
+
+def cmd_changelog(args: list[str]) -> int:
+    if len(args) != 2:
+        raise InputError("changelog needs FILE and VERSION")
+    path, version = args
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise InputError(f"{path} could not be read") from exc
+    head = re.compile(rf"## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})\s*")
+    found = [(i, m[1]) for i, line in enumerate(lines) if (m := head.fullmatch(line))]
+    if len(found) != 1:
+        print(f"{len(found)} sections named \"## {version} - YYYY-MM-DD\"", file=sys.stderr)
+        return 1
+    start, day = found[0]
+    body = []
+    for line in lines[start + 1:]:
+        if line.startswith("## "):
+            break
+        body.append(line)
+    if not any(line.strip() and not line.startswith("#") for line in body):
+        print(f"the section of {version} is empty", file=sys.stderr)
+        return 1
+    print(f"Released {day}.\n\n" + "\n".join(body).strip())
     return 0
 
 
@@ -668,7 +697,7 @@ def cmd_placeholder_allow(args: list[str]) -> int:
 
 
 COMMANDS = {"digests": cmd_digests, "state": cmd_state, "sha256": cmd_sha256,
-            "sums": cmd_sums,
+            "sums": cmd_sums, "changelog": cmd_changelog,
             "trivy-verdict": cmd_trivy_verdict, "sbom-check": cmd_sbom_check,
             "licences": cmd_licences, "junit-passed": cmd_junit_passed,
             "manifest-digest": cmd_manifest_digest, "docker-login": cmd_docker_login,
