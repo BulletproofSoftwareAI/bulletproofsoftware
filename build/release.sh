@@ -299,6 +299,18 @@ check_contexts() {
         printf '%s\n' "$_flagged" | sed 's/^[^ ]* /    hidden from git status: /' | head -n 20 >&2
         die "A tracked file under images/ or home/ is marked skip-worktree or assume-unchanged (listed above), so its edits would ship unseen; $1."
     fi
+    # git records no more of a mode than the owner's execute bit, so git status is silent about a
+    # checkout made under umask 077. The images copy the modes as they are, with root as the owner:
+    # their users could then not read a file or start a service (rebuild of 1.0.7, 2026-12-24).
+    _closed=$(for _top in images home; do
+        [ -d "$_top" ] || continue
+        find "$_top" \( -type d ! -perm -0055 \) -print \
+            -o \( -type f \( ! -perm -0044 -o -perm -0100 ! -perm -0011 \) \) -print || exit 1
+    done) || die "The modes of images/ and home/ could not be read."
+    if [ -n "$_closed" ]; then
+        printf '%s\n' "$_closed" | sed 's/^/    closed to other users: /' | head -n 20 >&2
+        die "images/ or home/ holds files that the images' users could not read or run (listed above); run 'chmod -R go+rX images home' here, then run this again."
+    fi
 }
 
 # check_private_file WHAT PATH: PATH is a readable regular file, neither a link nor reached

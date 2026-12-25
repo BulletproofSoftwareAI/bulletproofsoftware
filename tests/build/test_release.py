@@ -2662,6 +2662,43 @@ def test_a_skip_worktree_file_in_an_image_context_stops_preflight(world):
     assert run(world, "preflight").returncode == 0
 
 
+def test_a_file_the_images_users_could_not_read_stops_preflight(world):
+    """git keeps only the owner's execute bit, so git status is silent about a checkout made under
+    umask 077. The images copy those modes: on 2026-12-24 the workspace could not start its service."""
+    tracked = world.repo / git(world.repo, "ls-files", "--", "images").splitlines()[0]
+    mode = tracked.stat().st_mode & 0o777
+    folder = tracked.parent
+    folder_mode = folder.stat().st_mode & 0o777
+    assert run(world, "preflight").returncode == 0
+    for path, tight, right in ((tracked, 0o700 & mode, mode), (folder, 0o700, folder_mode)):
+        path.chmod(tight)
+        proc = run(world, "preflight")
+        path.chmod(right)
+        assert proc.returncode == 1
+        assert f"closed to other users: {path.relative_to(world.repo)}" in proc.stderr
+        assert "chmod -R go+rX images home" in proc.stderr
+    assert run(world, "preflight").returncode == 0
+
+
+def test_a_program_the_images_users_could_not_run_stops_preflight(world):
+    """Readable is not enough for a program: 0744 is 100755 to git, and only its owner can run it."""
+    name = "images/program-of-this-test"
+    program = world.repo / name
+    program.write_text("#!/bin/sh\n")
+    program.chmod(0o755)
+    git(world.repo, "add", "--", name)
+    git(world.repo, "commit", "-q", "-m", "a program")
+    git(world.repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    assert "closed to other users" not in run(world, "preflight").stderr
+    program.chmod(0o744)
+    proc = run(world, "preflight")
+    assert proc.returncode == 1
+    assert f"closed to other users: {name}" in proc.stderr
+    # The repair that the message names is enough.
+    subprocess.run(["chmod", "-R", "go+rX", "images"], cwd=world.repo, check=True)
+    assert "closed to other users" not in run(world, "preflight").stderr
+
+
 def test_an_ignored_file_stops_the_build_step_alone(world):
     """build can run without preflight; it checks the folders itself, before the build."""
     assert run(world, "preflight", "components").returncode == 0
