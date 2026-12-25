@@ -28,17 +28,17 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - The band says "Live" only when the run's last update is at most a day old; otherwise it says how long ago that was.
 - Milestones have short names, with the full name on hover and focus. Gates are below the milestones, in plain words.
 - **The workspace's conductor asks for failing tests before the code.** This came with conductor-kernel 0.3.0 and conductor-dev 1.7.0. Runs that passed before can be refused: on STANDARD, MAJOR and CRITICAL runs the security, privacy and acceptance rules need one test each that fails before the code is written. Only one run per folder is accepted, and the first state write of a run that is under way during the update is judged from phase 1, once. What you see and what to do is in the release notes of [conductor-kernel 0.3.0](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-kernel/releases/tag/conductor-kernel--v0.3.0) and [conductor-dev 1.7.0](https://github.com/BulletproofSoftwareAI/bulletproof-conductor-dev/releases/tag/conductor-dev--v1.7.0).
-- **A conductor run now has a token cap by default** (conductor-kernel 0.4.0 and conductor-dev 1.8.0; a STANDARD run 120M tokens). It shows an estimate first and warns at 80%. At the cap it saves its state and pauses: it is not failed, no gate is skipped, and the release gate refuses it until it is resumed. `/conduct resume --token-cap <n>` goes on, `--token-cap none` turns the cap off. `cost_tracking.budget_limit_usd` no longer stops a run.
+- **A conductor run now has a token cap by default** (conductor-kernel 0.4.0 and conductor-dev 1.8.0; a STANDARD run 120M tokens). Recorded STANDARD runs with older versions used 107M to 278M, so an ordinary run can reach it. It shows an estimate first where one exists, and warns at 80%. At the cap it saves its state and pauses: it is not failed, no gate is skipped, and the release gate refuses it until it is resumed. `/conduct resume --token-cap <n>` goes on, `--token-cap none` turns the cap off. `cost_tracking.budget_limit_usd` no longer stops a run.
 - **Deleting or retiring a memory now covers every copy of it** (memory 3.1.1). A copy that an earlier version already brought back stays visible after the update; the [release notes](https://github.com/BulletproofSoftwareAI/bulletproof-memory/releases/tag/v3.1.1) say how to find it.
 
 ### Fixed
 
-- The conductor's Gemini validation can start in the workspace. In 1.0.7 the install gate refused its command, so that review never ran there.
 - Terminal page: marked text no longer stays marked when you type or paste.
 - Terminal page: the screen gets shorter again after the window was tall, and it follows the last size when you drag the window.
 
 ### Good to know
 
+- The conductor's Gemini validation does not work in the workspace: its program is not installed there and Google's servers are not on the allowed list. It ends as ERROR, never as a pass.
 - The forecast needs hour estimates and finished work of the last 14 days, and does not predict time spent waiting for decisions.
 - When tasks cannot be told apart or not all can be read, the page says so and leaves out the percentage and the forecast.
 
