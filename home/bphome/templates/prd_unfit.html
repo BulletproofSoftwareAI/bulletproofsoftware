@@ -1,0 +1,5 @@
+{# The approved version's stored text is damaged (prdpage.view): what that means, and the way out. #}
+<div class="alert" role="alert"><p>The stored text of version {{ doc.approved.version }}, the approved one, is damaged. In the Terminal, bp-prd can still accept the copy that it was given when you approved. Withdraw the approval to take that copy back, or restore the text from a backup.</p>
+<form method="post" action="/prd/approve" class="signoff"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="version" value="{{ doc.approved.version }}"><input type="hidden" name="sha" value="{{ doc.approved.sha256 }}">
+<button type="submit" name="decision" value="withdraw" class="prd-quiet">Withdraw the approval of version {{ doc.approved.version }}</button>
+</form></div>

@@ -14,7 +14,8 @@ edited here unless --replace is given, and takes away an image it placed that th
 no longer has. check takes the id and the SHA-256 from the dashboard's page, never from the project:
 they and the file's name must be those of an approval that is still valid. It exits 0 only when the
 project has exactly the approved files. The Conductor records nothing about a design, so check
-cannot say what it read.
+cannot say what it read. Any program that runs as the Terminal's user can fake what the Terminal
+shows; the dashboard's page is the place to trust for what is approved.
 """
 
 import base64

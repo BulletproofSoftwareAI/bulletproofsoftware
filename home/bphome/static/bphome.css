@@ -591,6 +591,7 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .prd-hash code{display:block;margin-top:4px;padding:6px 8px;overflow-wrap:anywhere}
 .signoff{margin:0}
 .signoff .prd-bar{margin-top:16px}
+.alert .signoff{margin-top:10px}
 .prd-cmd{margin:6px 0 0;border:1px solid var(--line);border-radius:8px;background:var(--line-2);padding:9px 11px;white-space:pre-wrap;overflow-wrap:anywhere;color:var(--ink)}
 .prd-cmd code{background:none;padding:0;user-select:all;-webkit-user-select:all}
 .prd-versions li{padding:9px 0 9px 12px;border-top:1px solid var(--line-2);font-size:14px}

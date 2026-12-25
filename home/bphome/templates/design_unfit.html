@@ -1,0 +1,5 @@
+{# The approved version's stored text or an image of it is damaged: prd_unfit.html for a design. #}
+<div class="alert" role="alert"><p>The stored text or an image of version {{ doc.approved.version }}, the approved one, is damaged. In the Terminal, bp-design can still accept the copy that it was given when you approved. Withdraw the approval to take that copy back, or restore the files from a backup.</p>
+<form method="post" action="/design/decide" class="signoff"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="version" value="{{ doc.approved.version }}"><input type="hidden" name="sha" value="{{ doc.approved.sha256 }}">
+<button type="submit" name="decision" value="withdraw" class="prd-quiet">Withdraw the approval of version {{ doc.approved.version }}</button>
+</form></div>

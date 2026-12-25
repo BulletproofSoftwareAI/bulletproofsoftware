@@ -21,6 +21,9 @@
   var file = document.getElementById("prd-file");
   var home = form.getAttribute("action").replace("/save", ""); // "/prd" or "/design"
   var limit = Number(form.getAttribute("data-bytes"));
+  var most = Number(text.getAttribute("data-lines"));
+  var fields = ["title", "folder", "note", "text"];
+  var choice = form.elements.prd; // only a design names a PRD
   var first = text.value;
   var opened = typed();
   var timer = null;
@@ -42,20 +45,49 @@
 
   // Every field that a save keeps.
   function typed() {
-    return JSON.stringify(["title", "folder", "prd", "note", "text"].map(function (name) {
-      return form.elements[name] && form.elements[name].value; // only a design names a PRD
-    }));
+    return JSON.stringify(fields.map(function (name) {
+      return form.elements[name].value;
+    }).concat(choice ? choice.value : []));
   }
 
   function dirty() {
     return unsaved || typed() !== opened;
   }
 
+  // Why the text is too large to send, or "". The front door answers a form that is much too large
+  // with a page that does not have the text.
+  function excess() {
+    if (new TextEncoder().encode(text.value).length > limit) {
+      return "The text is larger than " + limit / 1024 + " KiB. It is not sent, and it is still here. Shorten it.";
+    }
+    if (most && text.value.split("\n").length > most + 1) {
+      return "The text has more than " + most.toLocaleString("en") + " lines. It is not sent, and it is still here. Shorten it.";
+    }
+    return "";
+  }
+
+  // What is typed while a save waits would not be in it.
+  function lock(on) {
+    fields.forEach(function (name) {
+      form.elements[name].readOnly = on;
+    });
+    // A choice has no readOnly, and a disabled one is not sent: its other options go.
+    Array.from(choice ? choice.options : []).forEach(function (option) {
+      option.disabled = on && !option.selected;
+    });
+    file.disabled = on;
+  }
+
   function preview() {
     var mine = ++turn;
-    var body = new URLSearchParams(new FormData(form));
-    body.set("step", "preview");
+    var body;
     window.clearTimeout(timer);
+    if (excess()) {
+      say(excess());
+      return;
+    }
+    body = new URLSearchParams(new FormData(form));
+    body.set("step", "preview");
     say("Updating the preview");
     window.fetch(form.action, { method: "POST", body: body, redirect: "manual" })
       .then(function (answer) {
@@ -91,7 +123,7 @@
     window.clearTimeout(late);
     saving = false;
     leaving = false;
-    text.readOnly = false;
+    lock(false);
     step.remove();
     say(line);
   }
@@ -100,7 +132,12 @@
     if (saving) {
       return;
     }
+    if (excess()) {
+      say(excess());
+      return;
+    }
     saving = true;
+    lock(true);
     say("Saving");
     window.fetch(home + "?new=import", { redirect: "manual", signal: AbortSignal.timeout(SAVE_MS) })
       .then(function (answer) {
@@ -124,7 +161,6 @@
         step.value = "save";
         form.appendChild(step);
         leaving = true;
-        text.readOnly = true; // what is typed from here on would not be in the save
         form.submit();
         // Stopped, or not answered: the page is still here, and so is the text.
         late = window.setTimeout(function () {

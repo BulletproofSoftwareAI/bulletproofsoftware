@@ -952,7 +952,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             status = prdpage.STATUS.get(refused.kind, 400)
             if refused.fields is not None:  # a damaged version: the page leads to the others
                 return page("prd_damaged.html", PRD_PATH, dict(NAV)[PRD_PATH], request=request,
-                            status=status, **refused.fields)
+                            status=status, token=csrf.token(key, session[0]), **refused.fields)
             return prd_refused(refused.line, status,
                                want.id if refused.kind == "archived" else "")
         except StoreError:
@@ -1040,7 +1040,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             nonlocal recorded
             # Only now, once the store has found this very version, are the two fields known.
             log.write(f"prd-{form['decision']}", ip, now, rid=form["id"], by=session[1],
-                      version=int(form["version"]), sha256=form["sha"])
+                      version=int(form["version"].partition(" ")[0]), sha256=form["sha"])
             recorded = True
 
         try:
@@ -1084,7 +1084,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             status = designpage.STATUS.get(refused.kind, 400)
             if refused.fields is not None:  # a damaged version: the page leads to the others
                 return page("design_damaged.html", DESIGN_PATH, dict(NAV)[DESIGN_PATH],
-                            request=request, status=status, **refused.fields)
+                            request=request, status=status, token=csrf.token(key, session[0]),
+                            **refused.fields)
             return design_refused(refused.line, status,
                                   want.id if refused.kind == "archived" else "")
         except StoreError:
@@ -1237,7 +1238,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         def record() -> None:
             nonlocal recorded
             log.write(f"design-{form['decision']}", ip, now, rid=form["id"], by=session[1],
-                      version=int(form["version"]), sha256=form["sha"])
+                      version=int(form["version"].partition(" ")[0]), sha256=form["sha"])
             recorded = True
 
         try:

@@ -13,7 +13,7 @@
 <header><h2 id="design-remove-title">Delete this design?</h2></header>
 <p>{{ "Its only version is" if doc.versions|length == 1 else "All " ~ doc.versions|length ~ " versions are" }} removed from the dashboard. This cannot be undone. It was never approved, so no project got it from here.</p>
 {% endif %}
-<form method="post" action="/design/decide" class="signoff"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="version" value="{{ doc.latest.n }}"><input type="hidden" name="sha" value="{{ doc.latest.sha256 }}">
+<form method="post" action="/design/decide" class="signoff"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="version" value="{{ doc.latest.n }} {{ doc.folder }} {{ doc.title }}"><input type="hidden" name="sha" value="{{ doc.latest.sha256 }}">
 <div class="prd-bar">
 {% if doc.was_approved %}
 <button type="submit" name="decision" value="archive" class="action">Archive</button>

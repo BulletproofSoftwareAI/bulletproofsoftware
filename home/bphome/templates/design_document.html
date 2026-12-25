@@ -7,7 +7,7 @@
 {% include "design_head.html" %}
 {% set approved = doc.approved %}
 {% set this = approved and approved.version == version.n %}
-{% if not handed %}<p class="alert" role="alert">{% if approved and not doc.archived %}The approval is saved, but the approved version did not reach the Terminal. Restart the dashboard (docker compose restart bphome): it tries again when it starts.{% else %}The {{ "archived" if doc.archived else "withdrawn" }} version could not be taken back from the Terminal, where bp-design still accepts it. Restart the dashboard (docker compose restart bphome): it tries again when it starts.{% endif %}</p>{% endif %}
+{% if unfit %}{% include "design_unfit.html" %}{% elif not handed %}<p class="alert" role="alert">{% if approved and not doc.archived %}The approval is saved, but the approved version did not reach the Terminal. Restart the dashboard (docker compose restart bphome): it tries again when it starts.{% else %}The {{ "archived" if doc.archived else "withdrawn" }} version could not be taken back from the Terminal, where bp-design still accepts it. Restart the dashboard (docker compose restart bphome): it tries again when it starts.{% endif %}</p>{% endif %}
 <div class="grid status">
 <div class="col c8">
 <section class="panel" aria-labelledby="design-reqs-title">
@@ -80,9 +80,9 @@
 <li>Start Claude Code in that folder and give it this command{% if not commands.prd %}, with your own words in place of the brackets{% endif %}:<pre class="prd-cmd" tabindex="0"><code>{{ commands.start }}</code></pre></li>
 <li>At any time, compare the approval with the project's files:<pre class="prd-cmd" tabindex="0"><code>{{ commands.check }}</code></pre></li>
 </ol>
-<p class="prd-note">The Conductor has no option for a design file. It gets the file's name as part of the description, and it does not check or record the approval. Look at the architect's plan before you accept it. Commit <code>{{ commands.path }}</code>{% if commands.images %} and <code>{{ commands.images }}</code>{% endif %} with the code.</p>
+<p class="prd-note">The Conductor has no option for a design file. It gets the file's name as part of the description, and it does not check or record the approval. Look at the architect's plan before you accept it. A program in the Terminal can fake what the Terminal shows, <code>bp-design</code>'s answer included. What is approved is what this page says. Commit <code>{{ commands.path }}</code>{% if commands.images %} and <code>{{ commands.images }}</code>{% endif %} with the code.</p>
 {% else %}
-<p>{% if approved %}The approved version has to reach the Terminal first.{% else %}Approve a version, and the commands that place it in the project appear here.{% endif %}</p>
+<p>{% if unfit %}The approved version is damaged, so it cannot be built from here.{% elif approved %}The approved version has to reach the Terminal first.{% else %}Approve a version, and the commands that place it in the project appear here.{% endif %}</p>
 {% endif %}
 </section>
 {% endif %}

@@ -19,7 +19,7 @@ from . import markdown, pictures, prdpage, prdsections
 from .design import MAX_IMAGES, MAX_TOTAL, Design, Designs
 from .prd import MAX_BYTES, MAX_LINES, MAX_NOTE, MAX_TITLE, PrdRefused, Prds, _folder, _title
 from .prdpage import (_ID, _NUMBER, MAX_FORM, STATUS, STEPS, Asked, _rows,  # noqa: F401
-                      _whole)
+                      _unfit, _whole)
 from .store import StoreError
 
 SAVE_FIELDS = frozenset({"csrf", "step", "id", "base", "title", "folder", "prd", "note", "text"})
@@ -112,7 +112,8 @@ def view(designs: Designs, prds: Prds, want: Asked, prd: str, by: str) -> dict:
         return _document(designs, prds, doc, want, by)
     except PrdRefused as refused:
         if refused.kind == "damaged":
-            refused.fields = {"doc": doc, "line": refused.line, "whole": _whole(designs, doc)}
+            refused.fields = {"doc": doc, "line": refused.line, "whole": _whole(designs, doc),
+                              "unfit": _unfit(designs, doc)}
         raise
 
 
@@ -131,6 +132,7 @@ def _document(designs: Designs, prds: Prds, doc: Design, want: Asked, by: str) -
     read = reading(text)
     linked = link(prds, doc.prd)
     return {"doc": doc, "version": version, "by": by, "handed": designs.handed(doc),
+            "unfit": _unfit(designs, doc),
             "newest": version.n == doc.latest.n and doc.archived is None, "linked": linked,
             "commands": commands(doc, linked), "requirements": requirements(
                 prds, linked, text, read["headings"]),

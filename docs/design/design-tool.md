@@ -41,7 +41,9 @@ This compares ids. Whether the design answers a requirement is for the reader to
 ## Approval
 
 One SHA-256 covers the text and the names and bytes of all images, so an approval holds for exactly
-that version. It is refused when an image is damaged. On approval the dashboard writes
+that version. It is refused when an image is damaged. When the approved version is damaged later,
+its text or an image, the page says so and offers to withdraw the approval, which takes the
+handed-over copy back. On approval the dashboard writes
 `design-<id>.json`, with the text and the images, into the volume in which it already hands
 approved PRDs to the workspace.
 
@@ -53,6 +55,9 @@ In the Terminal, in the project's folder:
 - `bp-design check <id> <sha256> docs/design/<name>.md` ends with status 0 only when the project has
   exactly the approved files. The id and the SHA-256 come from the page's command, never from the
   project, where an agent can write every file.
+
+A program that runs as the Terminal's user can fake what the Terminal shows. The dashboard's page is
+the place to trust for what is approved.
 
 ## What the Conductor does with it
 

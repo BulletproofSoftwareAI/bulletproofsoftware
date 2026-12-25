@@ -87,8 +87,25 @@ def view(prds: Prds, want: Asked, by: str) -> dict:
         return _document(prds, doc, want, by)
     except PrdRefused as refused:
         if refused.kind == "damaged":
-            refused.fields = {"doc": doc, "line": refused.line, "whole": _whole(prds, doc)}
+            whole = _whole(prds, doc)
+            refused.fields = {"doc": doc, "line": refused.line, "whole": whole, "unfit":
+                              _stands(doc) and doc.approved.version not in whole}
         raise
+
+
+def _stands(doc: Prd) -> bool:
+    return doc.approved is not None and doc.archived is None
+
+
+def _unfit(prds: Prds, doc: Prd) -> bool:
+    """Whether the approved version is damaged, a design's images included. The workspace may still
+    have the copy that was handed over, which bp-prd and bp-design accept."""
+    try:
+        if _stands(doc):
+            prds._whole(doc, doc.approved.version)
+    except PrdRefused:
+        return True
+    return False
 
 
 def _whole(prds: Prds, doc: Prd) -> list[int]:
@@ -115,6 +132,7 @@ def _document(prds: Prds, doc: Prd, want: Asked, by: str) -> dict:
     if want.template == "prd_source.html":
         return {"doc": doc, "version": version, "text": markupsafe.Markup(markdown.text(text))}
     return {"doc": doc, "version": version, "by": by, "handed": prds.handed(doc),
+            "unfit": _unfit(prds, doc),
             "commands": commands(doc), **reading(text)}
 
 
@@ -259,11 +277,18 @@ def save(prds: Prds, form: dict[str, str], by: str, names: dict[str, str] = NAME
 
 
 def decide(prds: Prds, form: dict[str, str], by: str, record) -> Prd:
-    """Do what a form of prd_document.html or prd_remove.html asks: one of DECISIONS."""
-    if form["decision"] not in DECISIONS or not _NUMBER.fullmatch(form["version"]):
+    """Do what a form of prd_document.html or prd_remove.html asks: one of DECISIONS. The
+    question before a deletion or an archiving names the version as "<version> <folder> <title>"."""
+    number, _, rest = form["version"].partition(" ")
+    folder, _, title = rest.partition(" ")
+    asked_first = form["decision"] in ("delete", "archive")
+    if form["decision"] not in DECISIONS or not _NUMBER.fullmatch(number) \
+            or (not title if asked_first else number != form["version"]):
         raise PrdRefused(f"That is not a decision about a {prds.word}.")
-    rid, n, sha = form["id"], int(form["version"]), form["sha"]
+    rid, n, sha = form["id"], int(number), form["sha"]
     if form["decision"] == "approve":
         return prds.approve(rid, n, sha, by, record)
-    return {"withdraw": prds.withdraw, "delete": prds.delete, "archive": prds.archive,
-            "restore": prds.restore}[form["decision"]](rid, n, sha, record)
+    if asked_first:
+        remove = prds.delete if form["decision"] == "delete" else prds.archive
+        return remove(rid, n, sha, record, was=(title, folder))
+    return (prds.withdraw if form["decision"] == "withdraw" else prds.restore)(rid, n, sha, record)

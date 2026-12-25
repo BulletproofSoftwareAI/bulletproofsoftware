@@ -239,6 +239,19 @@ def test_a_document_that_was_never_approved_can_be_deleted(box):
     assert {p.name for p in (data / "prd").iterdir()} == {f"{kept.id}.json", f"{kept.id}.v0001.md"}
 
 
+def test_a_rename_after_the_question_is_asked_about_again(box):
+    prds = box[0]
+    doc = make(prds, "same")
+    now = save(prds, doc, "same", title="New title")
+    for how in ("delete", "archive"):
+        d = approve(prds, now) if how == "archive" else now
+        call = getattr(prds, how)
+        refused("changed", call, doc.id, 1, doc.latest.sha256, lambda: pytest.fail("logged"),
+                was=(doc.title, doc.folder))
+        assert prds.get(doc.id) == d
+    call(doc.id, 1, doc.latest.sha256, lambda: None, was=(now.title, now.folder))
+
+
 def test_a_document_that_was_approved_is_archived_and_can_come_back(box):
     prds, data, handover = box
     doc = approve(prds, make(prds))

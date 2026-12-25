@@ -38,7 +38,7 @@
 <header><h2 id="prd-text-label"><label for="prd-text">Text, in Markdown</label></h2><span class="sub push">Up to {{ limits.kib }} KiB</span></header>
 {% if kind == "import" %}<p class="hint">Choose the file above, or paste its text here.</p>{% endif %}
 {# The first line end after <textarea> is not part of its text (HTML), so a text may start with one. #}
-<textarea id="prd-text" name="text" spellcheck="true" autocomplete="off">
+<textarea id="prd-text" name="text" data-lines="{{ limits.lines }}" spellcheck="true" autocomplete="off">
 {{ text }}</textarea>
 </section>
 <section class="panel" id="preview" aria-labelledby="prd-preview-title">

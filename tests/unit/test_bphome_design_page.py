@@ -5,6 +5,7 @@ test_bphome_pictures.py, the Terminal's command in test_bp_design.py."""
 
 from __future__ import annotations
 
+import hashlib
 import html as htmllib
 import json
 import re
@@ -58,6 +59,8 @@ class Desk(Site):
             "content-type": kind, "origin": ORIGIN, **(headers or {})})
 
     def act(self, rid, version, sha, decision="approve", **headers):
+        if decision in ("delete", "archive") and " " not in str(version):
+            version = f"{version} shop Shop design"
         return self.post("/design/decide", {"id": rid, "version": str(version), "sha": sha,
                                             "decision": decision}, **headers)
 
@@ -489,10 +492,54 @@ def test_a_design_keeps_the_name_of_an_archived_prd(desk):
     rid = desk.design(prd=prd)
     sha = re.search(r'name="sha" value="([0-9a-f]{64})"', desk.get(f"?id={prd}"))[1]
     desk.decide(prd, 1, sha)
-    desk.decide(prd, 1, sha, "archive")
+    assert desk.decide(prd, "1 shop Shop PRD", sha, "archive").status_code == 303
     assert "For the PRD Shop PRD" in words(desk.page())
     page = desk.page(f"?id={rid}")
     assert "cannot be compared" not in words(page) and "--prd" not in page
     edit = desk.page(f"?id={rid}&view=edit")
     assert f'<option value="{prd}" selected>' in edit and "Shop PRD" in edit
     assert "Shop PRD" not in desk.page("?new=template"), "a new design is not offered it"
+
+
+def test_a_design_renamed_after_the_question_is_asked_about_again(desk):
+    rid = desk.design()
+    sha = desk.sha(rid)
+    asked = htmllib.unescape(re.search(r'name="version" value="([^"]*)"',
+                                       desk.page(f"?id={rid}&view=remove"))[1])
+    assert asked == "1 shop Shop design"
+    assert desk.write(rid=rid, base="1 shop - Shop design", title="Other").status_code == 303
+    assert desk.act(rid, asked, sha, "delete").status_code == 409
+    assert desk.act(rid, "1 ", sha, "delete").status_code == 400
+    assert desk.act(rid, "1 shop Other", sha).status_code == 400
+    assert desk.act(rid, 1, sha).status_code == 303
+    assert desk.act(rid, asked, sha, "archive").status_code == 409
+    assert desk.act(rid, "1 shop Other", sha, "archive").status_code == 303
+
+
+@pytest.mark.parametrize("part", ["text", "image"])
+def test_a_damaged_approved_version_can_be_withdrawn(desk, part):
+    rid = desk.design()
+    desk.send(rid, ("a.png", png()))
+    sha = desk.sha(rid)
+    assert desk.act(rid, 2, sha).status_code == 303
+    name = f"{rid}.v0002.md" if part == "text" else hashlib.sha256(png()).hexdigest()
+    (desk.data / "design" / name).write_text("tampered\n")
+    page = desk.page(f"?id={rid}", 503 if part == "text" else 200)
+    said = words(page)
+    assert "bp-design can still accept" in said
+    assert "Restart the dashboard" not in said and "bp-design place" not in said
+    form = re.search(r'<div class="alert".*?</form>', page, re.S)[0]
+    assert f'name="sha" value="{sha}"' in form and 'name="version" value="2"' in form
+    assert re.search(r'name="csrf" value="[^"]+"', form)
+    handed = desk.handover / f"design-{rid}.json"
+    assert handed.exists()
+    assert desk.act(rid, 2, sha, "withdraw").status_code == 303
+    assert not handed.exists()
+    assert "still accept" not in desk.page(f"?id={rid}", 503 if part == "text" else 200)
+
+
+def test_the_page_says_that_the_terminal_can_be_made_to_lie(desk):
+    rid = desk.design()
+    assert 'data-lines="10000"' in desk.page(f"?id={rid}&view=edit"), "prd.js measures a paste"
+    desk.act(rid, 1, desk.sha(rid))
+    assert "can fake what the Terminal shows" in words(desk.page(f"?id={rid}"))
