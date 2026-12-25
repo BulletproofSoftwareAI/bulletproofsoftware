@@ -1,0 +1,10 @@
+#!/bin/sh
+# agent-economics: the record of measured token use behind the dashboard's Economics page,
+# started (and restarted) by stack-gateway, the container's entrypoint (plan Revision 8,
+# call 1). /opt/bp/libexec/economics-serve listens on 127.0.0.1:5683, which the gateway relays
+# from :8180 for workspace (and bphome, for the light) only, and starts the component's API
+# behind it on 127.0.0.1:8097. Its credentials come from its own directory,
+# /secrets/agent-economics; every setting is a constant of the launcher.
+exec 2>&1
+cd /
+exec /opt/bp/libexec/economics-serve

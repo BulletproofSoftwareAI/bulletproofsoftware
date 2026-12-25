@@ -8,6 +8,8 @@
 # -python-services uid (7100 range).
 # Rows are added by each component task (step B of Revision 8): memory (the governance
 # HTTP, Task 2.2) 7500; memory-mcp (memory's MCP server for the terminal's Claude Code, F3)
-# 7501, the uid plan Revision 8, call 2 allocated to a later Node service.
+# 7501, the uid plan Revision 8, call 2 allocated to a later Node service; agent-economics
+# (the record of measured token use, v1.0.8) 7503.
 memory 7500
 memory-mcp 7501
+agent-economics 7503

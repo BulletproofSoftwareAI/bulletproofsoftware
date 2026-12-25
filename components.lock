@@ -76,12 +76,13 @@ containers = ["python-services"]
 build = "build/components/a2a-gateway.sh"
 
 [components.agent-economics]
-# 2026-11-28: v1.1.7 (standalone compose; no runtime dependency change); main 8ca47e6371c1
-# is ahead of the tag (git ls-remote).
+# 2026-12-25, for v1.0.8: v1.1.8, the first release the suite runs. The API listens on loopback
+# unless told otherwise; the npm packages are in agent-economics.npm-cooldown.
 repo = "BulletproofSoftwareAI/bulletproof-agent-economics"
-tag = "v1.1.7"
-commit = "d9a2ecdfe95d6ea2968c27bb81fdbe8952b80ca7"
+tag = "v1.1.8"
+commit = "2d5baff0e1653c5e3cef4c899932ba9a529b05ea"
 containers = ["node-services"]
+build = "build/components/agent-economics.sh"
 
 [components.authz-broker]
 # 2026-12-20: v0.5.0 (console behind a front door: AAB_CONSOLE_BASE_PATH, same-origin
