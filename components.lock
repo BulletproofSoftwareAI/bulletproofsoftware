@@ -140,7 +140,7 @@ containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
 [components.conductor-dev]
-# 2026-12-25, for v1.0.8: conductor-dev--v1.7.0 (needs conductor-kernel ^0.3.0).
+# 2026-12-25, for v1.0.8: conductor-dev--v1.8.0 (needs conductor-kernel ^0.4.0).
 # 2026-12-22, for v1.0.7: conductor-dev--v1.6.1.
 # 2026-12-10: conductor-dev--v1.2.14 (adopting or updating existing software defaults to the
 # MINOR tier; schemas/conductor-state.schema.json gains an optional tier_rationale; docs
@@ -152,12 +152,12 @@ build = "build/components/compliance.sh"
 # 2026-11-29: conductor-dev--v1.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-dev"
-tag = "conductor-dev--v1.7.0"
-commit = "28c7cf62c81481d1fa27a6502f20f719234920c1"
+tag = "conductor-dev--v1.8.0"
+commit = "cf60e9080b01ec076e8465fb91356499fec416f2"
 containers = ["workspace"]
 
 [components.conductor-kernel]
-# 2026-12-25, for v1.0.8: conductor-kernel--v0.3.0 (schemas/workflow-state.schema.json unchanged).
+# 2026-12-25, for v1.0.8: conductor-kernel--v0.4.0 (schemas/workflow-state.schema.json unchanged).
 # 2026-12-22, for v1.0.7: conductor-kernel--v0.2.17.
 # 2026-12-10: conductor-kernel--v0.2.13 (the dashboard-integration skill describes the shipped
 # integration, the BPS.ai Dashboard reading conductor-state.json; docs only, schemas/
@@ -168,8 +168,8 @@ containers = ["workspace"]
 # 2026-11-29: conductor-kernel--v0.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.3.0"
-commit = "60fb6bb10fc61c6e6f09c2f90cf5ae33a755b5a4"
+tag = "conductor-kernel--v0.4.0"
+commit = "0e51b9c67eecd3d99d8fd705569c09846e98ffc5"
 containers = ["workspace"]
 
 [components.context-guard]
@@ -267,7 +267,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "622a17720301a27143da0601895d4cbdc6be57f2"
+commit = "12ab36ad8612b312fbdec0a9abb70c7a13eb26b8"
 containers = ["workspace"]
 
 [components.memory]

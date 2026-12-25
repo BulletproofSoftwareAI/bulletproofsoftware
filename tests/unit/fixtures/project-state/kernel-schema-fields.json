@@ -1,7 +1,7 @@
 {
   "source": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
-  "tag": "conductor-kernel--v0.3.0",
-  "commit": "60fb6bb10fc61c6e6f09c2f90cf5ae33a755b5a4",
+  "tag": "conductor-kernel--v0.4.0",
+  "commit": "0e51b9c67eecd3d99d8fd705569c09846e98ffc5",
   "path": "schemas/workflow-state.schema.json",
   "note": "The properties the project-state exporter reads, copied verbatim from the kernel schema at the components.lock commit (git show COMMIT:PATH). tests/unit/test_project_state.py checks the exporter against them.",
   "properties": {

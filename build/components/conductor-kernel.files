@@ -33,6 +33,7 @@ docs/scan
 docs/security-pgp-public-key.asc
 docs/EFFICIENCY.md
 docs/RECORDED-RUNS.md
+docs/TOKEN-BUDGET.md
 docs/UNATTENDED.md
 # Left out on purpose; a file that is neither above nor here stops the build.
 !.github
