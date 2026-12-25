@@ -101,12 +101,18 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   (-node-services), and the workspace image carries only `/opt/bp/libexec/bp-memory-mcp`, the
   stdio command that connects to it through memory-mcp's gateway with bp's token. It is the
   one entry of the managed `allowedMcpServers` ([docs/trust.md](trust.md), "F3"). compliance's
-  part is not built: the workspace image stages only the marketplace and the seven plugins
-  above (`images/workspace/Dockerfile`). Until `bpc` is, the bulletproof-compliance plugin is
-  installed and enabled but records nothing. Since 0.3.0 its hook would announce and start an
-  install of `bpc` from github.com at every session start, which the terminal's egress refuses;
-  the image's own `/usr/local/bin/bpc-hook` keeps it quiet, and passes events on once a `bpc`
-  is installed. Typing `bpc` in a session still tries that install and says why it failed.
+  `bpc` command is in the workspace image, in an environment of its own (`/opt/bp/compliance/venv`,
+  built by `build/components/compliance.sh` with `client`: the same commit and package versions as
+  bpcd, without the server's packages). `/usr/local/bin/bpc` is a link to it, so `bpc report` and
+  `bpc dossier` work in the terminal and for the conductor without a download. The plugin brings a
+  launcher of its own, which would fetch `bpc` from github.com, and the terminal's egress refuses
+  that: at every start of the terminal `/opt/bp/libexec/bp-bpc-link` links the launcher's directory
+  to the image's `bpc`. What the image does not have: the optional `tsa` package, so `bpc verify`
+  reports RFC 3161 timestamps as not checked.
+  The plugin's hooks still record nothing: the compliance server's gateway admits only `front` and
+  `bphome`, and the terminal holds no token for it. `/usr/local/bin/bpc-hook` keeps them quiet, and
+  passes events on once a user has connected `bpc` to a server (`bpc connect`) or installed a `bpc`
+  of their own.
   Its MCP server (`bpc mcp`) is not in `allowedMcpServers`, so it is blocked, as
   context-guard's is.
 - **agent-economics.** Locked, with no compose service, build script or service directory

@@ -41,7 +41,8 @@
 # build/seed_marketplace.py refuses a staged commit, a plugin manifest or a marketplace
 # catalogue that disagrees with components.lock (through build/components/claude-seed.json,
 # its plan, which tests/unit/test_seed_marketplace.py keeps equal to the lock) and writes
-# /opt/bp/claude-seed; governance.sh builds the venv (pip lives only in this stage).
+# /opt/bp/claude-seed; governance.sh and compliance.sh build the venvs (pip lives only in this
+# stage).
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6 AS plugins
 
 ARG TARGETARCH
@@ -51,6 +52,16 @@ RUN --mount=type=bind,from=bpbuild,source=check_arch.sh,target=/tmp/bp-build/che
 RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp-build/install_wolfi_python.sh \
     --mount=type=bind,from=bpbuild,source=wolfi-workspace.lock,target=/tmp/bp-build/wolfi-workspace.lock \
     sh /tmp/bp-build/install_wolfi_python.sh /tmp/bp-build/wolfi-workspace.lock
+
+# compliance's bpc command at the components.lock commit, the same pin as -python-services'
+# (tests/build/test_compliance_build.py ties both to the lock; compliance.sh refuses any other
+# staged commit): the base package in a venv of its own, without bpcd's packages.
+ARG COMPLIANCE_COMMIT=0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6
+RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/compliance \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    umask 022 \
+ && sh /tmp/bp-build/components/compliance.sh /tmp/bp-src/compliance /opt/bp/compliance \
+      "$COMPLIANCE_COMMIT" /tmp/bp-build client
 
 # governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
 # to the lock and to the seed plan; governance.sh refuses any other staged commit).
@@ -152,15 +163,21 @@ COPY --from=bpgateway opt/bp/bin/healthcheck /opt/bp/bin/healthcheck
 # /opt/bp/libexec/bp-claude-plugins (rootfs) adds the marketplace and installs the seven as bp,
 # offline; the terminal's start (slice S9) runs it. /opt/bp/governance/venv: governance's
 # Python packages, hash-pinned; /usr/local/governance-venv, the path governance's hooks try
-# without any variable, is a link to it.
+# without any variable, is a link to it. /opt/bp/compliance/venv: bpc, compliance's command, and
+# its three packages; /usr/local/bin/bpc is a link to it. The seeded plugin's own launcher
+# (bin/bpc) uses it too, through the link /opt/bp/libexec/bp-bpc-link makes in bp's home at the
+# terminal's start, so neither downloads anything.
 COPY --from=plugins /opt/bp/claude-seed /opt/bp/claude-seed
 COPY --from=plugins /opt/bp/governance /opt/bp/governance
+COPY --from=plugins /opt/bp/compliance /opt/bp/compliance
 RUN --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     set -eu; \
     python3 -I -B /tmp/bp-build/seed_marketplace.py verify /opt/bp/claude-seed \
       /tmp/bp-build/components/claude-seed.json; \
-    mkdir -p /usr/local; \
+    mkdir -p /usr/local/bin; \
     ln -s /opt/bp/governance/venv /usr/local/governance-venv; \
+    ln -s /opt/bp/compliance/venv/bin/bpc /usr/local/bin/bpc; \
+    /usr/local/bin/bpc dossier --help >/dev/null; \
     /usr/local/governance-venv/bin/python3 -I -B -c 'import httpx, numpy, qdrant_client, yaml; \
 print("governance venv: yaml", yaml.__version__, "httpx", httpx.__version__, "numpy", numpy.__version__)'; \
     left=$(find /opt/bp/governance /opt/bp/claude-seed \( -name pip -o -name 'pip[0-9]*' \
@@ -194,6 +211,7 @@ RUN set -eu; \
     for f in /opt/bp/libexec/stack-gateway /opt/bp/libexec/stack-gateway-check \
              /opt/bp/libexec/run-bounded /opt/bp/bin/healthcheck \
              /opt/bp/libexec/bp-project-state /opt/bp/services/project-state/run \
+             /opt/bp/libexec/bp-bpc-link \
              /opt/bp/services/workspace/run /opt/bp/services/workspace/data/check; do \
       [ -f "$f" ] && [ ! -L "$f" ] && [ -x "$f" ] \
         || { echo "missing, a link or not executable: $f" >&2; exit 1; }; \

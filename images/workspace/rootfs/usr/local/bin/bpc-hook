@@ -1,9 +1,19 @@
 #!/bin/sh
-# bpc-hook, in the place the bulletproof-compliance plugin looks first. bpc is not part of this
-# image, and the terminal's egress refuses github.com, so the install the plugin's own hook
-# would start at every session start could not succeed. This one records nothing and says
-# nothing. When the plugin's launcher has installed bpc after all (the owner allowed it), the
-# event goes to that one.
-real="${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/bulletproof-compliance/active/bin/bpc-hook"
-[ -x "$real" ] && exec "$real" "$@"
+# bpc-hook, in the place the bulletproof-compliance plugin looks first: what the plugin's hook
+# runs at a session's start, after each tool call and at its end. The image has bpc
+# (/usr/local/bin/bpc), but the terminal has no way to the suite's compliance server (its gateway
+# admits front and bphome only, and bpc sends to https or localhost only) and holds no token for
+# it, so by default this records nothing and says nothing. The event goes on in two cases:
+# - the plugin's launcher installed a bpc of its own (the owner allowed it): to that one;
+# - the user connected bpc to a server (`bpc connect` wrote connections.json): to the image's.
+image=/opt/bp/compliance/venv
+own="${XDG_DATA_HOME:-${HOME:-/nonexistent}/.local/share}/bulletproof-compliance/active"
+# The launcher points "active" at the image's bpc too, once it has run (bp-bpc-link).
+if [ -x "$own/bin/bpc-hook" ] && [ "$(readlink -f "$own")" != "$image" ]; then
+	exec "$own/bin/bpc-hook" "$@"
+fi
+if [ -f "${BPC_CONFIG_DIR:-${HOME:-/nonexistent}/.config/bpc}/connections.json" ] &&
+	[ -x "$image/bin/bpc-hook" ]; then
+	exec "$image/bin/bpc-hook" "$@"
+fi
 exit 0

@@ -53,8 +53,8 @@ TTYD_ENV = {"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
             "SHELL": "/bin/bash"}
 STEP_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 # The constants of the run script, each on a line of its own; a test copy replaces them.
-RUN_CONSTANTS = ("BP_UID", "BP_GID", "STATE", "CHECK", "SEED", "PLUGINS", "MCP", "TTYD",
-                 "WORK")
+RUN_CONSTANTS = ("BP_UID", "BP_GID", "STATE", "CHECK", "SEED", "PLUGINS", "MCP", "BPC",
+                 "TTYD", "WORK")
 
 
 def load(path: Path, name: str):
@@ -94,18 +94,20 @@ def staged(tmp_path):
     fakes.mkdir()
 
     def make(uid: int | None = None, gid: int | None = None, check=(0, "workspace: ok\n"),
-             seed=(0, "", ""), plugins=(0, "", ""), mcp=(0, "", "")
-             ) -> tuple[Path, Path, Path]:
+             seed=(0, "", ""), plugins=(0, "", ""), mcp=(0, "", ""),
+             bpc=(0, "", "")) -> tuple[Path, Path, Path]:
         recorder(fakes / "check", "check", out, check[0], check[1])
         recorder(fakes / "seed", "seed", out, *seed)
         recorder(fakes / "plugins", "plugins", out, *plugins)
         recorder(fakes / "mcp", "mcp", out, *mcp)
+        recorder(fakes / "bpc", "bpc", out, *bpc)
         recorder(fakes / "ttyd", "ttyd", out)
         values = {"BP_UID": str(os.getuid() if uid is None else uid),
                   "BP_GID": str(os.getgid() if gid is None else gid),
                   "STATE": str(tmp_path / "state"), "CHECK": str(fakes / "check"),
                   "SEED": str(fakes / "seed"), "PLUGINS": str(fakes / "plugins"),
-                  "MCP": str(fakes / "mcp"), "TTYD": str(fakes / "ttyd"), "WORK": str(work)}
+                  "MCP": str(fakes / "mcp"), "BPC": str(fakes / "bpc"),
+                  "TTYD": str(fakes / "ttyd"), "WORK": str(work)}
         text = RUN.read_text()
         for key in RUN_CONSTANTS:
             line = re.search(rf"^{key}=(\S+)$", text, re.M)
@@ -163,21 +165,22 @@ def test_run_checks_seeds_installs_then_execs_ttyd_with_a_constant_argv_and_envi
     script, out, state = staged()
     proc = run_to_end(script)
     assert proc.returncode == 0, proc.stderr
-    check, seed, plugins, mcp, ttyd = (recorded(out, n)
-                                       for n in ("check", "seed", "plugins", "mcp", "ttyd"))
+    names = ("check", "seed", "plugins", "mcp", "bpc", "ttyd")
+    check, seed, plugins, mcp, bpc, ttyd = (recorded(out, n) for n in names)
     assert check["argv"] == ["--start"]
     work = str(Path(script).parent / "work")
     assert ttyd["argv"] == [*TTYD_ARGV, work, *TTYD_COMMAND]
     assert ttyd["env"] == TTYD_ENV, "ttyd's environment is not exactly the run script's constants"
     assert os.path.realpath(ttyd["cwd"]) == os.path.realpath(work)
-    for step in (seed, plugins, mcp):
+    for step in (seed, plugins, mcp, bpc):
         assert step["argv"] == [] and step["env"] == STEP_ENV
     assert (state / "phase").read_text() == "ready\n"
     assert (state / "seed").read_text() == "ok\n" and (state / "plugins").read_text() == "ok\n"
-    assert (state / "mcp").read_text() == "ok\n"
+    assert (state / "mcp").read_text() == "ok\n" and (state / "bpc").read_text() == "ok\n"
     assert stat.S_IMODE(state.stat().st_mode) == 0o700 and not (state / "stopped").exists()
-    # The order: the check, the seed, the plugins, memory's MCP server (F3), ttyd.
-    times = [(out / n).stat().st_mtime_ns for n in ("check", "seed", "plugins", "mcp", "ttyd")]
+    # The order: the check, the seed, the plugins, memory's MCP server (F3), bpc's link,
+    # ttyd.
+    times = [(out / n).stat().st_mtime_ns for n in names]
     assert times == sorted(times)
 
 
@@ -188,7 +191,7 @@ def test_run_makes_its_state_fresh_at_every_start(staged):
     (state / "claude").write_text("{}")
     assert run_to_end(script).returncode == 0
     assert sorted(p.name for p in state.iterdir() if not p.name.endswith((".out", ".err"))) == [
-        "mcp", "phase", "plugins", "seed"]
+        "bpc", "mcp", "phase", "plugins", "seed"]
     assert stat.S_IMODE(state.stat().st_mode) == 0o700
 
 
@@ -199,6 +202,7 @@ def test_without_claude_code_the_terminal_still_starts_and_the_plugins_wait(stag
     assert run_to_end(script).returncode == 0
     assert recorded(out, "seed") is not None and recorded(out, "plugins") is None
     assert recorded(out, "mcp") is None and recorded(out, "ttyd") is not None
+    assert recorded(out, "bpc") is not None, "bpc needs no Claude Code"
     assert (state / "plugins").read_text() == "skipped: Claude Code is not installed\n"
     assert (state / "mcp").read_text() == "skipped: Claude Code is not installed\n"
 
@@ -268,6 +272,7 @@ def test_run_reads_no_variable_and_never_passes_an_option_that_moves_ttyd():
     assert re.search(r"^SEED=/opt/bp/libexec/bp-claude-seed$", text, re.M)
     assert re.search(r"^PLUGINS=/opt/bp/libexec/bp-claude-plugins$", text, re.M)
     assert re.search(r"^MCP=/opt/bp/libexec/bp-claude-mcp$", text, re.M)
+    assert re.search(r"^BPC=/opt/bp/libexec/bp-bpc-link$", text, re.M)
     assert text.startswith("#!/bin/sh\n") and os.access(RUN, os.X_OK)
 
 
@@ -674,7 +679,7 @@ def answer(ck, settings, argv=(), capsys=None) -> tuple[int, str]:
 
 
 def ready(settings, aged: bool = True, seed="ok\n", plugins="ok\n", mcp="ok\n",
-          signed_in: bool = True):
+          bpc="ok\n", signed_in: bool = True):
     state = Path(settings.state)
     (state / "phase").write_text("ready\n")
     if aged:
@@ -683,6 +688,7 @@ def ready(settings, aged: bool = True, seed="ok\n", plugins="ok\n", mcp="ok\n",
     (state / "seed").write_text(seed)
     (state / "plugins").write_text(plugins)
     (state / "mcp").write_text(mcp)
+    (state / "bpc").write_text(bpc)
     if signed_in:
         Path(settings.credentials).write_text("not read by the check\n")
 
@@ -824,6 +830,8 @@ def test_another_listener_is_not_ttyd(ck, install, capsys, tmp_path):
      "workspace: the Bulletproof plugins are not installed: exited with code 1\n"),
     ("mcp", "failed: bp-claude-mcp: claude mcp add failed\n",
      "workspace: memory's MCP server is not registered: bp-claude-mcp: claude mcp add failed\n"),
+    ("bpc", "failed: bp-bpc-link: cannot make the link x\n",
+     "workspace: the compliance plugin's bpc is not set up: bp-bpc-link: cannot make the link x\n"),
 ])
 def test_a_start_program_failure_is_amber_with_its_line(ck, install, capsys, name, line, reason):
     settings, _, _ = install

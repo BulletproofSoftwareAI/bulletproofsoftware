@@ -10,6 +10,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - The dashboard's Project page shows the status of the current project: how much is complete (by estimated hours, or by tasks where there are no estimates), the likely finish, what waits for whom, blockers, progress over time, completion by area, a timeline, decisions, recent events and releases. The page only shows; decisions are still answered in the terminal.
 - New optional fields in `conductor-state.json` for tasks (estimate, start and finish times, what blocks them, whom they wait for), decisions and releases, and an optional `project-plan.json` beside it for tasks and estimates kept outside the conductor. The format is in `docs/project-status-data.md`. Older state files work unchanged.
 - The dashboard keeps one total per day and the recent events of up to eight projects on its own volume, for the progress chart and the forecast. The history starts when the new version first sees a project.
+- **`bpc`, the compliance command, works in the terminal without a download.** `bpc report` and `bpc dossier` run there, also for the conductor. The compliance plugin still records no events by itself: the terminal has no connection to the suite's compliance server.
 
 ### Changed
 
