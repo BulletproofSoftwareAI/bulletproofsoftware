@@ -640,7 +640,7 @@ def test_home_is_read_only(home):
     assert home_app.FORM_METHODS == {"/setup": ("GET", "HEAD", "POST"),
                                      "/login": ("GET", "HEAD", "POST"), "/logout": ("POST",),
                                      "/approvals/decide": ("POST",),
-                                     "/codehardener/scan": ("POST",)}
+                                     "/codehardener/scan": ("GET", "HEAD", "POST")}
     for path, allowed in home_app.FORM_METHODS.items():
         for method in ("GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"):
             r = client.request(method, path)

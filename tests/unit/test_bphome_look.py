@@ -90,6 +90,23 @@ def test_text_contrast_is_at_least_4_5_in_both_themes():
         assert contrast(palette["paper"], palette["blue-deep"]) >= 4.5, name
 
 
+def test_the_code_hardener_s_tags_leave_the_band_s_chip_alone():
+    """The band is dark in both themes and its chip's text is light: a ground of the page's
+    theme behind it makes the project's run state unreadable. Every tag of the Code hardener
+    view names its kind, the band's chip has none."""
+    css = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)
+    for selector, rules in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        for one in selector.split(","):
+            if re.search(r"\.tag$", one.strip()) and not one.strip().startswith(".band "):
+                assert "background" not in rules and "color" not in rules, one.strip()
+    for name, palette in themes().items():
+        for ground in ("band", "band-2"):
+            assert contrast(palette["band-ink"], palette[ground]) >= 4.5, (name, ground)
+    for path in sorted(TEMPLATES.glob("*.html")):
+        tags = re.findall(r'<span class="tag"[^>]*>', path.read_text())
+        assert all(("data-kind" in tag) == (path.name != "band.html") for tag in tags), path.name
+
+
 def test_contrast_helper_matches_known_values():
     assert round(contrast("#000000", "#ffffff"), 2) == 21.0
     assert round(contrast("#767676", "#ffffff"), 2) == 4.54

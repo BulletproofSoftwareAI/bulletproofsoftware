@@ -140,7 +140,8 @@ PORT = 8001
 ALLOWED = ("GET", "HEAD")
 # The methods of the form paths (gate.FORM_PATHS); every other path is ALLOWED.
 FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD", "POST"),
-                LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",), SCAN_PATH: ("POST",)}
+                LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",),
+                SCAN_PATH: ("GET", "HEAD", "POST")}
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
@@ -888,6 +889,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return page("codehardener.html", CODEHARDENER_PATH, dict(NAV)[CODEHARDENER_PATH],
                     request=request, status=status, ch=ch, work=work, message=message,
                     scan_token=scan_token(request))
+
+    @route(SCAN_PATH)
+    async def scan_form_address() -> Response:
+        """A refused start is answered at the form's address: opened again, it is the page."""
+        return Response(status_code=303, headers={"location": CODEHARDENER_PATH})
 
     @app.post(SCAN_PATH, include_in_schema=False)
     async def start_scan(request: Request) -> Response:

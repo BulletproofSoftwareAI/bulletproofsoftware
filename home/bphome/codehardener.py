@@ -5,7 +5,7 @@ Code Hardener runs as its own compose project beside BPS.ai. Its API answers on 
 network at codehardener:4000 (HOST and PORT: constants, no setting). Its pairing step writes a
 API key into this app's secrets directory, KEY_FILE in /secrets/bphome (the key's permissions:
 projects, scans, findings, reports and dashboard, each read, and scans:write, which starts a
-scan; any other write is 403). This module only reads; starting a scan, and one scan or one
+scan and also allows cancelling one and running one again; any other write is 403). This module only reads; starting a scan, and one scan or one
 finding in full, are codehardener_scans.py's.
 The key is read through the stack's one secret reader (secrets.SecretStore) at every round,
 and is sent as "Authorization: ApiKey <key>" on one request only. Two requests go at once:

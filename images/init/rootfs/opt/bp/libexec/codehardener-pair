@@ -57,8 +57,9 @@ EMAIL = "bps-conductor@bps.invalid"
 NAME = "BPS (conductor and dashboard)"
 CONDUCTOR_PERMISSIONS = ["projects:read", "projects:write", "scans:read", "scans:write",
                          "findings:read", "reports:read", "reports:write"]
-# The dashboard reads, and starts a scan of a project that is there. It changes nothing else:
-# no projects:write, so it can neither add a folder nor alter a project's settings.
+# The dashboard reads, and starts a scan of a project that is there. scans:write also allows
+# cancelling a scan and running one again, which it never does; there is no
+# projects:write, so it can neither add a folder nor alter a project's settings.
 SCANS = "/api/v1/scans"
 START_SCANS = "scans:write"
 READER_PERMISSIONS = ["projects:read", "scans:read", START_SCANS, "findings:read",

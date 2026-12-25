@@ -102,6 +102,10 @@ def _header_safe(value: str) -> str:
     return value
 
 
+class TooLarge(ProbeError):
+    """An answer longer than its caller's limit: the other side works, the answer is not read."""
+
+
 class NotSent(ProbeError):
     """A request that never left: there was no connection to send it on."""
 
@@ -139,17 +143,17 @@ async def _exchange(reader, writer, method: str, host: str, port: int, path: str
                  "Accept: */*", *(f"{k}: {_header_safe(v)}" for k, v in headers)]
         writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + send)
         await writer.drain()
-        data = b""
+        data = bytearray()
         while True:
             chunk = await asyncio.wait_for(reader.read(16384), timeout)
             if not chunk:
                 break
             data += chunk
             if len(data) > limit:
-                raise ProbeError(f"{method} {path} answered more than {limit // 1024} KiB")
+                raise TooLarge(f"{method} {path} answered more than {limit // 1024} KiB")
     finally:
         writer.close()
-    head, sep, body = data.partition(b"\r\n\r\n")
+    head, sep, body = bytes(data).partition(b"\r\n\r\n")
     status_line = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ", 2)
     if not sep or len(status_line) < 2 or not status_line[0].startswith("HTTP/1.") \
             or not status_line[1].isdigit():

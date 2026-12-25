@@ -15,7 +15,9 @@ findings.controller.ts, projects.controller.ts):
   GET  /api/v1/findings/<id>        one finding;
   POST /api/v1/scans                {"projectId", "profile"}: the one request that changes
                                     something. It needs the permission scans:write, which the
-                                    pairing gives this app's key (codehardener-pair).
+                                    pairing gives this app's key (codehardener-pair). That
+                                    permission also covers cancel and retry,
+                                    which this app never asks for.
 
 A scan has a status and times and no percentage, so the page shows the step it is in and for
 how long, never a made-up progress.
@@ -50,12 +52,14 @@ PAGE = "/codehardener"
 PROJECTS = "/api/v1/projects"
 SCANS = "/api/v1/scans"
 FINDINGS = "/api/v1/findings"
-ANSWER_LIMIT = 4 * 1024 * 1024  # a scan carries its file list and each tool's evidence
+# Code Hardener sends each tool's evidence with every scan, in the list too, and has no way to
+# leave it out: about 240 KB a scan for a project of 1,000 packages that two tools list.
+ANSWER_LIMIT = 8 * 1024 * 1024
 START_S = 10.0       # the limit of the request that starts a scan
 STARTS = 6           # scans started from this page ...
 STARTS_WINDOW_S = 600  # ... in this time; Code Hardener's own limit is 10 a minute
 MAX_PROJECTS = 100   # Code Hardener's own largest page
-SCANS_A_PAGE = 20
+SCANS_A_PAGE = 10    # with ANSWER_LIMIT, room for 800 KB a scan
 FINDINGS_A_PAGE = 25
 MAX_PAGE = 99_999
 MAX_BLOCK = 6000     # a description, a piece of code, a fix
@@ -124,6 +128,7 @@ FAILURES = {
                          "A project in this stack is a folder under /work. Ask the conductor in "
                          "the Terminal to register the folder again"),
 }
+NOT_MEASURED = "not measured"
 OTHER_FAILURE = ("The scan stopped before it finished.",
                  "Scan again. If it stops again, read the log of Code hardener's scanner "
                  "container (docker ps lists it)")
@@ -140,14 +145,19 @@ UNCONFIRMED = ("Code hardener did not confirm the scan ({why}). It may have star
                "list of scans before you start it again.")
 
 
+TOO_LARGE_FIX = ("Code hardener works, and only this page cannot take an answer of this size. Ask "
+                 "for the findings in the Terminal: the conductor there reads them too")
+
+
 class Trouble(Exception):
     """Code Hardener gave no usable answer. ``state`` is what the page shows in place of it."""
 
     def __init__(self, line: str, word: str = "Not reachable", fix: str = DOWN_FIX,
-                 absent: bool = False, gone: bool = False):
+                 absent: bool = False, gone: bool = False, large: bool = False,
+                 busy: bool = False):
         super().__init__(line)
         self.line, self.word, self.fix = line, word, fix
-        self.absent, self.gone = absent, gone
+        self.absent, self.gone, self.large, self.busy = absent, gone, large, busy
 
     def state(self, last_good: str) -> dict:
         if self.absent:
@@ -213,6 +223,10 @@ class Client:
                 probes.http_get(self.host, self.port, target, auth, limit=ANSWER_LIMIT), CALL_S)
         except TimeoutError:
             raise Trouble(f"{LIGHT}: GET {path} had no answer within {CALL_S:g} s") from None
+        except probes.TooLarge:
+            raise Trouble(f"{LIGHT}: the answer to GET {path} is too large to show here: more than "
+                          f"{ANSWER_LIMIT // (1024 * 1024)} MiB", "Answer too large", TOO_LARGE_FIX,
+                          large=True) from None
         except ProbeError as exc:
             raise Trouble(f"{LIGHT}: {exc}") from None
         except OSError as exc:
@@ -226,7 +240,7 @@ class Client:
             raise Trouble(f"{LIGHT}: GET {path} answered HTTP 404", gone=True)
         if status == 429:
             raise Trouble(f"{LIGHT}: GET {path} answered HTTP 429: too many requests", "Busy",
-                          "Wait a minute, then open this page again")
+                          "Wait a minute, then open this page again", busy=True)
         if status != 200:
             raise Trouble(f"{LIGHT}: GET {path} answered HTTP {status}")
         doc = _parsed(body)
@@ -337,6 +351,11 @@ def number(value) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
+def count(value) -> int | None:
+    """A count, 0 included; None for one that is not there, which is never shown as 0."""
+    return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
 def seconds(value) -> float | None:
     """A time of Code Hardener's as seconds since 1970; None when it has none."""
     return order(value) if isinstance(value, str) and value else None
@@ -394,18 +413,31 @@ def address(scan: str, severity: str = "", status: str = "open", page: int = 1) 
 # --- the views ------------------------------------------------------------------------------
 
 
+def looked(item: dict) -> bool:
+    """Whether a tool of the scan ran to its end: without one, "0 findings" measures nothing.
+    Code Hardener itself sends 0 for a count it does not have."""
+    tools = item.get("scannerResults")
+    if isinstance(tools, list):
+        return any(isinstance(tool, dict) and tool.get("status") == "success" for tool in tools)
+    return number(item.get("toolsExecuted")) > 0
+
+
 def scan_row(item: dict, secrets) -> dict:
     """What a list and a scan's own view both show of a scan."""
     ident, status, kind = uuid(item.get("id")), item.get("status"), item.get("scanType")
     label, look = STATUS.get(status, (line(status, secrets) or "Unknown", "off"))
     counts = item.get("findingsCount")
-    counts = {key: number(counts.get(key)) if isinstance(counts, dict) else 0
+    counts = {key: count(counts.get(key)) if isinstance(counts, dict) else None
               for key, _, _ in SEVERITIES}
+    if not any(counts.values()) and not looked(item):
+        counts = dict.fromkeys(counts)
+    measured = None not in counts.values()
     return {"id": ident, "href": address(ident), "project": line(item.get("projectName"), secrets)
             or "(no name)", "status": label, "look": look, "active": status in ACTIVE,
             "kind": KIND_LABELS.get(kind) or line(kind, secrets), "counts": counts,
             "when": moment(item.get("createdAt")), "over": status == "completed",
-            "found": plural(sum(counts.values()), "open finding", "open findings"),
+            "measured": measured, "found": plural(sum(counts.values()), "open finding",
+                                                  "open findings") if measured else NOT_MEASURED,
             "worst": [(SEVERITY[key][0].lower(), SEVERITY[key][1], counts[key])
                       for key in ("critical", "high") if counts[key]]}
 
@@ -499,19 +531,21 @@ def failure_of(item: dict, secrets) -> dict:
 
 def tools_of(item: dict, secrets) -> dict | None:
     """The tools of a scan by how they ended: a skipped or failed tool looked at nothing."""
-    found = item.get("scannerResults")
-    if not isinstance(found, list):
+    tools = item.get("scannerResults")
+    if not isinstance(tools, list):
         return None
     rows = []
-    for tool in found[:MAX_TOOLS]:
+    for tool in tools[:MAX_TOOLS]:
         if not isinstance(tool, dict):
             raise Shape
         status = tool.get("status")
         why = tool.get("error") if status == "error" else tool.get("skipReason")
+        found = count(tool.get("findingsCount"))
         rows.append({"name": line(tool.get("scanner"), secrets), "status": status,
                      "word": TOOL_STATUS.get(status, "Unknown"),
                      "note": line(why, secrets) if status != "success" else
-                     plural(number(tool.get("findingsCount")), "open finding", "open findings")})
+                     NOT_MEASURED if found is None else
+                     plural(found, "open finding", "open findings")})
     rank = {"error": 0, "skipped": 1, "success": 2}
     rows.sort(key=lambda row: (rank.get(row["status"], 0), row["name"]))
     totals = [f"{n} {word}" for key, word in (("success", "ran"), ("skipped", "skipped"),
@@ -527,40 +561,54 @@ def place(item: dict, secrets) -> str:
     return f"{path}:{at}" if path and at else path
 
 
+def scan_result(item: dict, secrets, now: float) -> dict:
+    """What only a scan's own view shows of it."""
+    score, coverage = item.get("score"), item.get("coverage")
+    level = LEVELS.get(item.get("qualityLevel"))
+    rated = isinstance(score, (int, float)) and not isinstance(score, bool) \
+        and 0 <= score <= SCORE_MAX and level is not None
+    capped = isinstance(coverage, dict) and coverage.get("ceilingApplied") is True
+    return {
+        "project_id": uuid(item.get("projectId")), "steps": steps_of(item, now),
+        "kind_key": item.get("scanType") if item.get("scanType") in KIND_KEYS else DEFAULT_KIND,
+        "branch": line(item.get("branch"), secrets),
+        "commit": line(item.get("commit"), secrets)[:12],
+        "score": f"{round(score)} of {SCORE_MAX}" if rated else "not scored",
+        "level": level if rated else None,
+        "capped": line(coverage.get("explanation"), secrets) if capped else "",
+        "tools": tools_of(item, secrets),
+        "failure": failure_of(item, secrets) if item.get("status") == "failed" else None,
+        "late": item.get("status") in ("pending", "queued")
+        and now - order(item["createdAt"]) > WAITS_LONG_S, "waiting_fix": WAITING_FIX}
+
+
 async def scan_view(client: Client, ident: str, query, now: float) -> dict:
-    """One scan: its step, its result or why it failed, and its findings under the filters."""
-    path = f"{SCANS}/{ident}"
-    doc = await client.get(path)
+    """One scan: its step, its result or why it failed, and its findings under the filters.
+    A scan whose own answer is too large to read (``unread``) still has its findings listed:
+    they come in pages."""
+    path, item, unread = f"{SCANS}/{ident}", None, None
+    try:
+        item = (await client.get(path)).get("data")
+    except Trouble as exc:
+        if not exc.large:
+            raise
+        unread = exc
     secrets = client.secrets()
-    item = doc.get("data")
     severity = query.get("severity", "")
     severity = severity if severity in SEVERITY else ""
     status = "all" if query.get("status") == "all" else "open"
     page = page_of(query)
     try:
-        if not isinstance(item, dict):
+        if unread is not None:
+            view = {"project": "This scan", "status": "not read", "active": False, "over": True,
+                    "measured": False, "counts": dict.fromkeys(SEVERITY)}
+        elif not isinstance(item, dict):
             raise Shape
-        view = scan_row(item, secrets)
-        project = uuid(item.get("projectId"))
-        steps = steps_of(item, now)
-        score, coverage = item.get("score"), item.get("coverage")
-        level = LEVELS.get(item.get("qualityLevel"))
-        rated = isinstance(score, (int, float)) and not isinstance(score, bool) \
-            and 0 <= score <= SCORE_MAX and level is not None
-        capped = isinstance(coverage, dict) and coverage.get("ceilingApplied") is True
-        view.update(
-            project_id=project, kind_key=item.get("scanType") if item.get("scanType") in KIND_KEYS
-            else DEFAULT_KIND, steps=steps, branch=line(item.get("branch"), secrets),
-            commit=line(item.get("commit"), secrets)[:12],
-            score=f"{round(score)} of {SCORE_MAX}" if rated else "not scored",
-            level=level if rated else None,
-            capped=line(coverage.get("explanation"), secrets) if capped else "",
-            tools=tools_of(item, secrets),
-            failure=failure_of(item, secrets) if item.get("status") == "failed" else None,
-            late=item.get("status") in ("pending", "queued")
-            and now - order(item["createdAt"]) > WAITS_LONG_S, waiting_fix=WAITING_FIX)
+        else:
+            view = scan_row(item, secrets) | scan_result(item, secrets, now)
     except (Shape, TypeError, ValueError):
         raise unexpected(path) from None
+    view.update(unread=unread, busy=False, uncounted="not read" if unread else NOT_MEASURED)
     view["here"] = address(ident, severity, status, page)
     view["filters"] = [{"label": label, "kind": kind, "count": view["counts"][key],
                         "current": key == severity,
@@ -592,7 +640,7 @@ async def scan_view(client: Client, ident: str, query, now: float) -> dict:
             len(rows), "pages": paged(meta, page,
                                       lambda n: address(ident, severity, status, n))}
     except Trouble as exc:
-        view["findings_trouble"] = exc
+        view.update(findings_trouble=exc, busy=exc.busy)
     except (Shape, TypeError, ValueError):
         view["findings_trouble"] = unexpected(f"{path}/findings")
     return view
@@ -662,4 +710,5 @@ async def chosen_view(client: Client, query, last_good: str,
     except Trouble as exc:
         if exc.gone:
             return "codehardener_gone.html", {"what": what, "trouble": None}, 404
-        return "codehardener_gone.html", {"what": what, "trouble": exc.state(last_good)}, 503
+        return ("codehardener_gone.html", {"what": what, "trouble": exc.state(last_good)},
+                429 if exc.busy else 503)

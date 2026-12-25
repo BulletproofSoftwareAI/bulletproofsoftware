@@ -417,7 +417,8 @@ h1,h2,h3,p{margin:0}
 .sev li[data-kind="high"]{background:var(--hold-wash)}
 .sev li[data-kind="high"] b{color:var(--hold)}
 /* the Code hardener view as a tool: the scans, one scan, its findings, one finding */
-.tag{display:inline-block;font-size:12.5px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--idle-wash);color:var(--ink-2);white-space:nowrap}
+/* only tags with a kind: the band's chip is a .tag too, on a ground that is dark in both themes */
+.tag[data-kind]{display:inline-block;font-size:12.5px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--idle-wash);color:var(--ink-2);white-space:nowrap}
 .tag[data-kind="ok"]{background:var(--pass-wash);color:var(--pass)}
 .tag[data-kind="run"]{background:var(--blue-wash);color:var(--blue-deep)}
 .tag[data-kind="high"],.tag[data-kind="wait"]{background:var(--hold-wash);color:var(--hold)}
@@ -466,10 +467,12 @@ h1,h2,h3,p{margin:0}
 .filter a{display:block;border-radius:9px;padding:8px 11px;background:var(--line-2);color:var(--ink-2);font-size:13px;border:2px solid transparent}
 .filter a:hover{text-decoration:none;border-color:var(--line)}
 .filter b{display:block;font:600 22px/1.15 var(--fig);font-variant-numeric:tabular-nums;color:var(--ink)}
+.filter + .hint{margin-top:10px}
+.filter b.uncounted{font-size:13px;line-height:25px;color:var(--ink-2)}
 .filter a[data-kind="crit"]{background:var(--fail-wash)}
-.filter a[data-kind="crit"] b{color:var(--fail)}
+.filter a[data-kind="crit"] b:not(.uncounted){color:var(--fail)}
 .filter a[data-kind="high"]{background:var(--hold-wash)}
-.filter a[data-kind="high"] b{color:var(--hold)}
+.filter a[data-kind="high"] b:not(.uncounted){color:var(--hold)}
 .filter a[aria-current]{border-color:var(--blue-deep);color:var(--ink);font-weight:600}
 .which{display:flex;flex-wrap:wrap;gap:4px 16px;margin:14px 0 12px;font-size:13.5px;color:var(--ink-3)}
 .which a{padding:3px 0;font-weight:600}

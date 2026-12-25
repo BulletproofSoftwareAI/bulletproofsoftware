@@ -62,7 +62,7 @@
 <section class="panel c8" data-panel="ch-scans" aria-labelledby="ch-scans-title">
 <header><h2 id="ch-scans-title">Scans</h2></header>
 {% if work.scans_trouble %}
-<div class="live"><p class="reason">The list of scans cannot be read. {{ work.scans_trouble.line }}</p></div>
+<div class="live"><p class="reason">The list of scans cannot be read. {{ work.scans_trouble.line }}</p>{% if work.scans_trouble.large %}<p class="fix">{{ work.scans_trouble.fix }}.</p>{% endif %}</div>
 {% if ch.scans %}
 <p class="hint">The newest ones, from the summary:</p>
 <ul class="scans">
@@ -75,7 +75,7 @@
 <ul class="ledger">
 {% for scan in work.scans.rows %}
 <li class="scan"><span class="tag" data-kind="{{ scan.look }}">{{ scan.status }}</span><div><a href="{{ scan.href }}">{{ scan.project }}</a><p class="cap">{{ scan.kind }} scan, {{ scan.when }}</p></div>
-<p class="found">{% if scan.over %}{{ scan.found }}{% for label, kind, n in scan.worst %} <span class="tag" data-kind="{{ kind }}">{{ n }} {{ label }}</span>{% endfor %}{% endif %}</p></li>
+<p class="found">{% if scan.over %}{% if not scan.measured %}Findings {% endif %}{{ scan.found }}{% for label, kind, n in scan.worst %} <span class="tag" data-kind="{{ kind }}">{{ n }} {{ label }}</span>{% endfor %}{% endif %}</p></li>
 {% endfor %}
 </ul>
 {% else %}

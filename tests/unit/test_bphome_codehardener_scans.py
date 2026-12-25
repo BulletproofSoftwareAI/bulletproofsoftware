@@ -365,10 +365,10 @@ def test_a_list_of_scans_longer_than_a_page_is_paged(site, api):
         api.scans[sid] = scan(sid, P1, f"many-{n:02d}", "completed",
                               createdAt=f"2026-10-01T00:{n:02d}:00.000Z")
     first = site.get()
-    assert 'href="/codehardener?page=2"' in first and "Page 1 of 4" in words(first)
-    last = site.get("?page=4")
-    assert "many-00" in last and "page=5" not in last and "page=3" in last
-    assert "Page 1 of 4" in words(site.get("?page=x"))
+    assert 'href="/codehardener?page=2"' in first and "Page 1 of 7" in words(first)
+    last = site.get("?page=7")
+    assert "many-00" in last and "page=8" not in last and "page=6" in last
+    assert "Page 1 of 7" in words(site.get("?page=x"))
 
 
 def test_no_project_yet_says_how_one_gets_there_and_offers_no_form(site, api):
@@ -417,7 +417,6 @@ def test_a_post_that_is_not_this_session_s_form_starts_nothing(site, api, case, 
 
 def test_without_a_session_nothing_is_started(site, api):
     token = site.token()
-    assert site.client.get("/codehardener/scan").status_code == 405
     site.client.cookies.clear()
     r = site.start(token=token)
     assert (r.status_code, r.headers["location"]) == (302, "/login")
@@ -672,3 +671,129 @@ def test_the_script_only_reads_this_page(site):
     assert "/static/codehardener.js" in site.client.get(f"/codehardener?scan={S_RUN}").text
     for word in ("innerHTML", "eval(", "localStorage", "document.cookie", "POST", "http:"):
         assert word not in js, word
+
+
+# --- answers that are too large, counts that are missing --------------------------------------
+
+
+def packages(n: int) -> list[dict]:
+    """A tool's list of ``n`` packages, as Code Hardener keeps it with every scan."""
+    return [{"name": f"@scope/package-name-{i}", "version": "12.34.56", "type": "npm",
+             "language": "javascript", "license": "MIT"} for i in range(n)]
+
+
+def with_evidence(sid: str, n: int, **extra) -> dict:
+    return scan(sid, P1, "atlas-api", "completed", score=900, qualityLevel="excellent",
+                toolsExecuted=2, scannerResults=[
+                    {"scanner": name, "status": "success", "findingsCount": 0, "duration": 1,
+                     "evidence": {"sbomPackages": packages(n)}} for name in ("syft", "cdxgen")],
+                **extra)
+
+
+def test_scans_of_ordinary_projects_fit_the_limit(site, api):
+    api.scans = {sid: with_evidence(sid, 1500) for sid in
+                 (f"cccccccc-0000-4000-8000-{n:012x}" for n in range(20))}
+    page = site.get()
+    assert page.count('<li class="scan"') == 10 and "cannot be read" not in words(page)
+
+
+def test_a_list_too_large_to_read_is_never_not_reachable(site, api, monkeypatch):
+    monkeypatch.setattr(site.module, "ANSWER_LIMIT", 20_000)
+    api.scans = {S_DONE: with_evidence(S_DONE, 500)}
+    page = words(site.get())
+    assert "too large" in page and "Code hardener works" in page
+    assert "Not reachable" not in page and "docker ps" not in page
+    assert "Start scan" in page
+
+
+def test_a_scan_too_large_to_read_still_lists_its_findings(site, api, monkeypatch):
+    monkeypatch.setattr(site.module, "ANSWER_LIMIT", 20_000)
+    api.scans[S_DONE] = with_evidence(S_DONE, 500)
+    html = site.get(f"?scan={S_DONE}&severity=critical")
+    page = words(html)
+    assert "too large" in page and "Not reachable" not in page
+    assert "SQL" in page and f"/codehardener?finding={F1}" in html
+    assert f"scan={S_DONE}&amp;severity=high" in html
+    # What stood in the answer is not known: no count, no status, no "Scan again".
+    assert re.search(r"<b[^>]*>0</b>", html) is None and "Completed" not in page
+    assert "Scan again" not in page and 'data-active="false"' in html
+
+
+def test_findings_too_large_to_read_say_so(site, api, monkeypatch):
+    monkeypatch.setattr(site.module, "ANSWER_LIMIT", 20_000)
+    api.findings = [finding(F1, "critical", "SQL", codeSnippet="x" * 30_000)]
+    page = words(site.get(f"?scan={S_DONE}"))
+    assert "too large" in page and "docker ps" not in page and "Completed" in page
+
+
+FAILED_TOOL = [{"scanner": "trivy", "status": "error", "findingsCount": 0, "duration": 1,
+                "error": "boom"}]
+
+
+@pytest.mark.parametrize("change", [
+    {"findingsCount": None}, {"findingsCount": {"critical": 0, "high": 0}},
+    {"findingsCount": dict(NONE), "scannerResults": FAILED_TOOL},
+    {"findingsCount": dict(NONE), "scannerResults": None, "toolsExecuted": 0}],
+    ids=["no counts", "some counts", "every tool failed", "no tool"])
+def test_what_was_not_counted_is_not_measured_and_never_zero(site, api, change):
+    api.scans = {S_DONE: {**api.scans[S_DONE], **change}}
+    api.findings = []
+    html = site.get()
+    row = words(html[html.index('<li class="scan"'):])
+    assert "not measured" in row and "0 open" not in row
+    page = words(site.get(f"?scan={S_DONE}"))
+    assert "Findings not measured" in page and "0 open findings" not in page
+    assert "found nothing" not in page
+
+
+def test_a_scan_that_measured_and_found_nothing_says_zero(site, api):
+    api.scans[S_DONE]["findingsCount"] = dict(NONE)
+    api.findings = []
+    page = words(site.get(f"?scan={S_DONE}"))
+    assert "Findings 0 open findings" in page and "The tools that ran found nothing" in page
+    assert "not measured" not in page
+
+
+def test_a_tool_without_a_count_is_not_measured(site, api):
+    del api.scans[S_DONE]["scannerResults"][0]["findingsCount"]
+    assert "opengrep not measured" in words(site.get(f"?scan={S_DONE}"))
+
+
+def test_open_and_closed_says_that_the_numbers_count_open_findings(site):
+    said = "The numbers count open findings only"
+    assert said in words(site.get(f"?scan={S_DONE}&status=all"))
+    assert said not in words(site.get(f"?scan={S_DONE}"))
+
+
+def test_the_address_of_the_form_opens_the_page_again(site, api):
+    """After a refused start the browser shows /codehardener/scan: a reload by address is a GET."""
+    for method in ("GET", "HEAD"):
+        r = site.client.request(method, "/codehardener/scan", follow_redirects=False)
+        assert (r.status_code, r.headers.get("location")) == (303, "/codehardener"), method
+    assert api.posts() == []
+    site.client.cookies.clear()
+    r = site.client.get("/codehardener/scan", follow_redirects=False)
+    assert (r.status_code, r.headers["location"]) != (303, "/codehardener")
+
+
+# --- following a scan without using up Code Hardener's request limit --------------------------
+
+
+def test_too_many_requests_reaches_the_script(site, api):
+    busy = (429, error("RATE_LIMITED", "Too many requests"))
+    api.override[f"/api/v1/scans/{S_RUN}"] = busy
+    assert "too many requests" in words(site.get(f"?scan={S_RUN}", 429))
+    del api.override[f"/api/v1/scans/{S_RUN}"]
+    assert 'data-busy="false"' in site.get(f"?scan={S_RUN}")
+    api.scans[S_RUN]["findingsCount"] = {**NONE, "high": 1}
+    api.override[f"/api/v1/scans/{S_RUN}/findings"] = busy
+    assert 'data-busy="true"' in site.get(f"?scan={S_RUN}")
+
+
+def test_the_script_asks_seldom_and_backs_off():
+    js = (REPO_ROOT / "home/bphome/static/codehardener.js").read_text()
+    every, longest = (int(re.search(rf"var {name} = (\d+);", js).group(1))
+                      for name in ("EVERY", "LONGEST"))
+    # Two requests a refresh, of the 100 a minute that Code Hardener allows this app.
+    assert every >= 10_000 and longest >= 60_000
+    assert "429" in js and "data-busy" in js and "Math.min(wait * 2, LONGEST)" in js

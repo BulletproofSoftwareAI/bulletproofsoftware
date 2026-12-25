@@ -7,7 +7,13 @@
 {% block main %}
 <p class="crumb"><a href="/codehardener">All scans</a></p>
 <p class="vh" role="status" id="scan-said"></p>
-<div id="scan-live" data-active="{{ 'true' if s.active else 'false' }}" data-said="{{ s.project }}: {{ s.status }}">
+<div id="scan-live" data-active="{{ 'true' if s.active else 'false' }}" data-busy="{{ 'true' if s.busy else 'false' }}" data-said="{{ s.project }}: {{ s.status }}">
+{% if s.unread %}
+<section class="panel" data-panel="ch-scan" aria-labelledby="scan-title">
+<header><h2 id="scan-title">Scan result too large to show</h2></header>
+<div class="live" data-state="amber"><p class="reason">{{ s.unread.line }}. Its status, score and tools are not shown; its findings are asked for page by page, below.</p><p class="fix">{{ s.unread.fix }}.</p></div>
+</section>
+{% else %}
 <section class="panel" data-panel="ch-scan" aria-labelledby="scan-title">
 <header><h2 id="scan-title">{{ s.project }}</h2><span class="tag" data-kind="{{ s.look }}">{{ s.status }}</span></header>
 <p class="cap">{{ s.kind }} scan, started {{ s.when }}{% if s.branch %}, branch {{ s.branch }}{% endif %}{% if s.commit %}, commit <code>{{ s.commit }}</code>{% endif %}</p>
@@ -47,16 +53,18 @@
 </details>
 {% endif %}
 </section>
+{% endif %}
 {% if s.findings or s.findings_trouble %}
 <section class="panel findings" data-panel="ch-findings" aria-labelledby="findings-title">
 <header><h2 id="findings-title">Findings</h2></header>
 <nav class="filter" aria-label="Filter the findings by severity">
 <ul>
 {% for f in s.filters %}
-<li><a href="{{ f.href }}" data-kind="{{ f.kind }}"{% if f.current %} aria-current="true"{% endif %}><b>{{ f.count }}</b><span>{{ f.label }}</span></a></li>
+<li><a href="{{ f.href }}" data-kind="{{ f.kind }}"{% if f.current %} aria-current="true"{% endif %}>{% if f.count is none %}<b class="uncounted">{{ s.uncounted }}</b>{% else %}<b>{{ f.count }}</b>{% endif %}<span>{{ f.label }}</span></a></li>
 {% endfor %}
 </ul>
 </nav>
+{% if s.status_filter == "all" and not s.unread %}<p class="hint">The numbers count open findings only. The list below also has the closed ones.</p>{% endif %}
 <p class="which"><span>Show</span> <a href="{{ s.open_href }}"{% if s.status_filter == "open" %} aria-current="true"{% endif %}>Open findings</a> <a href="{{ s.all_href }}"{% if s.status_filter == "all" %} aria-current="true"{% endif %}>Open and closed</a>{% if s.severity %} <a href="{{ s.every_href }}">Every severity</a>{% endif %}</p>
 {% if s.findings_trouble %}
 <div class="live"><p class="reason">The findings cannot be read. {{ s.findings_trouble.line }}</p><p class="fix">Fix: {{ s.findings_trouble.fix }}</p></div>
@@ -67,7 +75,7 @@
 {% endfor %}
 </ul>
 {% else %}
-<p>{% if s.findings.total %}There is no finding on this page.{% elif s.severity %}No {{ "open " if s.status_filter == "open" }}finding of this severity.{% elif s.status_filter == "open" %}No open finding. The tools that ran found nothing that is still open.{% else %}No finding.{% endif %}</p>
+<p>{% if s.findings.total %}There is no finding on this page.{% elif s.unread %}Code hardener lists no finding here.{% elif not s.measured %}The findings of this scan were not measured: no tool finished, or Code hardener gave no count.{% elif s.severity %}No {{ "open " if s.status_filter == "open" }}finding of this severity.{% elif s.status_filter == "open" %}No open finding. The tools that ran found nothing that is still open.{% else %}No finding.{% endif %}</p>
 {% endif %}
 {% if s.findings %}{% set pages = s.findings.pages %}{% set pages_of = "Pages of findings" %}{% include "codehardener_pages.html" %}{% endif %}
 </section>

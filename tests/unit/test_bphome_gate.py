@@ -501,7 +501,7 @@ def test_auth_answers_never_depend_on_request_headers():
     # Task 5.2: a decision lands back on the approvals view, a constant too. A started scan
     # lands on its own page: the constant path, and the id Code Hardener gave it in the query.
     assert locations == {"location", "SETUP_PATH", "LOGIN_PATH", "AFTER_SIGN_IN",
-                         "APPROVALS_PATH", "ch_scans.address"}, locations
+                         "APPROVALS_PATH", "CODEHARDENER_PATH", "ch_scans.address"}, locations
     assert app_code.count("ch_scans.address(") == 1 == app_code.count("ch_scans.address(made)")
     assert app_code.count("made = await scans.start(chosen, kind)") == 1
     for hostile in ("//evil.example", "https://evil.example/", "\r\nX: 1", "../login"):
