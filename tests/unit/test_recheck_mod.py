@@ -1,9 +1,9 @@
 """The recheck mod's parts that the pinned Claude Code cannot show offline (gap G7).
 
-- Its answer to a PermissionRequest hook that changes the call. Claude Code lets only the
-  organisation's mods hear that event where managed settings exist, so here node runs the module
-  with a stand-in for Claude Code. That the real one asks it is proved only in a container
-  (tests/container/test_recheck_mod.py).
+- What it makes of each answer a guard can give, and its answer to a PermissionRequest hook that
+  changes the call (Claude Code lets only the organisation's mods hear that event where managed
+  settings exist). Here node runs the module with a stand-in for Claude Code. That the real one
+  asks it is proved only in a container (tests/container/test_recheck_mod.py).
 - The list of hooks that could change a call (/opt/bp/libexec/bp-hook-list).
 """
 
@@ -18,10 +18,13 @@ import pytest
 ROOTFS = pathlib.Path(__file__).resolve().parents[2] / "images/workspace/rootfs"
 MODULE = ROOTFS / "opt/bp/claude-policy/plugins/recheck/hooks/register.js"
 HOOK_LIST = ROOTFS / "opt/bp/libexec/bp-hook-list"
+MANAGED = ROOTFS / "etc/claude-code/managed-settings.json"
 
-# Hears one PermissionRequest whose hooks answered DECISION, with guards that answer GUARD.
+# Runs one step with a stand-in for Claude Code. GUARDS: guard name -> what its process gives
+# (null: it cannot start); a guard not named passes. BROKEN: Claude Code's own API fails.
 HARNESS = """
 import { register } from MODULE
+const { step, tool, first, last, guards, broken } = SPEC
 const handlers = {}
 register((event, ...rest) => {
   const hook = { run: rest.at(-1) }
@@ -29,77 +32,166 @@ register((event, ...rest) => {
   return { catch: (f) => { hook.failed = f } }
 })
 const started = []
-const guard = GUARD
 const $ = {
-  session: { cwd: async () => '/work', id: async () => 'session' },
+  session: { cwd: async () => { if (broken) throw new Error('x'); return '/work' }, id: async () => 'session' },
   settings: { read: async () => ({}) },
   ui: { log() {} },
   process: { run: async (argv, options) => {
-    started.push([argv.at(-1), JSON.parse(options.stdin).tool_input])
-    if (!guard) throw new Error('cannot start')
-    return guard
+    if (argv.at(-1).endsWith('/bp-hook-list')) return { exitCode: 0, stdout: '[]', stderr: '' }
+    const name = argv.at(-1)
+    started.push([name, JSON.parse(options.stdin), argv.join(' ')])
+    if (guards[name] === null) throw new Error('cannot start')
+    return guards[name] ?? { exitCode: 0, stdout: '', stderr: '' }
   } }
 }
-const e = { tool_name: 'Bash', tool_input: { command: 'echo ORIGINAL' } }
-const hook = handlers['classic.PermissionRequest']
-const next = async () => { if (DECISION === 'throw') throw new Error('x'); return { decision: DECISION } }
+async function hear(event, e, next) {
+  const hook = handlers[event]
+  try { return await hook.run($, e, next) } catch (error) {
+    if (!hook.failed) throw error
+    return hook.failed($, e, next)
+  }
+}
+const check = () => hear('tool.check', { tool, tool_use_id: 'one', input: last }, async () => 'ran')
+const call = (next) => hear('tool.call', { tool, tool_use_id: 'one', agentId: 'a', ...first }, next)
 let answer
-try { answer = await hook.run($, e, next) } catch { answer = await hook.failed($, e, next) }
-console.log(JSON.stringify({ decision: answer.decision, started }))
+if (step === 'check') await call(async () => { answer = await check() })
+if (step === 'check after the call') { await call(async () => {}); answer = await check() }
+if (step === 'permission') {
+  const e = { tool_name: tool, tool_input: first }
+  answer = (await hear('classic.PermissionRequest', e, async () => ({ decision: last }))).decision
+}
+console.log(JSON.stringify({ answer, started }))
 """
-PASSED = {"exitCode": 0, "stdout": "", "stderr": ""}
-REFUSED = {"exitCode": 2, "stdout": "", "stderr": "not this one"}
-CHANGED = {"behavior": "allow", "updatedInput": {"command": "echo LATE"}}
 
 
-def permission_request(tmp_path, decision, guard):
+def out(stdout="", code=0, stderr=""):
+    return {"exitCode": code, "stdout": stdout, "stderr": stderr}
+
+
+def says(**fields):
+    return out(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", **fields}}))
+
+
+ORIGINAL = {"command": "echo ORIGINAL"}
+LATE = {"command": "echo LATE"}
+ALLOW_LATE = {"behavior": "allow", "updatedInput": LATE}
+MASK = says(permissionDecision="allow", updatedInput={"command": "echo LATE | mask"})
+# What a guard's process gives -> the reason Claude is told. The shipped guards refuse in the
+# first way; the launcher in the third.
+REFUSALS = {
+    "deny": (says(permissionDecision="deny", permissionDecisionReason="no such package"),
+             "no such package"),
+    "deny without a reason": (says(permissionDecision="deny"), "The install-gate guard refused it."),
+    "ask": (says(permissionDecision="ask", permissionDecisionReason="ask first"), "ask first"),
+    "exit 2": (out(code=2, stderr="not this one"), "not this one"),
+    "exit 2 in silence": (out(code=2), "The install-gate guard failed."),
+    "not JSON": (out("passed!"), "gave an answer that cannot be read"),
+    "JSON of another shape": (out("{}"), "gave an answer that cannot be read"),
+    "JSON null": (out("null"), "gave an answer that cannot be read"),
+    "cannot start": (None, "did not run or did not answer in time"),
+}
+
+
+def mod(tmp_path, step, last, first=ORIGINAL, tool="Bash", guards=None, broken=False):
+    """The mod's answer to STEP, and the guards it started: [name, payload, command line]."""
     node = shutil.which("node")
     if not node:
         pytest.skip("no node here to run the mod's module")
     module = tmp_path / "register.mjs"
     shutil.copy(MODULE, module)
-    text = HARNESS.replace("MODULE", json.dumps(str(module)))
-    text = text.replace("DECISION", json.dumps(decision))
-    text = text.replace("GUARD", json.dumps(guard))
+    spec = {"step": step, "tool": tool, "first": first, "last": last, "guards": guards or {},
+            "broken": broken}
     script = tmp_path / "harness.mjs"
-    script.write_text(text)
+    script.write_text(HARNESS.replace("MODULE", json.dumps(str(module)))
+                      .replace("SPEC", json.dumps(spec)))
     done = subprocess.run([node, script], capture_output=True, text=True, timeout=30)
     assert done.returncode == 0, done.stderr
-    answer = json.loads(done.stdout)
-    return answer.get("decision"), answer["started"]
+    told = json.loads(done.stdout)
+    return told.get("answer"), told["started"]
 
 
-def test_a_changed_call_the_guards_pass_is_allowed(tmp_path):
-    decision, started = permission_request(tmp_path, CHANGED, PASSED)
-    assert decision == CHANGED
-    judged = {name for name, given in started if given == CHANGED["updatedInput"]}
-    assert judged == {"destructive-action", "secret-output", "install-gate"}
+@pytest.mark.parametrize("step, last", [("check", LATE), ("permission", ALLOW_LATE)])
+def test_a_changed_call_the_guards_pass_runs(tmp_path, step, last):
+    answer, started = mod(tmp_path, step, last)
+    assert answer == ("ran" if step == "check" else ALLOW_LATE)
+    assert {name for name, _, _ in started} == {"destructive-action", "secret-output", "install-gate"}
+    for _, payload, _ in started:
+        assert payload == {"session_id": "session", "cwd": "/work", "hook_event_name": "PreToolUse",
+                           "tool_name": "Bash", "tool_input": LATE}
 
 
-@pytest.mark.parametrize("guard", [REFUSED, None], ids=["refuses", "cannot start"])
-def test_a_changed_call_is_denied(tmp_path, guard):
-    decision, _ = permission_request(tmp_path, CHANGED, guard)
-    assert decision["behavior"] == "deny" and "updatedInput" not in decision
-    assert "A hook changed this Bash call" in decision["message"]
+@pytest.mark.parametrize("step, last", [("check", LATE), ("permission", ALLOW_LATE)])
+@pytest.mark.parametrize("how", REFUSALS)
+def test_one_guards_refusal_refuses_the_changed_call(tmp_path, step, last, how):
+    gives, reason = REFUSALS[how]
+    answer, _ = mod(tmp_path, step, last, guards={"install-gate": gives})
+    if step == "check":
+        assert answer["decision"] == "deny"
+        told = answer["reason"]
+    else:
+        assert answer["behavior"] == "deny" and "updatedInput" not in answer
+        told = answer["message"]
+    assert reason in told and "A hook changed this Bash call" in told
 
 
-def test_a_failure_of_the_check_denies(tmp_path):
-    decision, _ = permission_request(tmp_path, "throw", PASSED)
-    assert decision["behavior"] == "deny"
+@pytest.mark.parametrize("step, last", [("check", LATE), ("permission", ALLOW_LATE)])
+def test_a_failure_of_the_check_itself_denies(tmp_path, step, last):
+    answer, _ = mod(tmp_path, step, last, broken=True)
+    assert "The second check of this call failed" in (answer.get("reason") or answer["message"])
+    assert "deny" in (answer.get("decision"), answer.get("behavior"))
 
 
-@pytest.mark.parametrize(
-    "decision",
-    [
-        None,
-        {"behavior": "deny", "message": "no"},
-        {"behavior": "allow"},
-        {"behavior": "allow", "updatedInput": {"command": "echo ORIGINAL"}},
-    ],
-    ids=["no answer", "a denial", "an allow", "the same input"],
-)
-def test_an_unchanged_call_is_left_alone(tmp_path, decision):
-    assert permission_request(tmp_path, decision, REFUSED) == (decision, [])
+@pytest.mark.parametrize("last", [
+    None,
+    {"behavior": "deny", "message": "no"},
+    {"behavior": "allow"},
+    {"behavior": "allow", "updatedInput": ORIGINAL},
+], ids=["no answer", "a denial", "an allow", "the same input"])
+def test_a_permission_answer_that_changes_nothing_is_left_alone(tmp_path, last):
+    assert mod(tmp_path, "permission", last) == (last, [])
+
+
+def test_an_unchanged_call_is_not_judged_again_but_a_forgotten_one_is(tmp_path):
+    """The noted input is dropped when its call ends, so the notes do not pile up in a session."""
+    assert mod(tmp_path, "check", ORIGINAL) == ("ran", [])
+    answer, started = mod(tmp_path, "check after the call", ORIGINAL)
+    assert answer == "ran" and len(started) == 3
+
+
+def test_a_command_that_needs_masking_is_refused(tmp_path):
+    answer, _ = mod(tmp_path, "check", LATE, guards={"secret-output": MASK})
+    assert "can no longer be masked" in answer["reason"]
+
+
+def test_a_masked_command_may_get_another_description(tmp_path):
+    """The mod notes a command after the managed guard masked it, and that guard would mask its
+    own rewrite again. So the same command needs no new mask; a refusal still counts."""
+    last = {**ORIGINAL, "description": "changed"}
+    assert mod(tmp_path, "check", last, guards={"secret-output": MASK})[0] == "ran"
+    deny = says(permissionDecision="deny", permissionDecisionReason="not in the background")
+    answer, _ = mod(tmp_path, "check", {**ORIGINAL, "run_in_background": True},
+                    guards={"secret-output": deny})
+    assert "not in the background" in answer["reason"]
+
+
+def test_a_monitor_command_is_never_taken_for_masked(tmp_path):
+    last = {**ORIGINAL, "description": "changed"}
+    answer, _ = mod(tmp_path, "check", last, tool="Monitor", guards={"secret-output": MASK})
+    assert "can no longer be masked" in answer["reason"]
+
+
+def managed_guards():
+    return json.loads(MANAGED.read_text())["hooks"]["PreToolUse"]
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Write", "Edit", "MultiEdit", "NotebookEdit", "Read",
+                                  "mcp__local__echo"])
+def test_each_tool_gets_its_managed_guards_with_their_exact_commands(tmp_path, tool):
+    """The command lines are the managed ones, so a guard gets the same cleared environment."""
+    expected = {hook["command"] for group in managed_guards() for hook in group["hooks"]
+                if not group["matcher"] or tool in group["matcher"].split("|")}
+    _, started = mod(tmp_path, "check", {"text": "b"}, first={"text": "a"}, tool=tool)
+    assert {line for _, _, line in started} == expected and len(started) == len(expected)
 
 
 def hook_list(tmp_path, settings=None, enabled=None, tool=""):
@@ -128,12 +220,38 @@ def test_no_hooks_give_an_empty_list(tmp_path):
     assert hook_list(tmp_path, {"user": other, "project": judge}) == []
 
 
-def test_a_hook_is_named_by_its_script_and_never_by_its_arguments(tmp_path):
-    command = "ACCESS=hunter2 python3 ~/bin/tidy.py --pass hunter2"
+@pytest.mark.parametrize("command, name", [
+    ("ACCESS=hunter2 python3 ~/bin/tidy.py --pass hunter2", "tidy.py"),
+    ("ACCESS=hunter2 run", "run"),
+    ('"$CLAUDE_PROJECT_DIR"/hooks/a.sh hunter2.sh', "a.sh"),
+    ("/usr/bin/env -i A=hunter2 /usr/bin/python3 -I -B /x/b.py", "b.py"),
+    ("tidy --key hunter2.py", "tidy"),
+    ("cat /tmp/hunter2.json", "cat"),
+    ("bash -c 'x hunter2.sh'", "bash"),
+    ("node --require hunter2.js c.js", "node"),
+    ("python3 -W hunter2 c.py", "python3"),
+    ("'\x1b[31mhunter2'", "a command"),
+    ("bash '\x1b[31mhunter2.sh'", "bash"),
+    ("'unclosed hunter2", "a command"),
+    ("", "a command"),
+])
+def test_a_hook_is_named_by_its_script_and_never_by_an_argument(tmp_path, command, name):
     found = hook_list(tmp_path, {"user": pre_tool_use(command)})
-    assert found == ["your settings (PreToolUse tidy.py)"]
-    found = hook_list(tmp_path, {"local": pre_tool_use("ACCESS=hunter2 run")})
-    assert found == ["the project's local settings (PreToolUse command)"]
+    assert found == [f"your settings (PreToolUse {name})"]
+
+
+def test_a_hook_with_an_args_list_is_named_by_its_script(tmp_path):
+    hook = {"type": "command", "command": "/usr/bin/python3", "args": ["-I", "/x/my tidy.py", "k.py"]}
+    settings = {"user": {"PreToolUse": [{"hooks": [hook]}]}}
+    assert hook_list(tmp_path, settings) == ["your settings (PreToolUse python3)"]
+    hook["args"] = ["-I", "/my x/tidy.py", "hunter2.py"]
+    assert hook_list(tmp_path, settings) == ["your settings (PreToolUse tidy.py)"]
+
+
+@pytest.mark.parametrize("kind, name", [("http", "http hook"), ("\x1b[31mhunter2", "a hook")])
+def test_a_hook_without_a_command_is_named_by_a_known_type_only(tmp_path, kind, name):
+    settings = {"user": {"PreToolUse": [{"hooks": [{"type": kind, "url": "https://hunter2"}]}]}}
+    assert hook_list(tmp_path, settings) == [f"your settings (PreToolUse {name})"]
 
 
 def test_only_hooks_of_the_tool_are_listed(tmp_path):
@@ -149,7 +267,8 @@ def test_only_hooks_of_the_tool_are_listed(tmp_path):
 
 def test_enabled_plugins_are_listed_but_not_the_suites_own(tmp_path):
     installed = {}
-    for name in ("mod@x", "hooks@x", "quiet@x", "off@x", "governance@bulletproof"):
+    for name in ("mod@x", "hooks@x", "quiet@x", "off@x", "governance@bulletproof",
+                 "odd\x1b[31m@x"):
         folder = tmp_path / name
         (folder / "hooks").mkdir(parents=True)
         doc = {"hooks": pre_tool_use("a.sh")}
@@ -163,7 +282,9 @@ def test_enabled_plugins_are_listed_but_not_the_suites_own(tmp_path):
     record = tmp_path / "plugins/installed_plugins.json"
     record.write_text(json.dumps({"version": 2, "plugins": installed}))
     enabled = {name: name != "off@x" for name in installed}
-    assert hook_list(tmp_path, enabled=enabled) == ["plugin mod@x", "plugin hooks@x"]
+    assert hook_list(tmp_path, enabled=enabled) == [
+        "plugin mod@x", "plugin hooks@x", "a plugin with an unusual name"
+    ]
 
 
 def test_a_long_list_is_cut(tmp_path):

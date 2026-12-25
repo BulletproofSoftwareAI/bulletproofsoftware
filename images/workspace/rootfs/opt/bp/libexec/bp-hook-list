@@ -8,12 +8,14 @@ call. stdin: {"settings": {source: that settings file's "hooks"}, "enabled": ena
 It only informs. A PreToolUse or PermissionRequest hook is named because it COULD answer with a
 changed input, not because it does; the suite's own plugins are left out. Hooks in skills and
 agents, and plugins loaded with --plugin-dir, are not found. Commands are never printed, only the
-name of the program or script, because a command line can hold a secret.
+name of the program or of the script it runs, because a command line can hold a secret. Names with
+other characters than letters, digits and . _ - are not printed: they go to a terminal.
 """
 
 import json
 import os
 import re
+import shlex
 import sys
 
 EVENTS = ("PreToolUse", "PermissionRequest")
@@ -28,7 +30,14 @@ OWN = ("@bulletproof", "@bulletproof-policy")
 # A prompt or agent hook answers yes or no; it cannot return an input.
 CANNOT = ("prompt", "agent")
 SHOWN = 5
-SCRIPT = re.compile(r"[\w.-]+\.(?:py|sh|js|mjs|ts|rb|pl)\b")
+SAFE = re.compile(r"[A-Za-z0-9._-]{1,60}")
+PLUGIN = re.compile(r"[A-Za-z0-9._-]{1,60}@[A-Za-z0-9._-]{1,60}")
+# Types of hook that have no command.
+KINDS = ("http", "mcp_tool")
+SETS = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.DOTALL)
+RUNNER = re.compile(r"python[0-9.]*|node|bash|sh|zsh|dash|ruby|perl")
+# Options of a runner that take no value. After any other option, what follows may be a value.
+PLAIN = re.compile(r"-[IBSEsux]+")
 MAX_BYTES = 1 << 20
 
 
@@ -52,14 +61,34 @@ def matches(matcher, tool):
 
 def label(hook):
     """A short name for the hook that shows no argument value."""
-    words = [str(hook.get("command", ""))]
+    if hook.get("type", "command") != "command":
+        return f"{hook['type']} hook" if hook["type"] in KINDS else "a hook"
+    command = str(hook.get("command", ""))
     if isinstance(hook.get("args"), list):
-        words += [str(a) for a in hook["args"]]
-    script = SCRIPT.search(" ".join(words))
-    if script:
-        return script.group(0)
-    first = re.fullmatch(r"[\w./-]+", (words[0].split() or [""])[0])
-    return os.path.basename(first.group(0)) if first else str(hook.get("type", "hook"))
+        words = [command, *map(str, hook["args"])]
+    else:
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            words = []
+    program = after(words, SETS)
+    if program and os.path.basename(program[0]) == "env":
+        program = after(after(program[1:], re.compile("-i")), SETS)
+    if not program:
+        return "a command"
+    name = os.path.basename(program[0])
+    if RUNNER.fullmatch(name):
+        script = os.path.basename((after(program[1:], PLAIN) or [""])[0])
+        if SAFE.fullmatch(script) and not script.startswith("-"):
+            return script
+    return name if SAFE.fullmatch(name) else "a command"
+
+
+def after(words, skipped):
+    """The words from the first one on that does not match SKIPPED."""
+    while words and skipped.fullmatch(words[0]):
+        words = words[1:]
+    return words
 
 
 def rewriters(hooks, tool):
@@ -87,7 +116,7 @@ def plugins(enabled, tool):
                 continue
             doc = read(os.path.join(str(record["installPath"]), "hooks/hooks.json"))
             if doc.get("modules") or rewriters(doc.get("hooks"), tool):
-                yield f"plugin {name}"
+                yield f"plugin {name}" if PLUGIN.fullmatch(name) else "a plugin with an unusual name"
                 break
 
 

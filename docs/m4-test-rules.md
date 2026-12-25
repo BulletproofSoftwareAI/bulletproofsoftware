@@ -3317,8 +3317,12 @@ does and what it does not cover.
 - An unchanged call is not judged twice. Web and tool server calls (`WebFetch`, `WebSearch`,
   `mcp__*`) are the exception: a `tool.call` hook would change how Claude Code runs them, so the
   mod does not know their first input and runs the one guard that matches them again.
-- The secret-output guard's own rewrite is not somebody's change. The mod asks that guard again
-  for the original command and accepts exactly its answer.
+- Managed hooks run before `tool.call` and before people's own hooks (measured on 2.1.317 with a
+  masking managed hook: `tool.call`, the personal hook and `tool.check` all got the masked command).
+  So the input the mod notes already has the secret-output guard's mask. That guard would mask its
+  own rewrite again, so the mod ignores its rewrite while the Bash command is still the noted one.
+- A name in the list of hooks is the program or the script it runs, never an argument, and holds
+  only letters, digits and `. _ -`.
 - Seen on Claude Code 2.1.317 and to be checked again when the pin moves: the order of the events,
   and that `tool.check` refuses a mod's change to its input.
 
@@ -3327,7 +3331,7 @@ does and what it does not cover.
 | Where | What | Runs |
 |---|---|---|
 | `tests/unit/test_personal_hooks.py` | the pinned Claude Code, a fake API, stand-in guards: Bash, Write, Edit, Monitor, tool server and subagent calls; a missing, crashing and slow guard; masking; an unchanged call judged once | with `BP_TEST_CLAUDE`; CI has no copy of the program, so it prints them as skipped with the reason (`-rs`) |
-| `tests/unit/test_recheck_mod.py` | the answer to a PermissionRequest hook, run by node with a stand-in for Claude Code; the list of hooks | offline (the first part needs node) |
+| `tests/unit/test_recheck_mod.py` | the module run by node with a stand-in for Claude Code: every answer a guard can give, the guards and command lines per tool, masking, a failing check, a PermissionRequest hook's change; the list of hooks | offline (the first part needs node) |
 | `tests/unit/test_managed_guards_build.py` | what the image build refuses | offline |
 | `tests/container/test_recheck_mod.py` | loading as the organisation's, the real guards, a PermissionRequest hook's change, user settings, `--bare` and `--safe-mode`, the folder's permissions | **not run yet** |
 
@@ -3339,5 +3343,5 @@ download the pinned Claude Code through the stack's egress and need no sign-in.
 
 Measured on a busy Mac with stand-in guards, four or five calls each, from the model's answer to the
 next request (median): an unchanged Bash call 350 ms without the mod and 392 ms with it; a changed one
-459 ms and 720 ms; a tool server call 486 ms and 469 ms, so its one extra guard run is within the
+459 ms and 720 ms (with four extra guard runs; it is three now); a tool server call 486 ms and 469 ms, so its one extra guard run is within the
 noise. The real guards took 51 to 143 ms each on that Mac. Not measured in the container.

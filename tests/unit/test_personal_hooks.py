@@ -1,8 +1,8 @@
 """People's own hooks keep working in the workspace, and what such a hook rewrites is still judged.
 
-Claude Code runs all PreToolUse hooks of a call in parallel on the ORIGINAL input. A personal hook
-that answers with `updatedInput` therefore changes a call after the managed guards passed it (gap
-G7 of docs/release-checklist.md). The strict lock, allowManagedHooksOnly, would stop that by
+Claude Code runs the managed PreToolUse hooks first and gives a personal hook their result. A
+personal hook that answers with `updatedInput` therefore changes a call after the managed guards
+passed it (gap G7 of docs/release-checklist.md). The strict lock, allowManagedHooksOnly, would stop that by
 switching everybody's own hooks off, so it is not the shipped default. The recheck mod
 (/opt/bp/claude-policy/plugins/recheck) runs the guards again on the changed call instead.
 
@@ -14,6 +14,12 @@ only harmless calls. Name the pinned version's binary to run them:
 Here the mod is loaded with --plugin-dir, as a personal one, and starts the stand-in guard below
 instead of the real ones. That it loads as the organisation's, with the real guards, and that it
 hears a PermissionRequest hook's change, only tests/container/test_recheck_mod.py can show.
+
+NOT isolated from this computer: where the system's own managed settings hold hooks, Claude Code
+runs those in these tests too, before the ones here. We found no switch in 2.1.317 that points it
+at another managed file (tried: the variable CLAUDE_CODE_MANAGED_SETTINGS_PATH and the flag
+--managed-settings). The calls here are harmless words, which such hooks should pass unchanged; if
+a test fails only on one computer, look at its managed settings first.
 """
 
 import json
@@ -227,14 +233,14 @@ def test_a_change_that_still_needs_masking_is_refused(tmp_path):
 
 
 @needs_claude
-def test_the_masking_guards_own_rewrite_is_not_refused(tmp_path):
-    call = ("Bash", {"command": "echo MASKME", "description": "test"})
-    result, _ = run(tmp_path, calls=[call])
-    assert "MASKME" in result and "refused" not in result, result
+def test_an_unchanged_call_is_judged_once(tmp_path):
+    result, log = run(tmp_path)
+    assert "ORIGINAL" in result, result
+    assert log == ["settings Bash"], log
 
 
 @needs_claude
-def test_an_unchanged_call_is_judged_once(tmp_path):
-    result, log = run(tmp_path)
+def test_a_hook_that_answers_with_the_same_input_changes_nothing(tmp_path):
+    result, log = run(tmp_path, {})
     assert "ORIGINAL" in result, result
     assert log == ["settings Bash"], log

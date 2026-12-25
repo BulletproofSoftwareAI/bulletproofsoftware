@@ -1,11 +1,12 @@
 // Judges the FINAL input of a tool call with the guards of the managed settings.
 //
-// Claude Code gives every PreToolUse hook the original input, so a person's own hook can change
-// a call (`updatedInput`) after the managed guards passed it. `tool.check` fires after those
-// hooks and carries the input that will run. A PermissionRequest hook can change the call once
-// more after that, so its answer is judged as well.
+// Claude Code runs the managed PreToolUse hooks first, then `tool.call`, then people's own hooks,
+// which can still change the call (`updatedInput`). `tool.check` fires after those and carries the
+// input that will run. A PermissionRequest hook can change the call once more after that, so its
+// answer is judged as well.
 //
-// A call nobody changed is not judged twice: `tool.call` notes the input the managed guards had.
+// A call nobody changed is not judged twice: `tool.call` notes the input as the managed guards left
+// it, a Bash command already masked where the secret-output guard wanted that.
 // Anything that goes wrong here refuses the call.
 
 // The managed settings' PreToolUse guards and matchers; build/managed_guards.py compares them.
@@ -29,13 +30,9 @@ const FAILED = 'The second check of this call failed, so the call was refused.'
 
 const noted = new Map()
 
-function sorted(key, value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return value
-  return Object.fromEntries(Object.entries(value).sort(([a], [b]) => (a < b ? -1 : 1)))
-}
-
+// Another order of the keys counts as a change: that only costs a second check.
 function same(a, b) {
-  return JSON.stringify(a, sorted) === JSON.stringify(b, sorted)
+  return JSON.stringify(a) === JSON.stringify(b)
 }
 
 function guardsFor(tool) {
@@ -88,15 +85,10 @@ async function whoChanged($, tool) {
   return 'Which hook changed it is not known.'
 }
 
-// Why the guards refuse this input, or undefined. `before` is the input they judged earlier.
+// Why the guards refuse this input, or undefined. `before` is the input as they left it earlier.
 async function refusal($, tool, input, before) {
   const cwd = await $.session.cwd()
   const id = await $.session.id()
-  if (before && tool === 'Bash') {
-    // The secret-output guard's own rewrite is not somebody else's change.
-    const own = await ask($, 'secret-output', tool, before, cwd, id)
-    if (own.rewrite && same(own.rewrite, input)) return undefined
-  }
   const runs = guardsFor(tool).map((name) => ask($, name, tool, input, cwd, id))
   if (tool === 'Monitor' && typeof input.command === 'string') {
     // Claude Code gives a Bash hook a Monitor command as a Bash call.
@@ -105,7 +97,9 @@ async function refusal($, tool, input, before) {
   }
   const answers = await Promise.all(runs)
   const refused = answers.find((answer) => answer.refuse)
-  if (!refused && !answers.some((answer) => answer.rewrite)) return undefined
+  // The guard would mask its own rewrite again: a command that is still the same has its mask.
+  const masked = tool === 'Bash' && before?.command === input.command
+  if (!refused && (masked || !answers.some((answer) => answer.rewrite))) return undefined
   const why = refused
     ? refused.refuse
     : 'It could print a secret, and at this point its output can no longer be masked.'
