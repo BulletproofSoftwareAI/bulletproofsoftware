@@ -133,6 +133,10 @@ services:
     pull_policy: never
   memory-mcp:
     pull_policy: never
+  economics-setup:
+    pull_policy: never
+  agent-economics:
+    pull_policy: never
   bphome:
     pull_policy: never
   egress:

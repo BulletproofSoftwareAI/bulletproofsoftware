@@ -101,6 +101,14 @@ PROGRAMS: dict[str, object] = {
     f"{NODE}/services/memory-mcp/data/check": LOOPBACK,
     f"{NODE}/services/memory-mcp/run": via(GATEWAY, "it execs memory-mcp-serve"),
     f"{WORKSPACE}/libexec/bp-memory-mcp": CLEARS,
+    # v1.0.8: the cost service. The launcher listens on loopback and gives the component's API
+    # an environment of constants, and so does the migrations' launcher; the check opens the two
+    # stores by name, without a credential, after clearing the variables.
+    f"{INIT}/lib/economics-postgres": via(f"{INIT}/bin/init", "it runs memory-postgres' own code"),
+    f"{NODE}/libexec/economics-serve": BUILDS_ENV,
+    f"{NODE}/libexec/economics-setup": BUILDS_ENV,
+    f"{NODE}/services/agent-economics/data/check": CLEARS,
+    f"{NODE}/services/agent-economics/run": via(GATEWAY, "it execs economics-serve"),
     f"{INIT}/libexec/codehardener-pair": CLEARS,
     f"{WORKSPACE}/libexec/bp-claude-mcp": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-terminal-session": NO_CREDENTIAL,
@@ -205,7 +213,8 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/status.py": via(f"{PY}/libexec/bp", "it runs in bp status's process"),
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
        for step in ("10-postgres-health-role", "20-qdrant-health-collection",
-                    "30-memory-postgres", "90-process-knowledge-collection")
+                    "30-memory-postgres", "40-economics-postgres",
+                    "90-process-knowledge-collection")
        for kind in ("sh", "check")},
     **{f"{INIT}/lib/firststart/{step}.sh": via(f"{INIT}/bin/init", "an init step")
        for step in ("00-volume-check", "10-secrets", "12-secret-dirs", "15-prefixed-secrets",

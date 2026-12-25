@@ -33,7 +33,7 @@ lost (this container or the component's API stops at that moment) can be counted
 
 Credentials, all from /secrets/agent-economics through /opt/bp/lib/secret, each one base64url
 key: ingest-token (read again at every request, so a new value needs no restart), pg-password
-(role economics: reads and adds rows, owns nothing), jwt-secret, valkey-password (user
+(role economics: reads and adds rows, owns nothing), jwt-secret, valkey-economics (user
 economics: the keys econ:* only) and event-router-token. The component reads its settings from
 environment variables only, with no *_FILE form, so the last four are in the environment of
 the API's process, readable by this container's own user; never in an argv or a log.
@@ -68,7 +68,7 @@ ENDPOINT = ("127.0.0.1", 5683)
 API = ("127.0.0.1", 8097)
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 HELPER_ENV = {"PATH": "/usr/bin:/bin"}
-API_SECRETS = ("pg-password", "jwt-secret", "valkey-password", "event-router-token")
+API_SECRETS = ("pg-password", "jwt-secret", "valkey-economics", "event-router-token")
 REFUSED = b"bp-economics: refused\n"
 
 FIELDS = {"id", "session", "kind", "model", "input_tokens", "output_tokens", "cache_read_tokens"}
@@ -122,7 +122,7 @@ def api_env(held: dict[str, str]) -> dict[str, str]:
         "ECONOMICS_BIND_HOST": API[0],
         "ECONOMICS_PORT": str(API[1]),
         "DATABASE_URL": f"postgresql://economics:{held['pg-password']}@postgres:5432/economics",
-        "REDIS_URL": f"redis://economics:{held['valkey-password']}@valkey:6379/0",
+        "REDIS_URL": f"redis://economics:{held['valkey-economics']}@valkey:6379/0",
         "ECONOMICS_JWT_SECRET": held["jwt-secret"],
         "EVENT_ROUTER_URL": "http://event-router:8180",
         "EVENT_ROUTER_TOKEN": held["event-router-token"],

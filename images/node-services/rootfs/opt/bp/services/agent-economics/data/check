@@ -13,7 +13,7 @@ No value is printed or sent, and nothing is recorded: a check must not add to th
 
 Fixed destinations: the reader, ENDPOINT, API and the two stores are constants. The one
 variable read is the time limit, BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 0.8;
-the gateway gives the whole check 4 s).
+the gateway gives the whole check 4 s); RESOLVER is removed before the first lookup.
 """
 
 from __future__ import annotations
@@ -34,7 +34,9 @@ API = ("127.0.0.1", 8097)
 STORES = (("Postgres", ("postgres", 5432)), ("Valkey", ("valkey", 6379)))
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 HELPER_ENV = {"PATH": "/usr/bin:/bin"}
-HELD = ("ingest-token", "pg-password", "jwt-secret", "valkey-password", "event-router-token")
+# The resolver's own variables: glibc would look the stores' names up as they say.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+HELD = ("ingest-token", "pg-password", "jwt-secret", "valkey-economics", "event-router-token")
 REFUSED = b"bp-economics: refused\n"
 
 
@@ -69,6 +71,8 @@ def usable(name: str) -> str | None:
 
 
 def main() -> int:
+    for name in RESOLVER:
+        os.environ.pop(name, None)
     try:
         timeout = float(os.environ.get("BP_CHECK_REQUEST_TIMEOUT", "0.8"))
     except ValueError:

@@ -349,10 +349,11 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
                if re.search(rf"refused a connection from {re.escape(out['ip'])} ", line)]
     assert len(refused) == 1, refused
     # a2a-gateway is allowed too: its audit events (Task 2.7, plan Revision 8, call 4);
-    # metrics-engine: its pull of the routing log (Task 2.5, plan Revision 8, call 4); and
-    # bphome, the home app's container, for the light (Milestone 3, slice S1).
+    # metrics-engine: its pull of the routing log (Task 2.5, plan Revision 8, call 4);
+    # bphome, the home app's container, for the light (Milestone 3, slice S1); and
+    # agent-economics: each recorded estimate (v1.0.8).
     assert refused[0] == (f"stack-gateway: refused a connection from {out['ip']} (allowed: front, "
-                          f"bphome, a2a-gateway, metrics-engine and loopback)"), refused
+                          f"bphome, a2a-gateway, metrics-engine, agent-economics and loopback)"), refused
 
 
 def test_token_not_in_any_argv_or_environment(stack):
@@ -368,8 +369,9 @@ def test_token_not_in_any_argv_or_environment(stack):
     assert token not in inspect_out
 
 
-# Task 2.4 and Revision 9, open call 11 (a): agent-economics does not ship in release one and
-# no bridge is wired (event-router v1.1.3 cannot send a target its token from a file).
+# Task 2.4 and Revision 9, open call 11 (a): no bridge from event-router to agent-economics is
+# wired (event-router v1.1.3 cannot send a target its token from a file). Since v1.0.8 the
+# service ships, and sends its events to event-router itself.
 # Every variable through which the component's router, bridge or hook would reach
 # metrics-engine, runtime-security or agent-economics (tests/unit/test_compose_config.py
 # BRIDGE_VARIABLES).

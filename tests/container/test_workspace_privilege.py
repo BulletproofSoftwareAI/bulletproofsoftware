@@ -12,8 +12,9 @@ agent is untrusted (docs/design.md, "Trust inside the container"). bp holds:
   5.2, lane 5's CORRECTION: approval-decisions 7108 7108 0750, mounted read-only here);
 - 7014, its own secret group, for /secrets/workspace (spec M4 open call N13, option a). It
   holds the G4 canary (owner ruling 2026-11-20: a made-up value init generates, no credential)
-  and, since F3, one token: the copy of memory-mcp's token, which opens memory's MCP server
-  through memory-mcp's gateway (compliance's ingest token: Task 2.3, #32, not merged; no
+  and two tokens: since F3 the copy of memory-mcp's token, which opens memory's MCP server
+  through memory-mcp's gateway, and since v1.0.8 the copy of agent-economics' ingest token,
+  which records token counts and reads nothing (compliance's ingest token: Task 2.3, #32, not merged; no
   event-router token, N7 a). test_workspace_tokens_are_scoped fails the day a token lands
   without its scope test.
 """
@@ -280,17 +281,19 @@ def test_workspace_tokens_are_scoped(stack):
     """Spec M4, Task 4.5: each token in /secrets/workspace is refused by its service for
     anything beyond its scope. The directory init makes for the terminal holds the G4 canary
     (owner ruling 2026-11-20, "Canary file"), a made-up value that no service accepts or reads,
-    and since F3 one token, the copy of memory-mcp's token. Its scope is memory's MCP server
+    since F3 the copy of memory-mcp's token and since v1.0.8 the copy of agent-economics'
+    ingest token. The first one's scope is memory's MCP server
     through memory-mcp's gateway (tests/container/test_workspace_memory_mcp.py runs a session with it);
     beyond it, memory's governance bridge refuses it as its key (401), so it opens neither the
-    bridge's tools nor its reports.
+    bridge's tools nor its reports. The second one's scope is POST /usage at the cost service;
+    event-router refuses it (401), and the cost service has no other path to open with it.
 
     Each future token adds its scope test here, in the same change that adds its
     shared-secrets row (docs/m4-test-rules.md, slice S10, "What later slices must change"):
     compliance's ingest token (Task 2.3, #32). No event-router token is planned (open call N7,
     option a)."""
     assert [r for r in table("shared-secrets") if r[2] == SERVICE] == [
-        ["memory-mcp", "token", SERVICE]]
+        ["memory-mcp", "token", SERVICE], ["agent-economics", "ingest-token", SERVICE]]
     assert [r for r in table("secrets") if r[0] == SERVICE] == [[SERVICE, CANARY]]
     assert [r for r in table("derived-secrets") if r[0] == SERVICE] == []
     # Task 2.3's table (Milestone 2): no token is stored into it in its own format either.
@@ -299,7 +302,8 @@ def test_workspace_tokens_are_scoped(stack):
     meta = py(stack, SERVICE, "import json, os, stat\np = '/secrets/workspace'\nst = os.lstat(p)\n"
               "print(json.dumps([st.st_uid, st.st_gid, oct(stat.S_IMODE(st.st_mode)),"
               " stat.S_ISDIR(st.st_mode), sorted(os.listdir(p))]))")
-    assert meta == [7000, SECRET_GID, "0o750", True, [CANARY, "memory-mcp-token"]], meta
+    assert meta == [7000, SECRET_GID, "0o750", True,
+                    ["agent-economics-ingest-token", CANARY, "memory-mcp-token"]], meta
     # memory-mcp's token beyond its scope: memory's governance bridge (asked from bphome, the
     # one container its gateway lets in) refuses it as its key.
     token = stack.run("init", ["memory-mcp", "token"], entrypoint="/opt/bp/lib/secret")
@@ -310,6 +314,21 @@ def test_workspace_tokens_are_scoped(stack):
            "print(c.getresponse().status)\n")
     proc = stack.exec("bphome", ["python3", "-I", "-c", ask], stdin=token.stdout)
     assert (proc.returncode, proc.stdout.strip()) == (0, "401"), proc.stdout + proc.stderr[-500:]
+    # agent-economics' ingest token beyond its scope: another path of its own service, and
+    # event-router (asked from bphome, which its gateway lets in).
+    token = stack.run("init", ["agent-economics", "ingest-token"], entrypoint="/opt/bp/lib/secret")
+    assert token.returncode == 0, "secret agent-economics ingest-token failed (stderr withheld)"
+    for service, caller, path, want in (
+            ("agent-economics", SERVICE, "/economics/health", "404"),
+            ("agent-economics", SERVICE, "/economics/usage", "404"),
+            ("event-router", "bphome", "/events?limit=1", "401")):
+        ask = ("import http.client as h, sys\n"
+               f"c = h.HTTPConnection('{service}', 8180, timeout=10)\n"
+               f"c.request('GET', '{path}', headers={{'Authorization':"
+               " 'Bearer ' + sys.stdin.read().strip()})\n"
+               "print(c.getresponse().status)\n")
+        proc = stack.exec(caller, ["python3", "-I", "-c", ask], stdin=token.stdout)
+        assert (proc.returncode, proc.stdout.strip()) == (0, want), (service, path, proc.stdout)
 
 
 # The canary as bp sees it, without its value: owner, group, mode, kind and length only.

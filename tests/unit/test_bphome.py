@@ -1257,10 +1257,11 @@ def test_first_start_steps_are_the_init_image_s_store_steps():
     "complete" means complete for this image version: an image that adds a step reads red until
     first start has run that step."""
     assert list(probes.FIRSTSTART_STEPS) == store_step_names()
-    # Task 2.2, M5: memory's step 30-memory-postgres is the third; Task 2.10 added step 90,
-    # process-knowledge-mcp's collection, the fourth.
+    # Task 2.2, M5: memory's step 30-memory-postgres is the third; v1.0.8 added step 40,
+    # agent-economics' database, and Task 2.10 step 90, process-knowledge-mcp's collection.
     assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection",
-                                       "memory-postgres", "process-knowledge-collection")
+                                       "memory-postgres", "economics-postgres",
+                                       "process-knowledge-collection")
     assert probes.FIRSTSTART_MARKS == "/state/firststart"
 
 

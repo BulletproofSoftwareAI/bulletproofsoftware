@@ -52,7 +52,9 @@ SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "e
             # The AAB release (v1.0.4): the agent authorization broker.
             "authz-broker",
             # G6: markdown-for-agents, the converter of a2a-gateway's page-read route.
-            "markdown-for-agents"}
+            "markdown-for-agents",
+            # v1.0.8: the record of measured token use, and its tables' one-shot.
+            "agent-economics", "economics-setup"}
 # Task 8.2: the tools profile's one-shots (bp backup, bp restore, the archives, bp doctor).
 # They are profiled, so `docker compose up` never starts one, and each is pinned in full
 # like every other service. tests/unit/test_backup_compose.py pins the set to the backup

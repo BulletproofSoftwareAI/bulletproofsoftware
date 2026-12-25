@@ -173,7 +173,7 @@ def test_the_memory_of_ids_is_bounded(door, monkeypatch):
 
 def test_the_api_s_environment_is_constants_and_its_own_four_secrets(door, monkeypatch):
     monkeypatch.setenv("NODE_OPTIONS", "--require=/tmp/x")
-    held = {"pg-password": "P", "jwt-secret": "J", "valkey-password": "V",
+    held = {"pg-password": "P", "jwt-secret": "J", "valkey-economics": "V",
             "event-router-token": "E"}
     env = door.serve.api_env(held)
     assert set(held) == set(door.serve.API_SECRETS)

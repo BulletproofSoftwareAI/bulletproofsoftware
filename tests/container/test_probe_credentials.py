@@ -307,7 +307,14 @@ def test_shared_secret_copies_match(stack):
         # F3: memory-mcp's two store copies, and the terminal's copy of memory-mcp's token.
         "memory/pg-password memory-mcp/memory-pg-password same",
         "qdrant/api-key memory-mcp/qdrant-api-key same",
-        "memory-mcp/token workspace/memory-mcp-token same"]
+        "memory-mcp/token workspace/memory-mcp-token same",
+        # v1.0.8: agent-economics' two database passwords for step 40, its Valkey password, its
+        # copy of event-router's token, and the terminal's copy of its ingest token.
+        "agent-economics/pg-password firststart/agent-economics-pg-password same",
+        "economics-setup/pg-password firststart/economics-setup-pg-password same",
+        "valkey/economics agent-economics/valkey-economics same",
+        "event-router/token agent-economics/event-router-token same",
+        "agent-economics/ingest-token workspace/agent-economics-ingest-token same"]
     # The rows in etc/secrets (23) plus the rows in etc/shared-secrets (17) plus the derived
     # tokens (4): 44 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
     # copies; Task 2.2 slices A and B 4 secrets, 6 copies and memory-dashboard's Qdrant
@@ -322,7 +329,8 @@ def test_shared_secret_copies_match(stack):
                                              "echo --; id -G"], entrypoint="/bin/sh")
     assert listing.returncode == 0, listing.stderr
     assert [part.split() for part in listing.stdout.split("--\n")] == [
-        ["firststart"], ["memory-pg-password", "postgres-bp-health", "postgres-superuser",
+        ["firststart"], ["agent-economics-pg-password", "economics-setup-pg-password",
+                         "memory-pg-password", "postgres-bp-health", "postgres-superuser",
                          "qdrant-api-key"],
         ["7000", "7007"]], listing.stdout
 
