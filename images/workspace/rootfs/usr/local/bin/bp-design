@@ -1,0 +1,232 @@
+#!/usr/bin/python3 -I
+"""bp-design: build from an approved design (docs/design/design-tool.md of the suite).
+
+    bp-design place <id> <sha256> [--replace]   put the approved version in this project
+    bp-design check <file>                      compare the approval with the project's files
+
+The dashboard's Design page shows both commands ready to paste. Run them in the project's folder.
+
+An approval is a file that the dashboard wrote, design-<id>.json, in a volume this container can
+only read, and it counts by the same rules as a PRD's: this program uses bp-prd's own functions.
+Its SHA-256 covers the text and every image. place writes docs/design/<name>.md, the images in
+docs/design/<name>/ and docs/design/<name>.approval.json; it follows no link, keeps a file that was
+edited here unless --replace is given, and takes away an image it placed that the approved version
+no longer has. check exits 0 only when the project has exactly the approved files. The Conductor
+records nothing about a design, so check cannot say what it read.
+"""
+
+import base64
+import binascii
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+_loader = importlib.machinery.SourceFileLoader(
+    "bp_prd", os.path.join(os.path.dirname(os.path.realpath(__file__)), "bp-prd"))
+prd = importlib.util.module_from_spec(importlib.util.spec_from_loader("bp_prd", _loader))
+_loader.exec_module(prd)
+Refused, digest, read, fields_of, shaped = (
+    prd.Refused, prd.digest, prd.read, prd.fields_of, prd.shaped)
+
+MAX_HANDED = 16 * 1024 * 1024
+MAX_FILE = 8 * 1024 * 1024
+MAX_IMAGES = 12
+SCHEMA = "bp-design-approved/1"
+RECORD_SCHEMA = "bp-design-approval/1"
+IMAGE = re.compile(r"[a-z0-9][a-z0-9-]{0,55}\.(?:png|jpg|webp)")
+FILE = re.compile(r"(?:\./)?docs/design/([a-z0-9][a-z0-9-]{0,63})\.md")
+USAGE = """usage, in the project's folder:
+  bp-design place <id> <sha256> [--replace]
+  bp-design check docs/design/<name>.md
+The dashboard's Design page shows the commands of an approved design."""
+
+
+def manifest(text, images):
+    """The SHA-256 that was approved, as the dashboard makes it (bphome/design.py)."""
+    lines = ["bp-design/1", f"text {digest(text)}",
+             *(f"image {digest(images[name])} {name}" for name in sorted(images))]
+    return digest(("\n".join(lines) + "\n").encode("ascii"))
+
+
+def approval(rid):
+    """The dashboard's approval of ``rid``: its fields, with ``data``, the approved bytes of the
+    text, and ``files``, those of each image by its name."""
+    data = read(os.path.join(prd.HANDOVER, f"design-{rid}.json"), MAX_HANDED, owner=prd.OWNER)
+    if data is None:
+        raise Refused("This design is not approved, or its approval was withdrawn. See the "
+                      "dashboard's Design page.")
+    found, damaged = fields_of(data), Refused(
+        "The approval's file is damaged. Restart the dashboard: it writes the file again.")
+    text, images = found.get("text"), found.get("images")
+    if (found.get("schema") != SCHEMA or type(found.get("version")) is not int
+            or not isinstance(text, str) or not isinstance(images, list)
+            or len(images) > MAX_IMAGES or not all(shaped(k, found.get(k)) for k in prd.SHAPES)
+            or found["id"] != rid):
+        raise damaged
+    files = {}
+    try:
+        found["data"] = text.encode("utf-8")
+        for image in images:
+            name = image["name"]
+            if not IMAGE.fullmatch(name) or name in files:
+                raise damaged
+            files[name] = base64.b64decode(image["data"], validate=True)
+    except (UnicodeEncodeError, binascii.Error, KeyError, TypeError, ValueError):
+        raise damaged from None
+    if manifest(found["data"], files) != found["sha256"]:
+        raise Refused("The approval's text and images do not have its SHA-256. Restart the "
+                      "dashboard: it writes the file again.")
+    found["files"] = files
+    return found
+
+
+def folder(*steps, make):
+    """The folder ``steps`` of this project, opened step by step without following a link."""
+    at = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    for step in steps:
+        try:
+            if make:
+                try:
+                    os.mkdir(step, 0o755, dir_fd=at)
+                except FileExistsError:
+                    pass
+            below = os.open(step, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
+                            dir_fd=at)
+        finally:
+            os.close(at)
+        at = below
+    return at
+
+
+def images_folder(name, make):
+    """The folder of the design's images, or None when there is none and none is to be made."""
+    try:
+        return folder("docs", "design", name, make=make)
+    except FileNotFoundError:
+        return None
+
+
+def placed_images(record):
+    """The images that an earlier place wrote, name to SHA-256, as far as the record is sound."""
+    images = record.get("images")
+    return {name: sha for name, sha in images.items()
+            if IMAGE.fullmatch(name) and shaped("sha256", sha)} if isinstance(images, dict) else {}
+
+
+def place(rid, sha256, replace):
+    here = prd.in_project()
+    found = approval(rid)
+    if found["sha256"] != sha256:
+        raise Refused(f"The dashboard now has version {found['version']} approved, which is not "
+                      "the one this command names. Copy the command from the Design page again.")
+    name, files = found["name"], found["files"]
+    text, note = f"{name}.md", f"{name}.approval.json"
+    directory, beside = folder("docs", "design", make=True), None
+    try:
+        beside = images_folder(name, make=bool(files))
+        note_data = read(note, MAX_FILE, directory)
+        record = fields_of(note_data) if note_data is not None else {}
+        if shaped("id", record.get("id")) and record["id"] != rid:
+            raise Refused(f"docs/design/{text} belongs to another design ({record['id']}). Rename "
+                          "or move that file and its approval.json first.")
+        before = placed_images(record)
+        old = read(text, MAX_FILE, directory)
+        have = {n: read(n, MAX_FILE, beside) for n in {*files, *before}} if beside is not None \
+            else {}
+        # Everything is looked at before anything is written.
+        edited = [f"docs/design/{text}"] if (
+            old is not None and old != found["data"] and digest(old) != record.get("text")) else []
+        edited += [f"docs/design/{name}/{n}" for n in sorted(files)
+                   if have.get(n) is not None and have[n] != files[n]
+                   and digest(have[n]) != before.get(n)]
+        if edited and not replace:
+            raise Refused(f"{' and '.join(edited)} {'was' if len(edited) == 1 else 'were'} changed "
+                          "in this project, so nothing was placed. Bring the change into the "
+                          "design on the Design page to keep it, or add --replace to this command "
+                          "to put the approved version over it.")
+        for n in sorted(files):
+            if have.get(n) != files[n]:
+                prd.publish(n, files[n], beside)
+        for n in sorted(set(before) - set(files)):
+            if have.get(n) is not None and digest(have[n]) == before[n]:
+                os.unlink(n, dir_fd=beside)
+        if old != found["data"]:
+            prd.publish(text, found["data"], directory)
+        kept = {key: found[key] for key in ("id", "version", "sha256", "approved_at", "by")}
+        kept.update(text=digest(found["data"]),
+                    images={n: digest(files[n]) for n in sorted(files)})
+        prd.publish(note, (json.dumps({"schema": RECORD_SCHEMA, **kept}, indent=2)
+                           + "\n").encode(), directory)
+    finally:
+        for fd in (directory, beside):
+            if fd is not None:
+                os.close(fd)
+    print(f"Placed version {found['version']} in {here}/docs/design/{text}")
+    if files:
+        print(f"with {len(files)} image{'' if len(files) == 1 else 's'} in docs/design/{name}/")
+    print(f"SHA-256 {sha256}\n\nThe Conductor has no option for a design: name docs/design/{text} "
+          "in the\ndescription you start it with. The Design page shows the whole command.")
+    return 0
+
+
+def check(name):
+    prd.in_project()
+    directory, beside, have = folder("docs", "design", make=False), None, {}
+    try:
+        beside = images_folder(name, make=False)
+        text = read(f"{name}.md", MAX_FILE, directory)
+        note = read(f"{name}.approval.json", MAX_FILE, directory)
+        there = sorted(os.listdir(beside)) if beside is not None else []
+        placed = fields_of(note) if note is not None else {}
+        if text is None or not shaped("id", placed.get("id")):
+            raise Refused(f"docs/design/{name}.md was not placed here by bp-design place.")
+        found = approval(placed["id"])
+        have = {n: read(n, MAX_FILE, beside) for n in found["files"] if n in there}
+    finally:
+        for fd in (directory, beside):
+            if fd is not None:
+                os.close(fd)
+    print(f"Approved   {found['sha256']}  (version {found['version']}, {found['approved_at']})")
+    wrong = [] if text == found["data"] else [f"docs/design/{name}.md has other bytes."]
+    for n in sorted(found["files"]):
+        if n not in have:
+            wrong.append(f"docs/design/{name}/{n} is missing.")
+        elif have[n] != found["files"][n]:
+            wrong.append(f"docs/design/{name}/{n} has other bytes.")
+    # repr: a file's name is whatever someone gave it, and it goes to a terminal.
+    wrong += [f"docs/design/{name}/ also has {ascii(n)}, which is not approved."
+              for n in there if n not in found["files"]]
+    if wrong:
+        print("In project different from the approved version:")
+        print("\n".join(f"  {line}" for line in wrong))
+        return 1
+    print("In project the same text and images.\n"
+          "The Conductor does not record which design it read, so this says nothing about it.")
+    return 0
+
+
+def main(argv):
+    try:
+        if len(argv) in (3, 4) and argv[0] == "place" and argv[3:] in ([], ["--replace"]) \
+                and shaped("id", argv[1]) and shaped("sha256", argv[2]):
+            return place(argv[1], argv[2], bool(argv[3:]))
+        named = FILE.fullmatch(argv[1]) if len(argv) == 2 and argv[0] == "check" else None
+        if named:
+            return check(named[1])
+    except Refused as refused:
+        print(f"bp-design: {refused}", file=sys.stderr)
+        return 1
+    except OSError as error:
+        print(f"bp-design: {error.filename or 'a file'}: {error.strerror}. (A link in docs/design "
+              "is not followed.)", file=sys.stderr)
+        return 1
+    print(USAGE, file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
