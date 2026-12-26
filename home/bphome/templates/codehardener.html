@@ -81,6 +81,7 @@
 {% else %}
 <p>{% if work.scans.pages %}There is no scan on this page.{% else %}Code hardener has no scan yet. Start one here.{% endif %}</p>
 {% endif %}
+{% if work.scans and work.scans.late %}<p class="hint">{{ work.scans.late }}</p>{% endif %}
 {% if work.scans and work.scans.unlisted %}<p class="hint">{{ work.scans.unlisted }}</p>{% endif %}
 {% if work.scans %}{% set pages = work.scans.pages %}{% set pages_of = "Pages of scans" %}{% include "codehardener_pages.html" %}{% endif %}
 </section>

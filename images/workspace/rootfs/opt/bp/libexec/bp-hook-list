@@ -16,7 +16,9 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
+import time
 
 EVENTS = ("PreToolUse", "PermissionRequest")
 SOURCES = {
@@ -39,6 +41,11 @@ RUNNER = re.compile(r"python[0-9.]*|node|bash|sh|zsh|dash|ruby|perl")
 # Options of a runner that take no value. After any other option, what follows may be a value.
 PLAIN = re.compile(r"-[IBSEsux]+")
 MAX_BYTES = 1 << 20
+MAX_COMMAND = 1 << 16   # characters of a command that is split into words
+MATCH_S = 0.2           # for one matcher
+ALL_S = 1.0             # for all matchers together; the mod waits 5 seconds for the whole list
+
+spent = 0.0             # seconds the matchers took so far
 
 
 def read(path):
@@ -50,13 +57,25 @@ def read(path):
     return doc if isinstance(doc, dict) else {}
 
 
+def too_slow(signum, frame):
+    raise TimeoutError
+
+
 def matches(matcher, tool):
-    if not tool or matcher in (None, "", "*"):
+    """Whether the hook may be for this tool; one whose matcher cannot be tried counts."""
+    global spent
+    if not tool or matcher in (None, "", "*") or spent >= ALL_S:
         return True
+    signal.signal(signal.SIGALRM, too_slow)
+    began = time.monotonic()
+    signal.setitimer(signal.ITIMER_REAL, MATCH_S)
     try:
         return re.search(str(matcher), tool) is not None
-    except re.error:
+    except (re.error, TimeoutError, RecursionError, OverflowError):
         return True
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        spent += time.monotonic() - began
 
 
 def label(hook):
@@ -68,7 +87,7 @@ def label(hook):
         words = [command, *map(str, hook["args"])]
     else:
         try:
-            words = shlex.split(command)
+            words = shlex.split(command) if len(command) <= MAX_COMMAND else []
         except ValueError:
             words = []
     program = after(words, SETS)
@@ -86,9 +105,10 @@ def label(hook):
 
 def after(words, skipped):
     """The words from the first one on that does not match SKIPPED."""
-    while words and skipped.fullmatch(words[0]):
-        words = words[1:]
-    return words
+    at = 0
+    while at < len(words) and skipped.fullmatch(words[at]):
+        at += 1
+    return words[at:]
 
 
 def rewriters(hooks, tool):
