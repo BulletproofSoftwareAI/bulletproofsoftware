@@ -6,6 +6,7 @@ person who approves it."""
 from __future__ import annotations
 
 import re
+import signal
 import sys
 import time
 from html.parser import HTMLParser
@@ -138,6 +139,29 @@ def test_any_text_of_the_largest_size_is_drawn_quickly(piece):
     markdown.hidden(text)
     assert time.process_time() - start < 4.0
     assert len(shown_html) < 40 * 1024 * 1024
+
+
+def test_a_long_run_of_fence_marks_is_read_quickly():
+    """One line of the largest size: it took minutes. Signals reach a search that runs, so the
+    test ends in any case."""
+    text = "~" * (256 * 1024 - 1) + "`"
+
+    def late(*_):
+        raise AssertionError("the renderer is too slow for this line")
+    before = signal.signal(signal.SIGALRM, late)
+    signal.alarm(20)
+    try:
+        assert markdown.render(text).html == f"<p>{text}</p>\n" and not markdown.hidden(text)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
+
+
+@pytest.mark.parametrize("line, fence", [
+    ("```", True), ("~~~~ py", True), ("   ```py", True), ("~~~ a ~~~", True), ("~~~~", True),
+    ("``", False), ("``` a`", False), ("~~~ a`", False), ("    ```", False)])
+def test_what_opens_code_stays_the_same(line, fence):
+    assert ("<pre" in markdown.render(line + "\nx\n").html) is fence
 
 
 def test_deep_nesting_ends():

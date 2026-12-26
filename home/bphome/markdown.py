@@ -28,7 +28,8 @@ MAX_COLUMNS = 40
 WIDE = 120
 
 _HEADING = re.compile(r" {0,3}(#{1,6})(?:[ \t]+(.*))?$")
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})([^`]*)$")
+# The whole run of marks or nothing: a shorter one never fits, and trying each takes too long.
+_FENCE = re.compile(r" {0,3}(`{3,}(?!`)|~{3,}(?!~))([^`]*)$")
 _RULE = re.compile(r" {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
 _ITEM = re.compile(r"([ \t]*)([-*+]|[0-9]{1,9}[.)])(?:[ \t]+(.*))?$")
 _DIVIDER = re.compile(r":?-+:?")
