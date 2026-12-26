@@ -66,6 +66,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 - Updating needs no extra step: `memory-setup` adds two empty columns and indexes to memory's stores, and init makes the new key. Do not delete the key or replace it: fingerprints from before would no longer match.
 - Memory's team mode (new in memory 3.2.0) is off, and the suite has no setting for it. The suite does not run memory's scheduled workflows.
+- Memory (3.4.0) can send tasks to other agents over its HTTP bridge when it runs on its own. In the suite this is off, and the suite has no setting for it.
 - Not tested in running containers yet: the update from 1.0.7 with these versions, the new key in the three memory containers, and the Claude reviewer in the workspace.
 - The forecast needs hour estimates and finished work of the last 14 days, and does not predict time spent waiting for decisions.
 - When tasks cannot be told apart or not all can be read, the page says so and leaves out the percentage and the forecast.

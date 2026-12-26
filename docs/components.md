@@ -34,8 +34,8 @@ pin.
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
 | governance | bulletproof-governance-plugin | `governance--v0.6.1` | `3bd79a4` | workspace | at the pin (2026-12-22) |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |
-| marketplace | bulletproof-marketplace | no tag; `main` | `92b13e5` | workspace | at the pin (2026-12-26) |
-| memory | bulletproof-memory | `v3.3.1` | `c5590ff` | workspace, node-services, python-services | 1 commit ahead (2026-12-26) |
+| marketplace | bulletproof-marketplace | no tag; `main` | `e270cf8` | workspace | at the pin (2026-12-26) |
+| memory | bulletproof-memory | `v3.4.0` | `27a8966` | workspace, node-services, python-services | 1 commit ahead (2026-12-26) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
 | process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.7` | `0baeea1` | workspace | 2 commits ahead |

@@ -274,10 +274,13 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "92b13e54f7a2988a5b98d923ceb0c7fd23dbbeca"
+commit = "e270cf8f98410222ccaad2e1857f214ccf095ed4"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-26, for v1.0.8: v3.4.0. Sending tasks to other agents over memory's HTTP bridge, off unless
+# BPM_A2A_OVER_HTTP is true; the stack does not set it. Fixes for a poll while such a task runs. No
+# database step, no npm or Python requirement changed.
 # 2026-12-26, for v1.0.8: v3.3.1 (on main; main is 1 commit ahead, memory's own compose file). From v3.1.1:
 # 3.1.2 (rolled-back memories stay until the undo), 3.2.0 (team memory, off unless set, and the stack does
 # not set it; 81 tools, the new one is memory_share), 3.3.0 (the audit log holds keyed fingerprints instead
@@ -331,8 +334,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v3.3.1"
-commit = "c5590ff904e8c20651044464a1801ca21b2867df"
+tag = "v3.4.0"
+commit = "27a8966b87f29d3e3858782b133fcad4479507a6"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 

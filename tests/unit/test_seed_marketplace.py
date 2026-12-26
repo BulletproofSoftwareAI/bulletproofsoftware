@@ -9,7 +9,7 @@ These tests build seeds from small staged trees made here (each component: COMMI
 manifest, a script, a README, under the plan's "subdir" for compliance's plugin, whose
 component also holds a file outside it that must stay out of the seed; the marketplace: the
 real catalogue of the locked commit,
-tests/unit/fixtures/claude-seed/marketplace-92b13e5.json, a byte copy of git blob c7f088874822),
+tests/unit/fixtures/claude-seed/marketplace-e270cf8.json, a byte copy of git blob c7f088874822),
 then break them one way at a time: a wrong version, an extra or a missing plugin, a catalogue
 that pins another tag, commit, repository or directory, a file writable by the terminal's user, a file
 owned by someone else, a symbolic link escaping the seed, special files and hard links. Every
@@ -35,8 +35,8 @@ BUILD = REPO_ROOT / "build"
 SCRIPT = BUILD / "seed_marketplace.py"
 PLAN_FILE = BUILD / "components" / "claude-seed.json"
 LOCK = REPO_ROOT / "components.lock"
-UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-92b13e5.json"
-# `git ls-tree 92b13e5 .claude-plugin/marketplace.json` in bulletproof-marketplace
+UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-e270cf8.json"
+# `git ls-tree e270cf8 .claude-plugin/marketplace.json` in bulletproof-marketplace
 # (conductor-kernel 0.6.0, conductor-dev 1.11.0, context-guard 3.10.0, governance 0.6.1,
 # bulletproof-orchestrator 0.3.0, validation-gate 0.5.0, bulletproof-compliance 0.4.0; 7ce5ccc's,
 # the catalogue locked before it, pinned conductor-kernel 0.2.17 and conductor-dev 1.6.1; 468e199's,
@@ -56,7 +56,7 @@ import seed_marketplace as sm  # noqa: E402
 
 # The seed's plugins by component and by plugin name, in install order: the six release-one
 # plugins (docs/plan.md, Task 4.2), then compliance's (the owner's ruling of 2026-11-29, "Teach
-# seed builder": marketplace 92b13e5 lists it as the seventh).
+# seed builder": marketplace e270cf8 lists it as the seventh).
 PLUGINS = [("conductor-kernel", "conductor-kernel"), ("conductor-dev", "conductor-dev"),
            ("context-guard", "context-guard"), ("governance", "governance"),
            ("orchestrator", "bulletproof-orchestrator"), ("validation-gate", "validation-gate"),

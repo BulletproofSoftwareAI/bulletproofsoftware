@@ -4,7 +4,7 @@ These are the standing checks of tests/unit/test_memory_waits_for_release.py, wh
 the task while it waited for memory's release and is retired now that M1 to M14 are built
 (docs/plan.md, Task 2.2). Its to-do list (the plan's pending pieces) went with it; what stays
 true after the wiring stays checked here:
-1. components.lock pins memory v3.3.1, a release carrying feat/stack-integration, so a bump
+1. components.lock pins memory v3.4.0, a release carrying feat/stack-integration, so a bump
    fails here and sends the builder back to what the containers read from that release;
 2. the three containers are in compose and nothing else of memory is: the rows in the
    secret tables, no Caddy route, one light each for the two long-running containers;
@@ -46,9 +46,11 @@ MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
 # memory's main; the dashboard's fastapi 0.166.0, uvicorn 0.56.0 and httpx 0.29.0);
 # 2026-12-25 v3.1.1 (for v1.0.8: fixes in the server and the dashboard; no launcher setting is new);
 # 2026-12-26 v3.3.1 (for v1.0.8: BPM_AUDIT_KEY for the three launchers that write the audit log; team
-# memory's settings stay unset; no dependency changed).
-RELEASED_TAG = "v3.3.1"
-RELEASED_COMMIT = "c5590ff904e8c20651044464a1801ca21b2867df"
+# memory's settings stay unset; no dependency changed); 2026-12-26 v3.4.0 (for v1.0.8: tasks for
+# other agents over the HTTP bridge, off unless BPM_A2A_OVER_HTTP is true, which the stack does not
+# set; no dependency changed).
+RELEASED_TAG = "v3.4.0"
+RELEASED_COMMIT = "27a8966b87f29d3e3858782b133fcad4479507a6"
 MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard", "memory-mcp"}
 
 BUMP_MESSAGE = (
@@ -63,7 +65,7 @@ def memory_lock() -> dict:
 
 
 def test_memory_is_locked_to_the_stack_integration_release():
-    """M1, Task 3.4, W12: components.lock pins v3.3.1, which carries memory's feat/stack-integration."""
+    """M1, Task 3.4, W12: components.lock pins v3.4.0, which carries memory's feat/stack-integration."""
     lock = memory_lock()
     assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
         BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)
