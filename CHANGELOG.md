@@ -44,6 +44,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - Agent authorization console: a refused sign-in now says why, for example behind a proxy that ends TLS. The overview names the command that prints the console token.
 - Agent authorization console: the front door refuses a read that asks for more than 1000 records, or whose query is longer than 2048 bytes.
 - Dashboard: a very long error text from a service no longer holds up every page while user names and passwords in addresses are taken out of it.
+- Dashboard: a long record of approvals that could not be saved no longer makes the Project and Activity pages slow.
 
 ### Good to know
 
