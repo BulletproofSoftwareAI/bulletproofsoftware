@@ -443,7 +443,7 @@ def test_metrics_engine_reaches_event_router_only_through_its_gateway(stack):
     # a2a-gateway is allowed too: its audit events (Task 2.7); and bphome, for the light:
     # the home app reads the gateway's health on :8099, and the one allow list covers both
     # listeners (compose.yaml, event-router, since the merge of Milestone 3).
-    assert "BP_GATEWAY_ALLOW=front,bphome,a2a-gateway,metrics-engine" in allow.splitlines(), \
+    assert "BP_GATEWAY_ALLOW=front,bphome,a2a-gateway,metrics-engine,agent-economics" in allow.splitlines(), \
         allow
 
 
