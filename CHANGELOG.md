@@ -59,6 +59,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - Dashboard: a long record of approvals that could not be saved no longer makes the Project and Activity pages slow.
 - Terminal page: a paste with many paste markers inside each other no longer freezes the page. No marker reaches the terminal, as before.
 - Workspace: a very long hook command, or hook matchers that take very long or cannot be read, no longer keep back the text that names the hooks that may have changed a refused call. A hook whose matcher cannot be tried in time is named too; one with a command over 65,536 characters is listed as "a command".
+- The conductor's change log (`.conductor/change-log.jsonl`) no longer misses an entry when its hook inherits the shell option `errexit` in a folder without git or before the first commit (conductor-dev 1.10.1). Entries missing from before are not added.
 
 ### Good to know
 
