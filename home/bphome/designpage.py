@@ -483,7 +483,11 @@ def attach(designs: Designs, content_type: str, body: bytes, by: str, check) -> 
     check(fields["csrf"])
     if not _ID.fullmatch(fields["id"]) or not _NUMBER.fullmatch(fields["base"]):
         raise PrdRefused("The upload was not read. Open the design again.")
-    return designs.attach(fields["id"], int(fields["base"]), files, by)
+    try:
+        return designs.attach(fields["id"], int(fields["base"]), files, by)
+    except PrdRefused as refused:
+        refused.id = fields["id"]  # the message links back to this design
+        raise
 
 
 def decide(designs: Designs, form: dict[str, str], by: str, record) -> Design:

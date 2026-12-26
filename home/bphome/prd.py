@@ -66,9 +66,11 @@ class PrdRefused(Exception):
     """Nothing was changed. ``line`` says why, for the page; ``kind`` is "malformed", "absent",
     "damaged", "conflict" (a newer version, title or folder exists), "unchanged", "full",
     "archived" or "changed" (not the version that was shown). ``fields`` are those of the page
-    that names the versions left, for a damaged version (prdpage.view)."""
+    that names the versions left, for a damaged version (prdpage.view). ``id`` is the document's,
+    where only the refusing function knows it (designpage.attach)."""
 
     fields: dict | None = None
+    id: str = ""
 
     def __init__(self, line: str, kind: str = "malformed"):
         super().__init__(line)

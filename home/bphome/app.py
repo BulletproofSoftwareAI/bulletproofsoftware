@@ -1329,7 +1329,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         except PrdRefused as refused:
             note(audit.DESIGN_REFUSED_CHANGED if refused.kind in ("conflict", "archived")
                  else audit.DESIGN_REFUSED_MALFORMED, ip, now)
-            return design_refused(refused.line, designpage.STATUS.get(refused.kind, 400))
+            return design_refused(refused.line, designpage.STATUS.get(refused.kind, 400), refused.id)
         except StoreError:
             note(audit.DESIGN_REFUSED_NOT_SAVED, ip, now)
             return design_refused(PRD_NOT_SAVED, 503)

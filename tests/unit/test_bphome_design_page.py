@@ -797,3 +797,13 @@ def test_the_page_says_that_the_terminal_can_be_made_to_lie(desk):
     assert 'data-lines="10000"' in desk.page(f"?id={rid}&view=edit"), "prd.js measures a paste"
     desk.act(rid, 1, desk.sha(rid))
     assert "can fake what the Terminal shows" in words(desk.page(f"?id={rid}"))
+
+
+def test_a_refused_upload_leads_back_to_its_design(desk):
+    rid = desk.design()
+    assert desk.send(rid, ("a.png", png())).status_code == 303
+    again = desk.send(rid, ("a.png", png()), base=2)
+    assert again.status_code >= 400 and "already has this image" in again.text
+    assert f'href="/design?id={rid}"' in again.text
+    absent = desk.send("0" * 32, ("a.png", png()))
+    assert absent.status_code == 404 and "?id=" not in absent.text

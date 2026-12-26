@@ -728,7 +728,7 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .design-reqs{overflow:auto;max-height:460px;margin-bottom:12px}
 .design-reqs table{border-collapse:collapse;width:100%;font-size:14px}
 .design-reqs th,.design-reqs td{text-align:left;vertical-align:top;padding:9px 12px;border-top:1px solid var(--line-2);overflow-wrap:anywhere}
-.design-reqs thead th{border-top:0;padding-top:0;color:var(--ink-2);font-weight:600;font-size:13px}
+.design-reqs thead th{white-space:nowrap;border-top:0;padding-top:0;color:var(--ink-2);font-weight:600;font-size:13px}
 .design-reqs tbody th{white-space:nowrap;font-weight:600;border-left:3px solid var(--c-done)}
 .design-reqs td:last-child{width:28%}
 .design-reqs [data-met="no"]{background:var(--hold-wash)}
