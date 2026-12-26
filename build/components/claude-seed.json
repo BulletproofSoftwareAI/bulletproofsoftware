@@ -1,7 +1,7 @@
 {
   "marketplace": {
     "branch": "main",
-    "commit": "fd660ec579b73ee3d8149288bfa0a454e68f426e",
+    "commit": "92b13e54f7a2988a5b98d923ceb0c7fd23dbbeca",
     "component": "marketplace",
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
@@ -16,12 +16,12 @@
       "version": "0.6.0"
     },
     {
-      "commit": "84a528d23ea5502945d37ed99784f34b498b4cbb",
+      "commit": "b9eec272eee15a7252a83b6a3f61441419684448",
       "component": "conductor-dev",
       "name": "conductor-dev",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-dev",
-      "tag": "conductor-dev--v1.10.1",
-      "version": "1.10.1"
+      "tag": "conductor-dev--v1.11.0",
+      "version": "1.11.0"
     },
     {
       "commit": "80b7a9770a61e791c0d4784003093aa6d02ef4d7",
