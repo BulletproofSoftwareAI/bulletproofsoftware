@@ -32,8 +32,9 @@ mounted read-only (so the gateway verifies decisions without holding the node's 
 compose starts the gateway only after the broker is healthy, so the file is there);
 AAB_PEP_TOKEN is the pep token; and AAB_REQUIRED is "1", so a gateway that somehow lost
 AAB_URL refuses every invoke rather than run it unauthorized. The stack registers no
-agent, and memory, the one service that may call (docs/trust.md), offers its delegation tool
-to nobody yet, so this changes no answer the stack gives today (an invoke of an unknown agent is refused before authorization; SECURITY.md); it binds
+agent, and nothing in it invokes one by default (memory may with the owner's
+compose.delegation.yaml, docs/trust.md), so this changes no answer the stack gives today
+(an invoke of an unknown agent is refused before authorization; SECURITY.md); it binds
 every agent anyone adds later.
 
 Page reads (v1.4.0, src/web_read.py; G6): POST /api/v1/web/read hands a URL to the authz

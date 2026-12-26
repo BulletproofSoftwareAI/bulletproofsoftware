@@ -136,7 +136,8 @@ x-init-base: &init-base
   # chgrp each secret to its service.
   user: "7000:7000"
   group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-              "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024"]
+              "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024",
+              "7025"]
   # init touches no service over the network: it generates the secrets the
   # stores read, so it ends before they start. The steps that talk to a store
   # run in firststart, below.
@@ -477,8 +478,7 @@ services:
 
   # a2a-gateway (Task 2.7) in its own container (plan Revision 8): the agent gateway on
   # 127.0.0.1:8100 inside it, reached only through its gateway's relay on :8180, by front
-  # (Caddy's keyed /api/a2a-gateway/ routes) and by memory, for its signed agent-to-agent calls
-  # (plan task G5; docs/trust.md); bphome is allowed for the light, as for
+  # (Caddy's keyed /api/a2a-gateway/ routes); bphome is allowed for the light, as for
   # event-router. It keeps no state on disk (jobs live in
   # memory), so it has no volume of its own. Its secrets directory holds its API key and init's
   # copy of event-router's token, for the audit events it sends to event-router:8180, and
@@ -498,7 +498,7 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-a2a-gateway
     user: "7101:7101"
     group_add: ["7008"]
-    environment: {BP_SERVICE: a2a-gateway, BP_GATEWAY_FORWARD: "8180:8100", BP_GATEWAY_ALLOW: "front,bphome,memory"}
+    environment: {BP_SERVICE: a2a-gateway, BP_GATEWAY_FORWARD: "8180:8100", BP_GATEWAY_ALLOW: "front,bphome"}
     volumes:
       - {type: volume, source: secrets, target: /secrets/a2a-gateway, read_only: true, volume: {subpath: a2a-gateway}}
       - {type: volume, source: authz-broker-data, target: /aab, read_only: true, volume: {subpath: public}}
@@ -695,11 +695,10 @@ services:
   # (the home app, for its light; Caddy routes none of memory's paths).
   # Its launcher (/opt/bp/libexec/memory-serve) holds every setting memory reads as a
   # constant: its credentials only as *_FILE from its own directory (its Postgres password,
-  # its governance key, its audit key, init's copy of Qdrant's key; and, for agent-to-agent
-  # calls through a2a-gateway:8180, its agent key's seed and init's copy of that gateway's API
-  # key: init makes a missing one and stops `up` on a damaged one; memory restarted alone goes
-  # on without them, only delegation off), Rekor off, Ollama only through
-  # ollama-relay:8180. The proof engine's database and key pair are on memory-data. It holds
+  # its governance key, its audit key, init's copy of Qdrant's key), Rekor off, Ollama only through
+  # ollama-relay:8180. compose.delegation.yaml (opt-in, plan task G5) adds a second directory
+  # and a way to a2a-gateway, so that memory may hand tasks to other agents.
+  # The proof engine's database and key pair are on memory-data. It holds
   # the role's one build: key, and waits for memory-setup, so its check (the
   # initialiser's --check of both stores) is red until the setup has completed.
   memory:
@@ -1646,7 +1645,8 @@ services:
     user: "7000:7000"
     # Every secret group init has (secret-groups), and the tools' group.
     group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024", "7020"]
+                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024",
+                "7025", "7020"]
     command: ["import", "init"]
     volumes:
       - {type: volume, source: backups, target: /backups}

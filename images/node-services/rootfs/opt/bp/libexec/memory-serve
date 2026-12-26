@@ -8,7 +8,7 @@ in its exec form, `node /opt/bp/memory/dist/index.js` (the target of the
 environment"), with stdin /dev/null: a daemon that serves only the governance HTTP bridge (a
 pipe on stdin would mean an attached MCP client, and the server would exit when it closed).
 
-Four credentials, all from this container's one directory, /secrets/memory:
+Four credentials, all from this container's own directory, /secrets/memory:
   - memory governance-key: the key the bridge checks in x-api-key (GOVERNANCE_API_KEY);
   - memory pg-password: role memory's Postgres password (CLAUDE_MEMORY_PG_PASSWORD);
   - memory qdrant-api-key: init's copy of Qdrant's key (QDRANT_API_KEY);
@@ -23,22 +23,20 @@ that lets others read). No value is ever in an argv or an environment, so not in
 /proc/<pid>/environ, and memory does not copy a file's value into its environment, so its
 children never see one.
 
-Two more, for memory's agent-to-agent calls through a2a-gateway (plan task G5; memory's
-docs/ADMINISTRATOR.md, AAB_AGENT_KEY_FILE):
-  - memory agent-seed: the 32 bytes of memory's Ed25519 agent key. memory signs each call
-    with it as class memory, and authz-broker decides by class and key. memory takes only a
-    PKCS#8 PEM that nobody else can read, and init's secrets are group-readable (0440), so
-    this launcher writes that file (AGENT_KEY_FILE, 0600, on the container's /tmp, a tmpfs)
+Delegation (opt-in, plan task G5): with the owner's compose.delegation.yaml, and only then, the
+container has a second directory, /secrets/memory-delegation. When it is there, memory may hand
+tasks to other agents through a2a-gateway, and gets:
+  - AAB_AGENT_KEY_FILE and AAB_AGENT_CLASS: memory signs each call with its Ed25519 agent key as
+    class memory, and authz-broker decides by class and key. memory takes only a PKCS#8 PEM that
+    nobody else can read, and init's secrets are group-readable (0440), so this launcher writes
+    that file (AGENT_KEY_FILE, 0600, on the container's /tmp, a tmpfs) from the secret agent-seed
     anew at every start;
-  - memory a2a-gateway-api-key: init's copy of the gateway's API key, handed over as
-    A2A_GATEWAY_API_KEY_FILE.
-memory's own work needs neither. When one is not usable, memory starts without it and one log
-line says that delegation is off: a call then goes out unsigned, which the gateway refuses
-(401), or, without the gateway's key, is refused by memory itself. That covers a restart of
-memory without init, and a seed init accepts that is not 32 bytes. At `up` init comes first: it
-makes a missing file, and stops the whole start on a damaged one (docs/trust.md).
-memory 3.1.1 offers its delegation tool on neither its HTTP bridge nor the terminal's server,
-so nothing in the stack delegates yet (docs/trust.md).
+  - A2A_GATEWAY_API_KEY_FILE, init's copy of the gateway's API key, the gateway's address and the
+    one host that key may be sent to;
+  - BPM_A2A_OVER_HTTP=true (memory 3.4.0): the bridge then takes the tool a2a_protocol.
+memory's own work needs none of it. When one of the two secrets is not usable, memory starts
+with delegation off, and one log line says why. Without the directory none of these names is
+set, and nothing here reads or writes anything more (docs/trust.md).
 
 Fixed destinations (owner ruling): the interpreter, the package, the reader and every
 endpoint are constants, and Node gets an environment built only from them; nothing of this
@@ -51,7 +49,6 @@ reader runs with PATH alone. The constants:
     http://qdrant:6333 (memory sends its key only to postgres or qdrant hosts it allows);
   - Ollama http://ollama-relay:8180, the Ollama relay's own container (M10; front until
     the merge of Milestone 3), the stack's only way out to it;
-  - a2a-gateway http://a2a-gateway:8180, the one host its API key may be sent to;
   - REKOR_ENABLED=false: no Merkle root ever leaves the stack (owner ruling); proofs stay
     local, with the proof engine's database and key pair on the memory-data volume
     (PROOF_STATE_DIR=/data/memory; memory generates the Ed25519 key on first start);
@@ -101,14 +98,22 @@ SERVER_ENV = {
     "RERANK_ENABLED": "false",
     "BPM_REQUIRED_VARS": "GOVERNANCE_API_KEY CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
                          "BPM_AUDIT_KEY CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
-    "A2A_GATEWAY_URL": "http://a2a-gateway:8180",
-    "A2A_GATEWAY_API_KEY_ALLOWED_HOSTS": "a2a-gateway",
 }
-# Delegation (plan task G5), not needed for memory's own work.
+# Delegation (plan task G5): the directory only compose.delegation.yaml mounts, its two secrets,
+# and what memory gets when both are usable.
+DELEGATION = "/secrets/memory-delegation"
+DELEGATION_SERVICE = "memory-delegation"
 GATEWAY_KEY = "a2a-gateway-api-key"
 AGENT_SEED = "agent-seed"
-AGENT_CLASS = "memory"
 AGENT_KEY_FILE = "/tmp/memory-agent.pem"
+DELEGATION_ENV = {
+    "A2A_GATEWAY_URL": "http://a2a-gateway:8180",
+    "A2A_GATEWAY_API_KEY_ALLOWED_HOSTS": "a2a-gateway",
+    "A2A_GATEWAY_API_KEY_FILE": f"{DELEGATION}/{GATEWAY_KEY}",
+    "AAB_AGENT_KEY_FILE": AGENT_KEY_FILE,
+    "AAB_AGENT_CLASS": "memory",
+    "BPM_A2A_OVER_HTTP": "true",
+}
 # RFC 8410: an Ed25519 private key as PKCS#8 is this prefix and the 32 raw bytes.
 PKCS8_ED25519 = bytes.fromhex("302e020100300506032b657004220420")
 
@@ -117,19 +122,19 @@ def fail(msg: str) -> None:
     print(f"memory-serve: {msg}", file=sys.stderr, flush=True)
 
 
-def read_secret(name: str) -> tuple[str | None, str]:
+def read_secret(name: str, service: str = SERVICE) -> tuple[str | None, str]:
     """(value, "") or (None, why it is not usable)."""
     try:
-        proc = subprocess.run([HELPER, SERVICE, name], capture_output=True, text=True,
+        proc = subprocess.run([HELPER, service, name], capture_output=True, text=True,
                               timeout=15, stdin=subprocess.DEVNULL, env=HELPER_ENV)
     except (OSError, subprocess.TimeoutExpired) as exc:
         return None, f"cannot run the secret helper: {exc.__class__.__name__}"
     if proc.returncode != 0:
         reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
-        return None, f"the {SERVICE} {name} secret is not usable: {reason}"
+        return None, f"the {service} {name} secret is not usable: {reason}"
     value = proc.stdout.strip()
     if not KEY_SHAPE.fullmatch(value):
-        return None, f"the {SERVICE} {name} secret is not usable: not one base64url key"
+        return None, f"the {service} {name} secret is not usable: not one base64url key"
     return value, ""
 
 
@@ -139,12 +144,12 @@ def write_agent_key() -> str:
     try:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(AGENT_KEY_FILE)
-        value, reason = read_secret(AGENT_SEED)
+        value, reason = read_secret(AGENT_SEED, DELEGATION_SERVICE)
         if value is None:
             return reason
         seed = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)) if len(value) == 43 else b""
         if len(seed) != 32:
-            return f"the {SERVICE} {AGENT_SEED} secret is not usable: not 32 bytes as base64url"
+            return f"the {DELEGATION_SERVICE} {AGENT_SEED} secret is not usable: not 32 bytes"
         body = base64.b64encode(PKCS8_ED25519 + seed).decode()
         label = "PRIVATE KEY-----"
         fd = os.open(AGENT_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -156,22 +161,15 @@ def write_agent_key() -> str:
 
 
 def delegation_env() -> dict[str, str]:
-    """What memory needs to call other agents through a2a-gateway, as far as it is usable;
-    one log line when it is not all there."""
-    env, reasons = {}, []
-    reason = write_agent_key()
-    if reason:
-        reasons.append(reason)
-    else:
-        env.update(AAB_AGENT_KEY_FILE=AGENT_KEY_FILE, AAB_AGENT_CLASS=AGENT_CLASS)
-    value, reason = read_secret(GATEWAY_KEY)
-    if value is None:
-        reasons.append(reason)
-    else:
-        env["A2A_GATEWAY_API_KEY_FILE"] = f"{SECRETS}/{GATEWAY_KEY}"
+    """What memory needs to call other agents through a2a-gateway: all of it, or nothing. The
+    owner's switch is the directory's mount; one log line when it is on and something is wrong."""
+    if not os.path.isdir(DELEGATION):
+        return {}
+    reasons = [r for r in (write_agent_key(), read_secret(GATEWAY_KEY, DELEGATION_SERVICE)[1]) if r]
     if reasons:
         fail(f"memory starts without delegation to other agents: {'; '.join(reasons)}")
-    return env
+        return {}
+    return DELEGATION_ENV
 
 
 def main() -> int:

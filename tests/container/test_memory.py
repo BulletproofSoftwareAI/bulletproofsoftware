@@ -168,15 +168,14 @@ def test_memory_runs_as_its_user_with_rekor_off_and_its_proof_state_on_its_volum
 
 
 def test_memory_and_its_setup_see_only_their_own_secrets(stack):
-    """Call 5: memory's directory holds its six files, 440 in group 7009; the setup's holds
+    """Call 5: memory's directory holds its four files, 440 in group 7009; the setup's holds
     only the two copies, 440 in group 7017, never the governance key or the audit key; each
     copy equals its source."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["memory"]), proc
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/memory"])
-    names = ["a2a-gateway-api-key", "agent-seed", "audit-key", "governance-key", "pg-password",
-             "qdrant-api-key"]
+    names = ["audit-key", "governance-key", "pg-password", "qdrant-api-key"]
     assert proc.stdout.split() == names, proc.stdout
     for name in names:
         meta = stack.exec(SERVICE, ["stat", "-c", "%a %g", f"/secrets/memory/{name}"])
@@ -198,8 +197,6 @@ def test_memory_and_its_setup_see_only_their_own_secrets(stack):
     assert read_secret(stack, "memory", "audit-key") == \
         read_secret(stack, "memory-dashboard", "memory-audit-key") == \
         read_secret(stack, "memory-mcp", "memory-audit-key")
-    assert read_secret(stack, "memory", "a2a-gateway-api-key") == \
-        read_secret(stack, "a2a-gateway", "api-key")
     for container in ("front", "workspace", "project-state", "event-router", "a2a-gateway",
                       "memory-dashboard"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/memory"])
@@ -209,8 +206,7 @@ def test_memory_and_its_setup_see_only_their_own_secrets(stack):
 def test_memory_credentials_are_in_no_argv_environment_or_log(stack):
     stack.wait_healthy()
     values = [read_secret(stack, "memory", n) for n in ("governance-key", "pg-password",
-                                                        "qdrant-api-key", "audit-key", "agent-seed",
-                                                        "a2a-gateway-api-key")]
+                                                        "qdrant-api-key", "audit-key")]
     proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do cat $p/cmdline "
                                 "$p/environ 2>/dev/null; echo; done"])
     assert proc.returncode == 0 and proc.stdout.strip(), proc.stderr

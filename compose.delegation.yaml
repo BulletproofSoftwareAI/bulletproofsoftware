@@ -1,0 +1,25 @@
+# Opt-in override (plan task G5): memory may hand tasks to other agents through a2a-gateway.
+#
+#   docker compose --env-file images.lock \
+#     -f compose.yaml -f compose.delegation.yaml up -d memory a2a-gateway
+#
+# docs/install.md, "Memory hands tasks to other agents", has all the steps (the owner must also
+# enroll memory at authz-broker) and how to turn it off.
+# tests/unit/test_delegation_switch.py pins every rule here.
+#
+# - memory gets one more secrets directory, read-only, and its group: memory-delegation, which
+#   holds the seed of memory's agent key and init's copy of a2a-gateway's API key. init makes the
+#   directory in every install; without this file no service mounts it.
+# - a2a-gateway's relay admits memory. The list is compose.yaml's own plus memory.
+# - The setting is not here: memory's launcher (/opt/bp/libexec/memory-serve) builds memory's
+#   environment from constants. With /secrets/memory-delegation mounted it adds the gateway's
+#   address and key, memory's agent key and BPM_A2A_OVER_HTTP=true. Without it, nothing changes.
+# - It needs memory 3.4.0. An older memory ignores the setting.
+
+services:
+  memory:
+    group_add: ["7025"]
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/memory-delegation, read_only: true, volume: {subpath: memory-delegation}}
+  a2a-gateway:
+    environment: {BP_GATEWAY_ALLOW: "front,bphome,memory"}

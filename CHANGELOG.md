@@ -38,6 +38,8 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **`bpc laws` lists the law entries a requirement can cite** (compliance 0.4.0). `bpc report` and the dossier now say when an agent proposed such a reference and no person has confirmed it. A dossier with such a reference can only be checked with compliance 0.4.0 or later, and one in which requirements share an id only with 0.4.1 or later.
 - **A conductor run can be tied to the PRD and design you approved** (conductor-dev 1.10.0): `/conduct new --prd <path> --expect-sha256 <hash>`. A file with another hash is refused at the start, on resume and before the release.
 
+- **Memory can be allowed to hand tasks to other agents**, through a2a-gateway and with a decision by authz-broker each time. Off by default; `docs/install.md` has the steps. It needs memory 3.4.0. No agent can be registered in this release yet, so there is nothing to hand a task to. An update makes two new key files, which no service reads while it is off.
+
 ### Changed
 
 - **A command that one of your own hooks changes is now checked again.** Claude Code lets a hook replace a command after the workspace's guards have passed the original. Until 1.0.7 the replacement ran unchecked. Now the same guards are meant to check the changed command before it runs, and to refuse it if they would have refused it from Claude. The message names the hooks that may have changed it. Your own hooks and plugins keep working, and harmless changes still go through.

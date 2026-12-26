@@ -301,6 +301,49 @@ docker compose --env-file images.lock up -d memory-mcp
 
 Compose recreates `memory-mcp` without the mount, and the tools are gone. Every later `up` decides again: one without `-f compose.sessions.yaml` turns it off. None of these lines has been recorded from a real run yet.
 
+## Memory hands tasks to other agents (optional)
+
+Off by default. Memory can send a task to another agent through a2a-gateway, and authz-broker decides each time whether it may. The override file `compose.delegation.yaml`, in this repository, switches it on.
+
+**Two things to know first.** It needs memory 3.4.0; an older memory ignores the setting. And no agent can be registered in this release, so there is nothing to hand a task to yet: with all the steps done, memory answers that it does not know the agent.
+
+What the switch gives memory: a signing key of its own, a copy of a2a-gateway's API key, and a way to a2a-gateway. [trust.md](trust.md) says what each is for. Only a program with memory's governance key can ask memory to hand on a task. That key is in memory's own container and nowhere else, so the Terminal's Claude Code cannot.
+
+Turn it on:
+
+1. Put `compose.delegation.yaml` into the install's folder, beside `compose.yaml`. Take it from this repository at the tag of the release you run.
+2. Start the two containers again with it:
+
+   ```sh
+   docker compose --env-file images.lock -f compose.yaml -f compose.delegation.yaml up -d memory a2a-gateway
+   ```
+
+3. Read memory's public key. Memory prints it when it has started, which can take a minute:
+
+   ```sh
+   docker compose --env-file images.lock logs memory | grep -o 'did:key:[A-Za-z0-9]*' | tail -1
+   ```
+
+   You see one line that begins `did:key:`. If you see nothing, look for a line `memory starts without delegation to other agents` in the same log; it says what is wrong.
+4. Allow that key at authz-broker, with the line you just saw in place of `did:key:...`:
+
+   ```sh
+   docker compose --env-file images.lock exec -T authz-broker /opt/bp/libexec/authz-broker-admin enroll-memory did:key:...
+   docker compose --env-file images.lock exec -T authz-broker /opt/bp/libexec/authz-broker-admin reload
+   ```
+
+   The first prints `"enrolled": "memory"`. You do this once: the key stays the same over restarts and updates.
+
+A program that asks memory to hand on a task must wait longer than 6 minutes for the answer, because memory waits that long for the agent.
+
+Turn it off by running the same `up` without the override file:
+
+```sh
+docker compose --env-file images.lock up -d memory a2a-gateway
+```
+
+Compose starts both again without the key and the way in. Every later `up` decides again: one without `-f compose.delegation.yaml`, an update's too, turns it off. The entry at authz-broker stays, and has no effect while the switch is off. To remove it, delete the class `memory` from `/data/authz-broker/policy.yaml` in the volume `authz-broker-data`, then run the `reload` line again.
+
 ## Memories that memory held back
 
 Memory holds back a new memory whose text looks like an attempt to give Claude hidden instructions. Recall does not find it, and nothing is deleted. The dashboard shows memory read-only, so you decide here, on the computer that runs Docker. Paste this once into your shell, in the install's folder:
