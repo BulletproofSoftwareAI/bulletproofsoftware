@@ -61,6 +61,7 @@ STARTS_WINDOW_S = 600  # ... in this time; Code Hardener's own limit is 10 a min
 MAX_PROJECTS = 100   # Code Hardener's own largest page
 SCANS_A_PAGE = 10    # with ANSWER_LIMIT, room for 800 KB a scan
 SCANS_A_PART = 2     # a page too large to read is asked for in parts; it divides SCANS_A_PAGE
+LIST_S = 10.0        # the limit of a page of the list, all its parts together
 FINDINGS_A_PAGE = 25
 MAX_PAGE = 99_999
 MAX_BLOCK = 6000     # a description, a piece of code, a fix
@@ -154,20 +155,28 @@ TOO_LARGE_FIX = ("Code hardener works, and only this page cannot take an answer 
 
 
 class Trouble(Exception):
-    """Code Hardener gave no usable answer. ``state`` is what the page shows in place of it."""
+    """Code Hardener gave no usable answer. ``state`` is what the page shows in place of it,
+    ``why`` the same in one short sentence, for a page that is open and could not refresh.
+    ``passing``: it may be over by itself, so asking again helps."""
 
     def __init__(self, line: str, word: str = "Not reachable", fix: str = DOWN_FIX,
                  absent: bool = False, gone: bool = False, large: bool = False,
-                 busy: bool = False):
+                 busy: bool = False, passing: bool = False,
+                 why: str = "Code hardener does not answer."):
         super().__init__(line)
-        self.line, self.word, self.fix = line, word, fix
+        self.line, self.word, self.fix, self.why = line, word, fix, why
         self.absent, self.gone, self.large, self.busy = absent, gone, large, busy
+        self.passing = passing or busy
 
     def state(self, last_good: str) -> dict:
         if self.absent:
             return absent_view(BY_NAME[LIGHT].tool)
         return {"state": "down", "word": self.word, "dot": "red", "line": self.line,
                 "last_good": last_good, "fix": self.fix}
+
+
+def out_of_time(path: str, limit: float) -> Trouble:
+    return Trouble(f"{LIGHT}: GET {path} had no answer within {limit:g} s", passing=True)
 
 
 class NotStarted(Exception):
@@ -212,10 +221,12 @@ class Client:
         try:
             return (("Authorization", f"ApiKey {self.store.read(KEY_FILE)}"),)
         except Absent:
-            raise Trouble("not installed", absent=True) from None
+            raise Trouble("not installed", absent=True,
+                          why="Code hardener is not installed.") from None
         except ProbeError as exc:
             raise Trouble(f"{LIGHT}: the home app's key for Code hardener cannot be used: {exc}",
-                          "Key unusable", REPAIR_FIX) from None
+                          "Key unusable", REPAIR_FIX,
+                          why="the dashboard's key for Code hardener cannot be used.") from None
 
     async def get(self, path: str, **query) -> dict:
         """The envelope of a GET, {"success": true, "data": ...}; Trouble for anything else.
@@ -226,27 +237,30 @@ class Client:
             status, body = await asyncio.wait_for(
                 probes.http_get(self.host, self.port, target, auth, limit=ANSWER_LIMIT), CALL_S)
         except TimeoutError:
-            raise Trouble(f"{LIGHT}: GET {path} had no answer within {CALL_S:g} s") from None
+            raise out_of_time(path, CALL_S) from None
         except probes.TooLarge:
             raise Trouble(f"{LIGHT}: the answer to GET {path} is too large to show here: more than "
                           f"{ANSWER_LIMIT // (1024 * 1024)} MiB", "Answer too large", TOO_LARGE_FIX,
-                          large=True) from None
+                          large=True, why="the answer is too large to show.") from None
         except ProbeError as exc:
-            raise Trouble(f"{LIGHT}: {exc}") from None
+            raise Trouble(f"{LIGHT}: {exc}", passing=True) from None
         except OSError as exc:
-            raise Trouble(f"{LIGHT}: not reachable: {describe(exc)}") from None
+            raise Trouble(f"{LIGHT}: not reachable: {describe(exc)}", passing=True) from None
         finally:
             auth = ()
         if status in (401, 403):
             raise Trouble(f"{LIGHT}: GET {path} answered HTTP {status}: Code hardener refused the "
-                          "home app's key", "Refused", REPAIR_FIX)
+                          "home app's key", "Refused", REPAIR_FIX,
+                          why="Code hardener refused the dashboard's key.")
         if status == 404:
             raise Trouble(f"{LIGHT}: GET {path} answered HTTP 404", gone=True)
         if status == 429:
             raise Trouble(f"{LIGHT}: GET {path} answered HTTP 429: too many requests", "Busy",
-                          "Wait a minute, then open this page again", busy=True)
+                          "Wait a minute, then open this page again", busy=True,
+                          why="Code hardener is busy.")
         if status != 200:
-            raise Trouble(f"{LIGHT}: GET {path} answered HTTP {status}")
+            raise Trouble(f"{LIGHT}: GET {path} answered HTTP {status}", passing=status >= 500,
+                          why=f"Code hardener answered with an error (HTTP {status}).")
         doc = _parsed(body)
         if doc.get("success") is not True:
             raise unexpected(path)
@@ -317,7 +331,8 @@ def _parsed(body: bytes) -> dict:
 
 
 def unexpected(path: str) -> Trouble:
-    return Trouble(f"{LIGHT}: GET {path} did not answer the expected document")
+    return Trouble(f"{LIGHT}: GET {path} did not answer the expected document",
+                   why="Code hardener gave an answer this page cannot read.")
 
 
 # --- checking -------------------------------------------------------------------------------
@@ -449,11 +464,14 @@ def scan_row(item: dict, secrets) -> dict:
                       for key in ("critical", "high") if counts[key]]}
 
 
-async def scans_in_parts(client: Client, page: int, whole: Trouble) -> dict:
+async def scans_in_parts(client: Client, page: int, whole: Trouble, until: float) -> dict:
     """A page of the list whose answer was too large (``whole``): the same scans in parts of
     SCANS_A_PART, and those of a part too large again one by one. One after the other, so one
-    answer at a time is in memory. {"data", "meta", "left_out"}: how many could not be read."""
+    answer at a time is in memory. It stops at ``until`` (the event loop's time) with what it
+    has. {"data", "meta", "left_out", "late"}: how many were too large, and whether time ran
+    out; "missing" is then how many were not asked for or not answered, 0 when not known."""
     first, rows, total, left_out = (page - 1) * SCANS_A_PAGE, {}, None, 0
+    late = False
 
     async def part(at: int, size: int) -> bool:
         nonlocal total
@@ -469,23 +487,31 @@ async def scans_in_parts(client: Client, page: int, whole: Trouble) -> dict:
         rows.update((uuid(item.get("id")), item) for item in rows_of(doc))
         return True
 
-    for at in range(first, first + SCANS_A_PAGE, SCANS_A_PART):
-        if total is not None and at >= total:
-            break
-        if not await part(at, SCANS_A_PART):
-            for one in range(at, at + SCANS_A_PART):
-                if total is None or one < total:
-                    left_out += not await part(one, 1)
+    try:
+        async with asyncio.timeout_at(until):
+            for at in range(first, first + SCANS_A_PAGE, SCANS_A_PART):
+                if total is not None and at >= total:
+                    break
+                if not await part(at, SCANS_A_PART):
+                    for one in range(at, at + SCANS_A_PART):
+                        if total is None or one < total:
+                            left_out += not await part(one, 1)
+    except TimeoutError:
+        late = True
     if not rows:
-        raise whole
-    return {"data": list(rows.values()), "left_out": left_out,
+        raise out_of_time(SCANS, LIST_S) if late else whole
+    here = min(SCANS_A_PAGE, max(0, (total or 0) - first))
+    return {"data": list(rows.values()), "left_out": left_out, "late": late,
+            "missing": max(0, here - len(rows) - left_out),
             "meta": {"totalPages": -(-(total or 0) // SCANS_A_PAGE)}}
 
 
 async def index_view(client: Client, query, project: str, kind: str) -> dict:
     """The page's two lists, asked at once: the projects for the form and the scans. A list
-    that cannot be read is said in its place; the other still shows."""
+    that cannot be read is said in its place; the other still shows. All of it takes at most
+    LIST_S: the time of the first answer, which was too large, counts too."""
     page = page_of(query)
+    until = asyncio.get_running_loop().time() + LIST_S
 
     async def attempt(path: str, build, **asked):
         try:
@@ -494,7 +520,7 @@ async def index_view(client: Client, query, project: str, kind: str) -> dict:
             except Trouble as exc:
                 if path != SCANS or not exc.large:
                     raise
-                doc = await scans_in_parts(client, page, exc)
+                doc = await scans_in_parts(client, page, exc, until)
             return build(doc)
         except Trouble as exc:
             return exc
@@ -517,11 +543,15 @@ async def index_view(client: Client, query, project: str, kind: str) -> dict:
         return {"rows": rows, "more": max(0, total - len(rows))}
 
     def scans(doc: dict) -> dict:
-        left_out = number(doc.get("left_out"))
+        left_out, missing = number(doc.get("left_out")), number(doc.get("missing"))
         return {"rows": [scan_row(item, secrets) for item in rows_of(doc)],
                 "unlisted": f"{plural(left_out, 'scan', 'scans')} on this page "
                             f"{'is' if left_out == 1 else 'are'} too large to list. "
                             f"{TOO_LARGE_FIX}." if left_out else "",
+                "late": f"This list is not complete: "
+                        f"{plural(missing, 'scan', 'scans') if missing else 'some scans'} on this "
+                        f"page did not arrive within {LIST_S:g} s. Open the page again to ask for "
+                        "them." if doc.get("late") else "",
                 "pages": paged(doc.get("meta"), page, lambda n: f"{PAGE}?page={n}")}
 
     choices, listed = await asyncio.gather(
@@ -627,8 +657,9 @@ def scan_result(item: dict, secrets, now: float) -> dict:
     score, coverage = item.get("score"), item.get("coverage")
     level = LEVELS.get(item.get("qualityLevel"))
     rated = isinstance(score, (int, float)) and not isinstance(score, bool) \
-        and 0 <= score <= SCORE_MAX and level is not None
+        and 0 <= score <= SCORE_MAX and level is not None and looked(item)
     capped = isinstance(coverage, dict) and coverage.get("ceilingApplied") is True
+    tools = tools_of(item, secrets)
     return {
         "project_id": uuid(item.get("projectId")), "steps": steps_of(item, now),
         "kind_key": item.get("scanType") if item.get("scanType") in KIND_KEYS else DEFAULT_KIND,
@@ -636,8 +667,9 @@ def scan_result(item: dict, secrets, now: float) -> dict:
         "commit": line(item.get("commit"), secrets)[:12],
         "score": f"{round(score)} of {SCORE_MAX}" if rated else "not scored",
         "level": level if rated else None,
-        "capped": line(coverage.get("explanation"), secrets) if capped else "",
-        "tools": tools_of(item, secrets),
+        "capped": line(coverage.get("explanation"), secrets) if capped and rated else "",
+        "partial": rated and tools is not None and tools["failed"],
+        "tools": tools,
         "failure": failure_of(item, secrets) if item.get("status") == "failed" else None,
         "late": late_of(item, now)}
 
@@ -645,7 +677,8 @@ def scan_result(item: dict, secrets, now: float) -> dict:
 async def scan_view(client: Client, ident: str, query, now: float) -> dict:
     """One scan: its step, its result or why it failed, and its findings under the filters.
     A scan whose own answer is too large to read (``unread``) still has its findings listed:
-    they come in pages."""
+    they come in pages. Nobody can say then whether it is over, so it counts as ``active``.
+    ``busy`` makes the script ask on, and less often; ``why`` is what it says meanwhile."""
     path, item, unread = f"{SCANS}/{ident}", None, None
     try:
         item = (await client.get(path)).get("data")
@@ -660,7 +693,7 @@ async def scan_view(client: Client, ident: str, query, now: float) -> dict:
     page = page_of(query)
     try:
         if unread is not None:
-            view = {"project": "This scan", "status": "not read", "active": False, "over": True,
+            view = {"project": "This scan", "status": "not read", "active": True, "over": True,
                     "measured": False, "counts": dict.fromkeys(SEVERITY)}
         elif not isinstance(item, dict):
             raise Shape
@@ -668,7 +701,8 @@ async def scan_view(client: Client, ident: str, query, now: float) -> dict:
             view = scan_row(item, secrets) | scan_result(item, secrets, now)
     except (Shape, TypeError, ValueError):
         raise unexpected(path) from None
-    view.update(unread=unread, busy=False, uncounted="not read" if unread else NOT_MEASURED)
+    view.update(unread=unread, busy=unread is not None, why="",
+                uncounted="not read" if unread else NOT_MEASURED)
     view["here"] = address(ident, severity, status, page)
     view["filters"] = [{"label": label, "kind": kind, "count": view["counts"][key],
                         "current": key == severity,
@@ -700,7 +734,9 @@ async def scan_view(client: Client, ident: str, query, now: float) -> dict:
             len(rows), "pages": paged(meta, page,
                                       lambda n: address(ident, severity, status, n))}
     except Trouble as exc:
-        view.update(findings_trouble=exc, busy=exc.busy)
+        view["findings_trouble"] = exc
+        if exc.passing:
+            view.update(busy=True, why=exc.why)
     except (Shape, TypeError, ValueError):
         view["findings_trouble"] = unexpected(f"{path}/findings")
     return view
@@ -770,5 +806,6 @@ async def chosen_view(client: Client, query, last_good: str,
     except Trouble as exc:
         if exc.gone:
             return "codehardener_gone.html", {"what": what, "trouble": None}, 404
-        return ("codehardener_gone.html", {"what": what, "trouble": exc.state(last_good)},
+        return ("codehardener_gone.html", {"what": what, "trouble": exc.state(last_good),
+                                          "why": exc.why},
                 429 if exc.busy else 503)

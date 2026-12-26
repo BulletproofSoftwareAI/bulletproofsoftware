@@ -796,7 +796,10 @@ def test_a_scan_too_large_to_read_still_lists_its_findings(site, api, monkeypatc
     assert f"scan={S_DONE}&amp;severity=high" in html
     # What stood in the answer is not known: no count, no status, no "Scan again".
     assert re.search(r"<b[^>]*>0</b>", html) is None and "Completed" not in page
-    assert "Scan again" not in page and 'data-active="false"' in html
+    assert "Scan again" not in page
+    # Nor whether it is over: the page goes on asking, seldom, and says why.
+    assert 'data-active="true" data-busy="true" data-why=""' in html
+    assert "cannot tell whether the scan is over" in page
 
 
 def test_findings_too_large_to_read_say_so(site, api, monkeypatch):
@@ -901,3 +904,123 @@ def test_the_script_asks_seldom_and_backs_off():
     # Two requests a refresh, of the 100 a minute that Code Hardener allows this app.
     assert every >= 10_000 and longest >= 60_000
     assert "429" in js and "data-busy" in js and "Math.min(wait * 2, LONGEST)" in js
+
+
+@pytest.mark.parametrize("status, why", [
+    (500, "Code hardener answered with an error (HTTP 500)."),
+    (503, "Code hardener answered with an error (HTTP 503)."),
+    (429, "Code hardener is busy.")])
+def test_findings_that_fail_for_now_as_the_scan_ends_are_asked_for_again(site, api, status, why):
+    api.override[f"/api/v1/scans/{S_DONE}/findings"] = (status, error("X", "no"))
+    html = site.get(f"?scan={S_DONE}")
+    assert f'data-active="false" data-busy="true" data-why="{why}"' in html
+    assert "This page asks again by itself" in words(html)
+
+
+def test_findings_that_time_out_as_the_scan_ends_are_asked_for_again(site, api, monkeypatch):
+    real = api.handle
+
+    def handle(method, target, auth, body):
+        if "/findings" in target:
+            time.sleep(0.6)
+        return real(method, target, auth, body)
+
+    monkeypatch.setattr(api, "handle", handle)
+    monkeypatch.setattr(site.module, "CALL_S", 0.3)
+    html = site.get(f"?scan={S_DONE}")
+    assert 'data-busy="true" data-why="Code hardener does not answer."' in html
+
+
+@pytest.mark.parametrize("answer", [(403, error("FORBIDDEN", "no")), (200, {"success": True})],
+                         ids=["refused", "wrong shape"])
+def test_findings_that_asking_again_does_not_bring_are_not_asked_for_again(site, api, answer):
+    api.override[f"/api/v1/scans/{S_DONE}/findings"] = answer
+    html = site.get(f"?scan={S_DONE}")
+    assert 'data-active="false" data-busy="false"' in html
+    assert "This page asks again by itself" not in words(html)
+
+
+def test_a_failed_refresh_tells_the_script_why(site, api):
+    """Every failure is a 503 for the script; the page in it says which one it is."""
+    path = f"/api/v1/scans/{S_RUN}"
+    for answer, status, why in (
+            ((401, error("UNAUTHORIZED", "no")), 503, "Code hardener refused the dashboard's key."),
+            ((500, error("X", "no")), 503, "Code hardener answered with an error (HTTP 500)."),
+            ((429, error("X", "no")), 429, "Code hardener is busy.")):
+        api.override[path] = answer
+        html = htmllib.unescape(site.get(f"?scan={S_RUN}", status))
+        assert f'id="scan-why" data-why="{why}"' in html
+
+
+def test_an_outage_and_a_missing_key_tell_the_script_why(tmp_path, api):
+    html = Site(tmp_path, dead_port()).get(f"?scan={S_RUN}", 503)
+    assert 'data-why="Code hardener does not answer."' in html
+    html = Site(tmp_path, api.port, key=None).get(f"?scan={S_RUN}", 503)
+    assert 'data-why="Code hardener is not installed."' in html
+
+
+def test_the_script_says_what_the_answer_says():
+    js = (REPO_ROOT / "home/bphome/static/codehardener.js").read_text()
+    assert "scan-why" in js and "data-why" in js
+    assert "Code hardener does not answer" not in js   # the server knows, the script does not
+
+
+@pytest.mark.parametrize("tools", [
+    {"scannerResults": FAILED_TOOL}, {"scannerResults": []},
+    {"scannerResults": None, "toolsExecuted": 0}], ids=["failed", "none", "no count of tools"])
+def test_a_score_without_a_finished_tool_is_not_shown(site, api, tools):
+    api.scans[S_DONE].update(score=1000, qualityLevel="excellent", coverage=None,
+                             findingsCount=dict(NONE), **tools)
+    page = words(site.get(f"?scan={S_DONE}"))
+    assert "Quality score not scored" in page
+    assert "1000" not in page and "excellent" not in page
+
+
+def test_a_score_with_failed_tools_says_what_it_covers(site, api):
+    said = "The score covers only the tools that finished"
+    assert said in words(site.get(f"?scan={S_DONE}"))
+    api.scans[S_DONE]["scannerResults"][2]["status"] = "success"
+    assert said not in words(site.get(f"?scan={S_DONE}"))
+    api.scans[S_DONE]["scannerResults"] = FAILED_TOOL
+    assert said not in words(site.get(f"?scan={S_DONE}"))
+
+
+def slow_list(site, api, monkeypatch, pause: float, whole_large: bool = True) -> list[str]:
+    ids = large_list(api)
+    if whole_large:
+        monkeypatch.setattr(site.module, "ANSWER_LIMIT", 3 * len(json.dumps(api.scans[ids[0]])))
+    real = api.handle
+
+    def handle(method, target, auth, body):
+        if target.startswith("/api/v1/scans?") and "limit=10" not in target:
+            time.sleep(pause)
+        return real(method, target, auth, body)
+
+    monkeypatch.setattr(api, "handle", handle)
+    return ids
+
+
+def test_a_list_read_in_parts_has_a_time_limit_and_says_what_is_missing(site, api, monkeypatch):
+    ids = slow_list(site, api, monkeypatch, 0.5)
+    monkeypatch.setattr(site.module, "LIST_S", 1.3, raising=False)
+    began = time.monotonic()
+    html = site.get()
+    assert time.monotonic() - began < 2.3   # all five parts take 2.5 s
+    shown = [sid for sid in ids[:10] if f"?scan={sid}" in html]
+    assert shown == ids[:len(shown)] and 0 < len(shown) < 10
+    assert f"This list is not complete: {10 - len(shown)} scans on this page" in words(html)
+    assert "Page 1 of 2" in words(html)
+
+
+def test_a_list_of_which_nothing_came_in_time_says_so(site, api, monkeypatch):
+    slow_list(site, api, monkeypatch, 1.0)
+    monkeypatch.setattr(site.module, "LIST_S", 0.4, raising=False)
+    page = words(site.get())
+    assert "The list of scans cannot be read" in page and "within 0.4 s" in page
+
+
+def test_the_limits_of_a_page_stay_below_the_script_s():
+    from bphome import codehardener_scans as module
+    js = (REPO_ROOT / "home/bphome/static/codehardener.js").read_text()
+    assert module.LIST_S <= 10
+    assert 2 * module.CALL_S * 1000 < int(re.search(r"var ANSWER = (\d+);", js).group(1))
