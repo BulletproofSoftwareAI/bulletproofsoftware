@@ -23,7 +23,9 @@ whose signature verifies against the pinned node id, and the decision lands in t
 
 from __future__ import annotations
 
+import base64
 import json
+import os
 import re
 import subprocess
 import time
@@ -482,6 +484,19 @@ def test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_t
                  "/authz/v1/escalations/", "/authz/v1/agents", "/authz/v1/nothing"):
         status, body = stack.request("GET", path, bearer(token))
         assert (status, body) == (404, "not found"), (path, status, body[:200])
+    # The console's own limits pass; a larger one, two at once or no number is Caddy's 400.
+    for query in ("feed?limit=500", "replay?limit=1000"):
+        assert stack.request("GET", "/authz/v1/" + query, bearer(token))[0] == 200, query
+    for query in ("replay?limit=1001", "replay?limit=10000", "replay?%6Cimit=10000",
+                  "replay?limit=5&limit=10000", "replay?limit=&limit=10000", "feed?limit=x"):
+        status, body = stack.request("GET", "/authz/v1/" + query, bearer(token))
+        assert (status, json.loads(body)) == (400, {"detail": "limit must be a number up to 1000"}), query
+    # Past 10,000 parameters Caddy reads no limit, so a long query is refused whatever it holds.
+    assert stack.request("GET", "/authz/v1/feed?limit=5&x=" + "a" * 2038, bearer(token))[0] == 200
+    for query in ("limit=5&x=" + "a" * 2039, "a&" * 10001 + "limit=10000"):
+        status, body = stack.request("GET", "/authz/v1/replay?" + query, bearer(token))
+        assert (status, json.loads(body)) == (
+            414, {"detail": "the query is longer than 2048 bytes"}), len(query)
     assert stack.request("GET", "/authz/v1/whoami", {})[0] == 401
     assert stack.request("GET", "/authz/v1/whoami", bearer("x" * 43))[0] == 401
     # A sign-in record: Origin exactly this request's scheme (http here), host and port, and no
@@ -497,10 +512,38 @@ def test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_t
                    {"Origin": stack.origin(), "Sec-Fetch-Site": "same-site"}):
         status, body = stack.request("POST", "/authz/v1/console/signin",
                                      {**bearer(token), "Content-Type": "application/json", **origin}, b"{}")
-        assert (status, body) == (403, "forbidden origin"), (origin, status, body[:200])
+        assert status == 403, (origin, status, body[:200])
+        assert json.loads(body)["detail"].startswith("forbidden origin: "), (origin, body[:200])
     operator = secret(stack, "operator-token")
     for value in (token, operator):
         assert value not in stack.logs("bphome") and value not in stack.logs("front")
+
+
+def test_console_paths_in_another_shape_are_refused_at_the_door(stack):
+    """The same paths written another way, sent as they are (signed in, with the console token):
+    an encoded slash or a dot segment is resolved before the route's lists are read, upper case
+    is another path, HEAD and OPTIONS are not GET, and an Upgrade opens nothing."""
+    stack.wait_healthy()
+    token = bearer(secret(stack, "console-token"))
+    same = {**token, "Origin": stack.origin()}
+    upgrade = {"Connection": "Upgrade", "Upgrade": "websocket", "Sec-WebSocket-Version": "13",
+               "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode()}
+    for target in ("/authz/v1/ledger%2Fexport", "/authz/v1/records/a%2Fb",
+                   "/authz/v1/records/..%2F..%2Fagents", "/authz/v1/records/%2e%2e/agents",
+                   "/authz/v1/records/../agents", "/authz/v1/WHOAMI", "/AUTHZ/v1/whoami"):
+        status, _, body = stack.raw("GET", target, token, session=True)
+        assert (status, body) == (404, "not found"), (target, status, body[:200])
+    status, _, body = stack.raw("GET", "/authz/v1/feed/stream", {**token, **upgrade}, session=True)
+    assert (status, body) == (404, "not found"), (status, body[:200])
+    for method, target, headers in (
+            ("POST", "/authz/v1%2Ffreeze", same), ("POST", "/authz/v1/console/SIGNIN", same),
+            ("POST", "/authz/v1/console/../freeze", same), ("POST", "/authz/v1/freeze", {**same, **upgrade}),
+            ("HEAD", "/authz/v1/whoami", token), ("HEAD", "/authz/console/", token),
+            ("OPTIONS", "/authz/v1/whoami", token), ("OPTIONS", "/authz/v1/console/signin", same)):
+        status, got, body = stack.raw(method, target, headers, session=True)
+        assert (status, got["content-type"]) == (403, "application/json"), (method, target, status)
+        if method != "HEAD":
+            assert json.loads(body)["detail"] == READ_ONLY, (method, target, body[:200])
 
 
 def test_console_writes_through_the_front_door_answer_403_with_the_cli(stack):
