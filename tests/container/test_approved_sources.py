@@ -11,9 +11,10 @@ One stack and one way through it, as a person goes it:
      has the Conductor run on its record.
 
 What stands in for something here, and what is not shown:
-  - Claude Code is not installed in a test stack, so the test gives the prompt to the hook itself,
-    and writes the hook's two objects into conductor-state.json, which commands/conduct.md tells
-    the Conductor to do (step 3b).
+  - Claude Code is not installed in a test stack, so the plugin runs from the image's own copy
+    (the seed that the workspace installs it from), and the test gives the prompt to the hook
+    itself, and writes the hook's two objects into conductor-state.json, which
+    commands/conduct.md tells the Conductor to do (step 3b).
   - That the brief of an agent names the approved file is an instruction in that command, and no
     program checks a brief. What programs check is the record: its path and its hashes.
   - For a changed design conductor-dev names the design "with its images" and both hashes, not
@@ -220,8 +221,10 @@ def test_a_build_starts_only_from_what_was_approved_on_the_dashboard(stack):
         accepted(unchanged, prd_sha, design_sha)
     assert "All three are the same" in ran(terminal(stack, check))
     # Controls: the checks of this test fail when they should.
+    unchanged = prompt(stack, conduct)
+    assert unchanged.returncode == 0, unchanged.stderr
     with pytest.raises(AssertionError):
-        refused(prompt(stack, conduct), 2)
+        refused(unchanged, 2)
     other = "0" * 64
     for right in (prd_sha, design_sha):
         wrong = prompt(stack, conduct.replace(right, other))
@@ -229,14 +232,14 @@ def test_a_build_starts_only_from_what_was_approved_on_the_dashboard(stack):
         with pytest.raises(AssertionError):
             accepted(wrong, prd_sha, design_sha)
 
-    # One changed file at a time. The plugin refuses each of them, at every check it has.
+    # One changed file at a time. The plugin refuses each of them, at the
+    # start, on resume and in the check of its record. Its release gate is not run here.
     for path, says, approved in ((PRD_FILE, PRD_FILE, prd_sha),
                                  (DESIGN_FILE, f"{DESIGN_FILE} with its images", design_sha),
                                  (IMAGE_FILE, f"{DESIGN_FILE} with its images", design_sha)):
         file = shlex.quote(f"{PROJECT}/{path}")
         ran(terminal(stack, f"cp {file} /tmp/approved-copy && printf x >> {file}"))
-        with pytest.raises(AssertionError):
-            assert {p: content(stack, p) for p in files} == files
+        assert [p for p in files if content(stack, p) != files[p]] == [path]
         named = (f"{says} is not the approved version", f"approved is SHA-256 {approved}")
         code = "PRD" if path == PRD_FILE else "DESIGN"
         refused(prompt(stack, conduct), 2, f"{code}-SHA256-MISMATCH", *named, "nothing was started")
