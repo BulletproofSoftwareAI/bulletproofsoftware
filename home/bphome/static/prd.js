@@ -166,6 +166,18 @@
       });
   }
 
+  // The first "# " heading without its closing hashes, or "". They are cut in a loop: a pattern
+  // that looks for the end of the title tries again at each space of a long line.
+  function headingOf(content) {
+    var found = /^#[ \t]+(.+)$/m.exec(content);
+    var title = found ? found[1] : "";
+    var end = title.length;
+    while (end > 1 && " \t#".indexOf(title.charAt(end - 1)) >= 0) {
+      end -= 1;
+    }
+    return title.slice(0, end);
+  }
+
   function read(chosen) {
     if (chosen.size > limit) {
       say("That file is larger than " + limit / 1024 + " KiB.");
@@ -177,9 +189,9 @@
         var content = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
         var title = form.elements.title;
         text.value = content;
-        heading = /^#[ \t]+(.+?)[ \t#]*$/m.exec(content);
+        heading = headingOf(content);
         if (!title.value && heading) {
-          title.value = heading[1].slice(0, title.maxLength);
+          title.value = heading.slice(0, title.maxLength);
         }
         preview();
       })
