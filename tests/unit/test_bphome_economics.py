@@ -247,9 +247,11 @@ def test_connected_is_said_only_when_the_recorder_was_asked_and_answered():
     cache = economics.CostCache({"events": [], "skipped": 0, "full": False}, NOW)
     source = Entry("green", "ok", None, NOW, None)
     fine = Entry("green", "ok", None, NOW, None)
-    def view(service, reporter=fine):
-        return economics.cost_view(source, cache, NOW, str, service=service, reporter=reporter)
+    def view(service, reporter=fine, router=fine):
+        return economics.cost_view(source, cache, NOW, str, service=service, reporter=reporter,
+                                   router=router)
     assert view(fine, None)["word"] == "Checking"
+    assert view(fine, router=None)["word"] == "Checking"
     assert view(None)["word"] == "Checking"
     assert view(Entry("green", "ok", None, NOW, None))["word"] == "Connected"
     old = view(Entry("green", "ok", None, NOW - economics.STALE_AFTER_S - 1, None))
@@ -344,6 +346,51 @@ def test_the_page_says_when_usage_last_arrived_and_what_was_skipped(home):
         assert "Newest record: 2027-01-15 07:00:00 UTC." in part
     assert ("3 token counts were skipped: agent-economics cannot take or price them."
             in words(section(home.main(), "econ-total")))
+
+
+@pytest.mark.parametrize("reason, said", [
+    ("workspace: 3 token counts skipped; Claude Code is not signed in: open the terminal and run "
+     "/login", "3 token counts were skipped"),
+    (STOPPED + "; 1 token count skipped", "1 token count was skipped"),
+    (STOPPED + "; 12 token counts skipped; Claude Code is not signed in: open the terminal and "
+     "run /login", "12 token counts were skipped")])
+def test_what_was_skipped_is_said_while_the_terminal_is_amber(home, reason, said):
+    home.lights["workspace"] = Result("amber", reason)
+    for events in (EVENTS, []):
+        home.answer = {"events": events}
+        home.round()
+        text = words(section(home.main(), "econ-total"))
+        assert said in text and text.count("skipped") == 1
+        assert ("has not reported since" in text) == (STOPPED in reason)
+
+
+# --- the event-router --------------------------------------------------------------------
+
+
+def test_the_page_always_says_what_a_down_event_router_costs(home):
+    for events in (EVENTS, []):
+        home.answer = {"events": events}
+        home.round()
+        assert ("Use recorded while event-router is down never reaches this page, also not after "
+                "it is back.") in words(home.main())
+
+
+def test_an_event_router_that_is_down_is_said_with_and_without_events(home):
+    home.lights["event-router"] = Result("red", "event-router: not reachable: connection refused")
+    home.round()
+    for part in (words(section(home.main(), "econ-total")), words(home.panel())):
+        assert "$10.72" in part and "New token use does not reach this page now" in part
+        assert "docker compose logs event-router" in part
+        assert "not being recorded" not in part
+    home.answer = {"events": []}
+    home.round()
+    for part in (section(home.main(), "econ-total"), home.panel()):
+        assert '<span class="word" data-state="none">Not connected</span>' in part
+        assert "event-router: not reachable" in words(part)
+        assert "Nothing recorded yet" not in part
+    home.lights["event-router"] = Result("green", "event-router: ok: fake")
+    home.round()
+    assert "Connected" in home.panel() and "Not connected" not in home.panel()
 
 
 def test_conductors_own_count_is_named_with_its_command(home):

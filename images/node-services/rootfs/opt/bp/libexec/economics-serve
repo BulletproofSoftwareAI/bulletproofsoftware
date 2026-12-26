@@ -37,10 +37,11 @@ refuses a second one. The component writes the row and only then updates Valkey,
 an error, or nothing, when Valkey fails then. So
   - Valkey must answer first; while it does not, nothing is written and the record waits;
   - without the component's own confirmation the database is asked whether the row is there.
-What remains is the other direction. A row whose write the component did not finish (Valkey, the
-event-router or this container failed at that moment) is stored once, but the event that
-brings it to the Economics page may never have been sent: the page can miss a record, and it
-does not count one twice.
+What remains is the other direction. The component sends each row's event once and does not try
+again. If event-router is down when a record arrives, the record stays in the database but never
+reaches the Economics page, also not after event-router is back. The same happens when Valkey or
+this container fails just after the row was written. So the page can miss records, and it does
+not count one twice.
 
 Credentials, all from /secrets/agent-economics through /opt/bp/lib/secret, each one base64url
 key: ingest-token (read again at every request, so a new value needs no restart), pg-password

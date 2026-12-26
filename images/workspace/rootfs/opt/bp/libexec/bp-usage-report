@@ -348,19 +348,25 @@ class Reporter:
                 self.state = None
         self.trouble: str | None = None
         self.since: int | None = None
+        self.since_up: int | None = None
 
     def report(self, trouble: str | None) -> None:
         """One log line when the trouble changes, not one per round."""
         if trouble != self.trouble:
             say(f"{trouble}; trying again" if trouble else "token use is being recorded again")
-        self.since = (self.since or int(time.time())) if trouble else None
+        if not trouble:
+            self.since = self.since_up = None
+        elif self.since is None:
+            self.since, self.since_up = int(time.time()), int(time.monotonic())
         self.trouble = trouble
 
     def sign(self) -> None:
-        """STATUS: this round's sign of life, for the terminal's light."""
+        """STATUS: this round's sign of life, for the terminal's light. "up" and "since_up" are
+        on the clock of this program's own pause, which stands still while the computer sleeps."""
         try:
             replace(STATUS, json.dumps({
-                "time": int(time.time()), "trouble": self.trouble, "since": self.since,
+                "time": int(time.time()), "up": int(time.monotonic()),
+                "trouble": self.trouble, "since": self.since, "since_up": self.since_up,
                 "skipped": self.state["skipped"] if self.state else 0}).encode())
         except OSError as exc:
             say(f"cannot write its sign of life: {exc.__class__.__name__}")

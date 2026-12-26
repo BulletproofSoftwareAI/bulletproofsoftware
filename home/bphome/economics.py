@@ -57,21 +57,26 @@ BASIS = ("Dollar figures are estimates: the API-equivalent value of the tokens, 
          "times the price list of the tool that sent it. This page only adds them up. The value "
          "includes cache reads, which the token figures leave out. It runs low: cache "
          "writes are priced as plain input, and each event is rounded down to a whole cent. "
-         "Only Claude Code in the dashboard's Terminal is counted, not Claude Code elsewhere.")
+         "Only Claude Code in the dashboard's Terminal is counted, not Claude Code elsewhere. "
+         "Use recorded while event-router is down never reaches this page, also not after it is "
+         "back.")
 SERVICE = "agent-economics"
+ROUTER = "event-router"  # it passes each event on once; agent-economics does not send it again
 REPORTER = "workspace"  # the light of the container bp-usage-report runs in
 # How the terminal's check ends a reason about the reporter, and names what it skipped.
 UNRECORDED = ": token use is not being recorded"
-SKIPPED = re.compile(r"; ([0-9]{1,12}) token counts? skipped$")
+SKIPPED = re.compile(r"[:;] ([0-9]{1,12}) token counts? skipped(?:;|$)")
 SMALL = "Less than $0.01 a record"
 SMALL_CELL = "< $0.01 each"  # the same in a table, whose names need the width
 EMPTY = ("Nothing recorded yet. While Claude Code works in the dashboard's terminal, its token "
          "counts arrive here every few minutes. Use from before this version was installed is not "
          "added.")
 NOT_RECORDING = "New token use is not being recorded now"
+NOT_ARRIVING = "New token use does not reach this page now"
 COUNT_COMMAND = "/conductor-dev:conduct status"
 SERVICE_FIX = next(spec.fix for spec in LIGHTS if spec.name == SERVICE)
 REPORTER_FIX = next(spec.fix for spec in LIGHTS if spec.name == REPORTER)
+ROUTER_FIX = next(spec.fix for spec in LIGHTS if spec.name == ROUTER)
 EMPTY_FIX = (f"For the tokens of a Conductor run, type {COUNT_COMMAND} in Claude Code, in the "
              "run's project folder.")
 
@@ -274,10 +279,24 @@ def not_reported(reporter, now: float) -> dict | None:
     return {"line": reporter.reason.partition(UNRECORDED)[0], "fix": REPORTER_FIX}
 
 
-def cost_view(entry, cache: CostCache, now: float, when, service=None, reporter=None) -> dict:
+def not_arriving(router, now: float) -> dict | None:
+    """Why recorded use does not reach this page now, from event-router's light; None while it
+    does or was not asked yet."""
+    if router is None:
+        return None
+    if now - router.checked_at > STALE_AFTER_S:
+        return {"line": f"{ROUTER}: no answer for {int(now - router.checked_at)} s",
+                "fix": STALE_FIX, "lead": NOT_ARRIVING}
+    if router.state != "red":
+        return None
+    return {"line": router.reason, "fix": router.fix or ROUTER_FIX, "lead": NOT_ARRIVING}
+
+
+def cost_view(entry, cache: CostCache, now: float, when, service=None, reporter=None,
+              router=None) -> dict:
     """The recorded cost events as the pages show them now. SERVICE is the light of the
-    service that records them and REPORTER that of the terminal, whose reporter sends them:
-    without either, no new event arrives."""
+    service that records them, REPORTER that of the terminal, whose reporter sends them, and
+    ROUTER that of event-router, which passes them on: without any one, no new event arrives."""
     if entry is None:
         return {"state": "checking", "word": "Checking"}
     if now - entry.checked_at > STALE_AFTER_S:
@@ -308,21 +327,23 @@ def cost_view(entry, cache: CostCache, now: float, when, service=None, reporter=
     elif never_taken:
         left_out = (f"{left_out} " if left_out else "") + (
             f"{never_taken[1]} token counts were skipped: {SERVICE} cannot take or price them.")
-    broken = not_recording(service, now) or not_reported(reporter, now)
+    broken = (not_recording(service, now) or not_reported(reporter, now)
+              or not_arriving(router, now))
+    lead = broken and broken.get("lead", NOT_RECORDING)
     if not events and broken is not None:
         return {"state": "empty", "word": "Not connected", "left_out": left_out,
-                "line": f"{NOT_RECORDING}: {broken['line']}.", "fix": f"Fix: {broken['fix']}",
+                "line": f"{lead}: {broken['line']}.", "fix": f"Fix: {broken['fix']}",
                 "checked": checked}
     if not events:
-        # Connected only when the service and the reporter were asked and work.
-        asked = service is not None and reporter is not None
+        # Connected only when all three were asked and work.
+        asked = None not in (service, reporter, router)
         return {"state": "empty", "word": "Connected" if asked else "Checking",
                 "line": EMPTY, "fix": EMPTY_FIX, "left_out": left_out, "checked": checked}
     first, last = day_of(events[-1]["at"]), day_of(events[0]["at"])
     span = f"on {last}" if first == last else f"{first} to {last}"
     n = len(events)
     return {"state": "live", "word": "Live", "checked": checked, "left_out": left_out,
-            "broken": broken and f"{NOT_RECORDING}: {broken['line']}. Fix: {broken['fix']}",
+            "broken": broken and f"{lead}: {broken['line']}. Fix: {broken['fix']}",
             "span": (f"The newest {n} events, {span}. Older ones are not counted here."
                      if cache.events["full"] else
                      f"{n} recorded event{'' if n == 1 else 's'}, {span}."),

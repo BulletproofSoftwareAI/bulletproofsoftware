@@ -344,12 +344,15 @@ def test_a_refused_record_is_counted_as_skipped_also_after_a_restart(place, door
 def test_every_round_leaves_a_sign_of_life_with_what_is_wrong(place, door):
     at = place.status()
     assert abs(at["time"] - time.time()) < 60
+    # The clock that stands still while the computer sleeps, as the reporter's own pause does.
+    assert abs(at["up"] - time.monotonic()) < 60 and at["since_up"] is None
     assert (at["trouble"], at["since"], at["skipped"]) == (None, None, 0)
     place.write(said())
     door.statuses = [503]
     place.reporter.round()
     bad = place.status()
     assert bad["trouble"] == "agent-economics answered 503" and bad["since"] is not None
+    assert abs(bad["since_up"] - time.monotonic()) < 60
     place.reporter.round()
     assert place.status()["trouble"] is None
 

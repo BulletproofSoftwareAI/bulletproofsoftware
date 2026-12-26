@@ -153,17 +153,20 @@ use to `agent-economics:8180`.
   `economics-setup` has its password.
 - **One record, one row:** the record's id is in the row, and a unique index refuses a second
   row with it, so a repeated record is not counted twice, whatever failed or restarted in
-  between. The error that remains is the other one: if Valkey, event-router or the service
-  fails just after the row was written, the record is in the database and can be missing on the
-  Economics page.
+  between. The error that remains is the other one, a record that is missing on the Economics
+  page. If event-router is down when a record arrives, the record stays in the database but never
+  reaches the page, also not after event-router is back: agent-economics sends each event once.
+  The same happens to a record when Valkey or the service fails just after its row was written.
 - **What is left out:** the reporter remembers the newest 20,000 messages with their figures and
-  of older ones only that they were there, so a copied session is not counted again; rarely a new
-  message is mistaken for an old one. A record that the service can never take (no known price, a
-  model id over 50 characters) is skipped and counted: the "Terminal" light and the Economics page
-  say how many.
+  of older ones only that they were there, so a copied session is not counted again. A new
+  message can be mistaken for an old one and left out. Measured: 0 of 1,000,000 new messages with
+  300,000 older ones, 0.001% with 1 million, 0.05% with 2 million and 4.8% with 5 million.
+  A record that the service can never take (no known price, a model id over 50
+  characters) is skipped and counted: the "Terminal" light and the Economics page say how many,
+  also while the light is amber. They cannot while the terminal starts or is down.
 - **When it stops:** the reporter starts itself again a minute after it ends. If it has not
   reported for 15 minutes, or could not record for as long, the "Terminal" light is amber and the
-  Economics page says that new use is not being recorded.
+  Economics page says that new use is not being recorded. Time the computer sleeps does not count.
 - **What the figures are worth:** Claude Code's user can write the session records and read the
   token, so a program in the terminal can add false counts. The figures are for information; no
   gate or limit reads them. The value is an estimate from the component's price list, not a bill.

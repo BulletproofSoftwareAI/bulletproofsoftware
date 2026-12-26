@@ -721,6 +721,7 @@ def test_start_accepts_the_locked_release_and_records_its_identity(ck, install, 
     assert (code, out) == (0, f"workspace: Claude Code 2.1.317 is the locked release ({binary})\n")
     record = json.loads((Path(settings.state) / "claude").read_text())
     st = binary.stat()
+    assert abs(record.pop("up") - time.monotonic()) < 60
     assert record == {"state": "ok", "version": "2.1.317", "path": str(binary), "dev": st.st_dev,
                       "ino": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
                       "ctime_ns": st.st_ctime_ns}
@@ -738,10 +739,22 @@ def test_the_green_line_needs_ttyd_claude_code_and_the_sign_in(ck, install, caps
     assert ttyd.paths == ["/terminal/token"]
 
 
-def usage(settings, minutes: int = 0, **fields) -> None:
-    now = int(time.time())
+def usage(settings, minutes: int = 0, asleep: int = 0, trouble=None, ago: int = 0,
+          skipped: int = 0) -> None:
+    """The reporter's sign of life, MINUTES old; the computer slept ASLEEP minutes since, which
+    the wall clock counts and the monotonic one does not. TROUBLE began AGO seconds ago."""
+    wall, up = int(time.time()) - 60 * asleep, int(time.monotonic())
     (Path(settings.state) / "usage").write_text(json.dumps(
-        {"time": now - 60 * minutes, "trouble": None, "since": None, "skipped": 0, **fields}))
+        {"time": wall - 60 * minutes, "up": up - 60 * minutes, "trouble": trouble,
+         "since": wall - ago if trouble else None, "since_up": up - ago if trouble else None,
+         "skipped": skipped}))
+
+
+def started(settings, minutes: int) -> None:
+    """The start's record says the terminal started MINUTES of running time ago."""
+    path = Path(settings.state) / "claude"
+    path.write_text(json.dumps({**json.loads(path.read_text()),
+                                "up": int(time.monotonic()) - 60 * minutes}))
 
 
 def test_a_usage_reporter_that_stopped_or_cannot_record_is_amber(ck, install, capsys):
@@ -756,15 +769,37 @@ def test_a_usage_reporter_that_stopped_or_cannot_record_is_amber(ck, install, ca
     assert code == 2 and out.startswith("workspace: the usage reporter has not reported since 20")
     assert out.endswith(" UTC" + ended)
     # A trouble that is new may be over by the next round; one that lasts is said.
-    now = int(time.time())
-    usage(settings, trouble="agent-economics answered 503", since=now - 60)
+    usage(settings, trouble="agent-economics answered 503", ago=60)
     assert answer(ck, settings, [], capsys)[0] == 0
-    usage(settings, trouble="agent-economics answered 503", since=now - 1000)
+    usage(settings, trouble="agent-economics answered 503", ago=1000)
     assert answer(ck, settings, [], capsys) == (
         2, "workspace: agent-economics answered 503" + ended)
     (Path(settings.state) / "usage").write_text("[")
     assert answer(ck, settings, [], capsys) == (
         2, "workspace: the usage reporter's sign of life is damaged" + ended)
+
+
+def test_a_computer_that_slept_is_not_a_reporter_that_stopped(ck, install, capsys):
+    """The reporter's sleep stands still with the computer, so after a wake-up it still has the
+    rest of its round to go: only time the computer ran counts."""
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    night = 8 * 60
+    usage(settings, 5, asleep=night)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    usage(settings, 0, asleep=night, trouble="agent-economics answered 503", ago=60)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    # Asleep before the first report: the wall clock says the terminal started long ago.
+    (Path(settings.state) / "usage").unlink()
+    old = time.time() - 60 * night
+    os.utime(Path(settings.state) / "phase", (old, old))
+    started(settings, 5)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    # One that is late by running time stays late.
+    usage(settings, 16, asleep=night)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and "has not reported since" in out
 
 
 def test_a_usage_reporter_that_never_reported_is_amber_after_a_while(ck, install, capsys):
@@ -774,6 +809,7 @@ def test_a_usage_reporter_that_never_reported_is_amber_after_a_while(ck, install
     assert answer(ck, settings, [], capsys)[0] == 0
     old = time.time() - 1000
     os.utime(Path(settings.state) / "phase", (old, old))
+    started(settings, 17)
     code, out = answer(ck, settings, [], capsys)
     assert (code, out) == (2, "workspace: the usage reporter has not reported since the terminal "
                               "started: token use is not being recorded\n")
@@ -791,6 +827,21 @@ def test_the_green_line_says_how_many_token_counts_were_skipped(ck, install, cap
     usage(settings, skipped=3)
     code, out = answer(ck, settings, [], capsys)
     assert code == 0 and out.endswith("signed in; 3 token counts skipped\n")
+
+
+def test_an_amber_line_says_how_many_token_counts_were_skipped_too(ck, install, capsys):
+    """Before the other reason, whose sentence stays last (lights.reason_fix)."""
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings, signed_in=False)
+    sign_in = "Claude Code is not signed in: open the terminal and run /login\n"
+    usage(settings, skipped=3)
+    assert answer(ck, settings, [], capsys) == (
+        2, "workspace: 3 token counts skipped; " + sign_in)
+    usage(settings, 16, skipped=1)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and out.endswith(
+        ": token use is not being recorded; 1 token count skipped; " + sign_in)
 
 
 def test_the_check_waits_for_three_rounds_of_the_reporter(ck):
