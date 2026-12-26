@@ -147,8 +147,9 @@ def test_memory_bridge_enforces_its_key(stack):
     assert bridge(stack, "wrong") == (401, '{"error":"Unauthorized"}')
     status, body = bridge(stack, key)
     # moves (memory 3.1.0): the stack's qdrant can copy and move memories safely.
+    # team: the stack is for one person, so team mode is off.
     assert (status, json.loads(body)) == (
-        200, {"ok": True, "proof_engine": True, "moves": {"ok": True}}), body
+        200, {"ok": True, "proof_engine": True, "moves": {"ok": True}, "team": False}), body
     assert key not in stack.logs(), "the governance key appears in the stack's logs"
 
 
