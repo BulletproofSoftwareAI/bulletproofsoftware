@@ -24,7 +24,7 @@ pin.
 | Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-28 |
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.4.1` | `58fa32d` | python-services | at the pin (2026-12-21) |
-| agent-economics | bulletproof-agent-economics | `v1.1.7` | `d9a2ecd` | node-services | 2 commits ahead |
+| agent-economics | bulletproof-agent-economics | `v1.1.8` | `2d5baff` | node-services | 18 commits ahead (2026-12-25) |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
 | compliance | bulletproof-compliance | `v0.3.0` | `0dfac1b` | python-services, workspace | 2 commits ahead (2026-12-22) |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.9.0` | `a2767c4` | workspace | at the pin (2026-12-25) |
@@ -50,7 +50,8 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
 - **Services with a container of their own.** `compose.yaml` has a service, named after the
   component, for a2a-gateway, authz-broker, event-router, runtime-security, metrics-engine,
   compliance and docs-portal (all from the `python-services` image) and for memory (from `node-services`,
-  with `memory-setup` from the same image and `memory-dashboard` from `python-services`).
+  with `memory-setup` from the same image and `memory-dashboard` from `python-services`) and for
+  agent-economics (from `node-services`, with `economics-setup` from the same image).
   Each has a build script `build/components/<name>.sh` (memory's dashboard has
   `build/components/memory-dashboard.sh`) and a service directory under
   `images/<image>/rootfs/opt/bp/services/`. The front door
@@ -117,8 +118,9 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   of their own.
   Its MCP server (`bpc mcp`) is not in `allowedMcpServers`, so it is blocked, as
   context-guard's is.
-- **agent-economics.** Locked, with no compose service, build script or service directory
-  at `main`.
+- **agent-economics.** Its API runs in its own container (-node-services) since 1.0.8, behind
+  `economics-serve`, which takes one request, `POST /usage`. Its own dashboard is not in the
+  image: the Economics page takes its place.
 
 The plan for each component is in [docs/plan.md](plan.md); the design in
 [docs/design.md](design.md).

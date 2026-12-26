@@ -4,7 +4,7 @@
 {% extends "base.html" %}
 {% macro bars(rows, first) %}
 <div class="scroll whole"><table class="bars">
-<thead><tr><th scope="col">{{ first }}</th><th scope="col" class="share"><span class="vh">Share of the largest</span></th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Value</th></tr></thead>
+<thead><tr><th scope="col">{{ first }}</th><th scope="col" class="share"><span class="vh">Share of the largest</span></th><th scope="col" class="num">Tokens</th><th scope="col" class="num">Estimated value</th></tr></thead>
 <tbody>
 {% for r in rows %}
 <tr><th scope="row">{{ r.name }}</th><td class="share"><svg class="meter-line" aria-hidden="true" focusable="false"><rect class="back" width="100%" height="8"/><rect class="fill" width="{{ r.percent }}%" height="8" rx="4"/></svg></td><td class="num">{{ r.tokens }}</td><td class="num">{{ r.value }}</td></tr>
@@ -19,7 +19,9 @@
 {% for label, figure, note in cost.tiles %}
 <div class="tile"><h2 class="lab">{{ label }}</h2><p class="val">{{ figure }}</p><p class="note">{{ note }}</p></div>
 {% endfor %}
-<p class="asof">{{ cost.span }}{% if cost.left_out %} {{ cost.left_out }}{% endif %} Checked: {{ cost.checked }}</p>
+{% if cost.uncounted %}<p class="asof"><b>{{ cost.uncounted }}</b></p>{% endif %}
+<p class="asof">{{ cost.span }} {{ cost.newest }}{% if cost.left_out %} {{ cost.left_out }}{% endif %} Checked: {{ cost.checked }}</p>
+{% if cost.broken %}<p class="asof"><b>{{ cost.broken }}</b></p>{% endif %}
 </section>
 <section class="panel c6" data-panel="econ-days" aria-labelledby="econ-days-title">
 <header><h2 id="econ-days-title">By day</h2><span class="sub">The newest {{ cost.max_days }} days with events (UTC), input and output tokens</span></header>

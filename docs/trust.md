@@ -132,8 +132,44 @@ The memory dashboard's trusted-header mode, as v1.1.22 has it and the locked v1.
   `--no-proxy-headers`, so 1.1.22 starts as 1.1.20 did, with cookie login only and no login
   possible (no `DASHBOARD_PASS_HASH`).
 
-The economics and codehardener dashboards are release two (plan Revision 9) and are not in the
-stack.
+The codehardener dashboard is release two (plan Revision 9) and is not in the stack.
+agent-economics' own dashboard is not included either: the home app's Economics page shows the
+figures.
+
+### Token use records (1.0.8)
+
+`bp-usage-report` runs in the workspace container beside the terminal. Every five minutes it
+reads the token counts in Claude Code's session records (`/data/claude/projects`) and sends new
+use to `agent-economics:8180`.
+
+- **What is sent:** an id, a hashed session id, `main` or `subagent`, the model's id, and three
+  counts (input with cache writes, output, cache reads). No text, path, file name or project name
+  is sent, logged or kept in its state file.
+- **What its token opens:** `agent-economics-ingest-token` allows one request, `POST /usage`, with
+  exactly those fields. It cannot read records, set budgets or reach the component's own API,
+  which listens on loopback only and takes a key that never leaves its container.
+- **Database rights:** the service's role reads, adds and changes rows. It cannot delete rows or
+  change the structure of its tables. A second role owns the tables; only the one-shot
+  `economics-setup` has its password.
+- **One record, one row:** the record's id is in the row, and a unique index refuses a second
+  row with it, so a repeated record is not counted twice, whatever failed or restarted in
+  between. The error that remains is the other one, a record that is missing on the Economics
+  page. If event-router is down when a record arrives, the record stays in the database but never
+  reaches the page, also not after event-router is back: agent-economics sends each event once.
+  The same happens to a record when Valkey or the service fails just after its row was written.
+- **What is left out:** the reporter remembers the newest 20,000 messages with their figures and
+  of older ones only that they were there, so a copied session is not counted again. A new
+  message can be mistaken for an old one and left out. Measured: 0 of 1,000,000 new messages with
+  300,000 older ones, 0.001% with 1 million, 0.05% with 2 million and 4.8% with 5 million.
+  A record that the service can never take (no known price, a model id over 50
+  characters) is skipped and counted: the "Terminal" light and the Economics page say how many,
+  also while the light is amber. They cannot while the terminal starts or is down.
+- **When it stops:** the reporter starts itself again a minute after it ends. If it has not
+  reported for 15 minutes, or could not record for as long, the "Terminal" light is amber and the
+  Economics page says that new use is not being recorded. Time the computer sleeps does not count.
+- **What the figures are worth:** Claude Code's user can write the session records and read the
+  token, so a program in the terminal can add false counts. The figures are for information; no
+  gate or limit reads them. The value is an estimate from the component's price list, not a bill.
 
 ## docs-portal: how the front door supplies the token
 

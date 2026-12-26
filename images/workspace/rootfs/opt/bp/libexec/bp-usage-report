@@ -1,0 +1,451 @@
+#!/usr/bin/python3 -I
+"""bp-usage-report: send the terminal's measured token use to agent-economics (v1.0.8).
+
+services/workspace/run starts it in the background, as bp. Every INTERVAL_S it reads what
+Claude Code added to its own session records (PROJECTS/**/*.jsonl, subagents included) and
+sends one record per session, model and kind ("main" or "subagent") to the cost service's
+one door, POST /usage.
+
+What a record holds, and nothing else: a random id, a hash of the session's id, the kind, the
+model's name, and three token counts. No text of a prompt or an answer, no file name, folder
+name or project name leaves this program, and its log lines name none either.
+
+How it counts:
+- only the usage numbers of assistant messages. Claude Code writes one message on several
+  lines and copies old messages into a resumed session, so each message (by a hash of its id)
+  counts once, with the largest figure seen for each number. The newest MAX_SEEN messages are
+  remembered with their figures, and of every older one the file OLDER remembers that it was
+  there (a Bloom filter of a fixed size), so an old one that is copied is not counted again.
+  Rarely a new message looks like an old one there, and is then not counted;
+- input is the new input plus the tokens written to the cache; tokens read from the cache are
+  sent apart, because they cost less;
+- the first run counts nothing: it notes where every file ends. Use from before this program
+  existed is not added, and a lost or damaged STATE counts too little, never twice.
+
+A record is saved in STATE before it is sent and keeps its id until the service confirms it,
+so a lost answer is not counted twice. While the service does not answer, nothing new is read:
+the counts stay in Claude Code's own files. A record the service refuses for good (a model it
+has no price for, a wrong record) is dropped with a log line, so that it does not hold up the
+next, and counted as skipped, as is a message whose model's name is not one the service can
+take. The files are read line by line, whatever their size.
+
+A sign of life: after every round it replaces STATUS, a small JSON object with the time, what
+is wrong and since when, and how many token counts were skipped since counting began; the
+terminal's light (services/workspace/data/check) says it. The work is done by a child process;
+the parent starts it again RESTART_S after it ends for any reason.
+
+The counts are Claude Code's own, from files the terminal's user can change: a measure of
+use, not proof of it.
+
+Everything is a constant of the image: no argument, no setting from the environment, no proxy.
+The resolver's own variables (RESOLVER) are removed before the first lookup.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import http.client
+import json
+import os
+import re
+import secrets
+import stat
+import sys
+import time
+
+sys.path.insert(0, "/opt/bp/lib")
+import secretfile  # noqa: E402
+
+PROG = "bp-usage-report"
+PROJECTS = "/data/claude/projects"
+STATE_DIR = "/home/bp/.local/state/bp-usage-report"
+STATUS = "/tmp/bp-workspace/usage"
+TOKEN = "/secrets/workspace/agent-economics-ingest-token"
+ADDRESS = ("agent-economics", 8180)
+INTERVAL_S = 300
+TIMEOUT_S = 15.0           # the service answers before this (economics-serve's own limits)
+RESTART_S = 60
+RUNNING = 3                # the worker's status when another reporter holds the lock
+MAX_LINE = 32 * 1024 * 1024
+MAX_COUNT = 2147483647     # the most one figure of a record may be
+MAX_FIGURE = 10**12        # more in one message is a damaged line
+MAX_SEEN = 20000           # messages remembered with their figures, the newest
+OLDER_BYTES = 4 * 1024 * 1024  # a million older messages: about 1 in 100,000 is mistaken
+OLDER_HASHES = 7
+MODEL = re.compile(r"claude-[a-z0-9][a-z0-9.-]{0,42}")   # the service takes 50 characters
+FIGURES = ("input_tokens", "output_tokens", "cache_read_tokens")
+VERSION = 1
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr, flush=True)
+
+
+def digest(kind: str, value: str) -> str:
+    return hashlib.sha256(f"{PROG}/{kind}:{value}".encode("utf-8", "replace")).hexdigest()[:32]
+
+
+# --- the state ---------------------------------------------------------------------------
+
+
+def valid(state) -> bool:
+    """STATE as this program writes it; anything else starts again from a baseline."""
+    def count(v) -> bool:
+        return type(v) is int and v >= 0
+    return (isinstance(state, dict) and state.get("version") == VERSION
+            and isinstance(state.get("files"), dict)
+            and all(count(v) for v in state["files"].values())
+            and isinstance(state.get("seen"), dict)
+            and all(isinstance(v, list) and len(v) == 3 and all(map(count, v))
+                    for v in state["seen"].values())
+            and isinstance(state.get("pending"), list)
+            and all(isinstance(r, dict) for r in state["pending"])
+            and count(state.get("forgotten")) and count(state.get("skipped")))
+
+
+def load_state(path: str):
+    """The saved state, or None when there is none or it is damaged."""
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError, RecursionError) as exc:
+        say(f"the state file cannot be read ({exc.__class__.__name__}): counting starts again now")
+        return None
+    if not valid(state):
+        say("the state file is damaged: counting starts again now")
+        return None
+    return state
+
+
+def save_state(path: str, state: dict) -> None:
+    """Replace the state file whole, on the disk before anything is sent."""
+    replace(path, json.dumps(state, separators=(",", ":")).encode())
+
+
+def replace(path: str, data: bytes) -> None:
+    """Replace a file whole, 0600, and on the disk."""
+    temp = path + ".new"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(temp, path)
+
+
+def bits(message: str) -> list[int]:
+    """The places of one message (32 hex digits) in the file OLDER."""
+    value = int(message, 16)
+    first, step = value >> 64, value & (2**64 - 1) | 1
+    return [(first + n * step) % (OLDER_BYTES * 8) for n in range(OLDER_HASHES)]
+
+
+def is_older(older: bytearray | None, message: str) -> bool:
+    return older is not None and all(older[b >> 3] >> (b & 7) & 1 for b in bits(message))
+
+
+def load_older(path: str) -> bytearray | None:
+    try:
+        with open(path, "rb") as f:
+            data = bytearray(f.read(OLDER_BYTES + 1))
+    except OSError:
+        return None
+    return data if len(data) == OLDER_BYTES else None
+
+
+# --- reading the session records -----------------------------------------------------------
+
+
+def record_files(root: str) -> list[str]:
+    found = []
+    for folder, _, names in os.walk(root):
+        found += [os.path.join(folder, n) for n in names if n.endswith(".jsonl")]
+    return sorted(found)
+
+
+def new_lines(path: str, offset: int):
+    """Each complete line after OFFSET that may hold token counts, with where it ends, and at
+    last None with where the last complete line ends. A file that is shorter than OFFSET was
+    written anew and is read from its start."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode):
+            raise OSError("not a regular file")
+        end = offset if st.st_size >= offset else 0
+        f.seek(end)
+        long = False
+        while True:
+            part = f.readline(MAX_LINE)
+            if not part.endswith(b"\n"):
+                if len(part) < MAX_LINE:
+                    yield None, end     # the end, or a line still being written
+                    return
+                long = True             # no usage line is this long: skip the whole line
+                continue
+            end = f.tell()
+            if not long and b'"usage"' in part:
+                yield part, end
+            long = False
+
+
+def figure(value) -> int:
+    return value if type(value) is int and 0 <= value <= MAX_FIGURE else 0
+
+
+def usage_of(line: bytes):
+    """(message, session, model, sidechain, figures) of an assistant message's line, or None."""
+    try:
+        doc = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(doc, dict) or doc.get("type") != "assistant":
+        return None
+    message = doc.get("message")
+    use = message.get("usage") if isinstance(message, dict) else None
+    if not isinstance(use, dict):
+        return None
+    name, session, model = message.get("id"), doc.get("sessionId"), message.get("model")
+    if not all(isinstance(v, str) and v for v in (name, session, model)):
+        return None
+    figures = [figure(use.get("input_tokens")) + figure(use.get("cache_creation_input_tokens")),
+               figure(use.get("output_tokens")), figure(use.get("cache_read_input_tokens"))]
+    return (name, session, model, doc.get("isSidechain") is True, figures) if any(figures) else None
+
+
+def scan(state, root: str, older: bytearray | None = None) -> tuple[dict, int, bytearray | None]:
+    """A new state with what was added since STATE, its records in "pending"; how many messages
+    named a model that is not one of Claude's; and OLDER with the messages the new state no
+    longer remembers (a copy: OLDER itself stays true for STATE). STATE None: the baseline, no
+    record."""
+    files = dict(state["files"]) if state else {}
+    seen = dict(state["seen"]) if state else {}
+    forgotten = state["forgotten"] if state else 0
+    now, added, other, copied = {}, {}, 0, False
+    for path in record_files(root):
+        key = digest("file", path)
+        if key in files:
+            now[key] = files[key]     # kept when the file cannot be read to its end
+        in_subagents = "/subagents/" in path[len(root):]
+        try:
+            for line, end in new_lines(path, files.get(key, 0)):
+                if line is None:
+                    now[key] = end
+                    break
+                use = usage_of(line)
+                if use is None:
+                    continue
+                name, session, model, sidechain, figures = use
+                model = model.removesuffix("[1m]")   # the same model with a longer context
+                message = digest("message", name)
+                if message not in seen and is_older(older, message):
+                    continue
+                before = seen.pop(message, [0, 0, 0])
+                most = [max(a, b) for a, b in zip(before, figures)]
+                seen[message] = most          # last: the newest are kept
+                if len(seen) > MAX_SEEN + MAX_SEEN // 4:
+                    if not copied:
+                        older, copied = bytearray(older or OLDER_BYTES), True
+                    for old in list(seen)[:len(seen) - MAX_SEEN]:
+                        del seen[old]
+                        forgotten += 1
+                        for b in bits(old):
+                            older[b >> 3] |= 1 << (b & 7)
+                more = [a - b for a, b in zip(most, before)]
+                if state is None or not any(more):
+                    continue
+                if not MODEL.fullmatch(model):
+                    other += 1
+                    continue
+                group = (digest("session", session), model,
+                         "subagent" if sidechain or in_subagents else "main")
+                added[group] = [a + b for a, b in zip(added.get(group, [0, 0, 0]), more)]
+        except OSError:
+            continue
+    return ({"version": VERSION, "files": now, "seen": seen, "forgotten": forgotten,
+             "skipped": (state["skipped"] if state else 0) + other,
+             "pending": [r for group, figures in added.items() for r in records(group, figures)]},
+            other, older)
+
+
+def records(group: tuple[str, str, str], figures: list[int]) -> list[dict]:
+    """The records of one group, more than one only when a figure is over MAX_COUNT."""
+    session, model, kind = group
+    out = []
+    while any(figures):
+        part = [min(v, MAX_COUNT) for v in figures]
+        figures = [a - b for a, b in zip(figures, part)]
+        out.append({"id": secrets.token_hex(16), "session": session, "kind": kind,
+                    "model": model, **dict(zip(FIGURES, part))})
+    return out
+
+
+# --- sending -----------------------------------------------------------------------------
+
+
+def post(address: tuple[str, int], bearer: str, record: dict) -> int:
+    conn = http.client.HTTPConnection(*address, timeout=TIMEOUT_S)
+    try:
+        conn.request("POST", "/usage", body=json.dumps(record).encode(),
+                     headers={"Authorization": f"Bearer {bearer}",
+                              "Content-Type": "application/json"})
+        answer = conn.getresponse()
+        answer.read(4096)
+        return answer.status
+    finally:
+        conn.close()
+
+
+def token(path: str) -> str:
+    value = secretfile.read(path, "agent-economics ingest token").strip()
+    if not re.fullmatch(rb"[A-Za-z0-9_-]{20,}", value):
+        raise secretfile.SecretFileError(secretfile.REFUSED, "it is not one token")
+    return value.decode("ascii")
+
+
+def send(state: dict, address: tuple[str, int], token_path: str) -> str | None:
+    """Send STATE's pending records in order and take out each that is done with; one refused for
+    good is counted as skipped. The reason when the service cannot take records now, else None."""
+    pending = state["pending"]
+    if not pending:
+        return None
+    try:
+        bearer = token(token_path)
+    except secretfile.SecretFileError as exc:
+        return f"cannot read the ingest token: {exc.reason}"
+    while pending:
+        try:
+            status = post(address, bearer, pending[0])
+        except (OSError, http.client.HTTPException) as exc:
+            return f"agent-economics cannot be reached: {exc.__class__.__name__}"
+        if status in (400, 422):
+            say(f"agent-economics refused a record ({status}: "
+                f"{'it cannot take or price it' if status == 422 else 'not valid'}); it is not "
+                "counted")
+            state["skipped"] += 1
+        elif status != 200:
+            return f"agent-economics answered {status}"
+        del pending[0]
+    return None
+
+
+class Reporter:
+    def __init__(self, root: str = PROJECTS, state_dir: str = STATE_DIR,
+                 address: tuple[str, int] = ADDRESS, token_path: str = TOKEN):
+        self.root, self.address, self.token_path = root, address, token_path
+        self.path = os.path.join(state_dir, "state.json")
+        self.older_path = os.path.join(state_dir, "older")
+        self.state = load_state(self.path)
+        self.older = None
+        if self.state and self.state["forgotten"]:
+            self.older = load_older(self.older_path)
+            if self.older is None:
+                say("the file of older messages is damaged: counting starts again now")
+                self.state = None
+        self.trouble: str | None = None
+        self.since: int | None = None
+        self.since_up: int | None = None
+
+    def report(self, trouble: str | None) -> None:
+        """One log line when the trouble changes, not one per round."""
+        if trouble != self.trouble:
+            say(f"{trouble}; trying again" if trouble else "token use is being recorded again")
+        if not trouble:
+            self.since = self.since_up = None
+        elif self.since is None:
+            self.since, self.since_up = int(time.time()), int(time.monotonic())
+        self.trouble = trouble
+
+    def sign(self) -> None:
+        """STATUS: this round's sign of life, for the terminal's light. "up" and "since_up" are
+        on the clock of this program's own pause, which stands still while the computer sleeps."""
+        try:
+            replace(STATUS, json.dumps({
+                "time": int(time.time()), "up": int(time.monotonic()),
+                "trouble": self.trouble, "since": self.since, "since_up": self.since_up,
+                "skipped": self.state["skipped"] if self.state else 0}).encode())
+        except OSError as exc:
+            say(f"cannot write its sign of life: {exc.__class__.__name__}")
+
+    def round(self) -> None:
+        trouble = None
+        try:
+            if not (self.state and self.state["pending"]):
+                state, other, older = scan(self.state, self.root, self.older)
+                # Saved first: a record that was sent and not saved would be counted again. The
+                # older messages before the state: a stop in between counts too little.
+                if older is not self.older:
+                    replace(self.older_path, older)
+                if state != self.state:
+                    save_state(self.path, state)
+                    self.state, self.older = state, older
+                if other:
+                    say(f"{other} messages of other models are not counted")
+            if self.state and self.state["pending"]:
+                before = len(self.state["pending"])
+                trouble = send(self.state, self.address, self.token_path)
+                if len(self.state["pending"]) != before:
+                    save_state(self.path, self.state)
+        except OSError as exc:
+            trouble = f"cannot save the state: {exc.__class__.__name__}"
+        self.report(trouble)
+        self.sign()
+
+
+# --- the program -------------------------------------------------------------------------
+
+
+def supervise(work, pause: float) -> int:
+    """Run WORK in a child process, and again PAUSE seconds after it ends for any reason but
+    RUNNING. The container's gateway ends both when the terminal's service stops."""
+    while True:
+        child = os.fork()
+        if child == 0:
+            code = 1
+            try:
+                code = work()
+            except Exception as exc:
+                say(f"failed: {exc.__class__.__name__}")
+            finally:
+                os._exit(code)
+        code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        if code == RUNNING:
+            return 1
+        say(f"the reporter ended (status {code}); starting it again in {pause:g} s")
+        time.sleep(pause)
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        say("takes no argument: everything it uses is a constant of the image")
+        return 2
+    for name in RESOLVER:
+        os.environ.pop(name, None)
+    os.umask(0o077)
+    return supervise(work, RESTART_S)
+
+
+def work() -> int:
+    try:
+        os.makedirs(STATE_DIR, mode=0o700, exist_ok=True)
+        lock = os.open(os.path.join(STATE_DIR, "lock"),
+                       os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        say("already running")
+        return RUNNING
+    except OSError as exc:
+        say(f"cannot use its state folder: {exc.__class__.__name__}; token use is not recorded")
+        return 1
+    reporter = Reporter()
+    while True:
+        reporter.round()
+        time.sleep(INTERVAL_S)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

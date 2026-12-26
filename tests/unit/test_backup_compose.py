@@ -742,3 +742,35 @@ def test_the_fingerprint_write_rule_kills_its_mutant(tmp_path):
     assert fingerprint_write_violations(config(str(mutated), COMPOSE_PROFILES="upgrade")) == [
         "pre-upgrade-bphome mounts bphome-data at /mnt/volumes/bphome-data without read_only, "
         "and the upgrade's fingerprint covers it"]
+
+
+def test_the_economics_database_is_saved_and_its_roles_exist_before_it_is_loaded(pg):
+    """v1.0.8: pg_dump saves the database economics with its owner and its rights, but no role.
+    The restore therefore makes both roles first (restore-store-steps, from the restored
+    passwords) and loads the database after them."""
+    pg.answer(databases="app\neconomics\npostgres\n")
+    staging = pg.open_run()
+    proc = pg.run("backup-postgres")
+    assert proc.returncode == 0, proc.stderr
+    assert (staging / "postgres" / "economics.dump").is_file()
+    for child in pg.children():
+        assert not {"-O", "--no-owner", "-x", "--no-privileges", "--no-acl"} & set(child["argv"])
+
+    pg.unpacked({"economics": b"PGDMP economics"})
+    pg.answer(exists="1\n")   # made, and empty: by restore-store-steps
+    proc = pg.run("restore-stores-postgres")
+    assert proc.returncode == 0, proc.stderr
+    [load] = [c["argv"] for c in pg.children() if c["name"] == "pg_restore"]
+    assert load[load.index("-d") + 1] == "economics"
+    assert not {"-O", "--no-owner", "-x", "--no-privileges", "--no-acl"} & set(load)
+
+    waits = services(tools())["restore-stores-postgres"]["depends_on"][STORE_STEPS]
+    assert waits["condition"] == "service_completed_successfully"
+    init = REPO_ROOT / "images" / "init" / "rootfs" / "opt" / "bp"
+    assert (init / "lib/firststart-stores/40-economics-postgres.sh").is_file()
+    step = (init / "lib" / "economics-postgres").read_text()
+    # Its passwords come from /secrets, which the restore's first phase brings back.
+    shared = (init / "etc" / "shared-secrets").read_text().splitlines()
+    for service in ("economics-setup", "agent-economics"):
+        assert f'"{service}-pg-password"' in step
+        assert f"{service} pg-password firststart" in shared

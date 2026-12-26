@@ -1,0 +1,246 @@
+#!/opt/bp/venv/bin/python3 -I
+"""economics-postgres: agent-economics' database and its two roles (v1.0.8).
+
+Run by the store step /opt/bp/lib/firststart-stores/40-economics-postgres.sh (and, with
+--check, by its .check) in bulletproofsoftware-firststart, on the internal network, with the
+init image's pg8000 venv.
+
+The suite's one Postgres holds the database, as it holds memory's. Two roles, so the service
+that faces the terminal cannot change or delete what is recorded:
+
+  economics_owner   owns database economics; economics-setup, a one-shot, logs in with it to
+                    apply the component's migrations. The running API never holds its password.
+  economics         the API: SELECT, INSERT and UPDATE on the tables, USAGE and SELECT on the
+                    sequences. No DELETE, TRUNCATE, CREATE or TEMP, and it owns nothing.
+
+  economics-postgres          As the superuser: both roles, created if missing or altered, with
+                              CLAUSE and the stored password (as a SCRAM-SHA-256 verifier), and
+                              any membership revoked; the database, created if missing, owned by
+                              economics_owner, with no rights for PUBLIC and CONNECT for
+                              economics; then, in it, the rights above on every table there is
+                              (after a restore) and, as default privileges, on every table the
+                              migrations will make. Never drops anything, so it is safe to
+                              repeat from any point.
+  economics-postgres --check  As each role, with its password: log in, compare its own pg_roles
+                              row and memberships; then as economics the database's owner,
+                              PUBLIC's rights and its own. Exit 1 on any difference, so the
+                              marker goes stale and the step reconciles. It never reads the
+                              superuser password and changes nothing.
+
+Everything that handles a password or a connection is memory-postgres' own code, loaded from
+the file next to this one: the secret reader, the verifier, the statement loggers turned off and
+read back before a role statement is sent, the fixed endpoint postgres:5432, SQLSTATE-only
+errors. No password reaches an argv, the environment, a log line or this output.
+
+Environment and exit codes: as memory-postgres (0 done or in place; 1 Postgres refused, could
+not be reached, or something drifted; 2 usage; 3 a password is not base64url; otherwise the
+secret helper's exit code, or 5 when it cannot be run).
+"""
+
+from __future__ import annotations
+
+import importlib.machinery
+import importlib.util
+import os
+import sys
+from pathlib import Path
+
+import pg8000.exceptions
+
+sys.dont_write_bytecode = True
+_loader = importlib.machinery.SourceFileLoader(
+    "memory_postgres_base", str(Path(__file__).resolve().with_name("memory-postgres")))
+base = importlib.util.module_from_spec(
+    importlib.util.spec_from_loader("memory_postgres_base", _loader))
+_loader.exec_module(base)
+
+PROG = base.PROG = "economics-postgres"
+DATABASE = "economics"
+OWNER = "economics_owner"
+API = "economics"
+CLAUSE = base.CLAUSE
+# role: firststart's copy of its password (etc/shared-secrets)
+PASSWORDS = {OWNER: "economics-setup-pg-password", API: "agent-economics-pg-password"}
+TABLE_RIGHTS = "SELECT, INSERT, UPDATE"
+SEQUENCE_RIGHTS = "USAGE, SELECT"
+# In database economics, as the superuser.
+GRANTS = (
+    "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+    f"GRANT USAGE ON SCHEMA public TO {API}",
+    f"GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA public TO {API}",
+    f"GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA public TO {API}",
+    f"ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER} IN SCHEMA public "
+    f"GRANT {TABLE_RIGHTS} ON TABLES TO {API}",
+    f"ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER} IN SCHEMA public "
+    f"GRANT {SEQUENCE_RIGHTS} ON SEQUENCES TO {API}",
+)
+# As economics: what it may do that it must not, then what it may not do that it must.
+TOO_MUCH_SQL = (
+    "SELECT has_database_privilege(current_database(), 'CREATE') "
+    "OR has_database_privilege(current_database(), 'TEMP') "
+    "OR has_schema_privilege('public', 'CREATE') "
+    "OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace "
+    "AND c.relkind IN ('r', 'p', 'v', 'm') "
+    "AND has_table_privilege(c.oid, 'DELETE, TRUNCATE'))")
+TOO_LITTLE_SQL = (
+    "SELECT NOT has_schema_privilege('public', 'USAGE') "
+    "OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace "
+    "AND c.relkind IN ('r', 'p', 'v', 'm') AND NOT (has_table_privilege(c.oid, 'SELECT') "
+    "AND has_table_privilege(c.oid, 'INSERT') AND has_table_privilege(c.oid, 'UPDATE')))")
+# One default entry for tables ('r') and one for sequences ('S'), made by economics_owner.
+DEFAULTS_SQL = (
+    "SELECT count(DISTINCT d.defaclobjtype) FROM pg_default_acl d "
+    "CROSS JOIN LATERAL aclexplode(d.defaclacl) a "
+    f"WHERE pg_get_userbyid(d.defaclrole) = '{OWNER}' "
+    "AND d.defaclnamespace = 'public'::regnamespace AND d.defaclobjtype IN ('r', 'S') "
+    f"AND pg_get_userbyid(a.grantee) = '{API}'")
+
+
+def memberships_sql(role: str) -> str:
+    return ("SELECT r.rolname, g.rolname FROM pg_auth_members m "
+            "JOIN pg_roles r ON r.oid = m.roleid JOIN pg_roles u ON u.oid = m.member "
+            f"JOIN pg_roles g ON g.oid = m.grantor WHERE u.rolname = '{role}' ORDER BY 1, 2")
+
+
+def set_role(admin, role: str, verifier: str) -> str:
+    part = f"the role {role}"
+    statement = f"ROLE {role} {CLAUSE} PASSWORD {base.literal(verifier)}"
+    if not base.run(admin, part, f"SELECT 1 FROM pg_roles WHERE rolname = '{role}'") \
+            and base.create_or(admin, part, f"CREATE {statement}", "42710"):
+        done = "created"
+    else:
+        base.run(admin, part, f"ALTER {statement}")
+        done = "updated"
+    for granted, grantor in base.run(admin, part, memberships_sql(role)) or []:
+        base.run(admin, part, f"REVOKE {base.quote_ident(granted)} FROM {role} "
+                              f"GRANTED BY {base.quote_ident(grantor)}")
+    return f"{done} role {role}"
+
+
+def reconcile() -> int:
+    host, port = base.ENDPOINT
+    rc, superuser = base.read_secret("postgres-superuser")
+    if rc:
+        return rc
+    verifiers = {}
+    for role, name in PASSWORDS.items():
+        rc, password = base.read_secret(name)
+        if rc:
+            return rc
+        try:
+            verifiers[role] = base.scram_verifier(password)
+        except ValueError:
+            base.say(f"the password of role {role} is not base64url")
+            return 3
+        finally:
+            password = ""
+    conns = []
+    try:
+        conns.append(base.connect("postgres", superuser, "postgres", "bp-firststart"))
+        admin = conns[0]
+        left_on = base.logging_left_on(admin)
+        if left_on is not None:
+            base.say(f"statement logging is still on ({left_on}); no password was sent")
+            return 1
+        done = [set_role(admin, role, verifier) for role, verifier in verifiers.items()]
+        part = "the database"
+        if not base.run(admin, part, f"SELECT 1 FROM pg_database WHERE datname = '{DATABASE}'") \
+                and base.create_or(admin, part, f"CREATE DATABASE {DATABASE} OWNER {OWNER}",
+                                   "42P04"):
+            done.append(f"created database {DATABASE}")
+        else:
+            done.append(f"kept database {DATABASE}")
+        base.run(admin, part, f"ALTER DATABASE {DATABASE} OWNER TO {OWNER}")
+        base.run(admin, part, f"REVOKE ALL ON DATABASE {DATABASE} FROM PUBLIC, {API}")
+        base.run(admin, part, f"GRANT CONNECT ON DATABASE {DATABASE} TO {API}")
+        conns.append(base.connect("postgres", superuser, DATABASE, "bp-firststart"))
+        for grant in GRANTS:
+            base.run(conns[1], "the rights", grant)
+    except base.Refused as refused:
+        base.say(f"Postgres refused {refused.part}: SQLSTATE {base.sqlstate(refused.exc)}")
+        return 1
+    except pg8000.exceptions.DatabaseError as exc:
+        base.say(f"Postgres refused the superuser: SQLSTATE {base.sqlstate(exc)}")
+        return 1
+    except (pg8000.exceptions.InterfaceError, OSError) as exc:
+        base.say(f"cannot reach Postgres at {host}:{port}: {exc.__class__.__name__}")
+        return 1
+    finally:
+        superuser = ""
+        verifiers.clear()
+        for conn in conns:
+            base.close(conn)
+    base.say(f"{', '.join(done)}, rights in place")
+    return 0
+
+
+def drift(conn, role: str) -> str | None:
+    """What differs from the step, as `role` sees it; None when nothing does."""
+    rows = conn.run(base.ATTRIBUTES_SQL)
+    if not rows:
+        return f"{role} has no pg_roles row"
+    got = dict(zip(base.COLUMNS, rows[0]))
+    changed = [c for c, want in base.expected_attributes(CLAUSE).items() if got.get(c) != want]
+    if changed:
+        return f"{role} has drifted from its clause: {', '.join(changed)}"
+    memberships = conn.run(memberships_sql(role)) or []
+    if memberships:
+        return f"{role} is a member of {len(memberships)} other role(s)"
+    if role != API:
+        return None
+    if conn.run(base.OWNER_SQL) != [[OWNER]]:
+        return f"database {DATABASE} is not owned by {OWNER}"
+    if conn.run(base.PUBLIC_SQL) != [[0]]:
+        return f"PUBLIC has rights on database {DATABASE}"
+    if conn.run(TOO_MUCH_SQL) != [[False]]:
+        return f"{API} may do more than read, add and update rows"
+    if conn.run(TOO_LITTLE_SQL) != [[False]]:
+        return f"{API} may not read, add and update rows in every table"
+    if conn.run(DEFAULTS_SQL) != [[2]]:
+        return f"{API} would get no rights on a new table"
+    return None
+
+
+def check() -> int:
+    host, port = base.ENDPOINT
+    for role, name in PASSWORDS.items():
+        rc, password = base.read_secret(name)
+        if rc:
+            return rc
+        try:
+            conn = base.connect(role, password, DATABASE, "bp-firststart-check")
+        except pg8000.exceptions.DatabaseError as exc:
+            base.say(f"{role} cannot log in to database {DATABASE}: SQLSTATE "
+                     f"{base.sqlstate(exc)}")
+            return 1
+        except (pg8000.exceptions.InterfaceError, OSError) as exc:
+            base.say(f"cannot reach Postgres at {host}:{port}: {exc.__class__.__name__}")
+            return 1
+        finally:
+            password = ""
+        try:
+            reason = drift(conn, role)
+        except (pg8000.exceptions.DatabaseError, pg8000.exceptions.InterfaceError,
+                OSError) as exc:
+            reason = f"{role} logged in but the lookups failed: {exc.__class__.__name__}"
+        finally:
+            base.close(conn)
+        if reason is not None:
+            base.say(reason)
+            return 1
+    base.say(f"{OWNER} owns database {DATABASE}; {API} logs in and may only read, add and "
+             "update rows")
+    return 0
+
+
+def main(argv: list[str]) -> int:
+    for name in base.RESOLVER:
+        os.environ.pop(name, None)
+    if argv not in ([], ["--check"]):
+        base.say("usage: economics-postgres [--check]")
+        return 2
+    return check() if argv == ["--check"] else reconcile()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

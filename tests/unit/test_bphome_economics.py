@@ -2,8 +2,8 @@
 
 Every figure comes from a record: metrics-engine's cost events and the current run's own
 state file. A dollar figure is named an API-equivalent value and never a bill, a figure that
-nobody measured says so, and without any event the page is "Not connected", with no zero
-that looks measured. The events here are made up.
+nobody measured says so, and without any event the page says "Connected", nothing recorded yet,
+or why agent-economics cannot record, with no zero that looks measured. The events here are made up.
 """
 
 from __future__ import annotations
@@ -63,6 +63,7 @@ class Home:
     """The app with green lights, a fake cost source and a fake band."""
 
     def __init__(self, store, tmp_path, absent=()):
+        self.recorder = Result("green", "agent-economics: ok: fake")
         self.clock = Clock(NOW)
         self.costs = economics.CostCache()
         self.answer = {"events": EVENTS}
@@ -82,6 +83,8 @@ class Home:
         names = tuple(s.name for s in LIGHTS)
         lights = {n: Result("absent" if n in absent else "green", f"{n}: ok: fake")
                   for n in names}
+        lights["agent-economics"] = self.recorder
+        self.lights = lights
         self.costing = Fake((economics.KEY,), costs)
         self.collector = Collector(
             [Source("lights", names, Fake(names, lights), decides_presence=True),
@@ -127,7 +130,7 @@ def test_the_figures_are_the_sums_of_the_recorded_events(home):
     home.round()
     main = home.main()
     total = words(section(main, "econ-total"))
-    assert "Value $10.72" in total and "Input tokens 3 M" in total
+    assert "Estimated value $10.72" in total and "Input tokens 3 M" in total
     assert "Output tokens 100.5 K" in total and "from 3 events" in total
     assert "3 recorded events, 2027-01-14 to 2027-01-15." in total
     days = words(section(main, "econ-days"))
@@ -144,7 +147,10 @@ def test_a_dollar_figure_is_an_equivalent_and_never_a_bill(home):
         for word in ("spent", "you paid", "budget", "invoice"):
             assert word not in text.lower(), word
     text = words(home.main())
-    assert "API-equivalent value" in text and "on a subscription you do not pay per token" in text
+    assert "API-equivalent value" in text and "On a subscription you do not pay per token" in text
+    assert "Dollar figures are estimates" in text
+    assert "includes cache reads, which the token figures leave out" in text
+    assert "an estimate" in words(home.panel())
     assert "times the price list of the tool that sent it" in text
 
 
@@ -160,7 +166,7 @@ def test_the_overview_shows_the_same_three_figures_and_opens_the_view(home):
     home.round()
     panel = home.panel()
     assert re.findall(r"<dt>([^<]+)</dt><dd><b>([^<]+)</b>", panel) == [
-        ("Value", "$10.72"), ("Input tokens", "3 M"), ("Output tokens", "100.5 K")]
+        ("Estimated value", "$10.72"), ("Input tokens", "3 M"), ("Output tokens", "100.5 K")]
     assert '<a class="open" href="/economics"' in panel
 
 
@@ -192,24 +198,199 @@ def test_more_agents_than_fit_are_folded_and_still_counted(home):
 # --- nothing measured --------------------------------------------------------------------
 
 
-def test_without_events_the_page_is_not_connected_and_shows_no_figure(home):
+def test_without_events_the_page_is_connected_and_shows_no_figure(home):
     home.answer = {"events": []}
     home.round()
     main = home.main()
     total = section(main, "econ-total")
-    assert '<span class="word" data-state="none">Not connected</span>' in total
-    assert "No cost event has been recorded" in total and economics.COUNT_COMMAND in total
+    assert '<span class="word" data-state="none">Connected</span>' in total
+    assert "Nothing recorded yet." in total and economics.COUNT_COMMAND in total
     for part in (total, home.panel()):
-        assert "$" not in part and "<b>0" not in part and "Not connected" in part
+        assert "$" not in part and "<b>0" not in part and "Not connected" not in part
+        # What makes a record appear, and that older use is not added.
+        assert "While Claude Code works in the dashboard's terminal" in htmllib.unescape(part)
+        assert "from before this version was installed is not added" in words(part)
     assert 'data-panel="econ-days"' not in main
+
+
+def broken(home) -> None:
+    home.lights["agent-economics"] = Result(
+        "red", "agent-economics: not reachable: connection refused <b>")
+    home.round()
+
+
+def test_without_events_a_recorder_that_is_down_is_not_connected_with_its_fix(home):
+    home.answer = {"events": []}
+    broken(home)
+    for part in (section(home.main(), "econ-total"), home.panel()):
+        assert '<span class="word" data-state="none">Not connected</span>' in part
+        assert "Nothing recorded yet" not in part and "$" not in part and "<b>" not in part
+        text = words(part)
+        assert "not being recorded now: agent-economics: not reachable" in text
+        assert "Fix: Run docker compose logs economics-setup and docker compose logs " \
+               "agent-economics" in text
+
+
+def test_recorded_figures_stay_and_say_that_new_use_is_not_recorded(home):
+    broken(home)
+    for part in (section(home.main(), "econ-total"), home.panel()):
+        text = words(part)
+        assert "$10.72" in text and "New token use is not being recorded now" in text
+        assert "Fix: Run docker compose logs economics-setup" in text
+        assert "refused <b>" not in part
+    home.lights["agent-economics"] = Result("green", "agent-economics: ok: fake")
+    home.round()
+    assert "not being recorded" not in home.main() + home.panel()
+
+
+def test_connected_is_said_only_when_the_recorder_was_asked_and_answered():
+    cache = economics.CostCache({"events": [], "skipped": 0, "full": False}, NOW)
+    source = Entry("green", "ok", None, NOW, None)
+    fine = Entry("green", "ok", None, NOW, None)
+    def view(service, reporter=fine, router=fine):
+        return economics.cost_view(source, cache, NOW, str, service=service, reporter=reporter,
+                                   router=router)
+    assert view(fine, None)["word"] == "Checking"
+    assert view(fine, router=None)["word"] == "Checking"
+    assert view(None)["word"] == "Checking"
+    assert view(Entry("green", "ok", None, NOW, None))["word"] == "Connected"
+    old = view(Entry("green", "ok", None, NOW - economics.STALE_AFTER_S - 1, None))
+    assert old["word"] == "Not connected" and "no answer for 31 s" in old["line"]
 
 
 def test_a_figure_nobody_sent_is_not_measured_and_never_zero(home):
     home.answer = {"events": [event(cents=None), event(put=None, cents=None)]}
     home.round()
     total = words(section(home.main(), "econ-total"))
-    assert "Value Not measured" in total and "from 0 of 2 events" in total
+    assert "Estimated value Not measured" in total and "from 0 of 2 events" in total
     assert "Input tokens 1 K from 1 of 2 events" in total and "$0" not in total
+
+
+# --- records of less than a cent ---------------------------------------------------------
+
+
+def test_records_of_less_than_a_cent_never_read_as_zero(home):
+    """agent-economics rounds each record down to whole cents: 20 small records carry 0."""
+    home.answer = {"events": [event(put=5000, out=300, cents=0) for _ in range(20)]}
+    home.round()
+    main = home.main()
+    total = words(section(main, "econ-total"))
+    assert "Estimated value Less than $0.01 a record" in total
+    for part in (total, words(home.panel())):
+        assert ("20 records of less than $0.01 each are not counted in the value "
+                "(106 K input and output tokens).") in part
+    assert "$0.00" not in main + home.panel()
+    assert "from 0 of 20 events" in total
+    assert "< $0.01 each" in words(section(main, "econ-days"))
+
+
+def test_a_small_record_beside_larger_ones_is_named_and_not_hidden(home):
+    home.answer = {"events": [event(cents=12), event(put=900, out=50, cents=0)]}
+    home.round()
+    total = words(section(home.main(), "econ-total"))
+    assert "Estimated value $0.12" in total and "from 1 of 2 events" in total
+    assert ("1 record of less than $0.01 is not counted in the value (950 input and output "
+            "tokens).") in total
+    home.answer = {"events": [event(cents=12)]}
+    home.round()
+    assert "is not counted in the value" not in home.main() + home.panel()
+
+
+@pytest.mark.parametrize("events", [[], EVENTS])
+def test_the_page_says_what_is_counted_and_that_the_value_is_low(home, events):
+    home.answer = {"events": events}
+    home.round()
+    text = words(home.main())
+    assert "Only Claude Code in the dashboard's Terminal is counted" in text
+    assert "It runs low: cache writes are priced as plain input" in text
+    assert "rounded down to a whole cent" in text
+
+
+# --- the reporter ------------------------------------------------------------------------
+
+
+STOPPED = ("workspace: the usage reporter has not reported since 2027-01-15 07:30 UTC: token use "
+           "is not being recorded")
+
+
+@pytest.mark.parametrize("state, reason, said", [
+    ("amber", STOPPED, "has not reported since 2027-01-15 07:30 UTC"),
+    ("amber", STOPPED + "; Claude Code is not signed in: open the terminal and run /login",
+     "has not reported since"),
+    ("red", "workspace: not reachable: connection refused", "not reachable: connection refused")])
+def test_a_reporter_that_stopped_is_said_with_and_without_events(home, state, reason, said):
+    home.lights["workspace"] = Result(state, reason)
+    home.round()
+    for part in (words(section(home.main(), "econ-total")), words(home.panel())):
+        assert "$10.72" in part and "New token use is not being recorded now" in part
+        assert said in part and "docker compose logs workspace" in part
+    home.answer = {"events": []}
+    home.round()
+    for part in (section(home.main(), "econ-total"), home.panel()):
+        assert '<span class="word" data-state="none">Not connected</span>' in part
+        assert said in words(part) and "Nothing recorded yet" not in part
+
+
+def test_a_terminal_that_is_amber_for_another_reason_still_records(home):
+    home.lights["workspace"] = Result("amber", "workspace: Claude Code is not signed in: open the "
+                                               "terminal and run /login")
+    home.answer = {"events": []}
+    home.round()
+    assert "Connected" in home.panel() and "Not connected" not in home.panel()
+
+
+def test_the_page_says_when_usage_last_arrived_and_what_was_skipped(home):
+    home.lights["workspace"] = Result("green", "workspace: ok: fake; 3 token counts skipped")
+    home.round()
+    for part in (words(section(home.main(), "econ-total")), words(home.panel())):
+        assert "Newest record: 2027-01-15 07:00:00 UTC." in part
+    assert ("3 token counts were skipped: agent-economics cannot take or price them."
+            in words(section(home.main(), "econ-total")))
+
+
+@pytest.mark.parametrize("reason, said", [
+    ("workspace: 3 token counts skipped; Claude Code is not signed in: open the terminal and run "
+     "/login", "3 token counts were skipped"),
+    (STOPPED + "; 1 token count skipped", "1 token count was skipped"),
+    (STOPPED + "; 12 token counts skipped; Claude Code is not signed in: open the terminal and "
+     "run /login", "12 token counts were skipped")])
+def test_what_was_skipped_is_said_while_the_terminal_is_amber(home, reason, said):
+    home.lights["workspace"] = Result("amber", reason)
+    for events in (EVENTS, []):
+        home.answer = {"events": events}
+        home.round()
+        text = words(section(home.main(), "econ-total"))
+        assert said in text and text.count("skipped") == 1
+        assert ("has not reported since" in text) == (STOPPED in reason)
+
+
+# --- the event-router --------------------------------------------------------------------
+
+
+def test_the_page_always_says_what_a_down_event_router_costs(home):
+    for events in (EVENTS, []):
+        home.answer = {"events": events}
+        home.round()
+        assert ("Use recorded while event-router is down never reaches this page, also not after "
+                "it is back.") in words(home.main())
+
+
+def test_an_event_router_that_is_down_is_said_with_and_without_events(home):
+    home.lights["event-router"] = Result("red", "event-router: not reachable: connection refused")
+    home.round()
+    for part in (words(section(home.main(), "econ-total")), words(home.panel())):
+        assert "$10.72" in part and "New token use does not reach this page now" in part
+        assert "docker compose logs event-router" in part
+        assert "not being recorded" not in part
+    home.answer = {"events": []}
+    home.round()
+    for part in (section(home.main(), "econ-total"), home.panel()):
+        assert '<span class="word" data-state="none">Not connected</span>' in part
+        assert "event-router: not reachable" in words(part)
+        assert "Nothing recorded yet" not in part
+    home.lights["event-router"] = Result("green", "event-router: ok: fake")
+    home.round()
+    assert "Connected" in home.panel() and "Not connected" not in home.panel()
 
 
 def test_conductors_own_count_is_named_with_its_command(home):
@@ -233,7 +414,7 @@ def test_a_runs_own_figures_are_an_estimate_and_stand_apart(home):
     assert "Shop &lt;b&gt;" in part and "<b>Shop" not in part
     text = words(part)
     assert "Input tokens 1.2 M" in text and "Output tokens Not measured" in text
-    assert "Value $4.50" in text and "an estimate, not a count" in text
+    assert "Estimated value $4.50" in text and "an estimate, not a count" in text
     assert "$10.72" in words(section(home.main(), "econ-total"))
 
 

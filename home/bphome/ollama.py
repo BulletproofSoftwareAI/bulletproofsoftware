@@ -74,7 +74,9 @@ STACK_NAMES: tuple[str, ...] = ("init", "pre-init", "firststart", "postgres", "q
                                 # where this app is, while it runs.
                                 "host-stores",
                                 # G6: a2a-gateway's page-read converter (on web, not internal).
-                                "markdown-for-agents")
+                                "markdown-for-agents",
+                                # v1.0.8: the cost service and its tables' one-shot.
+                                "economics-setup", "agent-economics")
 
 CONNECT_S = 3.0
 TOTAL_S = 5.0

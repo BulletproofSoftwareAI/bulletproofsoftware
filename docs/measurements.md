@@ -173,6 +173,8 @@ Each component task adds its container's row here (call 8): the idle median and 
 | memory-setup | node-services | one-shot | one-shot | `build/measure.py` stack run (conductor) | built, not yet measured (Task 2.2, M6). It exits after setup, so it adds nothing idle; its peak during first start is to record. |
 | memory-dashboard | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | built, not yet measured (Task 2.2, M8; memory v1.1.22's dashboard). Idle: its two Postgres pools of one connection each, no request but the light and the panel's. Budget about 65 MiB, as for each Python service, until measured. |
 | compliance | python-services | to measure | to measure | `build/measure.py` stack run (conductor) | to measure: added by Task 2.3 (step B). Idle after its setup, one empty default project, no document issued. |
+| agent-economics | node-services | to measure | to measure | `build/measure.py` stack run | to measure: added in v1.0.8 (agent-economics v1.1.8). Idle, with no usage reported. |
+| economics-setup | node-services | one-shot | one-shot | `build/measure.py` stack run | to measure: added in v1.0.8. It exits after the database migrations, so it adds nothing idle. |
 
 The first figure for this row, 69.7 MiB median and 70.9 max, came from one throwaway container with `/data/event-router` on a tmpfs and no network (`docs/base-images.md`, R8-8). The stack run replaces it.
 

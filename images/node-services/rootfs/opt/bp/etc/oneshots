@@ -7,4 +7,8 @@
 # memory's governance key). The image creates every user from this table; its build fails on
 # a malformed row, a uid outside 7500-7599 or also in the services table, a row without its
 # executable launcher, or a row with a service directory.
+#
+# economics-setup (v1.0.8) runs agent-economics' migrations as the database's owning role;
+# it holds that role's password only, never the API's credentials.
 memory-setup 7502
+economics-setup 7504

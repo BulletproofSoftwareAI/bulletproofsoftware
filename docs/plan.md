@@ -809,6 +809,8 @@ Revision 7's calls are this task's spec; this text summarises them.
 
 ### Task 2.6: agent-economics (API and dashboard)
 
+(1.0.8, 2026-12-25: the owner put the API into the suite, without its dashboard; `docs/trust.md`, "Token use records". Where the text below differs, `compose.yaml` wins.)
+
 (Revision 9: deferred to release two. The Economics view keeps "Not installed in this build". The branch `task/2.6-agent-economics` is kept, unmerged.)
 
 - API on Node 22 at `127.0.0.1:8097`, with migrations as first-start step `30-economics-migrate.sh`.

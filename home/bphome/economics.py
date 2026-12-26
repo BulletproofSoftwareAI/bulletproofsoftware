@@ -6,16 +6,20 @@ measured is said to be missing, never filled in:
 
 1. Cost events. metrics-engine keeps the ``cost.recorded`` events event-router hands on,
    each with its tokens and its price, and answers the newest at GET /api/cost-events
-   (through its gateway relay and with the token outcomes.py uses). The one sender of these
-   events is agent-economics, which this suite does not start, so a new install has none;
-   the page then says so and shows no zero as if it were measured.
+   (through its gateway relay and with the token outcomes.py uses). agent-economics sends
+   them: it takes the terminal's token counts (bp-usage-report, in the workspace container)
+   and prices them. Until the first count a new install has none; the page then says so and
+   shows no zero as if it were measured. The service rounds each record's value down to whole
+   cents, and the event does not carry its cache reads, so the value of a record of less than
+   a cent is unknown here: such records are counted by number and tokens, never as $0.00.
 2. The current run's own figures, when its conductor-state.json holds some (project.usage_of).
    The run's agents wrote them, so they are an estimate and are labelled as one.
 3. Conductor's own token count. It lies in the home directory of the user who runs
    Conductor, which no page can read; the view names the command that shows it.
 
-Every dollar figure is the API-equivalent value of the tokens, not a bill: on a subscription
-nothing is paid per token. This app holds no price list; it adds up the prices the events carry.
+Every dollar figure is an estimate, the API-equivalent value of the tokens, not a bill: on a
+subscription nothing is paid per token. This app holds no price list; it adds up the prices the
+events carry. The price of an event covers its cache reads; its token figures do not.
 
 Freshness is the outcomes panel's: the collector asks every 10 s, the pages render from the
 cache, and figures older than 30 s are not shown as live. An event's numbers are checked for
@@ -25,10 +29,12 @@ type and range; its agent's name is untrusted text (project.text, then autoescap
 from __future__ import annotations
 
 import json
+import re
 import time
 from dataclasses import dataclass
 
 from .collector import ProbeError, Result, Source
+from .lights import LIGHTS
 from .outcomes import FIX, HOST, PORT, STALE_AFTER_S, TOKEN_FIX, TOKEN_REFUSED
 from .project import MAX_FIGURE, Redactions, iso_seconds
 from .project import text as clean_text
@@ -44,13 +50,33 @@ NO_AGENT = "No agent named"
 MISSING = "Not measured"
 STALE_FIX = ("The cost events have not been refreshed. Run docker compose logs bphome, then "
              "docker compose restart bphome")
+VALUE = "Estimated value"
 VALUE_NOTE = "API-equivalent value, not a bill"
-BASIS = ("Dollar figures are the API-equivalent value of the tokens, not a bill: on a "
+BASIS = ("Dollar figures are estimates: the API-equivalent value of the tokens, not a bill. On a "
          "subscription you do not pay per token. Each event carries its own value, its tokens "
-         "times the price list of the tool that sent it. This page only adds them up.")
-EMPTY = ("No cost event has been recorded. They come from the agent-economics tool, which this "
-         "release of the suite does not start, so there is no total to show here.")
+         "times the price list of the tool that sent it. This page only adds them up. The value "
+         "includes cache reads, which the token figures leave out. It runs low: cache "
+         "writes are priced as plain input, and each event is rounded down to a whole cent. "
+         "Only Claude Code in the dashboard's Terminal is counted, not Claude Code elsewhere. "
+         "Use recorded while event-router is down never reaches this page, also not after it is "
+         "back.")
+SERVICE = "agent-economics"
+ROUTER = "event-router"  # it passes each event on once; agent-economics does not send it again
+REPORTER = "workspace"  # the light of the container bp-usage-report runs in
+# How the terminal's check ends a reason about the reporter, and names what it skipped.
+UNRECORDED = ": token use is not being recorded"
+SKIPPED = re.compile(r"[:;] ([0-9]{1,12}) token counts? skipped(?:;|$)")
+SMALL = "Less than $0.01 a record"
+SMALL_CELL = "< $0.01 each"  # the same in a table, whose names need the width
+EMPTY = ("Nothing recorded yet. While Claude Code works in the dashboard's terminal, its token "
+         "counts arrive here every few minutes. Use from before this version was installed is not "
+         "added.")
+NOT_RECORDING = "New token use is not being recorded now"
+NOT_ARRIVING = "New token use does not reach this page now"
 COUNT_COMMAND = "/conductor-dev:conduct status"
+SERVICE_FIX = next(spec.fix for spec in LIGHTS if spec.name == SERVICE)
+REPORTER_FIX = next(spec.fix for spec in LIGHTS if spec.name == REPORTER)
+ROUTER_FIX = next(spec.fix for spec in LIGHTS if spec.name == ROUTER)
 EMPTY_FIX = (f"For the tokens of a Conductor run, type {COUNT_COMMAND} in Claude Code, in the "
              "run's project folder.")
 
@@ -169,8 +195,24 @@ def _total(events: list[dict]) -> int | None:
     return sum(parts) if parts else None
 
 
+def _value(events: list[dict]) -> str:
+    """The value of the events that carry one; 0 cents is "less than a cent", not nothing."""
+    cents = _sum(events, "cents")
+    return SMALL if cents == 0 else dollars(cents)
+
+
+def _uncounted(events: list[dict]) -> str | None:
+    small = [e for e in events if e["cents"] == 0]
+    if not small:
+        return None
+    n = len(small)
+    return (f"{n} record{' of less than $0.01 is' if n == 1 else 's of less than $0.01 each are'} "
+            f"not counted in the value ({tokens(_total(small))} input and output tokens).")
+
+
 def _measured(events: list[dict], key: str) -> str:
-    n, of = sum(1 for e in events if e[key] is not None), len(events)
+    n = sum(1 for e in events if e[key] is not None and not (key == "cents" and e[key] == 0))
+    of = len(events)
     return f"from {n} event{'' if n == 1 else 's'}" if n == of else f"from {n} of {of} events"
 
 
@@ -179,7 +221,7 @@ def bars(groups: list[tuple[str, list[dict]]]) -> list[dict]:
     totals = [_total(events) for _, events in groups]
     most = max((t for t in totals if t is not None), default=0)
     return [{"name": name, "events": len(events), "tokens": tokens(total),
-             "value": dollars(_sum(events, "cents")),
+             "value": SMALL_CELL if _sum(events, "cents") == 0 else _value(events),
              "percent": round(total / most * 100, 1) if total else 0}
             for (name, events), total in zip(groups, totals)]
 
@@ -210,8 +252,51 @@ def day_of(t: float) -> str:
 # --- the views ---------------------------------------------------------------------------
 
 
-def cost_view(entry, cache: CostCache, now: float, when) -> dict:
-    """The recorded cost events as the pages show them now."""
+def not_recording(service, now: float) -> dict | None:
+    """Why the service that records token use cannot do so now, from its light; None while it
+    works or was not asked yet."""
+    if service is None:
+        return None
+    if now - service.checked_at > STALE_AFTER_S:
+        return {"line": f"{SERVICE}: no answer for {int(now - service.checked_at)} s",
+                "fix": STALE_FIX}
+    if service.state == "green":
+        return None
+    return {"line": service.reason, "fix": service.fix or SERVICE_FIX}
+
+
+def not_reported(reporter, now: float) -> dict | None:
+    """Why the terminal's reporter sends no token counts now, from the terminal's light; None
+    while it does or was not asked yet. That light is amber for other reasons too."""
+    if reporter is None:
+        return None
+    if now - reporter.checked_at > STALE_AFTER_S:
+        return {"line": f"{REPORTER}: no answer for {int(now - reporter.checked_at)} s",
+                "fix": STALE_FIX}
+    if reporter.state == "green" or (reporter.state == "amber"
+                                     and UNRECORDED not in reporter.reason):
+        return None
+    return {"line": reporter.reason.partition(UNRECORDED)[0], "fix": REPORTER_FIX}
+
+
+def not_arriving(router, now: float) -> dict | None:
+    """Why recorded use does not reach this page now, from event-router's light; None while it
+    does or was not asked yet."""
+    if router is None:
+        return None
+    if now - router.checked_at > STALE_AFTER_S:
+        return {"line": f"{ROUTER}: no answer for {int(now - router.checked_at)} s",
+                "fix": STALE_FIX, "lead": NOT_ARRIVING}
+    if router.state != "red":
+        return None
+    return {"line": router.reason, "fix": router.fix or ROUTER_FIX, "lead": NOT_ARRIVING}
+
+
+def cost_view(entry, cache: CostCache, now: float, when, service=None, reporter=None,
+              router=None) -> dict:
+    """The recorded cost events as the pages show them now. SERVICE is the light of the
+    service that records them, REPORTER that of the terminal, whose reporter sends them, and
+    ROUTER that of event-router, which passes them on: without any one, no new event arrives."""
     if entry is None:
         return {"state": "checking", "word": "Checking"}
     if now - entry.checked_at > STALE_AFTER_S:
@@ -235,17 +320,36 @@ def cost_view(entry, cache: CostCache, now: float, when) -> dict:
     checked = when(cache.fetched_at)
     left_out = (f"{skipped} event{' was' if skipped == 1 else 's were'} left out: no usable time "
                 "or figure.") if skipped else None
+    never_taken = SKIPPED.search(reporter.reason) if reporter is not None else None
+    if never_taken and never_taken[1] == "1":
+        left_out = (f"{left_out} " if left_out else "") + (
+            f"1 token count was skipped: {SERVICE} cannot take or price it.")
+    elif never_taken:
+        left_out = (f"{left_out} " if left_out else "") + (
+            f"{never_taken[1]} token counts were skipped: {SERVICE} cannot take or price them.")
+    broken = (not_recording(service, now) or not_reported(reporter, now)
+              or not_arriving(router, now))
+    lead = broken and broken.get("lead", NOT_RECORDING)
+    if not events and broken is not None:
+        return {"state": "empty", "word": "Not connected", "left_out": left_out,
+                "line": f"{lead}: {broken['line']}.", "fix": f"Fix: {broken['fix']}",
+                "checked": checked}
     if not events:
-        return {"state": "empty", "word": "Not connected", "line": EMPTY, "fix": EMPTY_FIX,
-                "left_out": left_out, "checked": checked}
+        # Connected only when all three were asked and work.
+        asked = None not in (service, reporter, router)
+        return {"state": "empty", "word": "Connected" if asked else "Checking",
+                "line": EMPTY, "fix": EMPTY_FIX, "left_out": left_out, "checked": checked}
     first, last = day_of(events[-1]["at"]), day_of(events[0]["at"])
     span = f"on {last}" if first == last else f"{first} to {last}"
     n = len(events)
     return {"state": "live", "word": "Live", "checked": checked, "left_out": left_out,
+            "broken": broken and f"{lead}: {broken['line']}. Fix: {broken['fix']}",
             "span": (f"The newest {n} events, {span}. Older ones are not counted here."
                      if cache.events["full"] else
                      f"{n} recorded event{'' if n == 1 else 's'}, {span}."),
-            "tiles": [("Value", dollars(_sum(events, "cents")),
+            "newest": f"Newest record: {when(events[0]['at'])}.",
+            "uncounted": _uncounted(events),
+            "tiles": [(VALUE, _value(events),
                        f"{VALUE_NOTE}, {_measured(events, 'cents')}"),
                       ("Input tokens", tokens(_sum(events, "input")), _measured(events, "input")),
                       ("Output tokens", tokens(_sum(events, "output")),
@@ -269,5 +373,5 @@ def run_view(band: dict) -> dict:
     cost = usage["cost_usd"]
     return {"figures": [("Input tokens", tokens(usage["input_tokens"])),
                         ("Output tokens", tokens(usage["output_tokens"])),
-                        ("Value", dollars(None if cost is None else cost * 100))],
+                        (VALUE, dollars(None if cost is None else cost * 100))],
             "title": band["title"], "line": None}

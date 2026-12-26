@@ -335,7 +335,7 @@ def test_setup_shows_progress(world):
     assert ("<p>First start is preparing the databases. This page refreshes every 5 seconds."
             "</p>") in page
     assert page.count(REFRESH) == 1 and page.index(REFRESH) < page.index("</head>")
-    assert len(STEPS) == 4, STEPS
+    assert len(STEPS) == 5, STEPS
     assert f"0 of {len(STEPS)} steps done" in page
     assert rows_of(page) == {name: "Waiting" for name in STEPS}
     assert list(rows_of(page)) == list(STEPS)
@@ -532,5 +532,5 @@ def test_healthz_from_outside_is_one_line(world):
     world.round()
     status, _, body = world.get("/healthz")
     assert status == 503
-    assert body == "healthz: 19 of 21 services healthy; not healthy: first-start, valkey\n"
+    assert body == "healthz: 20 of 22 services healthy; not healthy: first-start, valkey\n"
     assert "PONG" in world.get("/system", world.session())[2]

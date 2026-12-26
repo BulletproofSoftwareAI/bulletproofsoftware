@@ -26,10 +26,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bphome import probes, project, projectstatus  # noqa: E402
 from bphome.approvals import Request  # noqa: E402
+from bphome.audit import ROTATE_BYTES  # noqa: E402
 from bphome.collector import Entry  # noqa: E402
 from bphome.project import BAND_ENTRY, ProjectCache, band_source, band_view, normalize  # noqa: E402
 from bphome.projectstatus import (MAX_DAYS, MAX_EVENTS, SLOTS, ProjectHistory, advance,  # noqa: E402
-                                  approval_log, status_page)
+                                  approval_events, approval_log, status_page)
 from bphome.secrets import SecretStore  # noqa: E402
 from bphome.store import Store, StoreError  # noqa: E402
 
@@ -679,6 +680,34 @@ def test_the_largest_history_stays_within_one_file(store):
 
 
 # --- approvals in the events --------------------------------------------------------------
+
+
+def decided(event: str, rid: str, second: int = 0) -> str:
+    return (f"2026-03-10T09:00:{second:02d}Z bphome {event} id={rid} by={'x' * 22} "
+            "ip=10.0.0.1\n")
+
+
+def test_a_decision_not_saved_takes_back_the_latest_one_of_its_request_only():
+    a, b = "a" * 32, "b" * 32
+    log = (decided("approval-not-saved", a) + decided("approval-approve", a, 1)
+           + decided("approval-deny", b, 2) + decided("approval-deny", a, 3)
+           + decided("approval-approve", b, 4) + decided("approval-not-saved", a, 5))
+    assert [e["text"] for e in approval_events(log)] == [
+        "Approval granted: request aaaaaaaa", "Approval denied: request bbbbbbbb",
+        "Approval granted: request bbbbbbbb"]
+    log += decided("approval-not-saved", a, 6) + decided("approval-not-saved", a, 7)
+    assert [e["text"] for e in approval_events(log)] == [
+        "Approval denied: request bbbbbbbb", "Approval granted: request bbbbbbbb"]
+
+
+def test_a_full_audit_log_of_decisions_not_saved_is_read_quickly():
+    line = len(decided("approval-approve", "0" * 32))
+    n = 4 * ROTATE_BYTES // line // 2
+    log = "".join(decided("approval-approve", f"{i:032x}") for i in range(n)) \
+        + "".join(decided("approval-not-saved", f"{n + i:032x}") for i in range(n))
+    began = time.process_time()
+    assert len(approval_events(log)) == n
+    assert time.process_time() - began < 0.5
 
 
 def test_approvals_come_from_the_audit_log(store):

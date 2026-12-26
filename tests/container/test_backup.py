@@ -589,7 +589,9 @@ def test_status_matches_home_lights(stack):
     stack.compose("stop", "valkey", check=True, timeout_s=120)
     try:
         wait_light(stack, "valkey", "Down", timeout_s=90)
-        check({"valkey"})
+        # agent-economics' own check asks Valkey (test_home.USES_STORE).
+        wait_light(stack, "agent-economics", "Down", timeout_s=90)
+        check({"valkey", "agent-economics"})
     finally:
         stack.compose("start", "valkey", check=True, timeout_s=120)
     wait_all_healthy(stack, timeout_s=180)
