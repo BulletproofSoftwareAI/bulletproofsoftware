@@ -167,6 +167,12 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/projectpage.py": NO_CREDENTIAL,
     "home/bphome/projectstatus.py": LOCAL,
     "home/bphome/static/project.js": NO_CREDENTIAL,
+    # The PRD page: files on this machine, read, checked and shown. None opens a connection.
+    "home/bphome/markdown.py": NO_CREDENTIAL,
+    "home/bphome/prd.py": LOCAL,
+    "home/bphome/prdpage.py": NO_CREDENTIAL,
+    "home/bphome/prdsections.py": NO_CREDENTIAL,
+    "home/bphome/static/prd.js": NO_CREDENTIAL,
     "home/bphome/ratelimit.py": LOCAL,
     "home/bphome/sessions.py": NO_CREDENTIAL,
     "home/bphome/setupform.py": NO_CREDENTIAL,
