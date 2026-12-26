@@ -156,6 +156,7 @@ use to `agent-economics:8180`.
   between. The error that remains is the other one, a record that is missing on the Economics
   page. If event-router is down when a record arrives, the record stays in the database but never
   reaches the page, also not after event-router is back: agent-economics sends each event once.
+  An event that event-router refuses or does not answer in time is lost to the page in the same way.
   The same happens to a record when Valkey or the service fails just after its row was written.
 - **What is left out:** the reporter remembers the newest 20,000 messages with their figures and
   of older ones only that they were there, so a copied session is not counted again. A new
