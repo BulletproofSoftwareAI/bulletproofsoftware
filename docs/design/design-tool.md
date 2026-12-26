@@ -79,10 +79,10 @@ own, `/work/<folder>`, unless `--here` is added:
   `--replace`, and takes away an image that it placed and the approved version no longer has. Such
   an image that was edited in the project stays, and the command names it.
 - `bp-design check <id> <sha256> docs/design/<name>.md` ends with status 0 only when the project has
-  exactly the approved files and the Conductor's record (`approved_sources.design.sha256` in
-  `conductor-state.json`) has the approved SHA-256. An agent can write that file, so this is a
-  comparison, not a proof. The id and the SHA-256 come from the page's command, never from the
-  project, where an agent can write every file.
+  exactly the approved files and the Conductor's record (`approved_sources.design` in
+  `conductor-state.json`) has the approved SHA-256 and names this file. An agent can write
+  the record, so this is a comparison, not a proof. The id and the SHA-256 come from the page's
+  command, never from the project, where an agent can write every file.
 
 A program that runs as the Terminal's user can fake what the Terminal shows. The dashboard's page is
 the place to trust for what is approved.

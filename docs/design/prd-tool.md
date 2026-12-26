@@ -63,10 +63,10 @@ the question was shown, its title and folder included, is asked about again.
 `bp-prd place` checks the SHA-256 before it writes. The command that starts the Conductor has the
 same SHA-256 (`--expect-sha256`, since conductor-dev 1.10.0): when the file differs, the run does
 not start. The Conductor compares again when the run is resumed and before a release, and for the
-release the file must be committed. It also records the SHA-256 of the PRD
-that it read (`prd_intake.sha256` in `conductor-state.json`). `bp-prd check <id> <sha256> <file>`
-compares the three: the approval, the file in the project, and the Conductor's record, and ends
-with status 0 only when all three match.
+release the file must be committed. It also records the path and the SHA-256 of the PRD that it read
+(`prd_intake` in `conductor-state.json`). `bp-prd check <id> <sha256> <file>` compares the three:
+the approval, the file in the project, and the Conductor's record, and ends with status 0 only when
+all three have the same SHA-256 and the record names this file.
 
 The id and the SHA-256 come from the PRD page's command, never from the project, where an agent
 can write every file. They and the file's name must all be those of an approval that is still

@@ -68,10 +68,10 @@ class Desk:
     def check(self, doc, file=None) -> int:
         return self.run("check", doc.id, doc.approved.sha256, file or PLACED)
 
-    def recorded(self, digest):
+    def recorded(self, digest, path=PLACED):
         """What the Conductor writes at the start of a run (its docs/APPROVED-SOURCES.md)."""
         (self.project / "conductor-state.json").write_text(json.dumps(
-            {"approved_sources": {"design": {"path": PLACED, "sha256": digest}}}))
+            {"approved_sources": {"design": {"path": path, "sha256": digest}}}))
 
     def file(self, doc) -> Path:
         return self.handover / f"design-{doc.id}.json"
@@ -325,7 +325,7 @@ def test_check_believes_the_command_and_never_the_project_s_record(desk, capsys)
     assert "tea-shop.md has other bytes" in capsys.readouterr().out
     assert desk.check(other) == 1, "that approval is for another file"
     assert "docs/design/cups.md" in capsys.readouterr().err
-    desk.recorded(other.approved.sha256)
+    desk.recorded(other.approved.sha256, "docs/design/cups.md")
     assert desk.check(other, "docs/design/cups.md") == 0
     assert desk.run("check", doc.id, "0" * 64, PLACED) == 1
 
@@ -370,3 +370,42 @@ def test_a_user_s_own_approval_json_is_kept_unless_told(desk, capsys):
     assert Path(RECORD).read_text() == '{"mine": true}' and not Path(PLACED).exists()
     assert desk.place(doc, "--replace") == 0
     assert json.loads(Path(RECORD).read_text())["id"] == doc.id
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root reads every file")
+def test_a_state_file_that_cannot_be_read_gets_its_own_hint(desk, capsys, tmp_path):
+    doc = desk.approved()
+    desk.place(doc)
+    state, hint = Path("conductor-state.json"), "must be a file of its own, not a link"
+    (tmp_path / "elsewhere").write_text("{}")
+    state.symlink_to(tmp_path / "elsewhere")
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    err = capsys.readouterr().err
+    assert "conductor-state.json" in err and hint in err and "docs/design" not in err
+    state.unlink()
+    state.write_text("{}")
+    state.chmod(0)
+    assert desk.check(doc) == 1
+    err = capsys.readouterr().err
+    assert "conductor-state.json: Permission denied" in err and "link" not in err
+    state.unlink()
+    Path(PLACED).unlink()
+    Path(PLACED).symlink_to(tmp_path / "elsewhere")
+    assert desk.check(doc) == 1
+    assert "A link in docs/design is not followed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path, said", [("docs/design/else.md", "'docs/design/else.md'"),
+                                        ("\x1b[31m", "'\\x1b[31m'"), (None, "no file"),
+                                        (5, "no file")])
+def test_a_record_of_another_file_is_not_the_same(desk, capsys, path, said):
+    """The right SHA-256 is not enough: the run may have been started from a copy."""
+    doc = desk.approved()
+    desk.place(doc)
+    desk.recorded(doc.approved.sha256, path)
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    out = capsys.readouterr().out
+    assert f"The Conductor's record names {said}, not {PLACED}." in out
+    assert "All three are the same" not in out and "\x1b" not in out

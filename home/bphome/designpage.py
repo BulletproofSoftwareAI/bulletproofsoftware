@@ -160,7 +160,8 @@ def _document(designs: Designs, prds: Prds, doc: Design, want: Asked, by: str) -
     return {"doc": doc, "version": version, "by": by, "handed": designs.handed(doc),
             "unfit": _unfit(designs, doc), "damaged": _damaged(designs, doc, version),
             "newest": version.n == doc.latest.n and doc.archived is None, "linked": linked,
-            "commands": commands(doc, linked), "requirements": requirements(
+            "commands": commands(doc, linked), "prd_lacking": _prd_lacking(prds, linked),
+            "requirements": requirements(
                 prds, linked, text, read["headings"]),
             "limits": {"images": MAX_IMAGES, "mib": pictures.MAX_BYTES // 1024 ** 2,
                        "total": MAX_TOTAL // 1024 ** 2}, **read}
@@ -206,6 +207,19 @@ def linked_to(designs: Designs, rid: str) -> dict:
     docs, damaged = designs.list()
     return {"docs": [d for d in docs + designs.list(archived=True)[0] if d.prd == rid],
             "damaged": damaged, "unread": False}
+
+
+def _prd_lacking(prds: Prds, linked: dict | None) -> int:
+    """How many sections the approved version of the linked PRD lacks for the Conductor, as the
+    PRD page counts them. 0 also when there is no such version or it cannot be read."""
+    prd = linked["doc"] if linked else None
+    if prd is None or prd.approved is None:
+        return 0
+    try:
+        text = prds.text(prd, prd.approved.version)
+    except PrdRefused:
+        return 0
+    return len(prdpage.refused_for(prdsections.check(text)))
 
 
 def commands(doc: Design, linked: dict | None) -> dict | None:

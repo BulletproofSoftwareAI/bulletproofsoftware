@@ -71,9 +71,9 @@ class Desk:
     def check(self, doc, text=TEXT, path=PLACED) -> int:
         return self.run("check", doc.id, sha(text), path)
 
-    def read_by_conductor(self, digest):
+    def read_by_conductor(self, digest, path=PLACED):
         (self.project / "conductor-state.json").write_text(
-            json.dumps({"prd_intake": {"path": PLACED, "sha256": digest}}))
+            json.dumps({"prd_intake": {"path": path, "sha256": digest}}))
 
 
 @pytest.fixture
@@ -330,3 +330,42 @@ def test_a_user_s_own_approval_json_is_kept_unless_told(desk, capsys):
     assert Path(RECORD).read_text() == '{"mine": true}' and not Path(PLACED).exists()
     assert desk.run("place", doc.id, sha(TEXT), "--replace") == 0
     assert json.loads(Path(RECORD).read_text())["id"] == doc.id
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root reads every file")
+def test_a_state_file_that_cannot_be_read_gets_its_own_hint(desk, capsys, tmp_path):
+    doc = desk.approved()
+    desk.run("place", doc.id, sha(TEXT))
+    state, hint = Path("conductor-state.json"), "must be a file of its own, not a link"
+    (tmp_path / "elsewhere").write_text("{}")
+    state.symlink_to(tmp_path / "elsewhere")
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    err = capsys.readouterr().err
+    assert "conductor-state.json" in err and hint in err and "docs/prd" not in err
+    state.unlink()
+    state.write_text("{}")
+    state.chmod(0)
+    assert desk.check(doc) == 1
+    err = capsys.readouterr().err
+    assert "conductor-state.json: Permission denied" in err and "link" not in err
+    state.unlink()
+    Path(PLACED).unlink()
+    Path(PLACED).symlink_to(tmp_path / "elsewhere")
+    assert desk.check(doc) == 1
+    assert "A link in docs/prd is not followed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path, said", [("docs/prd/else.md", "'docs/prd/else.md'"),
+                                        ("\x1b[31m", "'\\x1b[31m'"), (None, "no file"),
+                                        (5, "no file")])
+def test_a_record_of_another_file_is_not_the_same(desk, capsys, path, said):
+    """The right SHA-256 is not enough: the run may have been started from a copy."""
+    doc = desk.approved()
+    desk.run("place", doc.id, sha(TEXT))
+    desk.read_by_conductor(sha(TEXT), path)
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    out = capsys.readouterr().out
+    assert f"The Conductor's record names {said}, not {PLACED}." in out
+    assert "All three are the same" not in out and "\x1b" not in out

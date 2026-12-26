@@ -15,12 +15,13 @@ that it did not write, unless --replace is given. The command it prints has the 
 Conductor does not start from a file that differs from it. check takes the id and the SHA-256 from
 the dashboard's page, never from the project: they and the file's name must be those of an approval
 that is still valid. It exits 0 only when the approval, the project's file and the Conductor's own
-record (prd_intake.sha256 in conductor-state.json) have that SHA-256. That is a
-comparison, not a proof: an agent can write conductor-state.json, and any program that runs as the
-Terminal's user can fake what the Terminal shows, for example with a function named bp-prd in the
-shell's profile. The dashboard's page is the place to trust for what is approved.
+record (prd_intake in conductor-state.json) have that SHA-256, and the record names that file. That
+is a comparison, not a proof: an agent can write conductor-state.json, and any program that runs as
+the Terminal's user can fake what the Terminal shows, for example with a function named bp-prd in
+the shell's profile. The dashboard's page is the place to trust for what is approved.
 """
 
+import errno
 import hashlib
 import json
 import os
@@ -91,6 +92,27 @@ def fields_of(data):
     except (ValueError, RecursionError):
         return {}
     return value if isinstance(value, dict) else {}
+
+
+def recorded_other(record, own):
+    """What check says when the Conductor's ``record`` is not of the file ``own``, else None."""
+    path = record.get("path")
+    if path == own:
+        return None
+    # ascii: an agent can write the record, and it goes to a terminal.
+    named = ascii(path[:200]) if isinstance(path, str) else "no file"
+    return f"The Conductor's record names {named}, not {own}."
+
+
+def failed(error, where):
+    """What to say of an OSError, with a hint when a link is the reason. ``where`` is the folder
+    that the program works in."""
+    name = error.filename or "a file"
+    hint = ""
+    if error.errno in (errno.ELOOP, errno.ENOTDIR):
+        hint = (" (It must be a file of its own, not a link.)" if name == STATE
+                else f" (A link in {where} is not followed.)")
+    return f"{name}: {error.strerror}.{hint}"
 
 
 def approval(rid):
@@ -244,7 +266,10 @@ def check(rid, want, name, anyway):
         print(f"The Conductor has not recorded a PRD in this folder's {STATE} yet.")
     elif built != want:
         print("The Conductor read other bytes than the approved version.")
-    if have == want == built:
+    other = recorded_other(intake, f"docs/prd/{name}.md") if known else None
+    if other:
+        print(other)
+    if have == want == built and not other:
         print("All three are the same: the Conductor's record names the approved version. The "
               f"record is\n{STATE}, which an agent can write, so this is a comparison and not a "
               "proof.")
@@ -268,8 +293,7 @@ def main(argv):
         print(f"bp-prd: {refused}", file=sys.stderr)
         return 1
     except OSError as error:
-        print(f"bp-prd: {error.filename or 'a file'}: {error.strerror}. (A link in docs/prd is "
-              "not followed.)", file=sys.stderr)
+        print(f"bp-prd: {failed(error, 'docs/prd')}", file=sys.stderr)
         return 1
     print(USAGE, file=sys.stderr)
     return 2

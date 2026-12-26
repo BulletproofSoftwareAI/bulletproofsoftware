@@ -25,6 +25,8 @@ from test_bphome_pictures import jpeg, png, webp  # noqa: E402
 from test_bphome_prd_page import ADMIN, NOW, ORIGIN, Site  # noqa: E402
 
 from bphome import csrf, designpage  # noqa: E402
+from bphome.prd import clean as prd_clean  # noqa: E402
+from bphome.prdsections import TEMPLATE as PRD_TEMPLATE  # noqa: E402
 
 PRD = ("# Shop\n\n## 3. Requirements\n\nSee FR-002 below.\n\n- FR-001: As a guest, I want a basket\n"
        "- **FR-002**: Pay by card\n- [ ] NFR-S001: No card number is stored\n<!-- FR-009: old -->\n")
@@ -610,6 +612,27 @@ def test_the_design_s_hash_in_the_command_is_the_one_that_covers_its_images(desk
     assert start == ("/conductor-dev:conduct new --design docs/design/shop-design.md "
                      f"--expect-design-sha256 {both} <what to build>. The design's images are in "
                      "docs/design/shop-design/")
+
+
+def test_the_page_warns_when_the_conductor_will_refuse_the_approved_prd(desk):
+    prd = desk.made(PRD_TEMPLATE, title="Shop PRD")
+    rid = desk.design(prd=prd)
+    desk.act(rid, 1, desk.sha(rid))
+    warning = "The Conductor will refuse this command"
+    assert warning not in words(desk.page(f"?id={rid}")), "the PRD is not in the command yet"
+    desk.decide(prd, 1, hashlib.sha256(PRD_TEMPLATE.encode()).hexdigest())
+    page = desk.page(f"?id={rid}")
+    assert (f"{warning}: 22 of the required sections of the PRD\u2019s approved version 1 are "
+            "missing or empty.") in words(page)
+    assert f'<a href="/prd?id={prd}&amp;v=1">' in page
+    assert "Place this version of the PRD beside it, unless it is there already" in words(page)
+    # Every section written, in the approved version: the newest one does not count.
+    full = re.sub(r"(?m)^(#+ .*)$", r"\1\n\nWritten.\n", PRD_TEMPLATE)
+    desk.save(full, rid=prd, base="1", title="Shop PRD")
+    assert warning in words(desk.page(f"?id={rid}"))
+    desk.decide(prd, 2, hashlib.sha256(prd_clean(full).encode()).hexdigest())
+    page = words(desk.page(f"?id={rid}"))
+    assert "--prd docs/prd/shop-prd.md" in page and warning not in page
 
 
 def test_the_page_says_what_the_conductor_checks_and_what_it_does_not(desk):

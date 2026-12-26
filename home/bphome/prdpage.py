@@ -136,6 +136,12 @@ def _document(prds: Prds, doc: Prd, want: Asked, by: str) -> dict:
             "commands": commands(doc), **reading(text)}
 
 
+def refused_for(found: Iterable) -> list:
+    """The sections of prdsections.check() without which the Conductor refuses a PRD. It asks for
+    the intent, or derives it."""
+    return [s for s in found if s.blank and not s.intent]
+
+
 def reading(text: str) -> dict:
     """``text`` rendered, and what someone should know before relying on it."""
     shown = markdown.render(text)
@@ -147,11 +153,10 @@ def reading(text: str) -> dict:
                  "state": "open" if s.state == "written" and any(
                      n.startswith(f"{s.number}.") for n in unfilled) else s.state,
                  "at": places.get(s.label) or places.get(s.title)} for s in found]
-    lacking = [s for s in found if s.blank]
     return {"html": shown.html, "sections": sections, "hidden": markdown.hidden(text),
             "written": sum(s["state"] == "written" for s in sections),
-            "lacking": [s for s in lacking if not s.intent],
-            "no_intent": any(s.intent for s in lacking),
+            "lacking": refused_for(found),
+            "no_intent": any(s.blank and s.intent for s in found),
             "to_fill": [s for s in sections if s["open"]]}
 
 

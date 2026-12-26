@@ -17,8 +17,8 @@ place names it. The command it prints has the SHA-256: the Conductor makes the s
 text and the images, and does not start when it differs. check takes the id and the SHA-256 from the
 dashboard's page, never from the project: they and the file's name must be those of an approval
 that is still valid. It exits 0 only when the project has exactly the approved files and the
-Conductor's own record (approved_sources.design.sha256 in conductor-state.json) has that SHA-256.
-That is a comparison, not a proof: an agent can write conductor-state.json, and the record
+Conductor's own record (approved_sources.design in conductor-state.json) has that SHA-256 and names
+that file. That is a comparison, not a proof: an agent can write conductor-state.json, and the record
 does not say whether an agent read the design. Any program that runs as the Terminal's user can
 fake what the Terminal shows; the dashboard's page is the place to trust for what is approved.
 """
@@ -249,7 +249,10 @@ def check(rid, sha256, name, anyway):
               "it\nis started with the command from the Design page.")
     elif built != sha256:
         print("The Conductor was started from another version than the approved one.")
-    if wrong or built != sha256:
+    other = prd.recorded_other(design, f"docs/design/{name}.md") if known else None
+    if other:
+        print(other)
+    if wrong or built != sha256 or other:
         return 1
     print("All three are the same: the Conductor's record names the approved version. The "
           f"record is\n{prd.STATE}, which an agent can write, so this is a comparison and not a "
@@ -273,8 +276,7 @@ def main(argv):
         print(f"bp-design: {refused}", file=sys.stderr)
         return 1
     except OSError as error:
-        print(f"bp-design: {error.filename or 'a file'}: {error.strerror}. (A link in docs/design "
-              "is not followed.)", file=sys.stderr)
+        print(f"bp-design: {prd.failed(error, 'docs/design')}", file=sys.stderr)
         return 1
     print(USAGE, file=sys.stderr)
     return 2

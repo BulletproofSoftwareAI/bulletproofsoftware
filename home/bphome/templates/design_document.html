@@ -74,9 +74,10 @@
 <section class="panel" aria-labelledby="design-build-title">
 <header><h2 id="design-build-title">Give it to the Conductor</h2></header>
 {% if commands and handed %}
+{% if commands.prd and prd_lacking %}<p class="prd-note">The Conductor will refuse this command: {{ prd_lacking }} of the required sections of the PRD’s approved version {{ linked.doc.approved.version }} {{ "is" if prd_lacking == 1 else "are" }} missing or empty. <a href="/prd?id={{ linked.id }}&amp;v={{ linked.doc.approved.version }}">See which ones</a></p>{% endif %}
 <ol class="prd-steps">
 <li>In the <a href="/terminal">Terminal</a>, place version {{ approved.version }} in the project:<pre class="prd-cmd" tabindex="0"><code>{{ commands.place }}</code></pre></li>
-{% if commands.place_prd %}<li>Place the PRD beside it, if it is not there yet:<pre class="prd-cmd" tabindex="0"><code>{{ commands.place_prd }}</code></pre></li>{% endif %}
+{% if commands.place_prd %}<li>Place this version of the PRD beside it, unless it is there already:<pre class="prd-cmd" tabindex="0"><code>{{ commands.place_prd }}</code></pre></li>{% endif %}
 <li>Start Claude Code in that folder and give it this command{% if not commands.prd %}, with your own words in place of the brackets{% endif %}:<pre class="prd-cmd" tabindex="0"><code>{{ commands.start }}</code></pre></li>
 <li>Once the Conductor runs, compare the approval, the project's files and what the Conductor recorded:<pre class="prd-cmd" tabindex="0"><code>{{ commands.check }}</code></pre></li>
 </ol>
