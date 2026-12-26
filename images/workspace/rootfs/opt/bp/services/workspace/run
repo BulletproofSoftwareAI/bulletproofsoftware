@@ -14,7 +14,8 @@
 #      light's amber reason, with the program's stderr line, and the terminal still starts:
 #      the user can see and repair it from there;
 #   4. bp-usage-report in the background (v1.0.8): it sends the token counts Claude Code
-#      records to agent-economics, writes to the log, and the terminal does not wait for it;
+#      records to agent-economics, starts itself again when it fails, writes to the log and its
+#      sign of life to STATE/usage, and the terminal does not wait for it;
 #   5. exec ttyd with a constant argv and a fixed environment (env -i): its command is
 #      bp-login-shell, which sets SIGPIPE back to its default (ttyd ignores it, and the shell
 #      would inherit that) and joins or starts the one session, a login bash that

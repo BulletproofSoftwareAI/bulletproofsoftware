@@ -13,15 +13,17 @@ It runs the component's own runner, `node /opt/bp/agent-economics/dist/run-migra
 skipped when it is there. So every `up` may run it, and a run killed at any point is resumed
 by the next. The runner exits 1 for every failure, so each is tried again, up to ATTEMPTS
 times in all with PAUSES_S between them, all within TIMEOUT_S: on a loaded machine Postgres
-can be away for a moment.
+can be away for a moment. After it, the suite's own rule that one usage record is one row
+(economics-db.cjs once: a unique index, made when it is missing), tried again in the same way.
 
 The password is read through /opt/bp/lib/secret and must be one base64url key. The runner takes
 its database only as a URL in the environment (it has no *_FILE form), so the value is in that
-one process's environment, readable by this container's own user until it ends; never in an argv
-or a log. Fixed destinations (owner ruling): everything else in that environment is a constant,
+process's environment, and in economics-db's, readable by this container's own user until it
+ends; never in an argv or a log. Fixed destinations (owner ruling): everything else in that environment is a constant,
 and nothing of this process's environment is passed on.
 
-Exit status: 0 the migrations are applied; 1 the secret is not usable, or they are not.
+Exit status: 0 the migrations and the index are applied; 1 the secret is not usable, or they
+are not.
 """
 
 from __future__ import annotations
@@ -34,6 +36,9 @@ import time
 HELPER = "/opt/bp/lib/secret"
 NODE = "/usr/bin/node"
 RUNNER = "/opt/bp/agent-economics/dist/run-migrations.js"
+# What runs, in this order, and its name in the log.
+STEPS = (((RUNNER,), "the migrations"),
+         (("/opt/bp/libexec/economics-db.cjs", "once"), "the index of the usage records"))
 SERVICE = "economics-setup"
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 HELPER_ENV = {"PATH": "/usr/bin:/bin"}
@@ -71,18 +76,21 @@ def owner_password() -> str | None:
     return value
 
 
-def migrate(value: str, timeout: float) -> str | None:
-    """One run of the component's runner; None when it applied everything, else why not."""
+def migrate(value: str, deadline: float) -> str | None:
+    """One run of STEPS; None when all is applied, else why not."""
     env = {"PATH": "/usr/bin:/bin", "HOME": "/nonexistent", "NODE_ENV": "production",
            "DATABASE_URL": f"postgresql://economics_owner:{value}@postgres:5432/economics"}
-    try:
-        rc = subprocess.run([NODE, RUNNER], stdin=subprocess.DEVNULL, env=env, cwd="/",
-                            timeout=timeout).returncode
-    except subprocess.TimeoutExpired:
-        return "the migrations did not finish in time"
-    except OSError as exc:
-        return f"cannot run the migrations: {exc.__class__.__name__}"
-    return None if rc == 0 else f"the migrations exited {rc}"
+    for argv, what in STEPS:
+        try:
+            rc = subprocess.run([NODE, *argv], stdin=subprocess.DEVNULL, env=env, cwd="/",
+                                timeout=max(deadline - CLOCK(), 1)).returncode
+        except subprocess.TimeoutExpired:
+            return f"{what} did not finish in time"
+        except OSError as exc:
+            return f"cannot run {what}: {exc.__class__.__name__}"
+        if rc != 0:
+            return f"{what} exited {rc}"
+    return None
 
 
 def main() -> int:
@@ -92,7 +100,7 @@ def main() -> int:
     deadline = CLOCK() + TIMEOUT_S
     attempt = 1
     while True:
-        reason = migrate(value, max(deadline - CLOCK(), 1))
+        reason = migrate(value, deadline)
         if reason is None:
             say("done: the economics database is set up")
             return 0

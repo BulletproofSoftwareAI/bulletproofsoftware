@@ -13,8 +13,11 @@ import json
 import os
 import re
 import stat
+import subprocess
 import sys
 import threading
+import time
+import tracemalloc
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -81,12 +84,17 @@ def door():
 
 
 @pytest.fixture
-def place(tmp_path, report, door):
+def place(tmp_path, report, door, monkeypatch):
     """A reporter over an empty projects folder that has made its baseline."""
+    monkeypatch.setattr(report, "STATUS", str(tmp_path / "usage"), raising=False)
+
     class Place:
         root = tmp_path / "projects"
         state = tmp_path / "state"
         token = tmp_path.resolve() / "token"
+
+        def status(self) -> dict:
+            return json.loads((tmp_path / "usage").read_text())
 
         def start(self):
             self.reporter = report.Reporter(str(self.root), str(self.state),
@@ -255,6 +263,134 @@ def test_remembered_messages_are_bounded_and_the_newest_are_kept(place, report, 
                                                   for i in (3, 4, 5)]
 
 
+def test_a_message_that_is_no_longer_remembered_is_not_counted_again(place, door, report,
+                                                                     monkeypatch):
+    """More messages than MAX_SEEN from before the first run, then a resumed session's copy of
+    them, also after a restart."""
+    monkeypatch.setattr(report, "MAX_SEEN", 3)
+    place.write(*(said(f"old{i}") for i in range(12)))
+    (place.state / "state.json").unlink()
+    place.start().round()
+    place.write(*(said(f"old{i}") for i in range(12)), name="copy.jsonl")
+    place.reporter.round()
+    assert door.got == []
+    place.start()
+    place.write(*(said(f"old{i}") for i in range(12)), said("new", 1, 2), name="again.jsonl")
+    place.reporter.round()
+    assert [counts(r) for r in door.records] == [(1, 2, 0)]
+    # The same for messages that were counted.
+    place.write(*(said(f"n{i}", 1, 0) for i in range(9)))
+    place.reporter.round()
+    place.write(*(said(f"n{i}", 1, 0) for i in range(9)), name="third.jsonl")
+    place.reporter.round()
+    assert sum(r["input_tokens"] for r in door.records) == 10
+
+
+def test_without_the_file_of_older_messages_counting_starts_again_from_a_baseline(
+        place, door, report, monkeypatch, capfd):
+    monkeypatch.setattr(report, "MAX_SEEN", 3)
+    place.write(*(said(f"m{i}") for i in range(9)))
+    place.reporter.round()
+    sent = len(door.got)
+    (place.state / "older").write_bytes(b"short")
+    place.write(*(said(f"m{i}") for i in range(9)), name="copy.jsonl")
+    place.start().round()
+    assert "counting starts again" in capfd.readouterr().err and len(door.got) == sent
+    place.write(said("new", 1, 2))
+    place.reporter.round()
+    assert counts(door.records[-1]) == (1, 2, 0) and len(door.got) == sent + 1
+
+
+def test_a_large_file_is_read_in_bounded_memory(tmp_path, report):
+    root = tmp_path / "projects"
+    root.mkdir()
+    with (root / "big.jsonl").open("w") as f:
+        for i in range(1500):
+            f.write(json.dumps(said(f"m{i}", padding="x" * 20_000)) + "\n")
+    assert (root / "big.jsonl").stat().st_size > 30_000_000
+    tracemalloc.start()
+    try:
+        report.scan(None, str(root))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 8_000_000, peak
+
+
+# --- a record that can never be taken --------------------------------------------------------
+
+
+def test_a_model_name_the_table_cannot_hold_is_skipped_counted_and_blocks_nothing(place, door):
+    place.write(said("m1", model="claude-opus-" + "x" * 39), said("m2", 1, 2))
+    place.reporter.round()
+    place.write(said("m3", 3, 4))
+    place.reporter.round()
+    assert [counts(r) for r in door.records] == [(1, 2, 0), (3, 4, 0)]
+    assert place.status()["skipped"] == 1
+
+
+def test_a_refused_record_is_counted_as_skipped_also_after_a_restart(place, door):
+    place.write(said("m1"))
+    door.statuses = [422]
+    place.reporter.round()
+    assert place.status()["skipped"] == 1
+    place.start().round()
+    assert place.status()["skipped"] == 1 and len(door.got) == 1
+
+
+# --- a sign of life --------------------------------------------------------------------------
+
+
+def test_every_round_leaves_a_sign_of_life_with_what_is_wrong(place, door):
+    at = place.status()
+    assert abs(at["time"] - time.time()) < 60
+    assert (at["trouble"], at["since"], at["skipped"]) == (None, None, 0)
+    place.write(said())
+    door.statuses = [503]
+    place.reporter.round()
+    bad = place.status()
+    assert bad["trouble"] == "agent-economics answered 503" and bad["since"] is not None
+    place.reporter.round()
+    assert place.status()["trouble"] is None
+
+
+def test_a_trouble_that_is_over_is_not_kept_when_there_is_nothing_to_send(
+        place, report, monkeypatch):
+    real = report.save_state
+    place.write(said("other", model="other-model"))
+    monkeypatch.setattr(report, "save_state", lambda *a: (_ for _ in ()).throw(OSError(28, "full")))
+    place.reporter.round()
+    assert "cannot save the state" in place.status()["trouble"]
+    monkeypatch.setattr(report, "save_state", real)
+    place.reporter.round()
+    assert place.status()["trouble"] is None
+
+
+def test_a_worker_that_dies_is_started_again(tmp_path):
+    """The program's own supervision: a killed worker, then one that fails, then one that says
+    another reporter is running, which ends it."""
+    runs = tmp_path / "runs"
+    script = tmp_path / "drive.py"
+    script.write_text(f"""
+import importlib.machinery, importlib.util, os, signal, sys
+sys.path.insert(0, {str(BP / "lib")!r})
+loader = importlib.machinery.SourceFileLoader("r", {str(PROGRAM)!r})
+r = importlib.util.module_from_spec(importlib.util.spec_from_loader("r", loader))
+loader.exec_module(r)
+def work():
+    with open({str(runs)!r}, "a") as f:
+        f.write("x")
+    n = os.path.getsize({str(runs)!r})
+    if n == 1:
+        os.kill(os.getpid(), signal.SIGKILL)
+    return 1 if n == 2 else r.RUNNING
+sys.exit(r.supervise(work, 0.01))
+""")
+    done = subprocess.run([sys.executable, str(script)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and runs.read_text() == "xxx", done
+    assert done.stderr.count("starting it again") == 2
+
+
 # --- sending -----------------------------------------------------------------------------
 
 
@@ -367,6 +503,10 @@ def test_it_takes_no_argument_and_is_constant(report):
 def test_the_records_are_what_the_cost_service_takes(place, door, report):
     """Both ends of the contract: the model rule and the limit are the door's own."""
     text = SERVE.read_text()
-    assert report.MODEL.pattern in text and str(report.MAX_COUNT) in text.replace("_", "")
+    assert report.MODEL.pattern.removesuffix("{0,42}") + "*" in text and "MAX_MODEL = 50" in text
+    assert str(report.MAX_COUNT) in text.replace("_", "")
+    # The table's column takes 50 characters.
+    assert report.MODEL.fullmatch("claude-" + "x" * 43)
+    assert not report.MODEL.fullmatch("claude-" + "x" * 44)
     for name in ("id", "session", "kind", "model", *report.FIGURES):
         assert f'"{name}"' in text, name

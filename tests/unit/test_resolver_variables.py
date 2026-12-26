@@ -103,12 +103,14 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/libexec/bp-memory-mcp": CLEARS,
     # v1.0.8: it sends the terminal's token counts to the cost service by name.
     f"{WORKSPACE}/libexec/bp-usage-report": CLEARS,
-    # v1.0.8: the cost service. The launcher listens on loopback and gives the component's API
-    # an environment of constants, and so does the migrations' launcher; the check opens the two
-    # stores by name, without a credential, after clearing the variables.
+    # v1.0.8: the cost service. The launcher signs in to Valkey by name after clearing the
+    # variables, and gives its children environments of constants, as the migrations' launcher
+    # does; the check asks the two stores by name after clearing the variables.
     f"{INIT}/lib/economics-postgres": via(f"{INIT}/bin/init", "it runs memory-postgres' own code"),
-    f"{NODE}/libexec/economics-serve": BUILDS_ENV,
+    f"{NODE}/libexec/economics-serve": CLEARS,
     f"{NODE}/libexec/economics-setup": BUILDS_ENV,
+    f"{NODE}/libexec/economics-db.cjs": via(f"{NODE}/libexec/economics-serve",
+                                            "both launchers give it an environment of constants"),
     f"{NODE}/services/agent-economics/data/check": CLEARS,
     f"{NODE}/services/agent-economics/run": via(GATEWAY, "it execs economics-serve"),
     f"{INIT}/libexec/codehardener-pair": CLEARS,

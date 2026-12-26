@@ -748,7 +748,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     def cost_now() -> dict:
         return (absent_panel(collector, OUTCOMES_LIGHT, clock())
                 or economics.cost_view(collector.entries.get(economics.KEY), costs, clock(), when,
-                                       service=collector.entries.get(economics.SERVICE)))
+                                       service=collector.entries.get(economics.SERVICE),
+                                       reporter=collector.entries.get(economics.REPORTER)))
 
     def memory_now() -> dict | None:
         return (absent_panel(collector, MEMORY_LIGHT, clock(), notes=())

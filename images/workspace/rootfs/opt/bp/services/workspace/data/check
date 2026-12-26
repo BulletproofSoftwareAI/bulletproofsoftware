@@ -27,7 +27,11 @@ Two modes:
                     amber Claude Code is not signed in: no CREDENTIALS file. A stat, never a
                           read: this check never opens the credentials (S0 facts: the
                           subscription sign-in is $CLAUDE_CONFIG_DIR/.credentials.json);
-                    green otherwise.
+                    amber bp-usage-report has given no sign of life (STATE/usage) for
+                          USAGE_LATE_S, or has been unable to record token use for as long. Said
+                          first when another amber applies too: the home app finds a light's fix
+                          by the end of the reason;
+                    green otherwise, with the number of token counts that were skipped, if any.
   check --start   run once by the run script, before ttyd: the Claude Code the terminal will
                   run is the release /opt/bp/etc/claude-code.lock pins for this machine. The
                   lock is read with the installer's own reader (read_lock in
@@ -69,6 +73,9 @@ REQUEST_TIMEOUT_S = 1.5
 READY_GRACE_S = 5
 CHUNK = 1024 * 1024
 MAX_RECORD_BYTES = 4096
+USAGE_LATE_S = 900         # three rounds of bp-usage-report
+# The end of every usage reason; the home app's Economics page looks for it (economics.py).
+NOT_RECORDED = ": token use is not being recorded"
 NOT_SIGNED_IN = "Claude Code is not signed in: open the terminal and run /login"
 
 
@@ -260,6 +267,30 @@ def ttyd_answers(settings: Settings) -> str | None:
     return None
 
 
+def usage(state: str) -> tuple[str | None, int]:
+    """Why token use is not being recorded, or None, and how many counts were skipped."""
+    raw, now = read_small(state, "usage"), time.time()
+    if raw is None:
+        try:
+            late = now - os.lstat(os.path.join(state, "phase")).st_mtime > USAGE_LATE_S
+        except OSError:
+            late = False
+        return ("the usage reporter has not reported since the terminal started" + NOT_RECORDED
+                if late else None), 0
+    try:
+        doc = json.loads(raw)
+        at, since, skipped = int(doc["time"]), int(doc["since"] or now), int(doc["skipped"])
+        said = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(at))
+        trouble = first_line(str(doc["trouble"] or ""))
+    except (ValueError, KeyError, TypeError, OverflowError, OSError, RecursionError):
+        return "the usage reporter's sign of life is damaged" + NOT_RECORDED, 0
+    if now - at > USAGE_LATE_S:
+        return f"the usage reporter has not reported since {said}{NOT_RECORDED}", skipped
+    if trouble and now - since > USAGE_LATE_S:
+        return trouble + NOT_RECORDED, skipped
+    return None, skipped
+
+
 def verdict(settings: Settings) -> str:
     """The green line, or Red or Amber with the reason."""
     if os.getuid() != settings.uid or os.getgid() != settings.gid:
@@ -300,24 +331,34 @@ def verdict(settings: Settings) -> str:
             raise Amber(f"starting: ttyd is not answering on {settings.ttyd[0]}:"
                         f"{settings.ttyd[1]} yet")
         raise Red(f"ttyd does not answer on {settings.ttyd[0]}:{settings.ttyd[1]}: {why}")
+    unrecorded, skipped = usage(state)
+    why = attention(settings, state, record)
+    if unrecorded or why:
+        raise Amber("; ".join(part for part in (unrecorded, why) if part))
+    counts = f"; {skipped} token count{'' if skipped == 1 else 's'} skipped" if skipped else ""
+    return (f"ok: ttyd answers on {settings.ttyd[0]}:{settings.ttyd[1]}; Claude Code "
+            f"{record.get('version')}, signed in{counts}")
+
+
+def attention(settings: Settings, state: str, record: dict) -> str | None:
+    """What the start left undone or the user still has to do, or None."""
     if record["state"] == "absent":
-        raise Amber(record.get("reason", "Claude Code is not installed"))
+        return record.get("reason", "Claude Code is not installed")
     for name, what in (("seed", "the seed settings were not merged"),
                        ("plugins", "the Bulletproof plugins are not installed"),
                        ("mcp", "memory's MCP server is not registered"),
                        ("bpc", "the compliance plugin's bpc is not set up")):
         result = first_line(read_small(state, name) or "")
         if result.startswith("failed"):
-            raise Amber(f"{what}: {result.removeprefix('failed').lstrip(': ') or 'no reason given'}")
+            return f"{what}: {result.removeprefix('failed').lstrip(': ') or 'no reason given'}"
     try:
         os.lstat(settings.credentials)
     except FileNotFoundError:
-        raise Amber(NOT_SIGNED_IN) from None
+        return NOT_SIGNED_IN
     except OSError as exc:
-        raise Amber(f"cannot tell whether Claude Code is signed in "
-                    f"({errno.errorcode.get(exc.errno, exc.errno)})") from None
-    return (f"ok: ttyd answers on {settings.ttyd[0]}:{settings.ttyd[1]}; Claude Code "
-            f"{record.get('version')}, signed in")
+        return (f"cannot tell whether Claude Code is signed in "
+                f"({errno.errorcode.get(exc.errno, exc.errno)})")
+    return None
 
 
 def main(argv: list[str] | None = None, settings: Settings = Settings()) -> int:

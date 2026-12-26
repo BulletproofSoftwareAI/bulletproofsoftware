@@ -203,7 +203,7 @@ Facts come from the 2026-11-07 read of all 18 repos' main branches. Runtime beha
 | compliance `bpcd` + `bpc` + plugin | server, CLI, MCP, 3 hooks | Python 3.12 | 8740 | SQLite + keys in its data dir |
 | event-router | service | Python 3.12 | 8085 | SQLite DLQ, YAML config |
 | metrics-engine | service | Python 3.12 | 8086 | SQLite |
-| agent-economics API (since 1.0.8, without its own dashboard; Revision 4: release two) | service + nginx static | Node 22 | 8097 (+ static) | Postgres, Redis |
+| agent-economics API (since 1.0.8, without its own dashboard; Revision 4: release two) | service | Node 22 | 8097 | Postgres, Redis |
 | a2a-gateway | service | Python 3.12 | 8100 | none |
 | runtime-security | service | Python 3.12 | 8093 | SQLite |
 | authz-broker (AAB; added 2026-12-09, for v1.0.4: a2a-gateway's policy decision point) | service | Python 3.14 | 8440 | SQLite (signed, hash-chained decision ledger) + its policy file |

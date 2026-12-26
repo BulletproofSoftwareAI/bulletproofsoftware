@@ -6,10 +6,12 @@ of reason on stdout. It exercises the service, not a port:
   1. a request to ENDPOINT with a wrong token (random, of the stack key's shape) gets
      economics-serve's one refusal: the token gate is on;
   2. the component's API behind it answers its health request as agent-economics;
-  3. Postgres and Valkey take a connection: the API's health answer does not look at them,
+  3. Postgres takes a connection, and Valkey signs this service's user in and answers a PING
+     (one that hangs still takes connections): the API's health answer does not look at them,
      and a record needs both;
   4. every secret agent-economics holds is usable through /opt/bp/lib/secret.
-No value is printed or sent, and nothing is recorded: a check must not add to the totals.
+No value is printed, only Valkey is sent one, its own user's, and nothing is recorded: a check
+must not add to the totals.
 
 Fixed destinations: the reader, ENDPOINT, API and the two stores are constants. The one
 variable read is the time limit, BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 0.8;
@@ -31,7 +33,8 @@ HELPER = "/opt/bp/lib/secret"
 SERVICE = "agent-economics"
 ENDPOINT = ("127.0.0.1", 5683)
 API = ("127.0.0.1", 8097)
-STORES = (("Postgres", ("postgres", 5432)), ("Valkey", ("valkey", 6379)))
+STORES = (("Postgres", ("postgres", 5432)),)
+VALKEY = ("valkey", 6379)
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 HELPER_ENV = {"PATH": "/usr/bin:/bin"}
 # The resolver's own variables: glibc would look the stores' names up as they say.
@@ -56,18 +59,38 @@ def get(address: tuple[str, int], path: str, timeout: float,
         conn.close()
 
 
-def usable(name: str) -> str | None:
+def secret(name: str) -> tuple[str, str | None]:
+    """The value and None, or "" and why it is not usable."""
     try:
         proc = subprocess.run([HELPER, SERVICE, name], capture_output=True, text=True,
                               timeout=2, stdin=subprocess.DEVNULL, env=HELPER_ENV)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return f"cannot run the secret helper: {exc.__class__.__name__}"
+        return "", f"cannot run the secret helper: {exc.__class__.__name__}"
     if proc.returncode != 0:
         reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
-        return f"the {SERVICE} {name} secret is not usable: {reason}"
+        return "", f"the {SERVICE} {name} secret is not usable: {reason}"
     if not KEY_SHAPE.fullmatch(proc.stdout.strip()):
-        return f"the {SERVICE} {name} secret is not usable: not one base64url key"
-    return None
+        return "", f"the {SERVICE} {name} secret is not usable: not one base64url key"
+    return proc.stdout.strip(), None
+
+
+def usable(name: str) -> str | None:
+    return secret(name)[1]
+
+
+def valkey_problem(key: str, timeout: float) -> str | None:
+    try:
+        with socket.create_connection(VALKEY, timeout=timeout) as conn:
+            conn.sendall(f"AUTH economics {key}\r\nPING\r\n".encode())
+            got = b""
+            while got.count(b"\n") < 2:
+                part = conn.recv(1024)
+                if not part:
+                    break
+                got += part
+    except OSError as exc:
+        return f"Valkey does not answer: {exc.__class__.__name__}"
+    return None if got == b"+OK\r\n+PONG\r\n" else "Valkey does not answer this service's user"
 
 
 def main() -> int:
@@ -101,8 +124,12 @@ def main() -> int:
         reason = usable(name)
         if reason is not None:
             return fail(reason)
-    print(f"{SERVICE}: ok: the token is enforced, the API answers and both stores take a "
-          "connection")
+    key, reason = secret("valkey-economics")
+    reason = reason or valkey_problem(key, timeout)
+    if reason is not None:
+        return fail(reason)
+    print(f"{SERVICE}: ok: the token is enforced, the API answers, Postgres takes a connection "
+          "and Valkey answers")
     return 0
 
 

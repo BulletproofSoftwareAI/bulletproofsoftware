@@ -738,6 +738,68 @@ def test_the_green_line_needs_ttyd_claude_code_and_the_sign_in(ck, install, caps
     assert ttyd.paths == ["/terminal/token"]
 
 
+def usage(settings, minutes: int = 0, **fields) -> None:
+    now = int(time.time())
+    (Path(settings.state) / "usage").write_text(json.dumps(
+        {"time": now - 60 * minutes, "trouble": None, "since": None, "skipped": 0, **fields}))
+
+
+def test_a_usage_reporter_that_stopped_or_cannot_record_is_amber(ck, install, capsys):
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    ended = ": token use is not being recorded\n"
+    usage(settings, 4)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    usage(settings, 16)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and out.startswith("workspace: the usage reporter has not reported since 20")
+    assert out.endswith(" UTC" + ended)
+    # A trouble that is new may be over by the next round; one that lasts is said.
+    now = int(time.time())
+    usage(settings, trouble="agent-economics answered 503", since=now - 60)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    usage(settings, trouble="agent-economics answered 503", since=now - 1000)
+    assert answer(ck, settings, [], capsys) == (
+        2, "workspace: agent-economics answered 503" + ended)
+    (Path(settings.state) / "usage").write_text("[")
+    assert answer(ck, settings, [], capsys) == (
+        2, "workspace: the usage reporter's sign of life is damaged" + ended)
+
+
+def test_a_usage_reporter_that_never_reported_is_amber_after_a_while(ck, install, capsys):
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    old = time.time() - 1000
+    os.utime(Path(settings.state) / "phase", (old, old))
+    code, out = answer(ck, settings, [], capsys)
+    assert (code, out) == (2, "workspace: the usage reporter has not reported since the terminal "
+                              "started: token use is not being recorded\n")
+    # Beside another amber reason, which stays last: the light's fix goes by the end.
+    Path(settings.credentials).unlink()
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and "token use is not being recorded; " in out
+    assert out.endswith("Claude Code is not signed in: open the terminal and run /login\n")
+
+
+def test_the_green_line_says_how_many_token_counts_were_skipped(ck, install, capsys):
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    usage(settings, skipped=3)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 0 and out.endswith("signed in; 3 token counts skipped\n")
+
+
+def test_the_check_waits_for_three_rounds_of_the_reporter(ck):
+    report = (WS / "libexec" / "bp-usage-report").read_text()
+    every = int(re.search(r"^INTERVAL_S = (\d+)", report, re.M).group(1))
+    assert ck.USAGE_LATE_S == 3 * every
+    assert f'STATUS = "{ck.Settings().state}/usage"' in report
+
+
 def test_not_signed_in_is_amber_and_the_credentials_are_never_opened(ck, install, capsys,
                                                                       monkeypatch):
     settings, _, _ = install

@@ -19,7 +19,8 @@
 {% for label, figure, note in cost.tiles %}
 <div class="tile"><h2 class="lab">{{ label }}</h2><p class="val">{{ figure }}</p><p class="note">{{ note }}</p></div>
 {% endfor %}
-<p class="asof">{{ cost.span }}{% if cost.left_out %} {{ cost.left_out }}{% endif %} Checked: {{ cost.checked }}</p>
+{% if cost.uncounted %}<p class="asof"><b>{{ cost.uncounted }}</b></p>{% endif %}
+<p class="asof">{{ cost.span }} {{ cost.newest }}{% if cost.left_out %} {{ cost.left_out }}{% endif %} Checked: {{ cost.checked }}</p>
 {% if cost.broken %}<p class="asof"><b>{{ cost.broken }}</b></p>{% endif %}
 </section>
 <section class="panel c6" data-panel="econ-days" aria-labelledby="econ-days-title">
