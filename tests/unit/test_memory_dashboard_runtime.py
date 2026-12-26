@@ -52,9 +52,11 @@ READ_TOKEN = "r" * 43
 PG_PASSWORD = "p" * 43
 # A fixture with the shape of lib/qdrant-token's tokens: header.claims.signature.
 QDRANT_TOKEN = ".".join(("FIXTUREheader", "FIXTUREclaims", "q" * 43))
-ALL_VALUES = (SESSION, READ_TOKEN, PG_PASSWORD, QDRANT_TOKEN)
+AUDIT_KEY = "a" * 43
+ALL_VALUES = (SESSION, READ_TOKEN, PG_PASSWORD, QDRANT_TOKEN, AUDIT_KEY)
 FILES = {"session-secret": SESSION, "read-token": READ_TOKEN,
-         "memory-pg-password": PG_PASSWORD, "qdrant-token": QDRANT_TOKEN}
+         "memory-pg-password": PG_PASSWORD, "qdrant-token": QDRANT_TOKEN,
+         "memory-audit-key": AUDIT_KEY}
 
 SHIPPED_HELPER = 'HELPER = "/opt/bp/lib/secret"\n'
 SHIPPED_PYTHON = 'PYTHON = "/opt/bp/memory-dashboard/venv/bin/python3"\n'
@@ -83,8 +85,8 @@ DASHBOARD_ENV = {
     "DASHBOARD_USER": "admin",
     "DASHBOARD_TRUSTED_HEADER_FILE": "/opt/bp/etc/memory-dashboard/trusted-header",
     "BPM_REQUIRED_VARS": "SESSION_SECRET DASHBOARD_READ_TOKEN QDRANT_API_KEY MEMPG_PASSWORD "
-                         "DECISIONS_PG_PASSWORD MEMPG_USER MEMPG_DB DECISIONS_PG_USER "
-                         "DECISIONS_PG_DB",
+                         "DECISIONS_PG_PASSWORD BPM_AUDIT_KEY MEMPG_USER MEMPG_DB "
+                         "DECISIONS_PG_USER DECISIONS_PG_DB",
 }
 ARGV_TAIL = ["-I", "-B", "-m", "uvicorn", "--app-dir", "/opt/bp/memory-dashboard/app",
              "--host", "127.0.0.1", "--port", "8092", "--workers", "1", "--no-proxy-headers",
@@ -209,7 +211,8 @@ def test_launcher_starts_uvicorn_with_files_constants_and_stdin_dev_null(world):
                            "DASHBOARD_READ_TOKEN_FILE": str(own / "read-token"),
                            "QDRANT_API_KEY_FILE": str(own / "qdrant-token"),
                            "MEMPG_PASSWORD_FILE": str(own / "memory-pg-password"),
-                           "DECISIONS_PG_PASSWORD_FILE": str(own / "memory-pg-password")}
+                           "DECISIONS_PG_PASSWORD_FILE": str(own / "memory-pg-password"),
+                           "BPM_AUDIT_KEY_FILE": str(own / "memory-audit-key")}
     no_value_in(proc.stdout, proc.stderr, json.dumps(call).replace(str(world.root), ""))
 
 

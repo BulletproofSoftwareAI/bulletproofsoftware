@@ -187,7 +187,8 @@ def test_memory_mcp_runs_as_its_own_user_with_its_own_secrets(stack):
     assert GID in stack.exec(SERVICE, ["id", "-G"]).stdout.split()
     assert stack.exec(SERVICE, ["ls", "/secrets"]).stdout.split() == [SERVICE]
     held = stack.exec(SERVICE, ["ls", f"/secrets/{SERVICE}"]).stdout.split()
-    assert sorted(held) == ["memory-pg-password", "qdrant-api-key", "token"], held
+    assert sorted(held) == ["memory-audit-key", "memory-pg-password", "qdrant-api-key",
+                            "token"], held
     status = inspect(stack, SERVICE, "{{.State.Health.Status}}")
     assert status == "healthy", status
     proc = stack.exec(SERVICE, ["/opt/bp/services/memory-mcp/data/check"])
@@ -226,7 +227,7 @@ def test_memory_store_and_recall_from_the_terminal_through_memory_mcp(ollama_sta
 
     log = stack.logs(SERVICE)
     assert log.count("memory-mcp-serve: session started") >= 2, log[-2000:]
-    for name in ("token", "memory-pg-password", "qdrant-api-key"):
+    for name in ("token", "memory-pg-password", "qdrant-api-key", "memory-audit-key"):
         assert secret(stack, SERVICE, name) not in log, f"memory-mcp's {name} is in its log"
     assert len([r for r in stub_requests(stack.stub)
                 if (r["method"], r["path"]) == ("POST", "/api/embeddings")]) >= 2

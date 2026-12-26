@@ -693,7 +693,7 @@ services:
   # (the home app, for its light; Caddy routes none of memory's paths).
   # Its launcher (/opt/bp/libexec/memory-serve) holds every setting memory reads as a
   # constant: its credentials only as *_FILE from its own directory (its Postgres password,
-  # its governance key, init's copy of Qdrant's key), Rekor off, Ollama only through
+  # its governance key, its audit key, init's copy of Qdrant's key), Rekor off, Ollama only through
   # ollama-relay:8180. The proof engine's database and key pair are on memory-data. It holds
   # the role's one build: key, and waits for memory-setup, so its check (the
   # initialiser's --check of both stores) is red until the setup has completed.
@@ -766,7 +766,7 @@ services:
   # and by bphome, for its light. agent is where workspace reaches it (agent is internal, so
   # it gives memory-mcp no way out, and egress's gateway does not let it in); internal is
   # where it reaches postgres, qdrant and ollama-relay. It holds the token and copies of the
-  # two store credentials memory needs (shared-secrets), never memory's governance key, so
+  # two store credentials and the audit key memory needs (shared-secrets), never memory's governance key, so
   # memory starts no governance bridge here. It mounts no volume: the proof engine's state is
   # memory's alone (memory-data), and a session started here runs without the proof engine.
   # compose.sessions.yaml (opt-in, memory migration plan gap 4) adds one mount: a folder of
@@ -853,7 +853,7 @@ services:
   # setting (tests/unit/test_memory_dashboard_runtime.py). Its launcher
   # (/opt/bp/libexec/memory-dashboard-serve) holds every setting the dashboard reads as a
   # constant: its credentials only as *_FILE from its own directory (its session secret and
-  # read token, init's copy of memory's Postgres password, the derived read-only Qdrant
+  # read token, init's copies of memory's Postgres password and audit key, the derived read-only Qdrant
   # token), the Memgraph probe off, Ollama only through ollama-relay:8180. It writes no file, so
   # it has no volume. It waits for memory-setup, which makes the schema it reads.
   memory-dashboard:

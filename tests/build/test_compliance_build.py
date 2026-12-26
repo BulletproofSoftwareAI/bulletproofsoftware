@@ -1,6 +1,6 @@
 """The build inputs of compliance (bpcd, Task 2.3; and bpc in the workspace image), offline.
 
-- components.lock pins bulletproof-compliance v0.3.0 (with dev12's Code Hardener fixes of
+- components.lock pins bulletproof-compliance v0.4.0 (with dev12's Code Hardener fixes of
   v0.1.0.dev11, the release made for this task: unattended init from files, /readyz, the
   read-only summary credential; and dev13's sign-in log with no typed identifier), and the
   Dockerfile's COMPLIANCE_COMMIT equals it; the lock names the build script;
@@ -9,7 +9,7 @@
   component declares in its pyproject.toml (it has no requirements.txt of exact pins, unlike
   the other components), accepts what is in range and refuses a version out of range, a
   missing package and anything it cannot read exactly; and the real lock meets every range
-  v0.3.0 declares;
+  v0.4.0 declares;
 - the file list, the install script, and the image's render-and-seal check;
 - the workspace image's bpc: the same component and pins without bpcd's packages, its digest
   checked against the plugin's bpc.lock, and its command on the terminal's PATH.
@@ -42,9 +42,9 @@ DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 CLIENT_REQS = BUILD / "components" / "compliance-client.requirements.txt"
 WORKSPACE = REPO_ROOT / "images" / "workspace" / "Dockerfile"
 CHECK = BUILD / "check_component_ranges.py"
-# The release locked (verified on 2026-12-22: the tag v0.3.0 is this commit; it replaces
-# v0.1.0.dev15, 3f0af92).
-TAG, COMMIT = "v0.3.0", "0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6"
+# The release locked (verified on 2026-12-26: the tag v0.4.0 is this commit; it replaces
+# v0.3.0, 0dfac1b).
+TAG, COMMIT = "v0.4.0", "e400f9019592de32b4b42bf680eb10419d819fd6"
 # What pyproject.toml declares at that commit: [build-system] requires, [project]
 # dependencies and the "server" extra the image installs. Unchanged since v0.1.0.dev10.
 DECLARED = {
@@ -316,7 +316,7 @@ def client_source(tmp_path: Path, digest: str) -> Path:
     (src / "plugin" / "lib").mkdir(parents=True)
     (src / "COMMIT").write_text("1" * 40 + "\n")
     (src / "pyproject.toml").write_text(pyproject(DECLARED))
-    (src / "plugin" / "bpc.lock").write_text(f"tag v0.3.0\nsource-sha256 {'a' * 64}\n")
+    (src / "plugin" / "bpc.lock").write_text(f"tag v0.4.0\nsource-sha256 {'a' * 64}\n")
     (src / "plugin" / "lib" / "source_digest.py").write_text(f"print({digest!r})\n")
     return src
 
@@ -362,7 +362,7 @@ def test_the_client_venv_has_no_server_command(tmp_path):
     assert proc.returncode == 0, proc.stderr
     assert sorted(p.name for p in (dest / "venv" / "bin").iterdir()) == [
         "bp-audit", "bpc", "bpc-hook", "python3"]
-    assert (dest / "launcher-key").read_text() == f"v0.3.0-{'a' * 64}\n"
+    assert (dest / "launcher-key").read_text() == f"v0.4.0-{'a' * 64}\n"
 
 
 def test_the_install_script_knows_only_the_client_as_a_part(tmp_path):

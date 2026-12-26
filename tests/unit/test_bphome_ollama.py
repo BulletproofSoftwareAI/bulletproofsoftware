@@ -848,8 +848,8 @@ def test_required_models_name_the_locked_commits():
         assert re.fullmatch(r"[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9._-]+)?", model), model
     assert models.REQUIRED_MODELS == (
         ("memory", "nomic-embed-text",
-         "bulletproof-memory@eddc037c49dfb4ae34aafeb6cfb3f907b8c4ead0:"
-         "packages/mcp-server/src/index.ts:489 "
+         "bulletproof-memory@c5590ff904e8c20651044464a1801ca21b2867df:"
+         "packages/mcp-server/src/index.ts:502 "
          "(EMBED_MODEL)"),)
 
 

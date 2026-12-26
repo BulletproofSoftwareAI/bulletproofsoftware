@@ -8,13 +8,16 @@ in its exec form, `node /opt/bp/memory/dist/index.js` (the target of the
 environment"), with stdin /dev/null: a daemon that serves only the governance HTTP bridge (a
 pipe on stdin would mean an attached MCP client, and the server would exit when it closed).
 
-Three credentials, all from this container's one directory, /secrets/memory:
+Four credentials, all from this container's one directory, /secrets/memory:
   - memory governance-key: the key the bridge checks in x-api-key (GOVERNANCE_API_KEY);
   - memory pg-password: role memory's Postgres password (CLAUDE_MEMORY_PG_PASSWORD);
-  - memory qdrant-api-key: init's copy of Qdrant's key (QDRANT_API_KEY).
+  - memory qdrant-api-key: init's copy of Qdrant's key (QDRANT_API_KEY);
+  - memory audit-key: the key of the fingerprints in memory's audit log (BPM_AUDIT_KEY,
+    memory v3.3.0), the same value as memory-dashboard's and memory-mcp's. Without it memory
+    would start with a random key per process, and no fingerprint would match another's.
 Each is read first through /opt/bp/lib/secret (the stack's one reader and its placeholder
 list; it must also be one base64url key), which stops the start when one is not usable, and
-is then handed to memory only as <NAME>_FILE, the path the reader checked, all three named in
+is then handed to memory only as <NAME>_FILE, the path the reader checked, all four named in
 BPM_REQUIRED_VARS (memory refuses to start without them, on a placeholder, a link or a mode
 that lets others read). No value is ever in an argv or an environment, so not in
 /proc/<pid>/environ, and memory does not copy a file's value into its environment, so its
@@ -58,7 +61,8 @@ HELPER_ENV = {"PATH": "/usr/bin:/bin"}
 # (secret in SECRETS, the variable memory reads it from)
 CREDENTIALS = (("governance-key", "GOVERNANCE_API_KEY"),
                ("pg-password", "CLAUDE_MEMORY_PG_PASSWORD"),
-               ("qdrant-api-key", "QDRANT_API_KEY"))
+               ("qdrant-api-key", "QDRANT_API_KEY"),
+               ("audit-key", "BPM_AUDIT_KEY"))
 SERVER_ENV = {
     "PATH": "/usr/bin:/bin",
     "HOME": "/nonexistent",
@@ -76,7 +80,7 @@ SERVER_ENV = {
     "OLLAMA_HOST": "http://ollama-relay:8180",
     "RERANK_ENABLED": "false",
     "BPM_REQUIRED_VARS": "GOVERNANCE_API_KEY CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
-                         "CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
+                         "BPM_AUDIT_KEY CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
 }
 
 
