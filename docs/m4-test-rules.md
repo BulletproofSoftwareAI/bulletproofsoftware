@@ -3356,3 +3356,22 @@ In the container (arm64, the real guards, two rounds of 15 calls, median of each
 | no personal hook | 78 and 77 ms | 79 and 81 ms |
 | a personal hook that changes nothing | 88 and 89 ms | 90 and 89 ms |
 | a personal hook that changes the command | 91 and 87 ms | 157 and 146 ms |
+
+## bpc in the workspace image (1.0.8, 2026-12-25)
+
+### Rules changed
+
+- `test_the_final_stage_takes_only_the_finished_trees_and_checks_them` expects a third tree from the
+  builder stage, `/opt/bp/compliance`. The check for left build tools there uses exact names, in
+  `build/components/compliance.sh`: cffi has a module of its own called `setuptools_ext.py`.
+- The terminal's start has a fourth start program, `bp-bpc-link` (`STATE/bpc`). It runs without Claude
+  Code too, and its failure is amber like the others'.
+- `bpc-hook` stays quiet when the launcher's `active` link points at the image's own `bpc`: that is
+  not an install of the user's. It passes events on when the user connected `bpc` to a server.
+
+### Added
+
+- `tests/build/test_compliance_build.py`: the client's lock file is the server's without the server's
+  packages; a source the plugin does not pin is refused.
+- `tests/unit/test_bpc_hook.py`: the plugin's own launcher runs the image's `bpc`.
+- `tests/container/test_workspace_guards.py`: the same in the image.

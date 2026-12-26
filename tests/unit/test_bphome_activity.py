@@ -115,6 +115,13 @@ def test_rows_are_newest_first_whatever_their_source():
                           ("Memory", "Memory stored: fact")]
 
 
+def test_a_scan_that_is_not_over_has_no_count():
+    view = codehardener.normalize(SUMMARY, [])
+    assert [t for _, t in texts(feed(scans={"state": "live", **view}))] == [
+        "Scan of <b>harbor</b> & co: running", "Scan of atlas-api: completed, 41 open findings",
+        "Scan of ledger-sync: failed"]
+
+
 def test_the_same_line_in_a_row_is_counted():
     out = feed("".join(line(audit.LOGIN_FAILED_CREDENTIALS, 60 + i) for i in range(4)))
     assert [(r["text"], r["times"]) for r in out["rows"]] == [

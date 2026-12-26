@@ -39,8 +39,8 @@ from collections import deque
 from urllib.parse import urlencode
 
 from . import probes
-from .codehardener import (CALL_S, DOWN_FIX, HOST, INSTALL_COMMAND, KEY_FILE, LEVELS, LIGHT, PORT,
-                           REPAIR_FIX, SCORE_MAX, Shape, moment, order, plural)
+from .codehardener import (CALL_S, DOWN_FIX, HOST, INSTALL_COMMAND, KEY_FILE, LEVELS, LIGHT,
+                           NOT_MEASURED, PORT, REPAIR_FIX, SCORE_MAX, Shape, moment, order, plural)
 from .collector import ProbeError, describe
 from .lights import BY_NAME, absent_view
 from .project import Redactions
@@ -60,12 +60,14 @@ STARTS = 6           # scans started from this page ...
 STARTS_WINDOW_S = 600  # ... in this time; Code Hardener's own limit is 10 a minute
 MAX_PROJECTS = 100   # Code Hardener's own largest page
 SCANS_A_PAGE = 10    # with ANSWER_LIMIT, room for 800 KB a scan
+SCANS_A_PART = 2     # a page too large to read is asked for in parts; it divides SCANS_A_PAGE
 FINDINGS_A_PAGE = 25
 MAX_PAGE = 99_999
 MAX_BLOCK = 6000     # a description, a piece of code, a fix
 MAX_LINKS = 20
 MAX_TOOLS = 150
 WAITS_LONG_S = 600   # a scan still waiting after this gets a hint
+RUNS_LONG_S = 7200   # and so does one still running after this
 
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 # The scan kinds POST /api/v1/scans takes (createScanSchema's profile) and what each runs
@@ -128,12 +130,14 @@ FAILURES = {
                          "A project in this stack is a folder under /work. Ask the conductor in "
                          "the Terminal to register the folder again"),
 }
-NOT_MEASURED = "not measured"
 OTHER_FAILURE = ("The scan stopped before it finished.",
                  "Scan again. If it stops again, read the log of Code hardener's scanner "
                  "container (docker ps lists it)")
 WAITING_FIX = ("Scans run in turn, so another scan may be ahead. If none is running, check that "
                "Code hardener's scanner container is up (docker ps lists it)")
+RUNNING_FIX = ("The deep kinds of scan can take hours on a large project. If it does not end, "
+               "check that Code hardener's scanner container is up (docker ps lists it) and read "
+               "its log. If the log shows no work on this scan, start another")
 NOT_LOGGED = ("The scan was not started: its line in the audit log could not be written. Check the "
               "free space of the disk, then start it again.")
 UNKNOWN_CHOICE = ("The project or the kind of scan is not one this page offers. Open the page again "
@@ -429,7 +433,10 @@ def scan_row(item: dict, secrets) -> dict:
     counts = item.get("findingsCount")
     counts = {key: count(counts.get(key)) if isinstance(counts, dict) else None
               for key, _, _ in SEVERITIES}
-    if not any(counts.values()) and not looked(item):
+    if status != "completed":
+        # What it kept so far is a number; what it did not reach is not 0.
+        counts = {key: n or None for key, n in counts.items()}
+    elif not any(counts.values()) and not looked(item):
         counts = dict.fromkeys(counts)
     measured = None not in counts.values()
     return {"id": ident, "href": address(ident), "project": line(item.get("projectName"), secrets)
@@ -442,6 +449,39 @@ def scan_row(item: dict, secrets) -> dict:
                       for key in ("critical", "high") if counts[key]]}
 
 
+async def scans_in_parts(client: Client, page: int, whole: Trouble) -> dict:
+    """A page of the list whose answer was too large (``whole``): the same scans in parts of
+    SCANS_A_PART, and those of a part too large again one by one. One after the other, so one
+    answer at a time is in memory. {"data", "meta", "left_out"}: how many could not be read."""
+    first, rows, total, left_out = (page - 1) * SCANS_A_PAGE, {}, None, 0
+
+    async def part(at: int, size: int) -> bool:
+        nonlocal total
+        try:
+            doc = await client.get(SCANS, page=at // size + 1, limit=size)
+        except Trouble as exc:
+            if not exc.large:
+                raise
+            return False
+        meta = doc.get("meta")
+        total = number(meta.get("total")) if isinstance(meta, dict) else total
+        # By id: a scan that starts meanwhile moves the others down by one.
+        rows.update((uuid(item.get("id")), item) for item in rows_of(doc))
+        return True
+
+    for at in range(first, first + SCANS_A_PAGE, SCANS_A_PART):
+        if total is not None and at >= total:
+            break
+        if not await part(at, SCANS_A_PART):
+            for one in range(at, at + SCANS_A_PART):
+                if total is None or one < total:
+                    left_out += not await part(one, 1)
+    if not rows:
+        raise whole
+    return {"data": list(rows.values()), "left_out": left_out,
+            "meta": {"totalPages": -(-(total or 0) // SCANS_A_PAGE)}}
+
+
 async def index_view(client: Client, query, project: str, kind: str) -> dict:
     """The page's two lists, asked at once: the projects for the form and the scans. A list
     that cannot be read is said in its place; the other still shows."""
@@ -449,7 +489,13 @@ async def index_view(client: Client, query, project: str, kind: str) -> dict:
 
     async def attempt(path: str, build, **asked):
         try:
-            return build(await client.get(path, **asked))
+            try:
+                doc = await client.get(path, **asked)
+            except Trouble as exc:
+                if path != SCANS or not exc.large:
+                    raise
+                doc = await scans_in_parts(client, page, exc)
+            return build(doc)
         except Trouble as exc:
             return exc
         except (Shape, TypeError, ValueError):
@@ -471,7 +517,11 @@ async def index_view(client: Client, query, project: str, kind: str) -> dict:
         return {"rows": rows, "more": max(0, total - len(rows))}
 
     def scans(doc: dict) -> dict:
+        left_out = number(doc.get("left_out"))
         return {"rows": [scan_row(item, secrets) for item in rows_of(doc)],
+                "unlisted": f"{plural(left_out, 'scan', 'scans')} on this page "
+                            f"{'is' if left_out == 1 else 'are'} too large to list. "
+                            f"{TOO_LARGE_FIX}." if left_out else "",
                 "pages": paged(doc.get("meta"), page, lambda n: f"{PAGE}?page={n}")}
 
     choices, listed = await asyncio.gather(
@@ -561,6 +611,17 @@ def place(item: dict, secrets) -> str:
     return f"{path}:{at}" if path and at else path
 
 
+def late_of(item: dict, now: float) -> dict | None:
+    """The hint for a scan that waits or runs longer than usual."""
+    if item.get("status") in ("pending", "queued") \
+            and now - order(item["createdAt"]) > WAITS_LONG_S:
+        return {"line": "This scan has waited longer than usual.", "fix": f"{WAITING_FIX}."}
+    if item.get("status") == "running" \
+            and now - order(item.get("startedAt") or item["createdAt"]) > RUNS_LONG_S:
+        return {"line": "This scan has run longer than usual.", "fix": f"{RUNNING_FIX}."}
+    return None
+
+
 def scan_result(item: dict, secrets, now: float) -> dict:
     """What only a scan's own view shows of it."""
     score, coverage = item.get("score"), item.get("coverage")
@@ -578,8 +639,7 @@ def scan_result(item: dict, secrets, now: float) -> dict:
         "capped": line(coverage.get("explanation"), secrets) if capped else "",
         "tools": tools_of(item, secrets),
         "failure": failure_of(item, secrets) if item.get("status") == "failed" else None,
-        "late": item.get("status") in ("pending", "queued")
-        and now - order(item["createdAt"]) > WAITS_LONG_S, "waiting_fix": WAITING_FIX}
+        "late": late_of(item, now)}
 
 
 async def scan_view(client: Client, ident: str, query, now: float) -> dict:

@@ -113,7 +113,8 @@ def request_rows(waiting) -> list[dict]:
 
 def scan_rows(view: dict) -> list[dict]:
     return [{"at": at, "source": CODE_HARDENER,
-             "text": f"Scan of {s['project']}: {s['status']}, {s['findings']}"}
+             "text": f"Scan of {s['project']}: {s['status']}"
+                     + (f", {s['findings']}" if s["findings"] else "")}
             for s, at in zip(view["scans"], view["scan_times"])]
 
 
