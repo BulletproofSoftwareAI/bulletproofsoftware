@@ -16,6 +16,7 @@ import json
 import os
 import re
 import shlex
+import signal
 import sys
 
 EVENTS = ("PreToolUse", "PermissionRequest")
@@ -39,6 +40,8 @@ RUNNER = re.compile(r"python[0-9.]*|node|bash|sh|zsh|dash|ruby|perl")
 # Options of a runner that take no value. After any other option, what follows may be a value.
 PLAIN = re.compile(r"-[IBSEsux]+")
 MAX_BYTES = 1 << 20
+MAX_COMMAND = 1 << 16   # characters of a command that is split into words
+MATCH_S = 0.2           # for one matcher; the mod waits 5 seconds for the whole list
 
 
 def read(path):
@@ -50,13 +53,22 @@ def read(path):
     return doc if isinstance(doc, dict) else {}
 
 
+def too_slow(signum, frame):
+    raise TimeoutError
+
+
 def matches(matcher, tool):
+    """Whether the hook may be for this tool; one whose matcher cannot be tried counts."""
     if not tool or matcher in (None, "", "*"):
         return True
+    signal.signal(signal.SIGALRM, too_slow)
+    signal.setitimer(signal.ITIMER_REAL, MATCH_S)
     try:
         return re.search(str(matcher), tool) is not None
-    except re.error:
+    except (re.error, TimeoutError):
         return True
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 def label(hook):
@@ -68,7 +80,7 @@ def label(hook):
         words = [command, *map(str, hook["args"])]
     else:
         try:
-            words = shlex.split(command)
+            words = shlex.split(command) if len(command) <= MAX_COMMAND else []
         except ValueError:
             words = []
     program = after(words, SETS)
@@ -86,9 +98,10 @@ def label(hook):
 
 def after(words, skipped):
     """The words from the first one on that does not match SKIPPED."""
-    while words and skipped.fullmatch(words[0]):
-        words = words[1:]
-    return words
+    at = 0
+    while at < len(words) and skipped.fullmatch(words[at]):
+        at += 1
+    return words[at:]
 
 
 def rewriters(hooks, tool):
