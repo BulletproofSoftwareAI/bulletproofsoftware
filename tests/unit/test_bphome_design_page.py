@@ -10,6 +10,7 @@ import hashlib
 import html as htmllib
 import json
 import re
+import signal
 import sys
 from pathlib import Path
 
@@ -308,13 +309,23 @@ def counted(text):
     ("<!-- never closed\nFR-001: a\n", ["FR-001"]),
     # What it shows as a hidden comment does.
     ("<!-- FR-9 -->FR-1\n<!--\nFR-8\n--> FR-2\n", ["FR-1", "FR-2"]),
-    ("a <!-- FR-9 --> `<!-- FR-3 -->`\n", ["FR-3"])])
+    ("a <!-- FR-9 --> `<!-- FR-3 -->`\n", ["FR-3"]),
+    # In a quote too, whose own code and comments end with it.
+    ("> <!--\n> FR-009\n> -->\n> FR-1\n", ["FR-1"]), ("> > <!--\n> > FR-9\n> > --> FR-2\n", ["FR-2"]),
+    ("> ```\n> <!--\nFR-1\n> -->\n", ["FR-1"]), ("> <!--\nFR-1\n> -->\n", ["FR-1"]),
+    ("- a\n  <!--\n  FR-1\n  -->\n", ["FR-1"]), ("- a\n\n  <!--\n  FR-9\n  -->\n", []),
+    # An escaped hyphen, and the dash or minus sign that an editor puts in its place.
+    ("FR\\-001, NFR\\-S001 and FR\\-1\\.2", ["FR-001", "FR-1.2", "NFR-S001"]),
+    ("FR\u2013001, SEC\u2212002, AC\u20143 and **BR**\u20134", ["AC-3", "BR-4", "FR-001", "SEC-002"]),
+    ("FR-001\u2013FR-004, FR\u20135\u2013FR\u20136, PRD\u2013FR-7",
+     ["FR-001", "FR-004", "FR-5", "FR-6", "FR-7"])])
 def test_requirement_ids_are_read_whole(text, ids):
     assert counted(text) == ids
 
 
 @pytest.mark.parametrize("token", ["FR-001a-2", "FR-12345", "REQ-AUTH-001", "STORY-7", "fr-001",
-                                   "FR001", "FR_001", "FR-001-FR-004", "FR-1.1.1.1.1.1", "FR 001"])
+                                   "FR001", "FR_001", "FR-001-FR-004", "FR-1.1.1.1.1.1", "FR 001",
+                                   "SEC001", "BR001", "AC1", "NFRS001", "FR.001"])
 def test_what_only_looks_like_an_id_is_listed_and_never_cut(token):
     said, _, other = designpage._mentions(f"- {token}: x\n")
     assert not said and list(other) == [token]
@@ -325,9 +336,29 @@ def test_ordinary_words_are_no_ids():
     assert not said and not where and not other
 
 
-def test_a_long_line_of_hostile_text_is_read_quickly():
-    for text in ("<!--" * 60_000, "`" * 200_000, "A-" * 100_000, "<!--\n" * 40_000, "FR-" * 80_000):
+@pytest.mark.parametrize("line, heading", [
+    ("# A", "A"), ("## A b ##", "A b"), ("   ###\tA\t#\t# ", "A"), ("# A # B", "A # B"), ("# #", "#")])
+def test_an_id_stands_under_its_heading_without_the_closing_marks(line, heading):
+    assert designpage._mentions(f"{line}\n\nFR-1\n")[1] == {"FR-1": heading}
+
+
+@pytest.mark.parametrize("text", [
+    "# x" + " " * 262_000 + "y", "# x" + "#" * 262_000 + "y", "# \t" * 87_000 + "y", "~" * 262_000 + "`",
+    "<!--" * 65_000, "`" * 262_000, "A-" * 131_000, "<!--\n" * 9_990, "FR-" * 87_000, "\\-" * 131_000,
+    "FR\u2013" * 52_000, "> <!--\n" * 9_990, "- a\n  <!--\n" * 4_990, "> " * 131_000],
+    ids=lambda text: ascii(text[:8]))
+def test_a_text_of_hostile_lines_is_read_quickly(text):
+    """At the largest size that the page takes. Some took minutes; now each takes well under a
+    second, so 20 are enough for a busy computer. Signals reach a search that runs."""
+    def late(*_):
+        raise AssertionError("too slow for this text")
+    before = signal.signal(signal.SIGALRM, late)
+    signal.alarm(20)
+    try:
         designpage._mentions(text)
+    finally:
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, before)
 
 
 def test_ids_that_are_not_counted_are_named_on_the_page(desk):
@@ -431,6 +462,8 @@ def test_a_stalled_body_blocks_nobody_and_ends(desk, monkeypatch, path, view):
 
     status, body = asyncio.run(main())
     assert status == 408 and b"did not arrive in time" in body
+    assert b"connection was too slow" in body
+    assert (b"smaller ones" if path == "/design/images" else b"go back and try again") in body
     assert "reason=malformed" in desk.lines()[-1]
 
 

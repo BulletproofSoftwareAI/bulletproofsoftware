@@ -360,7 +360,10 @@ LOCKED_OUT = "Too many failed sign-ins. Try again in {minutes} minutes."
 FORM_EXPIRED = "This form expired. Reload the page and try again."
 FORM_TOO_LARGE = "That form is too large."
 FORM_CUT_SHORT = "The form did not arrive whole. Reload the page and try again."
-FORM_LATE = "The form did not arrive in time. Check the connection and try again."
+FORM_LATE = ("The form did not arrive in time, so nothing was changed. The connection was too slow, "
+             "or it stopped. Check it, go back and try again.")
+UPLOAD_LATE = ("The images did not arrive in time, so none was added. The connection was too slow, or "
+               "it stopped. Add fewer images at a time or smaller ones, or use a faster connection.")
 SIGN_IN_UNAVAILABLE = ("Sign-in is not available: the home app cannot write its data "
                        "directory. Run docker compose logs bphome.")
 # Where a successful sign-in lands: always here (open call 19), never an address a request
@@ -1204,8 +1207,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                                             designpage.MAX_UPLOAD)
             except csrf.BodyRefused as refused:
                 raise FormRefused("malformed", refused.status, {
-                    413: UPLOAD_TOO_LARGE, 408: FORM_LATE}.get(refused.status,
-                                                               FORM_CUT_SHORT)) from None
+                    413: UPLOAD_TOO_LARGE, 408: UPLOAD_LATE}.get(refused.status,
+                                                                 FORM_CUT_SHORT)) from None
             types = request.headers.getlist("content-type")
             async with one_design:
                 saved = await asyncio.to_thread(designpage.attach, designs,

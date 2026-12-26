@@ -47,12 +47,16 @@ _KINDS = "AC|BR|FR|INT|NFR|REQ|SEC|UR|US"
 _REQUIREMENT = re.compile(rf"(?:{_KINDS})-[A-Z]{{0,3}}[0-9]{{1,4}}(?:\.[0-9]{{1,4}}){{0,4}}[A-Za-z]?")
 _WORD = re.compile(r"(?<![\w.-])(?:N?FR|REQ) [0-9][\w.-]*|[\w.-]+")
 _ALIKE = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]*[-_][\w.-]*[0-9]"
-                    rf"|(?i:{_KINDS})[-_][\w.-]*[0-9]|(?:N?FR|REQ) ?[0-9])")
-_HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+?)[ \t#]*$")
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[^`]*$")
+                    rf"|(?i:{_KINDS})[-_][\w.-]*[0-9]|(?:N?FR|REQ) [0-9]|(?:{_KINDS})S?\.?[0-9])")
+_HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+)$")
 _CODE_OR_COMMENT = re.compile(r"`[^`]+`|<!--")
 _MARKS = re.compile(r"[*`]{1,3}|(?<![A-Za-z0-9])_{1,3}|_{1,3}(?![A-Za-z0-9])")
 _HYPHENS = str.maketrans("\u2010\u2011", "--")
+# What an editor or a converter makes of an id's hyphen: a backslash before it, or a dash or a
+# minus sign in its place. "FR-001\u2013FR-004" stays two ids.
+_ESCAPE = re.compile(r"\\(?=[-_.])")
+_DASH = re.compile(rf"(?<![A-Za-z0-9])((?i:{_KINDS})(?=[\u2012-\u2015\u2212])|[A-Z]+(?=[\u2012\u2013\u2212]))"
+                   r".(?=[A-Z]{0,3}[0-9])")
 MAX_REQUIREMENTS = 500
 MAX_WORD = 80            # what is looked at of one word, and shown of one that is not counted
 MAX_UNCOUNTED = 20       # so many of those are named, the rest as a number
@@ -255,28 +259,41 @@ def _uncommented(line: str) -> str:
     return "".join(out) + line[at:]
 
 
-def _visible(text: str) -> Iterable[tuple[str, bool]]:
-    """Each line that the page shows as the document's own, as markdown.py reads it, and whether
-    it is code. What it shows as a hidden comment is left out."""
-    lines = text.split("\n")
-    closes = max((i for i, line in enumerate(lines) if "-->" in line), default=-1)
-    fence, within = "", False
-    for i, line in enumerate(lines):
+def _visible(lines: list[str], depth: int = 0) -> Iterable[tuple[str, bool]]:
+    """Each of ``lines`` that the page shows as the document's own, as markdown.py reads it, and
+    whether it is code. What it shows as a hidden comment is left out, and so are the marks of a
+    quote: what stands in one is read like the rest."""
+    i, size, item = 0, len(lines), False
+    closes = max((j for j, line in enumerate(lines) if "-->" in line), default=-1)
+    while i < size:
+        line = lines[i]
+        fence = markdown._FENCE.match(line)
+        i += 1
+        if item and line.strip() and line[0] in " \t" and not fence:
+            yield _uncommented(line), False     # it goes on with the list, whatever it starts with
+            continue
+        item = False
         if fence:
-            end = line.strip()
-            if end and not end.strip(fence[0]) and len(end) >= len(fence):
-                fence = ""
             yield line, True
-        elif within:
-            if "-->" in line:
-                within = False
-                yield _uncommented(line.partition("-->")[2]), False
-        elif mark := _FENCE.match(line):
-            fence = mark[1]
-            yield line, True
-        elif line.lstrip().startswith("<!--") and "-->" not in line and closes > i:
-            within = True
+            while i < size:
+                line, end = lines[i], lines[i].strip()
+                i += 1
+                yield line, True
+                if end and not end.strip(fence[1][0]) and len(end) >= len(fence[1]):
+                    break
+        elif line.lstrip().startswith("<!--") and "-->" not in line and closes >= i:
+            while "-->" not in lines[i]:
+                i += 1
+            yield _uncommented(lines[i].partition("-->")[2]), False
+            i += 1
+        elif line.lstrip().startswith(">") and depth < markdown.MAX_DEPTH:
+            body, i = [], i - 1
+            while i < size and lines[i].lstrip().startswith(">"):
+                body.append(lines[i].lstrip()[1:].removeprefix(" "))
+                i += 1
+            yield from _visible(body, depth + 1)
         else:
+            item = bool(markdown._ITEM.match(line)) and not markdown._RULE.match(line)
             yield _uncommented(line), False
 
 
@@ -289,10 +306,12 @@ def _mentions(text: str) -> tuple[dict[str, str], dict[str, str], dict[str, None
     first: dict[str, bool] = {}
     other: dict[str, None] = {}
     heading = ""
-    for line, code in _visible(text):
+    for line, code in _visible(text.split("\n")):
         if not code and (title := _HEADING.match(line)):
-            heading = title[1]
-        plain = _MARKS.sub("", line).translate(_HYPHENS).strip().strip("|").strip()
+            # Cut after the match: a pattern for the end tries again at each space of a long line.
+            heading = title[1].rstrip(" \t#") or title[1][:1]
+        plain = _MARKS.sub("", _ESCAPE.sub("", line)).translate(_HYPHENS)
+        plain = _DASH.sub(r"\1-", plain).strip().strip("|").strip()
         plain = re.sub(r"^(?:[-+]|\d+[.)]|#{1,6})\s+(?:\[[ xX]\]\s+)?", "", plain)
         for found in _WORD.finditer(plain):
             word = found[0].lstrip(".-_")

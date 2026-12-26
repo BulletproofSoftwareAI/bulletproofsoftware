@@ -27,10 +27,11 @@ design that names it, or "Not named". It also lists ids in the design that the P
 
 An id is one of `AC`, `BR`, `FR`, `INT`, `NFR`, `REQ`, `SEC`, `UR` and `US`, a hyphen, up to three
 capital letters and a number, which can have parts or end in a letter: `FR-001`, `NFR-S001`,
-`FR-1.1`, `AC-1a`. The Conductor's PRD check has no rule for ids, so this one is the page's own. A
-word that only looks like an id (`REQ-AUTH-001`, `STORY-7`, but also `SHA-256`) is listed as not
-counted. Ids in a hidden comment do not count. Hidden is what the page itself hides, so a `<!--` in
-code hides nothing.
+`FR-1.1`, `AC-1a`. The Conductor's PRD check has no rule for ids, so this one is the page's own. An
+escaped hyphen (`FR\-001`), or a dash or minus sign in its place, counts as the hyphen. A word that
+only looks like an id (`REQ-AUTH-001`, `STORY-7`, `SEC001`, but also `SHA-256`) is listed as not
+counted. Ids in a hidden comment do not count, in a quote either. Hidden is what the page itself
+hides, so a `<!--` in code hides nothing.
 
 What cannot be read is never shown as "none": the PRD's page says how many design records cannot be
 read, and names archived designs as archived.
@@ -48,12 +49,14 @@ This compares ids. Whether the design answers a requirement is for the reader to
   camera. The dashboard removes none of it, and it goes into the project with the image. Remove it
   before the upload if the project is shared.
 - A stored image that is missing or changed is named on every version that shows it. Uploading the
-  same file again repairs it, without a new version, while the newest version has it.
+  same file again repairs it, without a new version, while the newest version has it. This also
+  works for a design that has all the versions it can have.
 - An image is served only to a signed-in session, only when the named version has it, with a
   fixed content type, `nosniff` and a policy that runs nothing.
 - The front door takes a larger body on `/design/images` only (9 MB) and `/design/save` (1 MB).
   A body has 20 seconds to arrive, and one more for each 64 KiB. One that stalls holds up no other
-  request. This holds for every form of the dashboard.
+  request, and the page then says that the connection was too slow or stopped. This holds for every
+  form of the dashboard.
 
 ## Approval
 

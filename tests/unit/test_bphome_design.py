@@ -253,6 +253,19 @@ def test_the_number_of_designs_and_versions_has_a_limit(place, monkeypatch):
     refused("full", designs.remove, doc.id, 2, doc.latest.images[0].sha256, BY)
 
 
+def test_a_damaged_image_is_repaired_at_the_limit_of_versions(place, monkeypatch):
+    designs, root, _ = place
+    doc = made(designs)
+    image = doc.latest.images[0]
+    file = root / image.sha256
+    data = file.read_bytes()
+    file.write_bytes(b"x")
+    monkeypatch.setattr(prd, "MAX_VERSIONS", doc.latest.n)
+    assert designs.attach(doc.id, doc.latest.n, [("again.png", data)], BY).latest == doc.latest
+    assert file.read_bytes() == data
+    refused("full", designs.attach, doc.id, doc.latest.n, [("c.webp", webp())], BY)
+
+
 def test_a_failed_record_leaves_no_new_image_behind(place, monkeypatch):
     designs, root, _ = place
     doc = made(designs)

@@ -204,7 +204,6 @@ class Designs(Prds):
                                  f"added. {refused.line}") from None
         with self._lock:
             doc = self._base(rid, base)
-            self._space(doc)
             images, new, mend = list(doc.latest.images), {}, {}
             for given, data, found in looked:
                 sha = hashlib.sha256(data).hexdigest()
@@ -220,6 +219,7 @@ class Designs(Prds):
             if not new:
                 raise PrdRefused("The design already has this image, so no version was saved.",
                                  "unchanged")
+            self._space(doc)
             if len(images) > MAX_IMAGES:
                 raise PrdRefused(f"A design holds at most {MAX_IMAGES} images. Remove one first.",
                                  "full")

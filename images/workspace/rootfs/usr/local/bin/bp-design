@@ -65,8 +65,8 @@ def approval(rid):
         raise Refused("This design is not approved, or its approval was withdrawn. See the "
                       "dashboard's Design page.")
     found, damaged = fields_of(data), Refused(
-        "The approval's file is damaged, or an earlier dashboard wrote it. Restart the "
-        "dashboard: it writes the file again.")
+        "The approval's file is damaged, or an earlier dashboard wrote it. "
+        + prd.RESTART)
     text, images = found.get("text"), found.get("images")
     if (found.get("schema") != SCHEMA or type(found.get("version")) is not int
             or not isinstance(text, str) or not isinstance(images, list)
@@ -84,8 +84,8 @@ def approval(rid):
     except (UnicodeEncodeError, binascii.Error, KeyError, TypeError, ValueError):
         raise damaged from None
     if manifest(found["data"], files) != found["sha256"]:
-        raise Refused("The approval's text and images do not have its SHA-256. Restart the "
-                      "dashboard: it writes the file again.")
+        raise Refused("The approval's text and images do not have its SHA-256. "
+                      + prd.RESTART)
     found["files"] = files
     return found
 

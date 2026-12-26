@@ -35,6 +35,8 @@ MAX_HANDED = 4 * 1024 * 1024
 MAX_FILE = 8 * 1024 * 1024
 MAX_STATE = 64 * 1024 * 1024
 STATE = "conductor-state.json"
+RESTART = ("Restart the dashboard, on the computer that runs it (docker compose restart bphome): it "
+           "writes the file again.")
 RECORD_SCHEMA = "bp-prd-approval/1"
 SHAPES = {"id": r"[0-9a-f]{32}", "sha256": r"[0-9a-f]{64}", "name": r"[a-z0-9][a-z0-9-]{0,63}",
           "folder": r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}",
@@ -101,15 +103,15 @@ def approval(rid):
     if (found.get("schema") != "bp-prd-approved/1" or type(found.get("version")) is not int
             or not isinstance(text, str) or not all(shaped(k, found.get(k)) for k in SHAPES)
             or found["id"] != rid):
-        raise Refused("The approval's file is damaged, or an earlier dashboard wrote it. Restart "
-                      "the dashboard: it writes the file again.")
+        raise Refused("The approval's file is damaged, or an earlier dashboard wrote it. "
+                      + RESTART)
     try:
         found["data"] = text.encode("utf-8")
     except UnicodeEncodeError:
         found["data"] = b""
     if digest(found["data"]) != found["sha256"]:
-        raise Refused("The approval's text does not have its SHA-256. Restart the dashboard: it "
-                      "writes the file again.")
+        raise Refused("The approval's text does not have its SHA-256. "
+                      + RESTART)
     return found
 
 

@@ -312,7 +312,9 @@ def test_a_file_handed_over_without_its_folder_is_not_used(desk, capsys):
     del fields["folder"]
     desk.file(doc).chmod(0o600)
     desk.file(doc).write_text(json.dumps(fields))
-    assert desk.run("place", doc.id, sha(TEXT)) == 1 and "Restart the dashboard" in capsys.readouterr().err
+    assert desk.run("place", doc.id, sha(TEXT)) == 1
+    err = capsys.readouterr().err
+    assert "Restart the dashboard" in err and "docker compose restart bphome" in err
 
 
 def test_a_user_s_own_approval_json_is_kept_unless_told(desk, capsys):
