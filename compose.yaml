@@ -908,8 +908,9 @@ services:
     # approval-decisions (Task 5.2): the governance approvals the admin decides here,
     # /data/approvals/decisions, root 7108:7108 mode 0750 (volume-owners); each decision
     # file is 0640. The governance hook in the workspace reads it read-only through group
-    # 7108 and accepts only a file this uid owns (bphome/approvals.py). Nothing else is
-    # written to it. approval-requests (Task 4.5): the requests the hook writes as bp,
+    # 7108 and accepts only a file this uid owns (bphome/approvals.py). The only other files
+    # in it are the approved PRDs, prd-<id>.json (bphome/prd.py; bp-prd in the workspace
+    # reads them). approval-requests (Task 4.5): the requests the hook writes as bp,
     # /data/approvals/requests, 7400:7400 0750, each file 0640 with group 7400; read-only here,
     # through group_add 7400.
     volumes:

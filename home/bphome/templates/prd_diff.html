@@ -1,0 +1,18 @@
+{# The changed places of two texts (prdpage._rows). Each line is markdown.text's: escaped, with the
+   invisible characters drawn. #}
+{% if groups %}
+<div class="prd-diff" tabindex="0" role="region" aria-label="Changed lines">
+<table><thead class="vh"><tr><th>Old line</th><th>New line</th><th>Text</th></tr></thead>
+{% for group in groups %}
+<tbody>
+{% for row in group %}
+<tr data-kind="{{ row.kind }}"><td>{{ row.old or "" }}</td><td>{{ row.new or "" }}</td><td>{% if row.kind == "gone" %}<del>{{ row.text }}</del>{% elif row.kind == "new" %}<ins>{{ row.text }}</ins>{% else %}{{ row.text }}{% endif %}</td></tr>
+{% endfor %}
+</tbody>
+{% endfor %}
+</table>
+</div>
+{% if shown < rows %}<p class="prd-note">The first {{ shown }} of {{ rows }} lines are shown.</p>{% endif %}
+{% else %}
+<p class="sub">The two texts are the same.</p>
+{% endif %}

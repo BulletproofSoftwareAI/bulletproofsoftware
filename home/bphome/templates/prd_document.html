@@ -1,0 +1,76 @@
+{# One version of a PRD, its approval and the way to a build (prdpage.view). ``html`` is
+   markdown.py's own markup, everything else is text. The approval form carries the version and the
+   SHA-256 of the bytes on this page. #}
+{% extends "base.html" %}
+{% block main %}
+{% set at = "read" %}
+{% include "prd_head.html" %}
+{% set approved = doc.approved %}
+{% set this = approved and approved.version == version.n %}
+{% if unfit %}{% include "prd_unfit.html" %}{% elif not handed %}<p class="alert" role="alert">{% if approved and not doc.archived %}The approval is saved, but the approved version did not reach the Terminal. Restart the dashboard (docker compose restart bphome): it tries again when it starts.{% else %}The {{ "archived" if doc.archived else "withdrawn" }} version could not be taken back from the Terminal, where bp-prd still accepts it. Restart the dashboard (docker compose restart bphome): it tries again when it starts.{% endif %}</p>{% endif %}
+<div class="grid status">
+<section class="panel c8" aria-labelledby="prd-text-title">
+<header><h2 id="prd-text-title">Version {{ version.n }}</h2>{% if this %}<span class="chip">Approved</span>{% else %}<span class="chip" data-kind="blue">Not approved</span>{% endif %}
+<span class="sub push">Saved {{ version.saved[:16]|replace("T", " ") }} UTC</span></header>
+<article class="prose">{{ html }}</article>
+</section>
+<div class="col c4">
+<section class="panel" id="approval" aria-labelledby="prd-approval-title">
+<header><h2 id="prd-approval-title">Approval</h2></header>
+{% if doc.archived %}
+<p><b>This PRD is archived</b> since {{ doc.archived[:16]|replace("T", " ") }} UTC. {% if approved %}Version {{ approved.version }} was approved {{ approved.at[:16]|replace("T", " ") }} UTC by {{ "you" if approved.by == by else "another admin account" }}. The Terminal does not get it while the PRD is archived; restoring brings the approval back.{% else %}Its approval was withdrawn before.{% endif %}</p>
+{% elif this %}
+<p>Version {{ version.n }} was approved {{ approved.at[:16]|replace("T", " ") }} UTC by {{ "you" if approved.by == by else "another admin account" }}.</p>
+{% else %}
+{% if approved %}<p>Version {{ approved.version }} is approved, not this one. Approving this one replaces it. <a href="/prd?id={{ doc.id }}&amp;view=compare&amp;v={{ version.n }}">Compare the two</a></p>
+{% else %}<p>Nothing is approved yet. Read the text first: agents treat an approved PRD as the request to build.</p>{% endif %}
+{% if lacking %}<p class="prd-note">The Conductor will refuse this version: {{ lacking|length }} of its required sections {{ "is" if lacking|length == 1 else "are" }} missing or empty.</p>{% endif %}
+{% if to_fill %}<p class="prd-note">{{ to_fill|length }} {{ "section of this version still has" if to_fill|length == 1 else "sections of this version still have" }} places to fill in.</p>{% endif %}
+{% endif %}
+<p class="prd-hash"><span class="sub">SHA-256 of this version</span><code>{{ version.sha256 }}</code></p>
+{% if doc.archived %}
+<form method="post" action="/prd/approve" class="signoff"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="version" value="{{ doc.latest.n }}"><input type="hidden" name="sha" value="{{ doc.latest.sha256 }}">
+<button type="submit" name="decision" value="restore" class="action">Restore this PRD</button>
+</form>
+{% else %}
+<form method="post" action="/prd/approve" class="signoff"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="version" value="{{ version.n }}"><input type="hidden" name="sha" value="{{ version.sha256 }}">
+{% if this %}
+<button type="submit" name="decision" value="withdraw" class="prd-quiet">Withdraw the approval</button>
+{% else %}
+<button type="submit" name="decision" value="approve" class="action">Approve version {{ version.n }}</button>
+{% endif %}
+</form>
+{% endif %}
+</section>
+{% if not doc.archived %}
+<section class="panel" aria-labelledby="prd-build-title">
+<header><h2 id="prd-build-title">Start the build</h2></header>
+{% if commands and handed %}
+<ol class="prd-steps">
+<li>In the <a href="/terminal">Terminal</a>, place version {{ approved.version }} in the project:<pre class="prd-cmd" tabindex="0"><code>{{ commands.place }}</code></pre></li>
+<li>Start Claude Code in that folder and give it this command:<pre class="prd-cmd" tabindex="0"><code>{{ commands.start }}</code></pre></li>
+<li>Once the Conductor runs, compare the approval, the project's file and what the Conductor read:<pre class="prd-cmd" tabindex="0"><code>{{ commands.check }}</code></pre></li>
+</ol>
+<p class="prd-note">The Conductor does not check the approval itself. Step 3 is a comparison: what the Conductor read comes from <code>conductor-state.json</code>, a file that an agent can write. A program in the Terminal can also fake what the Terminal shows, <code>bp-prd</code>'s answer included. What is approved is what this page says. This page cannot see the project's files. Commit <code>{{ commands.path }}</code> with the code.</p>
+{% else %}
+<p>{% if unfit %}The approved version is damaged, so it cannot be built from here.{% elif approved %}The approved version has to reach the Terminal first.{% else %}Approve a version, and the commands that start the Conductor from it appear here.{% endif %}</p>
+{% endif %}
+</section>
+{% endif %}
+<section class="panel" aria-labelledby="prd-checks-title">
+<header><h2 id="prd-checks-title">Sections</h2></header>
+{% include "prd_checks.html" %}
+</section>
+<section class="panel" aria-labelledby="prd-versions-title">
+<header><h2 id="prd-versions-title">Versions</h2><span class="sub push">{{ doc.versions|length }}</span></header>
+<ol class="prd-versions">
+{% for v in doc.versions|reverse %}
+<li{% if v.n == version.n %} data-shown{% endif %}><a href="/prd?id={{ doc.id }}&amp;v={{ v.n }}"{% if v.n == version.n %} aria-current="true"{% endif %}>Version {{ v.n }}</a>{% if approved and approved.version == v.n %} <span class="chip">Approved</span>{% endif %} <span class="sub">{{ v.saved[:16]|replace("T", " ") }} UTC</span>
+{% if v.note %}<p>{{ v.note }}</p>{% endif %}</li>
+{% endfor %}
+</ol>
+{% if version.n != doc.latest.n and not doc.archived %}<p class="prd-note"><a href="/prd?id={{ doc.id }}&amp;view=edit&amp;v={{ version.n }}">Edit from version {{ version.n }}</a> to make its text the next version.</p>{% endif %}
+</section>
+</div>
+</div>
+{% endblock %}

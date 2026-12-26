@@ -88,11 +88,30 @@ def test_every_line_the_audit_log_writes_is_in_the_feed(tmp_path):
     log = audit.Audit(Store(folder), stream=io.StringIO())
     for event in sorted(audit.EVENTS - audit.DECISIONS):
         named = {"rid": RID, "by": "EXAMPLE-admin-id-22chr"} if event in audit.NAMED else {}
+        if event in audit.VERSIONED:
+            named.update(version=12, sha256="ab" * 32)
         out = feed(log.write(event, "203.0.113.9", NOW - 60, **named))
         source = ("Code hardener" if event.startswith("codehardener-") else
+                  "PRD" if event.startswith("prd-") else
                   "Approvals" if event.startswith("approval-") else "Dashboard")
         assert texts(out) == [(source, activity.WORDS[event])], event
         assert "EXAMPLE-admin" not in json.dumps(out) and RID not in json.dumps(out)
+
+
+def test_a_prd_decision_that_was_not_saved_is_not_listed_as_made(tmp_path):
+    """Its line is written before it takes effect; the one after it says it did not."""
+    folder = tmp_path / "data"
+    folder.mkdir()
+    log = audit.Audit(Store(folder), stream=io.StringIO())
+    by = {"by": "EXAMPLE-admin-id-22chr"}
+    seal = {"version": 2, "sha256": "ab" * 32}
+    other = "f" * 32
+    lines = (log.write(audit.PRD_APPROVE, "203.0.113.9", NOW - 90, rid=RID, **by, **seal)
+             + log.write(audit.PRD_ARCHIVE, "203.0.113.9", NOW - 80, rid=other, **by, **seal)
+             + log.write(audit.PRD_WITHDRAW, "203.0.113.9", NOW - 70, rid=RID, **by, **seal)
+             + log.write(audit.PRD_NOT_SAVED, "203.0.113.9", NOW - 60, rid=RID, **by))
+    assert texts(feed(lines)) == [("PRD", "PRD decision not made: it could not be saved"),
+                                  ("PRD", "PRD archived"), ("PRD", "PRD version approved")]
 
 
 def test_a_decision_is_listed_once_and_a_waiting_request_too():

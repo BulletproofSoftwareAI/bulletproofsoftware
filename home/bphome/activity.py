@@ -8,6 +8,8 @@ reads, with the record's own time:
   of the client is left out; it stays in the log.
 - Code hardener, also from the audit log: the scans asked for from this dashboard, and the
   starts that were refused or not confirmed. The ids in a line are left out as the address is.
+- PRD, also from the audit log: versions saved, approved or withdrawn, and PRDs deleted,
+  archived or restored. A decision that then could not be saved is listed as that only.
 - Approvals: the requests that wait (approvals.py) and the decisions of the audit log.
 - Project: the changes this app recorded of the newest project (projectstatus.py): tasks,
   gates, decisions, releases.
@@ -27,7 +29,7 @@ from __future__ import annotations
 import re
 import time
 
-from .audit import SERVICE
+from .audit import PRD_NOT_SAVED, SERVICE, VERSIONED
 from .lights import ABSENT
 from .project import age, iso_seconds
 from .projectstatus import CLOCKS_S, approval_events
@@ -37,7 +39,7 @@ MAX_SHORT = 7
 MAX_LINES = 2000  # of the audit log, the newest
 MAX_TEXT = 220
 DASHBOARD, APPROVALS, PROJECT = "Dashboard", "Approvals", "Project"
-MEMORY, CODE_HARDENER = "Memory", "Code hardener"
+MEMORY, CODE_HARDENER, PRD = "Memory", "Code hardener", "PRD"
 
 # Each audit event in plain words; the decisions are approval_events' lines.
 WORDS = {
@@ -61,6 +63,18 @@ WORDS = {
     "approval-refused reason=not-waiting": "Decision refused: the request no longer waited",
     "approval-refused reason=changed": "Decision refused: the request had changed",
     "approval-refused reason=not-saved": "Decision refused: it could not be saved",
+    "prd-saved": "PRD version saved",
+    "prd-approve": "PRD version approved",
+    "prd-withdraw": "Approval of a PRD withdrawn",
+    "prd-delete": "PRD deleted",
+    "prd-archive": "PRD archived",
+    "prd-restore": "PRD restored from the archive",
+    "prd-not-saved": "PRD decision not made: it could not be saved",
+    "prd-refused reason=csrf": "PRD form refused: it had expired",
+    "prd-refused reason=malformed":
+        "PRD form refused: it was not complete, not valid or changed nothing",
+    "prd-refused reason=changed": "PRD form refused: the PRD had changed",
+    "prd-refused reason=not-saved": "PRD form refused: it could not be saved",
     "codehardener-scan-start": "Scan asked for from the dashboard",
     "codehardener-scan-not-started": "Scan not started: Code hardener refused it or was not "
                                      "reachable",
@@ -72,7 +86,8 @@ WORDS = {
                                                      "time",
 }
 _LINE = re.compile(rf"([0-9TZ:-]{{20}}) {SERVICE} ([a-z-]+(?: reason=[a-z-]+)?)"
-                   r"(?: id=[0-9a-f]{32} by=[A-Za-z0-9_-]{22})? ip=\S+")
+                   r"(?: id=([0-9a-f]{32})(?: version=[0-9]{1,3} sha256=[0-9a-f]{64})?"
+                   r" by=[A-Za-z0-9_-]{22})? ip=\S+")
 # What this app cannot read at all in this release, and where to look instead.
 UNREAD = (
     ("Event router", "Not connected",
@@ -91,13 +106,21 @@ def cut(text: str) -> str:
 def audit_rows(audit_log: str) -> list[dict]:
     """The audit log's lines but the decisions, in plain words."""
     out = []
+    prds: dict[str, dict] = {}  # each PRD's newest decision
     for line in audit_log.splitlines()[-MAX_LINES:]:
         found = _LINE.fullmatch(line)
         at = iso_seconds(found[1]) if found else None
         if at is not None and found[2] in WORDS:
             source = (APPROVALS if found[2].startswith("approval-") else
-                      CODE_HARDENER if found[2].startswith("codehardener-") else DASHBOARD)
-            out.append({"at": at, "source": source, "text": WORDS[found[2]]})
+                      CODE_HARDENER if found[2].startswith("codehardener-") else
+                      PRD if found[2].startswith("prd-") else DASHBOARD)
+            row = {"at": at, "source": source, "text": WORDS[found[2]]}
+            if found[2] in VERSIONED:  # written before it takes effect
+                prds[found[3]] = row
+            elif found[2] == PRD_NOT_SAVED and found[3] in prds:
+                undone = prds.pop(found[3])
+                out = [r for r in out if r is not undone]
+            out.append(row)
     return out
 
 
