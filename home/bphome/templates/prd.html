@@ -1,49 +1,38 @@
-{# The PRD view (the owner's ruling W24: "Future developed tools should also be mocked up. That is
-   what a Demo is"): the tool as it will look, with fictional sample data, the same as the landing
-   page's PRD view (governance's landing/welcome.html), and labelled as a preview. Static: nothing
-   on it is read from a service, and nothing on it acts (its buttons are disabled). #}
+{# The PRD page (docs/design/prd-tool.md): every product requirements document the dashboard keeps,
+   and how one becomes a build. The titles and folders are typed text, shown as text. #}
 {% extends "base.html" %}
 {% block main %}
-<div class="preview-lead" data-view="{{ current }}"><p class="lead">Product requirements, drafted with an agent and approved by people.</p><span class="sample">{{ sample }}</span></div>
-<div class="grid">
-<section class="panel preview c5" data-panel="prd-documents" aria-labelledby="prd-documents-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="prd-documents-title">Requirements documents</h2><span class="sub push">3 documents</span></header>
-<ul class="rows">
-<li><span class="txt">Payments, rev. 3</span><span class="meta"><span class="chip">Approved</span></span></li>
-<li><span class="txt">Receipts, rev. 1</span><span class="meta"><span class="chip" data-kind="blue">Draft</span></span></li>
-<li><span class="txt">Accounts, rev. 2</span><span class="meta"><span class="chip" data-kind="hold">In review</span></span></li>
+<div class="prd-lead"><p class="lead">Write what should be built, approve one version, and let the Conductor build from it.</p>
+<nav class="picks" aria-label="Start a PRD"><a href="/prd?new=import">Import a Markdown file</a><a class="action" href="/prd?new=template">New PRD</a></nav></div>
+<div class="grid status">
+<section class="panel c8" aria-labelledby="prd-list-title">
+<header><h2 id="prd-list-title">Documents</h2>{% if docs %}<span class="sub push">{{ docs|length }}</span>{% endif %}</header>
+{% if damaged %}<p class="alert" role="alert">{{ damaged }} PRD{{ '' if damaged == 1 else 's' }} cannot be read: the record is damaged. Restore the dashboard's data from a backup.</p>{% endif %}
+{% if docs %}
+<ul class="prd-list">
+{% for d in docs %}
+<li><a href="/prd?id={{ d.id }}">{{ d.title }}</a>
+{% if d.state == "approved" %}<span class="chip">Version {{ d.approved.version }} approved</span>
+{% elif d.state == "changed" %}<span class="chip" data-kind="hold">Version {{ d.approved.version }} approved, version {{ d.latest.n }} is newer</span>
+{% else %}<span class="chip" data-kind="blue">Draft</span>{% endif %}
+<span class="sub">/work/{{ d.folder }}, version {{ d.latest.n }}, saved {{ d.latest.saved[:16]|replace("T", " ") }} UTC</span></li>
+{% endfor %}
 </ul>
-<h3 class="pv-h">Linked design screens</h3>
-<ul class="rows">
-<li><span class="src">Payments</span><span class="txt">Card details</span><span class="meta"><span class="chip">Approved</span></span></li>
-<li><span class="src">Payments</span><span class="txt">3-D Secure</span><span class="meta"><span class="chip">Approved</span></span></li>
-<li><span class="src">Payments</span><span class="txt">Card declined</span><span class="meta"><span class="chip" data-kind="hold">In review</span></span></li>
-<li><span class="src">Receipts</span><span class="txt">Order paid</span><span class="meta"><span class="chip" data-kind="blue">Draft</span></span></li>
-</ul>
+{% elif not damaged %}
+<div class="empty"><strong>No PRD yet</strong><p>Start from the template, which has every section the Conductor reads, or import a Markdown file you already have.</p></div>
+{% endif %}
+{% if archived %}
+<details class="tbl"><summary>Archived ({{ archived|length }})</summary>
+<ul>{% for d in archived %}<li><a href="/prd?id={{ d.id }}">{{ d.title }}</a> <span class="sub">/work/{{ d.folder }}, archived {{ d.archived[:16]|replace("T", " ") }} UTC</span></li>{% endfor %}</ul></details>
+{% endif %}
 </section>
-<section class="panel preview c7" data-panel="prd-receipts" aria-labelledby="prd-receipts-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="prd-receipts-title">Receipts, rev. 1</h2><span class="sub push">Draft · 8 requirements</span></header>
-<ul class="rows">
-<li><span class="src">R-1</span><span class="txt">Every paid order gets a receipt e-mail within a minute</span></li>
-<li><span class="src">R-2</span><span class="txt">The receipt lists items, tax and the payment method's last four digits</span></li>
-<li><span class="src">R-3</span><span class="txt">A customer can download the receipt as PDF from the order page</span></li>
-<li><span class="src">R-4</span><span class="txt">Refunds send an updated receipt</span></li>
-<li><span class="src">R-5</span><span class="txt">A receipt e-mail that bounces is sent once more, then shown on the order page</span></li>
-<li><span class="src">R-6</span><span class="txt">Every receipt shows the shop's tax number and address</span></li>
-<li><span class="src">R-7</span><span class="txt">Receipts are kept for seven years and then deleted</span></li>
-<li><span class="src">R-8</span><span class="txt">The e-mail has a plain-text part for mail clients that show no HTML</span></li>
-</ul>
-<p class="pill-row"><button type="button" class="btn" data-kind="go" disabled title="Preview">Send for review</button><button type="button" class="btn" disabled title="Preview">Ask the agent to tighten it</button></p>
-</section>
-<section class="panel preview c12" data-panel="prd-approvals" aria-labelledby="prd-approvals-title">
-<header><span class="dot" data-state="preview" aria-hidden="true"></span><h2 id="prd-approvals-title">Approval trail</h2><span class="sub push">Who signed off which revision, newest first</span></header>
-<ul class="rows">
-<li><span class="src">Product owner</span><span class="txt">Approved Payments, rev. 3</span><span class="when">1 h</span></li>
-<li><span class="src">Security lead</span><span class="txt">Approved Payments, rev. 3: card numbers never leave the processor</span><span class="when">2 h</span></li>
-<li><span class="src">Critic</span><span class="txt">Passed Payments, rev. 3 after two rounds</span><span class="when">3 h</span></li>
-<li><span class="src">Critic</span><span class="txt">Asked Accounts, rev. 2 to define when an account counts as inactive</span><span class="when">yesterday</span></li>
-<li><span class="src">Product owner</span><span class="txt">Sent Accounts, rev. 2 for review</span><span class="when">2 days</span></li>
-</ul>
+<section class="panel c4" aria-labelledby="prd-how-title">
+<header><h2 id="prd-how-title">From a PRD to a build</h2></header>
+<ol class="prd-steps">
+<li><b>Write.</b> Every save is a version, and a version never changes.</li>
+<li><b>Approve.</b> You approve one version, bound to its SHA-256. A later edit is a new version that is not approved.</li>
+<li><b>Build.</b> In the Terminal, <code>bp-prd</code> places the approved version in the project, and the Conductor starts from that file.</li>
+</ol>
 </section>
 </div>
 {% endblock %}

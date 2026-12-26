@@ -24,10 +24,11 @@ TEMPLATES = REPO_ROOT / "home" / "bphome" / "templates"
 LABEL = "Preview · sample data"
 # Every template that draws a preview, named here so none is missed.
 # Code hardener is no preview since the owner's ruling of 2026-11-30: its view and panel show
-# Code Hardener's own summary (tests/unit/test_bphome_codehardener.py).
+# Code Hardener's own summary (tests/unit/test_bphome_codehardener.py). PRD is a tool of its own
+# (tests/unit/test_bphome_prd_page.py).
 # Economics, the activity feed and the System view show what is recorded, or say what is not
 # connected (test_bphome_economics.py, test_bphome_activity.py).
-PREVIEW_TEMPLATES = ("prd.html", "design.html")
+PREVIEW_TEMPLATES = ("design.html",)
 BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
                     r'title="Preview">[^<]+</button>')
 # What the views said before W24; none of it may remain on a mocked view.
@@ -36,17 +37,12 @@ OLD_WORDS = ("Not built yet", "Release two", "Not connected in this build",
              "This tool is planned next", "This is part of release two")
 # A few lines of each view's sample data, as the landing page has them.
 SAMPLES = {
-    "/prd": ("Requirements documents", "Payments, rev. 3", "Receipts, rev. 1", "Accounts, rev. 2",
-             "Draft · 8 requirements", "Every paid order gets a receipt e-mail within a minute",
-             "Refunds send an updated receipt", "Send for review", "Approval trail",
-             "Linked design screens"),
     "/design": ("Card details", "3-D Secure", "Card declined", "Order paid",
                 "Review of “Card declined”", "Critic",
                 "The retry message should say the card was not charged", "Components"),
 }
 # (view, panel): the count its header states, which is the number of rows its first list has.
-COUNTS = {("/prd", "prd-documents"): 3, ("/prd", "prd-receipts"): 8,
-          ("/design", "design-review"): 3, ("/design", "design-components"): 4}
+COUNTS = {("/design", "design-review"): 3, ("/design", "design-components"): 4}
 
 
 def panel_of(page: str, key: str) -> str:
@@ -169,7 +165,7 @@ def test_every_grid_span_a_preview_uses_is_defined():
 
 
 def test_no_sample_data_is_left_outside_the_two_previews(home):
-    """Only PRD and Design are mocked up. Every other page shows records, or says what is not
+    """Only Design is mocked up. Every other page shows records, or says what is not
     connected: no preview label, no preview panel."""
     client, collector, _, _ = home
     run_round(collector)

@@ -1,5 +1,5 @@
-"""Cross-site request forgery checks and the form parser for /setup, /login and /logout
-(Milestone 3 spec 2.3, "CSRF").
+"""Cross-site request forgery checks and the form parser of every form post
+(app.FORM_METHODS; Milestone 3 spec 2.3, "CSRF").
 
 A form post is accepted only when three things hold; the routes of a later slice answer
 403 "This form expired. Reload the page and try again." when any fails:
@@ -17,12 +17,13 @@ A form post is accepted only when three things hold; the routes of a later slice
    all, Sec-Fetch-Site: same-origin. A wrong Origin is never rescued by another header,
    and a header that arrives twice is refused.
 3. The body. Content-Type must be application/x-www-form-urlencoded (a charset=utf-8
-   parameter is allowed), the body at most 8 KiB of ASCII, parsed by urllib.parse.parse_qs
+   parameter is allowed), the body at most 8 KiB of ASCII (``limit``: only the PRD
+   editor's form may be larger, prdpage.MAX_FORM), parsed by urllib.parse.parse_qs
    with strict_parsing and at most 8 fields, each at most once and named. There is no
    multipart parser in the image, on purpose (no python-multipart).
 
 read_body reads a form's body whole or not at all: Content-Length must be there, once, a
-plain number of at most 8 KiB, and exactly that many bytes must arrive. Caddy relays the
+plain number within the limit, and exactly that many bytes must arrive. Caddy relays the
 start of a body it then refuses as too large (docs/base-images.md, "The gate"), so a body
 that ends short is never parsed.
 
@@ -96,7 +97,7 @@ MAX_FIELDS = 8
 FORM_TYPE = "application/x-www-form-urlencoded"
 
 WRONG_TYPE = "the form is not URL-encoded"
-TOO_LARGE = "the form is larger than 8 KiB"
+TOO_LARGE = "the form is too large"
 MALFORMED = "the form is malformed"
 REPEATED = "a form field is sent more than once"
 FORM_ERRORS = frozenset({WRONG_TYPE, TOO_LARGE, MALFORMED, REPEATED})
@@ -123,11 +124,12 @@ class BodyRefused(Exception):
         self.status = status
 
 
-_LENGTH = re.compile(rb"[0-9]{1,5}")
+_LENGTH = re.compile(rb"[0-9]{1,7}")
 
 
-async def read_body(headers: Iterable[tuple[bytes, bytes]], receive) -> bytes:
-    """The whole request body, at most MAX_BODY bytes. ``headers`` are the ASGI scope's
+async def read_body(headers: Iterable[tuple[bytes, bytes]], receive,
+                    limit: int = MAX_BODY) -> bytes:
+    """The whole request body, at most ``limit`` bytes. ``headers`` are the ASGI scope's
     pairs and ``receive`` its channel. BodyRefused before anything is read when the length
     is not declared once as a plain number or is too large, and after reading when the
     bytes that arrived are not exactly that many."""
@@ -137,9 +139,9 @@ async def read_body(headers: Iterable[tuple[bytes, bytes]], receive) -> bytes:
     if chunked or len(lengths) != 1 or not _LENGTH.fullmatch(lengths[0]):
         raise BodyRefused(400)
     length = int(lengths[0])
-    if length > MAX_BODY:
+    if length > limit:
         raise BodyRefused(413)
-    body = b""
+    body = bytearray()
     while True:
         message = await receive()
         if message["type"] != "http.request":  # the client went away: the body ended short
@@ -151,7 +153,7 @@ async def read_body(headers: Iterable[tuple[bytes, bytes]], receive) -> bytes:
             break
     if len(body) != length:
         raise BodyRefused(400)
-    return body
+    return bytes(body)
 
 
 def new_cookie() -> str:
@@ -296,13 +298,13 @@ def _is_form(content_type: object) -> bool:
     return parameter.strip().lower().replace(" ", "") in ("", "charset=utf-8")
 
 
-def parse_form(content_type: object, body: object) -> dict[str, str]:
+def parse_form(content_type: object, body: object, limit: int = MAX_BODY) -> dict[str, str]:
     """The fields of a URL-encoded form body, each name once; FormError otherwise."""
     if not _is_form(content_type):
         raise FormError(WRONG_TYPE)
     if type(body) is not bytes:
         raise FormError(MALFORMED)
-    if len(body) > MAX_BODY:
+    if len(body) > limit:
         raise FormError(TOO_LARGE)
     try:
         fields = urllib.parse.parse_qs(body.decode("ascii"), keep_blank_values=True,

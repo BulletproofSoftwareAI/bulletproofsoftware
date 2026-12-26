@@ -15,9 +15,10 @@ Checked on every page of the home app:
   - the theme switch keeps the choice across a reload (localStorage, no cookie) and the
     page follows the system setting until a choice is made;
   - the self-hosted fonts load; keyboard focus is visible;
-  - a paste on the Terminal page reaches the shell bracketed, its own markers stripped.
+  - a paste on the Terminal page reaches the shell bracketed, its own markers stripped;
+  - the PRD editor saves once however often Save is pressed, and keeps the typed text.
 
-Every probe (check, shots, setup) runs Chromium judging the front door's origin as a browser
+Every probe (check, shots, setup, prd) runs Chromium judging the front door's origin as a browser
 judges http://localhost:<port>, the one supported address (README.md:27;
 browser_probe.launch), and check proves it took (window.isSecureContext).
 """
@@ -337,6 +338,30 @@ def test_no_outside_requests(stack):
         assert base64.b64decode(png)[:8] == b"\x89PNG\r\n\x1a\n"
     assert out["requests"]
     assert [u for u in out["requests"] if not u.startswith(BASE + "/")] == []
+
+
+def check_prd(out: dict) -> None:
+    """Each save made one document and led to it, and no way of saving lost the typed text."""
+    for name in ("double", "slow", "up"):
+        assert out[name]["path"].startswith("/prd?id=") and out[name]["documents"] == 1, (name, out)
+    assert out["down"] == {"path": "/prd?new=import", "text": "# Shop\n\nLONG WORK\n",
+                           "documents": 0}, out
+    # After Back the editor is asked for again, or is the old one: then the save is refused as one
+    # over a newer version, and the text is there.
+    if out["back"]["path"] == "/prd/save":
+        assert out["back"]["text"] == "# Shop\n\nLONG WORK\nMORE\nAFTER BACK\n", out
+    else:
+        assert out["back"]["path"] == out["up"]["path"], out
+    assert out["locked"] == ["title", "folder", "note", "text"], out
+    for name, said in (("large", "256 KiB"), ("lines", "10,000 lines")):
+        assert out[name]["path"] == "/prd?new=import" and out[name]["kept"], out
+        assert said in out[name]["said"], out
+    assert out["warned"] == ["title", "folder", "note", "text"], out
+
+
+def test_a_prd_is_saved_once_and_its_text_is_never_lost(stack):
+    stack.wait_healthy()
+    check_prd(run_browser(stack, "prd", f"Browser {time.time_ns()}"))
 
 
 def test_qr_rendered_locally(stack_factory):

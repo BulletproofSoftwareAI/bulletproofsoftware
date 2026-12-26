@@ -1303,8 +1303,8 @@ def test_the_browser_that_loses_the_race_leaves_the_winner_s_ollama_address(fres
     gives way once while its body is read, as a real request does."""
     read_body, waiting = csrf.read_body, []
 
-    async def giving_way(headers, receive):
-        body = await read_body(headers, receive)
+    async def giving_way(headers, receive, *limit):
+        body = await read_body(headers, receive, *limit)
         waiting.append(1)
         await asyncio.sleep(0)
         return body

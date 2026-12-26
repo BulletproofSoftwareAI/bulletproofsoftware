@@ -39,26 +39,30 @@
 #                         whole stack's health (one line, no reasons) and the
 #                         stylesheet, script and fonts. GET and HEAD only (405
 #                         here otherwise).
-#      /setup, /login, /logout, /approvals/decide, /codehardener/scan
+#      /setup, /login, /logout, /approvals/decide, /codehardener/scan, /prd/approve,
+#      /prd/save
 #                         bphome, without asking first, and the only paths on
-#                         which a POST passes (GET, HEAD and POST; 405 here
+#                         which a POST passes (GET, HEAD and POST, on /prd/save
+#                         POST only; 405 here
 #                         otherwise): the setup page, the sign-in form and the
 #                         sign-out control (Task 3.2), an approval or a denial
-#                         of a governance request (Task 5.2) and the start of a
-#                         Code Hardener scan (both need a session, as sign-out
-#                         does). The home app checks each
-#                         post itself (origin, token, an 8 KiB body that
-#                         arrived whole) and asks for the session where one is
-#                         needed. A request body on these five paths is at
-#                         most 8 KB (413 above; request_body sits inside this
-#                         block and nowhere else). Caddy has relayed about
+#                         of a governance request (Task 5.2), the start of a
+#                         Code Hardener scan and the PRD page's two (these need
+#                         a session, as sign-out does). The home app checks each
+#                         post itself (origin, token, a body within its limit
+#                         that arrived whole) and asks for the session where
+#                         one is needed. A request body on these paths is at
+#                         most 8 KB (413 above; request_body sits inside these
+#                         blocks and nowhere else here), and on /prd/save, which
+#                         carries a document's whole text, at most 1 MB.
+#                         Caddy has relayed about
 #                         8000 bytes to the home app by the time it answers
 #                         413, so the home app never acts on a body it did
 #                         not read to the end. Caddy's path matcher ignores
 #                         case and merges slashes, so /SETUP or //static/x
-#                         also lands in these two blocks: the home app applies
+#                         also lands in these blocks: the home app applies
 #                         the same gate itself, on the exact path, answers
-#                         those 302, and takes a POST on the four exact paths
+#                         those 302, and takes a POST on the exact paths
 #                         only.
 #   6. /api/event-router/*, the keyed /api/a2a-gateway/ routes
 #                         the two token-only service APIs, for machine clients
@@ -279,13 +283,26 @@
 			}
 		}
 
-		@forms path /setup /login /logout /approvals/decide /codehardener/scan
+		@forms path /setup /login /logout /approvals/decide /codehardener/scan /prd/approve
 		handle @forms {
 			@other not method GET HEAD POST
 			header @other Allow "GET, HEAD, POST"
 			respond @other "method not allowed" 405
 			request_body {
 				max_size 8KB
+			}
+			reverse_proxy bphome:8180 {
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+		}
+
+		@prd_save path /prd/save
+		handle @prd_save {
+			@prd_not_post not method POST
+			header @prd_not_post Allow "POST"
+			respond @prd_not_post "method not allowed" 405
+			request_body {
+				max_size 1MB
 			}
 			reverse_proxy bphome:8180 {
 				header_up X-Bp-Client-Ip {remote_host}
