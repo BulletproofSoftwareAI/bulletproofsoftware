@@ -11,13 +11,14 @@ An approval is a file that the dashboard wrote, prd-<id>.json, in a volume this 
 read. It counts only when the dashboard's account owns it, it is one regular file, and its text has
 the SHA-256 it names. place writes docs/prd/<name>.md and docs/prd/<name>.approval.json as the
 user who runs it; it follows no link and keeps a copy that was edited here, or an approval.json
-that it did not write, unless --replace is given. check takes the id and the SHA-256 from the
-dashboard's page, never from the project: they and the file's name must be those of an approval
-that is still valid. It exits 0 only when the approval, the project's file and the Conductor's own record (prd_intake.sha256 in
-conductor-state.json) have that SHA-256. That is a comparison, not a proof: an agent can write
-conductor-state.json, and any program that runs as the Terminal's user can fake what the Terminal
-shows, for example with a function named bp-prd in the shell's profile. The dashboard's page is the
-place to trust for what is approved.
+that it did not write, unless --replace is given. The command it prints has the SHA-256, and the
+Conductor does not start from a file that differs from it. check takes the id and the SHA-256 from
+the dashboard's page, never from the project: they and the file's name must be those of an approval
+that is still valid. It exits 0 only when the approval, the project's file and the Conductor's own
+record (prd_intake.sha256 in conductor-state.json) have that SHA-256. That is a
+comparison, not a proof: an agent can write conductor-state.json, and any program that runs as the
+Terminal's user can fake what the Terminal shows, for example with a function named bp-prd in the
+shell's profile. The dashboard's page is the place to trust for what is approved.
 """
 
 import hashlib
@@ -211,7 +212,7 @@ def place(rid, sha256, replace, anyway):
         os.close(directory)
     print(f"Placed version {found['version']} in {here}/docs/prd/{text}\n"
           f"SHA-256 {sha256}\n\nStart Claude Code here and give it:\n"
-          f"/conductor-dev:conduct new --prd docs/prd/{text}")
+          f"/conductor-dev:conduct new --prd docs/prd/{text} --expect-sha256 {sha256}")
     return 0
 
 

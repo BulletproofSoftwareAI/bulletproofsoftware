@@ -2,7 +2,7 @@
 """bp-design: build from an approved design (docs/design/design-tool.md of the suite).
 
     bp-design place <id> <sha256> [--replace] [--here]   put the approved version in this project
-    bp-design check <id> <sha256> <file> [--here]        compare it with the project's files
+    bp-design check <id> <sha256> <file> [--here]        compare approval, files and Conductor
 
 The dashboard's Design page shows both commands ready to paste. Run them in the project's folder:
 the one that the design names, /work/<folder>. Any other folder is refused unless --here is given.
@@ -13,11 +13,14 @@ Its SHA-256 covers the text and every image. place writes docs/design/<name>.md,
 docs/design/<name>/ and docs/design/<name>.approval.json; it follows no link, keeps a file that was
 edited here, or an approval.json that it did not write, unless --replace is given, and takes away
 an image it placed that the approved version no longer has. One that was edited here stays, and
-place names it. check takes the id and the SHA-256 from the dashboard's page, never from the
-project: they and the file's name must be those of an approval that is still valid. It exits 0 only when the
-project has exactly the approved files. The Conductor records nothing about a design, so check
-cannot say what it read. Any program that runs as the Terminal's user can fake what the Terminal
-shows; the dashboard's page is the place to trust for what is approved.
+place names it. The command it prints has the SHA-256: the Conductor makes the same one from the
+text and the images, and does not start when it differs. check takes the id and the SHA-256 from the
+dashboard's page, never from the project: they and the file's name must be those of an approval
+that is still valid. It exits 0 only when the project has exactly the approved files and the
+Conductor's own record (approved_sources.design.sha256 in conductor-state.json) has that SHA-256.
+That is a comparison, not a proof: an agent can write conductor-state.json, and the record
+does not say whether an agent read the design. Any program that runs as the Terminal's user can
+fake what the Terminal shows; the dashboard's page is the place to trust for what is approved.
 """
 
 import base64
@@ -190,10 +193,14 @@ def place(rid, sha256, replace, anyway):
         # ascii: a file's name is whatever someone gave it, and it goes to a terminal.
         print("Kept, although not part of the approved version:")
         print("\n".join(f"  {ascii(f'docs/design/{name}/{n}')[1:-1]}" for n in left))
-        print("bp-design check names a difference until you move or delete "
-              f"{'it' if len(left) == 1 else 'them'}.")
-    print(f"SHA-256 {sha256}\n\nThe Conductor has no option for a design: name docs/design/{text} "
-          "in the\ndescription you start it with. The Design page shows the whole command.")
+        print("bp-design check names a difference, and the Conductor refuses the design, until you "
+              f"move or delete {'it' if len(left) == 1 else 'them'}.")
+    beside = f". The design's images are in docs/design/{name}/" if files else ""
+    print(f"SHA-256 {sha256}\n\nStart Claude Code here and give it, with your own words in place "
+          f"of the brackets:\n/conductor-dev:conduct new --design docs/design/{text} "
+          f"--expect-design-sha256 {sha256} <what to build>{beside}\n\n"
+          "To build from an approved PRD too, use the command on the Design page: it has the "
+          "design\nwith the PRD.")
     return 0
 
 
@@ -229,9 +236,24 @@ def check(rid, sha256, name, anyway):
     if wrong:
         print("In project different from the approved version:")
         print("\n".join(f"  {line}" for line in wrong))
+    else:
+        print("In project the same text and images")
+    state = read(prd.STATE, prd.MAX_STATE)
+    sources = fields_of(state).get("approved_sources") if state is not None else None
+    design = sources.get("design") if isinstance(sources, dict) else None
+    built = design.get("sha256") if isinstance(design, dict) else None
+    known = shaped("sha256", built)
+    print(f"Conductor  {built if known else 'nothing recorded'}")
+    if not known:
+        print(f"The Conductor has not recorded a design in this folder's {prd.STATE}. It does when "
+              "it\nis started with the command from the Design page.")
+    elif built != sha256:
+        print("The Conductor was started from another version than the approved one.")
+    if wrong or built != sha256:
         return 1
-    print("In project the same text and images.\n"
-          "The Conductor does not record which design it read, so this says nothing about it.")
+    print("All three are the same: the Conductor's record names the approved version. The "
+          f"record is\n{prd.STATE}, which an agent can write, so this is a comparison and not a "
+          "proof.\nIt does not say whether an agent read the design.")
     return 0
 
 

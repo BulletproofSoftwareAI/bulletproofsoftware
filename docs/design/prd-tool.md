@@ -60,7 +60,10 @@ the question was shown, its title and folder included, is asked about again.
 
 ## How the build is tied to the approved bytes
 
-`bp-prd place` checks the SHA-256 before it writes. The Conductor records the SHA-256 of the PRD
+`bp-prd place` checks the SHA-256 before it writes. The command that starts the Conductor has the
+same SHA-256 (`--expect-sha256`, since conductor-dev 1.10.0): when the file differs, the run does
+not start. The Conductor compares again when the run is resumed and before a release, and for the
+release the file must be committed. It also records the SHA-256 of the PRD
 that it read (`prd_intake.sha256` in `conductor-state.json`). `bp-prd check <id> <sha256> <file>`
 compares the three: the approval, the file in the project, and the Conductor's record, and ends
 with status 0 only when all three match.
@@ -70,8 +73,9 @@ can write every file. They and the file's name must all be those of an approval 
 valid; a withdrawn or replaced one fails.
 
 This is a comparison, not a proof. The Conductor's record is a file that an agent can write, so a
-match says what the record names and not what was built. The Conductor itself does not check an
-approval today, so a person can still start it from any file. The page says both.
+match says what the record names and not what was built. The Conductor compares the file with the
+SHA-256 it was given. It does not know who approved that, or whether the approval was withdrawn
+since, and without the option a person can still start it from any file.
 
 A program that runs as the Terminal's user can also fake what the Terminal shows, for example with
 a function named `bp-prd` in the shell's profile. No code in the workspace can fully prevent that.

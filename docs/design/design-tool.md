@@ -79,7 +79,9 @@ own, `/work/<folder>`, unless `--here` is added:
   `--replace`, and takes away an image that it placed and the approved version no longer has. Such
   an image that was edited in the project stays, and the command names it.
 - `bp-design check <id> <sha256> docs/design/<name>.md` ends with status 0 only when the project has
-  exactly the approved files. The id and the SHA-256 come from the page's command, never from the
+  exactly the approved files and the Conductor's record (`approved_sources.design.sha256` in
+  `conductor-state.json`) has the approved SHA-256. An agent can write that file, so this is a
+  comparison, not a proof. The id and the SHA-256 come from the page's command, never from the
   project, where an agent can write every file.
 
 A program that runs as the Terminal's user can fake what the Terminal shows. The dashboard's page is
@@ -87,10 +89,18 @@ the place to trust for what is approved.
 
 ## What the Conductor does with it
 
-The Conductor has no option for a design file. The page gives a command that names the file in the
-run's description and asks for the architect to read it before writing `.conductor/design.json`.
-Nothing checks that this happened: the Conductor does not check or record the approval, and an
-agent may read the file or not. Look at the architect's plan before you accept it.
+The page gives a command with the design's path and its approved SHA-256 (`--design` and
+`--expect-design-sha256`, since conductor-dev 1.10.0), and with those of the linked PRD when that is
+approved for the same folder. The Conductor makes the SHA-256 in the same way as the dashboard, from
+the text and all images (contract `bp-design/1`). When it differs, or when the images' folder holds
+another file, the run does not start. The Conductor writes the path and the SHA-256 to
+`conductor-state.json` (`approved_sources`) and compares again when the run is resumed and before a
+release. For the release the text and the images must be committed.
+
+It names the design and its images to the architect, but nothing records whether an agent read them,
+and nothing checks that the build meets the design. It does not know who approved the SHA-256 or
+whether the approval was withdrawn since. An agent can write its record. Look at the architect's
+plan before you accept it.
 
 `.conductor/design.json` holds the design gate's rules and tests. The state that the workspace
 exports to the dashboard names the run's gates and their results but not those rules. So the page

@@ -577,26 +577,50 @@ def test_a_decision_needs_the_origin_and_a_known_word(desk):
     assert not list(desk.handover.iterdir())
 
 
-def test_the_commands_name_the_design_and_claim_no_more_than_the_conductor_does(desk):
+def test_the_command_ties_the_run_to_the_approved_design_and_prd(desk):
     prd = desk.made(PRD, title="Shop PRD")
     rid = desk.design(prd=prd)
     assert "/conductor-dev:conduct" not in desk.page(f"?id={rid}")
     desk.act(rid, 1, desk.sha(rid))
     page = htmllib.unescape(desk.page(f"?id={rid}"))
+    assert desk.sha(rid) != hashlib.sha256(TEXT.encode()).hexdigest(), "not the text's alone"
     # The PRD is not approved: it is not in the command.
-    assert "/conductor-dev:conduct new <what to build>. The approved design is " \
-           "docs/design/shop-design.md. Have the architect" in page
-    sha = re.search(r'name="sha" value="([0-9a-f]{64})"', desk.get(f"?id={prd}"))[1]
+    assert ("<code>/conductor-dev:conduct new --design docs/design/shop-design.md "
+            f"--expect-design-sha256 {desk.sha(rid)} <what to build></code>") in page
+    sha = hashlib.sha256(PRD.encode()).hexdigest()
     desk.decide(prd, 1, sha)
+    page = htmllib.unescape(desk.page(f"?id={rid}"))
+    assert (f"<code>/conductor-dev:conduct new --prd docs/prd/shop-prd.md --expect-sha256 {sha} "
+            "--design docs/design/shop-design.md --expect-design-sha256 "
+            f"{desk.sha(rid)}</code>") in page
+
+
+def test_the_design_s_hash_in_the_command_is_the_one_that_covers_its_images(desk):
+    """The Conductor makes the hash as design.manifest() does, from the text and every image. The
+    SHA-256 of the text alone would be refused."""
+    rid = desk.design()
     desk.send(rid, ("a.png", png()))
     desk.act(rid, 2, desk.sha(rid))
     page = htmllib.unescape(desk.page(f"?id={rid}"))
-    assert f"bp-design place {rid} {desk.sha(rid)}</code>" in page
-    assert ("<code>/conductor-dev:conduct new --prd docs/prd/shop-prd.md The approved design is "
-            "docs/design/shop-design.md, with its images in docs/design/shop-design/. Have "
-            "the architect read it before writing .conductor/design.json.</code>") in page
-    assert "The Conductor has no option for a design file." in page
-    assert "it does not check or record the approval" in page
+    start = re.search(r"<code>(/conductor-dev:conduct new [^\n]*)</code>", page)[1]
+    alone = hashlib.sha256(TEXT.encode()).hexdigest()
+    manifest = f"bp-design/1\ntext {alone}\nimage {hashlib.sha256(png()).hexdigest()} a.png\n"
+    both = hashlib.sha256(manifest.encode()).hexdigest()
+    assert both == desk.sha(rid) != alone
+    assert start == ("/conductor-dev:conduct new --design docs/design/shop-design.md "
+                     f"--expect-design-sha256 {both} <what to build>. The design's images are in "
+                     "docs/design/shop-design/")
+
+
+def test_the_page_says_what_the_conductor_checks_and_what_it_does_not(desk):
+    rid = desk.design()
+    desk.act(rid, 1, desk.sha(rid))
+    page = words(desk.page(f"?id={rid}"))
+    assert "does not start when the text or an image differs" in page
+    assert "that is not part of the design stops it too" in page
+    assert "It does not know whether the approval still stands" in page
+    assert "nothing records whether an agent read the design" in page
+    assert "no option for a design" not in page and "does not check or record" not in page
 
 
 def test_a_comparison_shows_text_and_images(desk):

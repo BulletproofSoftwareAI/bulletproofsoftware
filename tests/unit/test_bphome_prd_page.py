@@ -379,16 +379,19 @@ def test_an_approval_binds_the_shown_bytes_and_hands_them_over(site):
     page = site.get(f"?id={rid}")
     assert (f"mkdir -p /work/shop &amp;&amp; cd /work/shop &amp;&amp; bp-prd place {rid} {SHA}"
             in page)
-    assert "/conductor-dev:conduct new --prd docs/prd/tea-shop.md" in page
+    assert ("<code>/conductor-dev:conduct new --prd docs/prd/tea-shop.md "
+            f"--expect-sha256 {SHA}</code>") in page
     assert f"cd /work/shop &amp;&amp; bp-prd check {rid} {SHA} docs/prd/tea-shop.md" in page
     assert "Approve version 1" not in page and "Withdraw the approval" in page
 
 
-def test_the_page_does_not_promise_a_check_the_conductor_does_not_make(site):
+def test_the_page_says_what_the_conductor_checks_and_what_it_does_not(site):
     rid = site.made()
     site.decide(rid)
     page = words(site.get(f"?id={rid}"))
-    assert "The Conductor does not check the approval itself" in page
+    assert "The Conductor does not start when the file has another SHA-256" in page
+    assert "It does not know whether the approval still stands" in page
+    assert "does not check the approval" not in page
     assert "This page cannot see the project's files" in page
     assert "the proof" not in page and "a file that an agent can write" in page
 

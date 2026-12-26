@@ -100,7 +100,8 @@ def test_place_writes_the_approved_bytes_and_their_record(desk, capsys):
     assert json.loads(Path(RECORD).read_text()) == {
         "schema": "bp-prd-approval/1", "id": doc.id, "version": 1, "sha256": sha(TEXT),
         "approved_at": doc.approved.at, "by": BY}
-    assert "/conductor-dev:conduct new --prd docs/prd/tea-shop.md" in capsys.readouterr().out
+    assert ("\n/conductor-dev:conduct new --prd docs/prd/tea-shop.md "
+            f"--expect-sha256 {sha(TEXT)}\n") in capsys.readouterr().out
     assert sorted(os.listdir("docs/prd")) == ["tea-shop.approval.json", "tea-shop.md"]
     assert desk.run("place", doc.id, sha(TEXT)) == 0, "twice is the same as once"
 

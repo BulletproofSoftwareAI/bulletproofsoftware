@@ -164,7 +164,8 @@ def commands(doc: Prd) -> dict | None:
     return {"path": path, "folder": folder,
             "place": f"mkdir -p {folder} && cd {folder} && bp-prd place {doc.id} "
                      f"{doc.approved.sha256}",
-            "start": f"/conductor-dev:conduct new --prd {path}",
+            "start": f"/conductor-dev:conduct new --prd {path} --expect-sha256 "
+                     f"{doc.approved.sha256}",
             "check": f"cd {folder} && bp-prd check {doc.id} {doc.approved.sha256} {path}"}
 
 

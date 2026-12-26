@@ -68,6 +68,11 @@ class Desk:
     def check(self, doc, file=None) -> int:
         return self.run("check", doc.id, doc.approved.sha256, file or PLACED)
 
+    def recorded(self, digest):
+        """What the Conductor writes at the start of a run (its docs/APPROVED-SOURCES.md)."""
+        (self.project / "conductor-state.json").write_text(json.dumps(
+            {"approved_sources": {"design": {"path": PLACED, "sha256": digest}}}))
+
     def file(self, doc) -> Path:
         return self.handover / f"design-{doc.id}.json"
 
@@ -101,16 +106,56 @@ def test_place_writes_the_text_the_images_and_their_record(desk, capsys):
         "bp-design-approval/1", doc.id, 2, doc.approved.sha256)
     assert sorted(record["images"]) == ["card.jpg", "login.png"]
     out = capsys.readouterr().out
-    assert "2 images" in out and "The Conductor has no option for a design" in out
+    assert "2 images" in out and "design\nwith the PRD" in out
+    assert (f"\n/conductor-dev:conduct new --design {PLACED} --expect-design-sha256 "
+            f"{doc.approved.sha256} <what to build>. The design's images are in "
+            "docs/design/tea-shop/\n") in out
     assert desk.place(doc) == 0, "twice is the same as once"
+
+
+def test_check_compares_the_approval_the_files_and_the_conductor_s_record(desk, capsys):
+    doc = desk.approved(LOGIN)
+    desk.place(doc)
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    out = capsys.readouterr().out
+    assert "Conductor  nothing recorded" in out and "the same text and images" in out
+    desk.recorded(doc.approved.sha256)
     assert desk.check(doc) == 0
-    assert "does not record which design it read" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert f"Conductor  {doc.approved.sha256}" in out and "not a proof" in out
+    # The hash of the text alone is not the design's.
+    desk.recorded(doc.versions[-1].text)
+    assert desk.check(doc) == 1
+    assert "started from another version" in capsys.readouterr().out
+    desk.recorded(doc.approved.sha256)
+    Path(IMAGE).write_text("x")
+    assert desk.check(doc) == 1
+    assert "login.png has other bytes" in capsys.readouterr().out
 
 
-def test_a_design_without_images_makes_no_folder(desk):
+@pytest.mark.parametrize("state", ["", "[]", "{", '{"approved_sources": 5}',
+                                   '{"approved_sources": {"design": []}}',
+                                   '{"approved_sources": {"design": {"sha256": "\\u001b[31m"}}}',
+                                   '{"approved_sources": {"prd": {"sha256": "x"}}}'])
+def test_a_state_file_without_a_design_s_hash_is_nothing_recorded(desk, capsys, state):
+    doc = desk.approved()
+    desk.place(doc)
+    Path("conductor-state.json").write_text(state)
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    out = capsys.readouterr().out
+    assert "Conductor  nothing recorded" in out and "\x1b" not in out
+
+
+def test_a_design_without_images_makes_no_folder(desk, capsys):
     doc = desk.approved()
     assert desk.place(doc) == 0
     assert sorted(os.listdir("docs/design")) == ["tea-shop.approval.json", "tea-shop.md"]
+    out = capsys.readouterr().out
+    assert f"--expect-design-sha256 {doc.approved.sha256} <what to build>\n" in out
+    assert doc.approved.sha256 != doc.versions[-1].text and "images are in" not in out
+    desk.recorded(doc.approved.sha256)
     assert desk.check(doc) == 0
 
 
@@ -124,6 +169,7 @@ def test_a_newer_approval_replaces_and_removes_what_it_placed(desk, capsys):
     assert "b.jpg is missing" in capsys.readouterr().out
     assert desk.place(newer) == 0
     assert os.listdir("docs/design/tea-shop") == ["b.jpg"]
+    desk.recorded(newer.approved.sha256)
     assert desk.check(newer) == 0
 
 
@@ -156,7 +202,7 @@ def test_an_image_edited_here_is_not_removed(desk, capsys):
         assert desk.place(doc) == 0
         out = capsys.readouterr().out
         assert "docs/design/tea-shop/login.png" in out and "not part of the approved version" in out
-        assert "bp-design check" in out
+        assert "bp-design check" in out and "the Conductor refuses the design" in out
     assert Path(IMAGE).read_text() == "mine\n"
     assert desk.check(doc) == 1
     assert "also has 'login.png', which is not approved" in capsys.readouterr().out
@@ -279,6 +325,7 @@ def test_check_believes_the_command_and_never_the_project_s_record(desk, capsys)
     assert "tea-shop.md has other bytes" in capsys.readouterr().out
     assert desk.check(other) == 1, "that approval is for another file"
     assert "docs/design/cups.md" in capsys.readouterr().err
+    desk.recorded(other.approved.sha256)
     assert desk.check(other, "docs/design/cups.md") == 0
     assert desk.run("check", doc.id, "0" * 64, PLACED) == 1
 

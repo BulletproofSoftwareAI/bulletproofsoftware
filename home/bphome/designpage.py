@@ -218,10 +218,13 @@ def commands(doc: Design, linked: dict | None) -> dict | None:
     ready = prd is not None and prd.approved is not None and prd.archived is None \
         and prd.folder == doc.folder
     images = doc.versions[doc.approved.version - 1].images
-    said = f"The approved design is {path}" + (
-        f", with its images in docs/design/{doc.name}/" if images else "")
-    start = (f"--prd docs/prd/{prd.name}.md " if ready else "<what to build>. ") + (
-        f"{said}. Have the architect read it before writing .conductor/design.json.")
+    # The Conductor reads its options only before the description, all on one line. Its hash of a
+    # design is manifest()'s, the approved one: the SHA-256 of the text alone would be refused.
+    start = f"--prd docs/prd/{prd.name}.md --expect-sha256 {prd.approved.sha256} " if ready else ""
+    start += f"--design {path} --expect-design-sha256 {doc.approved.sha256}"
+    start += "" if ready else " <what to build>"
+    if images:
+        start += f"{'' if ready else '.'} The design's images are in docs/design/{doc.name}/"
     return {"path": path, "folder": folder, "prd": prd.name if ready else "",
             "images": f"docs/design/{doc.name}/" if images else "",
             "place": f"mkdir -p {folder} && cd {folder} && bp-design place {doc.id} "
