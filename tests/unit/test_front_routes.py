@@ -92,10 +92,11 @@ def ask(uri: str) -> list[str]:
 # prefix with the suite's cookie and its own bearer token. The sign-in question gets neither
 # the Authorization header nor anything else of the broker's; the broker gets no Cookie and
 # sends no Set-Cookie back; every answer is no-store and nosniff. GET only, on exactly the
-# console's files and the read paths the console calls (one segment for a record or an
-# escalation id, anything else 404); POST only to the two console sign-in records, with an
-# Origin of this host over http or https and at most 8 KB; every other method 403 with the
-# command line to use instead. At most 16 connections to the broker's relay at once (it has
+# console's files and the read paths the console calls (one segment for a record id, anything
+# else 404, escalations included), with a limit of at most 1000 (400) and a query of at most
+# 2048 bytes (414); POST only to the two
+# console sign-in records, with an Origin of exactly this request's scheme, host and port and at
+# most 8 KB; every other method 403 with the command line to use instead. At most 16 connections to the broker's relay at once (it has
 # 256, shared with a2a-gateway's decisions). tests/container/test_authz_broker.py checks it
 # through the stack.
 AUTHZ_READS = (r"^/authz/(console/([a-z0-9][a-z0-9_-]{0,63}\.(html|css|js|svg|png|ico|woff2))?"
@@ -109,6 +110,18 @@ AUTHZ_FOREIGN = ('expression `{http.request.header.Origin} != {http.request.sche
                  '"same-origin"])`')
 AUTHZ_READ_ONLY = ('`{"detail":"the console behind the front door is read-only","cli":"docker compose '
                    'exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>"}`')
+# The console shows an answer's "detail" (console.js, call), so the sign-in page says why.
+AUTHZ_FOREIGN_HINT = ('`{"detail":"forbidden origin: the console takes a sign-in only from its own page, '
+                      'over the scheme the stack itself is reached on. Behind a proxy that ends TLS '
+                      '(https in the browser, http to the stack) it is refused: open the stack\'s own '
+                      'http address (docs/trust.md)."}`')
+# The console asks for 500 and 1000 records; the broker alone would allow 10000 on a replay,
+# and the 16 connections are shared. Two limits join with a comma, so they fail too.
+AUTHZ_BIG = ('expression `!({http.request.uri.query.limit} == "" || '
+             '{http.request.uri.query.limit}.matches("^([0-9]{1,3}|1000)$"))`')
+# Go's parser gives up on more than 10,000 parameters and Caddy then sees no limit at all, while
+# the broker still reads it; so a query longer than any the console sends is refused first.
+AUTHZ_LONG = "expression `size({http.request.uri.query}) > 2048`"
 AUTHZ = [
     "forward_auth bphome:8180 {", "uri /auth/check", "header_up X-Bp-Client-Ip {remote_host}",
     "header_up -Authorization", "}",
@@ -120,8 +133,15 @@ AUTHZ = [
     "redir @authz_bare /authz/console/ 308",
     "@authz_unknown {", "method GET", f"not path_regexp {AUTHZ_READS}", "}",
     'respond @authz_unknown "not found" 404',
+    f"@authz_long {AUTHZ_LONG}",
+    "header @authz_long Content-Type application/json",
+    'respond @authz_long `{"detail":"the query is longer than 2048 bytes"}` 414',
+    f"@authz_big {AUTHZ_BIG}",
+    "header @authz_big Content-Type application/json",
+    'respond @authz_big `{"detail":"limit must be a number up to 1000"}` 400',
     "@authz_foreign {", "method POST", AUTHZ_FOREIGN, "}",
-    'respond @authz_foreign "forbidden origin" 403',
+    "header @authz_foreign Content-Type application/json",
+    f"respond @authz_foreign {AUTHZ_FOREIGN_HINT} 403",
     "@authz_tokenless path_regexp ^/authz/(console/.*|health)$",
     "request_header @authz_tokenless -Authorization",
     *BODY_LIMIT,
@@ -307,7 +327,7 @@ def test_every_request_goes_through_the_gate_in_order():
         ('respond @auth "Not found" 404', []),
         ("@open path /healthz /static/*", []),
         ("handle @open {", [*READ_ONLY, *TO_HOME]),
-        ("@forms path /setup /login /logout /approvals/decide /prd/approve", []),
+        ("@forms path /setup /login /logout /approvals/decide /codehardener/scan /prd/approve", []),
         ("handle @forms {", [*FORMS, *BODY_LIMIT, *TO_HOME]),
         ("@prd_save path /prd/save", []),
         ("handle @prd_save {", [*PRD_SAVE, *TO_HOME]),
@@ -347,13 +367,14 @@ def test_the_open_paths_are_the_gate_s_own():
              for path in first.split()[2:]]
     opened = read_only + forms
     assert set(forms) == set(home_gate.FORM_PATHS) == set(home_app.FORM_METHODS)
-    # /logout, (Task 5.2) /approvals/decide and the PRD page's two need a session; the app asks
-    # for it.
-    signed_in = {"/logout", "/approvals/decide", "/prd/save", "/prd/approve"}
+    # /logout, (Task 5.2) /approvals/decide, /codehardener/scan and the PRD page's two need a
+    # session; the app asks for it.
+    signed_in = {"/logout", "/approvals/decide", "/codehardener/scan", "/prd/save", "/prd/approve"}
     assert set(opened) - signed_in == (
         set(home_gate.OPEN_PATHS) - {home_app.HEALTH_ROUTE}) | {"/static/*"}
     assert "/logout" not in home_gate.OPEN_PATHS, "sign-out needs the session it ends"
     assert "/approvals/decide" not in home_gate.OPEN_PATHS, "a decision needs a session"
+    assert "/codehardener/scan" not in home_gate.OPEN_PATHS, "a scan needs a session"
     assert home_gate.STATIC_PREFIX == "/static/"
     assert not signed_in & set(home_gate.OPEN_PATHS)
     # POST passes in the forms' two blocks only; every other block that reaches the home app is GET
@@ -382,8 +403,8 @@ def test_the_body_limit_covers_the_form_paths_only():
     limited = [first for first, inner in rows
                if first.startswith("request_body") or "request_body {" in inner]
     # W12: and memory's search, at most 64 KB, inside its own frame route; DEC-17 (a): and the
-    # broker's two admin writes, at most 8 KB, inside its API route (the broker reads a body
-    # before it checks the token, and it refuses both writes).
+    # broker console's two sign-in records, at most 8 KB, inside its route (the broker reads a
+    # body before it checks the token).
     # And the PRD editor's form, at most 1 MB: the home app reads at most MAX_FORM of it.
     assert limited == ["handle @forms {", "handle @prd_save {", "route @authz {",
                        "route @memory_frame {"], limited
@@ -824,7 +845,8 @@ def test_the_authz_broker_console_is_read_only():
              "\t\t\t}\n\t\t\theader {"),
             ("\t\t\t\t-Set-Cookie\n", ""),
             ("\t\t\t\tCache-Control no-store\n", ""),
-            ("\t\t\trespond @authz_foreign \"forbidden origin\" 403\n", ""),
+            (f"\t\t\trespond @authz_foreign {AUTHZ_FOREIGN_HINT} 403\n", ""),
+            ("{1,3}|1000)", "{1,3}|10000)"),
             ("\t\t\trequest_header @authz_tokenless -Authorization\n", ""),
             ("{http.request.scheme} + ", '"http" + '),
             ("\t\t\t\t\tpath_regexp ^/authz/v1/console/(signin|signout)$\n",

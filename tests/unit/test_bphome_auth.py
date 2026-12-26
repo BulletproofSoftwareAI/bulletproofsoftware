@@ -672,7 +672,12 @@ ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset",
                 "prd-saved", "prd-approve", "prd-withdraw", "prd-not-saved",
                 "prd-delete", "prd-archive", "prd-restore",
                 "prd-refused reason=csrf", "prd-refused reason=malformed",
-                "prd-refused reason=changed", "prd-refused reason=not-saved"}
+                "prd-refused reason=changed", "prd-refused reason=not-saved",
+                # The Code hardener view: a scan asked for, and what became of it.
+                "codehardener-scan-start", "codehardener-scan-not-started",
+                "codehardener-scan-not-confirmed", "codehardener-scan-refused reason=csrf",
+                "codehardener-scan-refused reason=malformed",
+                "codehardener-scan-refused reason=rate-limited"}
 REQUEST_ID = "0123456789abcdef0123456789abcdef"
 ADMIN_ID = "EXAMPLE-admin-id-22chr"
 STAMP = "2027-01-15T08:00:00Z"  # NOW
@@ -711,7 +716,7 @@ def test_audit_takes_only_the_fixed_events(data, capsys):
     assert audit.EVENTS == SPEC_EVENTS | ADDED_EVENTS
     log = Audit(data)
     for event in sorted(audit.EVENTS):
-        if event in audit.DECISIONS:   # Task 5.2: the line names the request and the admin
+        if event in audit.NAMED:   # Task 5.2: the line names the request and the admin
             what, more = "", {}
             if event in audit.VERSIONED:   # and the PRD's version, with its SHA-256
                 more = {"version": 12, "sha256": "ab" * 32}

@@ -9,9 +9,13 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 - The dashboard's PRD page is a tool now, no longer a preview. You write a product requirements document from a template or import a Markdown file, see it rendered while you write, and every save is a version that never changes. You approve one version; the approval holds for exactly those bytes (SHA-256), and a later edit is a new version that is not approved. The page can compare any version with the approved one, and points out hidden comments and invisible characters. A PRD that was never approved can be deleted; one that was approved is archived with its history and can be restored.
 - A new command in the Terminal, `bp-prd`, writes the approved version into the project as `docs/prd/<name>.md`, and `bp-prd check` compares the approval, the project's file and what the Conductor's state file says it read. That is a comparison, not a proof: an agent can write the state file, and a program in the Terminal can fake what the Terminal shows. The dashboard's page is the place to trust for what is approved. The page gives the commands to paste. The dashboard still cannot read or write your projects, and the Conductor itself does not check the approval yet. `docs/design/prd-tool.md` has the details.
+- **Economics, Activity and System show real data only.** Economics adds up the recorded tokens and their API-equivalent value, which is not a bill. Nothing in this release sends those records yet, so a new install says "Not connected" and how to see a run's tokens. Activity lists sign-ins, approvals, project changes, new memories and scans, each with its time. System shows the version of each service that reports one.
+- The Project page says when a run is paused at its token cap, with the command that goes on, and lists each open finding that blocks the release.
 - The dashboard's Project page shows the status of the current project: how much is complete (by estimated hours, or by tasks where there are no estimates), the likely finish, what waits for whom, blockers, progress over time, completion by area, a timeline, decisions, recent events and releases. The page only shows; decisions are still answered in the terminal.
 - New optional fields in `conductor-state.json` for tasks (estimate, start and finish times, what blocks them, whom they wait for), decisions and releases, and an optional `project-plan.json` beside it for tasks and estimates kept outside the conductor. The format is in `docs/project-status-data.md`. Older state files work unchanged.
 - The dashboard keeps one total per day and the recent events of up to eight projects on its own volume, for the progress chart and the forecast. The history starts when the new version first sees a project.
+- The dashboard's Code hardener page is now a tool. Choose a project and a kind of scan and start it, follow it to its result, filter its findings by severity, and open one to read its description, file and line, evidence and suggested fix. A failed scan says why and what to do. If you installed Code Hardener with an earlier version, run `sh codehardener-setup.sh` again in the install folder: the dashboard's old key may only read, and this replaces it with one that can also start scans. A scan that no tool finished reads "not measured", not 0 findings, and a result too large to show says so and still lists its findings.
+- **`bpc`, the compliance command, works in the terminal without a download.** `bpc report` and `bpc dossier` run there, also for the conductor. The compliance plugin still records no events by itself: the terminal has no connection to the suite's compliance server.
 
 ### Changed
 
@@ -38,6 +42,9 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 - Terminal page: marked text no longer stays marked when you type or paste.
 - Terminal page: the screen gets shorter again after the window was tall, and it follows the last size when you drag the window.
+- Release page: a release is refused when its changelog section is there twice, has an impossible date or holds only a comment, and a code block no longer cuts the section short.
+- Agent authorization console: a refused sign-in now says why, for example behind a proxy that ends TLS. The overview names the command that prints the console token.
+- Agent authorization console: the front door refuses a read that asks for more than 1000 records, or whose query is longer than 2048 bytes.
 
 ### Good to know
 

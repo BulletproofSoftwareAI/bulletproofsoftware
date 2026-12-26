@@ -39,14 +39,16 @@
 #                         whole stack's health (one line, no reasons) and the
 #                         stylesheet, script and fonts. GET and HEAD only (405
 #                         here otherwise).
-#      /setup, /login, /logout, /approvals/decide, /prd/approve, /prd/save
+#      /setup, /login, /logout, /approvals/decide, /codehardener/scan, /prd/approve,
+#      /prd/save
 #                         bphome, without asking first, and the only paths on
-#                         which a POST passes (GET, HEAD and POST; 405 here
+#                         which a POST passes (GET, HEAD and POST, on /prd/save
+#                         POST only; 405 here
 #                         otherwise): the setup page, the sign-in form and the
-#                         sign-out control (Task 3.2), and an approval or a
-#                         denial of a governance request (Task 5.2: a session
-#                         is needed, as for sign-out), and the PRD page's two
-#                         (a session is needed too). The home app checks each
+#                         sign-out control (Task 3.2), an approval or a denial
+#                         of a governance request (Task 5.2), the start of a
+#                         Code Hardener scan and the PRD page's two (these need
+#                         a session, as sign-out does). The home app checks each
 #                         post itself (origin, token, a body within its limit
 #                         that arrived whole) and asks for the session where
 #                         one is needed. A request body on these paths is at
@@ -132,10 +134,13 @@
 #                         token, the read-only console token (auditor). GET only,
 #                         on exactly the console's files and the read paths it
 #                         calls (one segment for a record id; any other GET 404,
-#                         the ledger export and escalations included); POST only
+#                         the ledger export and escalations included), with no
+#                         limit in the query above 1000 (400; the console asks
+#                         for 1000 at most); POST only
 #                         to exactly /authz/v1/console/signin and signout, with
 #                         one Origin, exactly this request's scheme, host and
-#                         port, and no Sec-Fetch-Site but same-origin (403),
+#                         port, and no Sec-Fetch-Site but same-origin (403, with
+#                         the reason the console shows),
 #                         and at most 8 KB (413); every other
 #                         method or write is answered here, 403 with the command
 #                         line to use, and never reaches the broker. The page,
@@ -278,7 +283,7 @@
 			}
 		}
 
-		@forms path /setup /login /logout /approvals/decide /prd/approve
+		@forms path /setup /login /logout /approvals/decide /codehardener/scan /prd/approve
 		handle @forms {
 			@other not method GET HEAD POST
 			header @other Allow "GET, HEAD, POST"
@@ -402,11 +407,18 @@
 				not path_regexp ^/authz/(console/([a-z0-9][a-z0-9_-]{0,63}\.(html|css|js|svg|png|ico|woff2))?|health|v1/(whoami|policy|stats|spend|freezes|peps|tokens|ledger/verify|feed|replay|federation/quarantine)|v1/records/[A-Za-z0-9_-]{1,64})$
 			}
 			respond @authz_unknown "not found" 404
+			@authz_long expression `size({http.request.uri.query}) > 2048`
+			header @authz_long Content-Type application/json
+			respond @authz_long `{"detail":"the query is longer than 2048 bytes"}` 414
+			@authz_big expression `!({http.request.uri.query.limit} == "" || {http.request.uri.query.limit}.matches("^([0-9]{1,3}|1000)$"))`
+			header @authz_big Content-Type application/json
+			respond @authz_big `{"detail":"limit must be a number up to 1000"}` 400
 			@authz_foreign {
 				method POST
 				expression `{http.request.header.Origin} != {http.request.scheme} + "://" + {http.request.hostport} || !({http.request.header.Sec-Fetch-Site} in ["", "same-origin"])`
 			}
-			respond @authz_foreign "forbidden origin" 403
+			header @authz_foreign Content-Type application/json
+			respond @authz_foreign `{"detail":"forbidden origin: the console takes a sign-in only from its own page, over the scheme the stack itself is reached on. Behind a proxy that ends TLS (https in the browser, http to the stack) it is refused: open the stack's own http address (docs/trust.md)."}` 403
 			@authz_tokenless path_regexp ^/authz/(console/.*|health)$
 			request_header @authz_tokenless -Authorization
 			request_body {

@@ -204,7 +204,44 @@ def test_the_light_is_outside_the_stack():
     assert (codehardener.HOST, codehardener.PORT) == ("codehardener", 4000)
     assert codehardener.CALL_S <= 3
     assert "/codehardener" not in home_app.PREVIEWS
-    assert "codehardener" not in home_app.PANEL_PREVIEWS
+
+
+ZERO = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}
+
+
+@pytest.mark.parametrize("change, said", [
+    ({"status": "completed", "qualityLevel": "good"}, "0 open findings"),
+    ({"status": "completed", "qualityLevel": "unknown"}, "findings not measured"),
+    ({"status": "completed", "qualityLevel": None}, "findings not measured"),
+    ({"status": "completed", "qualityLevel": None, "findingsCount": {**ZERO, "high": 2}},
+     "2 open findings"),
+    ({"status": "running"}, ""), ({"status": "queued"}, ""), ({"status": "pending"}, ""),
+    ({"status": "failed"}, ""), ({"status": "cancelled"}, ""), ({"status": "paused"}, ""),
+    ({"status": "failed", "findingsCount": {**ZERO, "high": 2}}, "")])
+def test_only_a_completed_scan_has_a_count_and_no_tool_is_not_measured(change, said):
+    """Code Hardener's summary sends 0 for every scan. Its verdict on one in which no tool
+    finished is "unknown"."""
+    doc = copy.deepcopy(SUMMARY)
+    doc["data"]["recentScans"] = [{**doc["data"]["recentScans"][0], "findingsCount": ZERO,
+                                   **change}]
+    assert codehardener.normalize(doc, [])["scans"][0]["findings"] == said
+
+
+def test_open_findings_nobody_measured_are_not_zero(secrets_dir, api):
+    """No completed scan, or one in which no tool finished: the verdict is "unknown"."""
+    port, answers = api
+    data = answers[SUMMARY_PATH][1]["data"]
+    data.update(qualityScoreLevel="unknown", openFindings={**ZERO, "total": 0})
+    home = Home(secrets_dir, port)
+    home.round()
+    view, panel = text_of(home.view()), text_of(home.panel())
+    assert "Open findings not measured" in view and "findings not measured" in panel
+    assert "0 Critical" not in view and "0 Critical" not in panel
+    assert "0 open findings" not in view + panel + home.light().reason
+    data["qualityScoreLevel"] = "good"
+    home.round()
+    assert "0 Critical" in text_of(home.view())
+    assert "0 open findings" in text_of(home.panel())
 
 
 def test_live_shows_code_hardener_s_own_figures_and_newest_scans(secrets_dir, api, capsys):
@@ -224,12 +261,13 @@ def test_live_shows_code_hardener_s_own_figures_and_newest_scans(secrets_dir, ap
                  "Open findings 41 2 informational", "1 Critical", "4 High", "13 Medium",
                  "21 Low", "Newest scans", "Checked: 2026-11-30 09:00:00 UTC"):
         assert line in text, line
-    # Newest first: project, status, time, open findings; the names escaped.
+    # Newest first: project, status, time, the open findings of a completed one; the names
+    # escaped.
     scans = re.findall(r'<li class="scan">(.*?)</li>', view)
     assert [text_of(s).strip() for s in scans] == [
-        "<b>harbor</b> & co running · 2026-11-30 09:15 UTC · 0 open findings",
+        "<b>harbor</b> & co running · 2026-11-30 09:15 UTC",
         "atlas-api completed · 2026-11-29 08:00 UTC · 41 open findings",
-        "ledger-sync failed · 2026-11-28 17:02 UTC · 0 open findings"]
+        "ledger-sync failed · 2026-11-28 17:02 UTC"]
     assert "&lt;b&gt;harbor&lt;/b&gt; &amp; co" in view and "<b>harbor</b>" not in view
     panel = home.panel()
     assert 'data-state="live"' in panel and '<span class="dot" data-state="green"' in panel

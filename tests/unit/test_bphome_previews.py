@@ -26,13 +26,9 @@ LABEL = "Preview · sample data"
 # Code hardener is no preview since the owner's ruling of 2026-11-30: its view and panel show
 # Code Hardener's own summary (tests/unit/test_bphome_codehardener.py). PRD is a tool of its own
 # (tests/unit/test_bphome_prd_page.py).
-PREVIEW_TEMPLATES = ("design.html", "economics.html",
-                     "preview_activity.html", "preview_economics.html", "preview_services.html")
-# The System view's service cards (one template, included by system.html), each under its
-# service's own anchor, the name of its light.
-SERVICE_CARDS = ("runtime-security", "metrics-engine", "event-router", "a2a-gateway")
-# The parts the previews share (the value figure and the feed, on a view and its overview panel).
-PREVIEW_PARTS = ("preview_value.html", "preview_feed.html")
+# Economics, the activity feed and the System view show what is recorded, or say what is not
+# connected (test_bphome_economics.py, test_bphome_activity.py).
+PREVIEW_TEMPLATES = ("design.html",)
 BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
                     r'title="Preview">[^<]+</button>')
 # What the views said before W24; none of it may remain on a mocked view.
@@ -44,15 +40,9 @@ SAMPLES = {
     "/design": ("Card details", "3-D Secure", "Card declined", "Order paid",
                 "Review of “Card declined”", "Critic",
                 "The retry message should say the card was not charged", "Components"),
-    "/economics": ("Value delivered this month", "$212", "notional API cost avoided this month",
-                   "Local model", "By project", "Share of this month's value delivered",
-                   "Notional API cost avoided, by agent", "4 agents · $212 avoided in all",
-                   "Tasks this month", "Anomalies"),
 }
 # (view, panel): the count its header states, which is the number of rows its first list has.
-COUNTS = {("/design", "design-review"): 3, ("/design", "design-components"): 4,
-          ("/economics", "econ-agents"): 4,
-          ("/system", "svc-runtime-security"): 5, ("/system", "svc-a2a-gateway"): 4}
+COUNTS = {("/design", "design-review"): 3, ("/design", "design-components"): 4}
 
 
 def panel_of(page: str, key: str) -> str:
@@ -65,8 +55,7 @@ def panel_of(page: str, key: str) -> str:
 def test_the_label_is_the_exact_text_with_a_middle_dot():
     assert home_app.PREVIEW == LABEL and "·" in home_app.PREVIEW
     assert set(SAMPLES) == set(home_app.PREVIEWS)
-    assert set(home_app.PREVIEWS.values()) | set(home_app.PANEL_PREVIEWS.values()) | {
-        "preview_services.html"} == set(PREVIEW_TEMPLATES)
+    assert set(home_app.PREVIEWS.values()) == set(PREVIEW_TEMPLATES)
     for path in home_app.PREVIEWS:
         assert path in dict(home_app.NAV), path
         assert path not in home_app.FRAMES, path
@@ -99,7 +88,7 @@ def test_a_mocked_view_shows_sample_data_under_the_label(home, path):
     assert r.headers["content-security-policy"] == home_app.CSP
 
 
-@pytest.mark.parametrize("name", PREVIEW_TEMPLATES + PREVIEW_PARTS)
+@pytest.mark.parametrize("name", PREVIEW_TEMPLATES)
 def test_no_preview_template_can_act(name):
     """A preview's controls are disabled buttons: no form, no action, no link, no handler."""
     text = (TEMPLATES / name).read_text()
@@ -110,10 +99,10 @@ def test_no_preview_template_can_act(name):
         assert "href=" not in tag and " name=" not in tag and 'type="submit"' not in tag, tag
     assert not re.search(r"<a\b[^>]*>(?:(?!</a>).)*<button", text, re.S), name
     assert all(BUTTON.fullmatch(b) for b in re.findall(r"<button\b.*?</button>", text, re.S))
-    assert "{{ sample }}" in text or name in PREVIEW_PARTS, name
+    assert "{{ sample }}" in text, name
 
 
-@pytest.mark.parametrize("name", PREVIEW_TEMPLATES + PREVIEW_PARTS)
+@pytest.mark.parametrize("name", PREVIEW_TEMPLATES)
 def test_no_preview_draws_a_health_state(name):
     """A preview's dot is its own dashed grey state, never a light's green, amber or red."""
     text = (TEMPLATES / name).read_text()
@@ -127,7 +116,7 @@ def test_no_preview_draws_a_health_state(name):
 def test_every_rendered_preview_panel_has_the_preview_dot(home):
     client, collector, _, _ = home
     run_round(collector)
-    for path in ("/", "/system", *home_app.PREVIEWS):
+    for path in home_app.PREVIEWS:
         page = client.get(path).text
         bodies = re.findall(r'<section class="panel preview[^"]*"[^>]*>(.*?)</section>', page, re.S)
         assert bodies, path
@@ -168,103 +157,30 @@ def test_every_grid_span_a_preview_uses_is_defined():
     """A panel's span (c4 ... c12) is a rule of the grid, wide and narrow; an undefined one
     would squeeze the panel into one column."""
     narrow = re.search(r"@media \(max-width:1100px\)\{(.*?)\n\}", CSS, re.S).group(1)
-    for name in PREVIEW_TEMPLATES + PREVIEW_PARTS:
+    for name in PREVIEW_TEMPLATES:
         for span in set(re.findall(r'class="panel preview (c\d+)"', (TEMPLATES / name).read_text())):
             assert f".{span}{{grid-column:span {span[1:]}}}" in CSS, (name, span)
             assert span == "c12" or re.search(rf"\.{span}\b[^{{]*\{{grid-column:span 12\}}",
                                               narrow), (name, span)
 
 
-def test_the_economics_figures_agree(home):
-    """The agents' values add up to the month's figure and their tasks to the month's tasks;
-    the local and subscription shares are those tasks' shares; every meter is drawn to the
-    share it states, by a rule of the stylesheet (no style attribute)."""
+def test_no_sample_data_is_left_outside_the_two_previews(home):
+    """Only Design is mocked up. Every other page shows records, or says what is not
+    connected: no preview label, no preview panel."""
     client, collector, _, _ = home
     run_round(collector)
-    page = client.get("/economics").text
-    value = int(re.search(r'<span class="big">\$(\d+)</span>', page).group(1))
-    agents = panel_of(page, "econ-agents")
-    assert sum(int(n) for n in re.findall(r'<span class="when">\$(\d+)</span>', agents)) == value
-    tasks = sum(int(n) for n in re.findall(r'<span class="meta">(\d+) tasks</span>', agents))
-    figures = dict(re.findall(r"<dt>([^<]+)</dt><dd><b>(\d+)</b>", page))
-    assert int(figures["Tasks"]) == tasks == 250
-    local, sub = int(figures["On the local model"]), int(figures["On the subscription"])
-    assert local + sub == tasks and f"<b>{local}</b>{round(100 * local / tasks)}%" in page
-    meters = re.findall(r'<div class="meter"><i data-kind="[a-z]+" data-w="(\d+)"></i></div>'
-                        r'<span class="num">(\d+)%</span>', page)
-    assert len(meters) == page.count('<div class="meter">') == 6
-    for drawn, said in meters:
-        assert drawn == said and f'.meter i[data-w="{drawn}"]{{width:{drawn}%}}' in CSS, drawn
-    assert ("68", "68") in meters and ("32", "32") in meters
+    for path, _ in home_app.NAV:
+        if path in home_app.PREVIEWS or path in home_app.FRAMES:
+            continue
+        page = client.get(path).text
+        assert LABEL not in page and 'class="sample"' not in page, path
+        assert 'data-state="preview"' not in page and "panel preview" not in page, path
+    assert not list(TEMPLATES.glob("preview_*.html"))
 
 
-# The overview's mocked-up panels: a few lines of each, and what they said before W24.
-PANEL_SAMPLES = {
-    "activity": ("Will list what every part of BPS.ai did, latest first.",
-                 "Scan of harbor-checkout: no new critical findings", "Payments, rev. 3 approved",
-                 "Routed 22 tasks to the local model"),
-    "economics": ("$212", "notional API cost avoided this month",
-                  "68% of tasks ran on the local model · no anomalies"),
-}
-
-
-@pytest.mark.parametrize("key", sorted(PANEL_SAMPLES))
-def test_an_overview_panel_shows_sample_data_under_the_label(home, key):
-    client, collector, _, _ = home
-    run_round(collector)
-    page = client.get("/").text
-    assert set(PANEL_SAMPLES) == set(home_app.PANEL_PREVIEWS)
-    body = panel_of(page, key)
-    assert body.count(f'<span class="sample">{LABEL}</span>') == 1, key
-    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", body))
-    for line in PANEL_SAMPLES[key]:
-        assert line in text, (key, line)
-    for word in OLD_WORDS:
-        assert word not in text, (key, word)
-    for tag in ("<form", "<button", "<input", "<iframe", "<img", "<script", "<style"):
-        assert tag not in body.lower(), (key, tag)
-    # Its full view is the mocked view, with the same figures.
-    if key in home_app.OPENS:
-        assert f'<a class="open" href="{home_app.OPENS[key]}"' in body
-        view = client.get(home_app.OPENS[key]).text
-        for line in PANEL_SAMPLES[key][:2]:
-            assert line in htmllib.unescape(view), (key, line)
-    # Nothing else on the overview is labelled a preview.
-    assert page.count(f'<span class="sample">{LABEL}</span>') == len(home_app.PANEL_PREVIEWS)
-
-
-def test_each_service_card_on_system_has_its_anchor_and_the_label(home):
-    """The owner's ruling W24, on the System view: runtime-security, metrics-engine,
-    event-router and a2a-gateway each have a mocked-up card under its light's own name as an
-    anchor, labelled; the overview's Activity panel opens onto the event-router card."""
-    client, collector, _, _ = home
-    run_round(collector)
-    page = client.get("/system").text
-    for name in SERVICE_CARDS:
-        assert page.count(f'id="{name}"') == 1, name
-        body = panel_of(page, f"svc-{name}")
-        assert re.search(rf'<section class="panel preview c6" id="{name}" data-panel="svc-{name}"',
-                         page), name
-        assert body.count(f'<span class="sample">{LABEL}</span>') == 1, name
-        # The card is for a real service: its light is on this page.
-        assert f'<li class="light" data-light="{name}" ' in page, name
-    # One label on the section that holds the cards, one on each card.
-    assert page.count(f'<span class="sample">{LABEL}</span>') == len(SERVICE_CARDS) + 1
-    for name in SERVICE_CARDS:
-        heading = re.search(rf'<h2 id="svc-{name}-title">([^<]+)</h2>', page).group(1)
-        assert heading.endswith(", preview"), heading
-    feed = panel_of(page, "svc-event-router")
-    overview = client.get("/").text
-    activity = panel_of(overview, "activity")
-    assert '<a class="open" href="/system#event-router" aria-label="Open Activity">Open</a>' \
-        in activity
-    rows = re.search(r'<ul class="rows">.*?</ul>', activity, re.S).group(0)
-    assert rows in feed and rows.count("<li>") == 7
-
-
-def test_the_real_lights_on_system_are_unchanged_by_the_cards(home):
+def test_the_real_lights_on_system_stand_before_the_rest(home):
     """The System panel is the lights alone, every one from the collector, as the overview
-    shows them; the cards come after it and after the outcomes row, and draw no light."""
+    shows them; the task outcomes and the activity feed come after it and draw no light."""
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/system").text
@@ -278,56 +194,14 @@ def test_the_real_lights_on_system_are_unchanged_by_the_cards(home):
                        re.S).group(1)
     assert "preview" not in system and LABEL not in system and "sample" not in system
     assert page.index('data-panel="system"') < page.index('data-panel="outcomes"') \
-        < page.index('id="runtime-security"')
-    cards = page[page.index('id="runtime-security"'):]
+        < page.index('id="activity"')
+    rest = page[page.index('id="activity"'):]
     for word in ("<form", " action=", "formaction", "onclick", "<button", "<input", "<script",
                  'class="light"', 'class="reason"'):
-        assert word not in cards.lower(), word
+        assert word not in rest.lower(), word
 
 
-def test_the_metrics_engine_card_figures_agree(home):
-    """Each agent's bar is its tasks against the busiest agent's; the tasks and the values add
-    up to the card's own totals."""
-    client, collector, _, _ = home
-    run_round(collector)
-    body = panel_of(client.get("/system").text, "svc-metrics-engine")
-    bars = re.findall(r'<span>([A-Za-z ]+)</span><div class="meter"><i data-kind="blue" '
-                      r'data-w="(\d+)"></i></div><span class="num">(\d+) · \$(\d+)</span>', body)
-    assert len(bars) == 4
-    busiest = max(int(tasks) for _, _, tasks, _ in bars)
-    for agent, drawn, tasks, _ in bars:
-        assert int(drawn) == round(100 * int(tasks) / busiest), agent
-        assert f'.meter i[data-w="{drawn}"]{{width:{drawn}%}}' in CSS, drawn
-    total = sum(int(t) for _, _, t, _ in bars)
-    value = sum(int(v) for _, _, _, v in bars)
-    assert f"Sample: last 7 days · {total} tasks · ${value} avoided" in body
-
-
-def test_the_service_previews_are_a_section_of_their_own_after_the_real_lights(home):
-    """The four cards stand in one section after the lights and the task outcomes, headed as
-    what the services will show and saying the figures are fictional; no line asks the owner
-    for anything, since the real Needs-you panel and approvals say what waits."""
-    client, collector, _, _ = home
-    run_round(collector)
-    page = client.get("/system").text
-    m = re.search(r'<section class="preview-group" aria-labelledby="svc-previews-title">(.*)'
-                  r"</section>\s*</main>", page, re.S)
-    assert m, page[-3000:]
-    group = m.group(1)
-    assert '<h2 id="svc-previews-title">What these services will show</h2>' \
-        f'<span class="sample">{LABEL}</span>' in group
-    assert "The figures below are fictional sample data. The lights above are this stack's " \
-        "real state." in htmllib.unescape(group)
-    assert page.index('data-panel="outcomes"') < page.index('class="preview-group"')
-    for name in SERVICE_CARDS:
-        assert f'id="{name}"' in group, name
-    for path in ("/system", "/"):
-        text = htmllib.unescape(re.sub(r"<[^>]+>", " ", client.get(path).text))
-        for line in ("asked you", "your approval"):
-            assert line not in text, (path, line)
-
-
-@pytest.mark.parametrize("name", PREVIEW_TEMPLATES + PREVIEW_PARTS)
+@pytest.mark.parametrize("name", PREVIEW_TEMPLATES)
 def test_a_dollar_figure_is_a_value_never_a_spend(name):
     """The owner's rule: a dollar figure is a value, the notional API cost avoided; never a
     spend, a bill or a budget."""
@@ -336,11 +210,3 @@ def test_a_dollar_figure_is_a_value_never_a_spend(name):
         assert word not in text, (name, word)
     if "$" in text:
         assert "avoided" in text, name
-
-
-def test_the_projects_shares_of_value_add_up(home):
-    client, collector, _, _ = home
-    run_round(collector)
-    body = panel_of(client.get("/economics").text, "econ-projects")
-    shares = [int(n) for n in re.findall(r'<span class="num">(\d+)%</span>', body)]
-    assert sum(shares) == 100 and len(shares) == 4

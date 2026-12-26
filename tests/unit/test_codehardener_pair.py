@@ -26,7 +26,9 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 PAIR = REPO_ROOT / "images/init/rootfs/opt/bp/libexec/codehardener-pair"
 CONDUCTOR = ["projects:read", "projects:write", "scans:read", "scans:write", "findings:read",
              "reports:read", "reports:write"]
-READER = ["projects:read", "scans:read", "findings:read", "reports:read", "dashboard:read"]
+# The dashboard reads, and starts scans (its Code hardener page); it changes nothing else.
+READER = ["projects:read", "scans:read", "scans:write", "findings:read", "reports:read",
+          "dashboard:read"]
 
 
 class StandIn:
@@ -42,6 +44,8 @@ class StandIn:
         self.state_at_register: list[bool] = []     # was account.json there at each register
         self.state_path = None
         self.n = 0
+        self.started = 0                            # scans really started (a body with a project)
+        self.scan_answer = (422, {"success": False, "error": {"code": "VALIDATION_ERROR"}})
 
     def handle(self, method: str, path: str, auth: str | None, body: dict) -> tuple[int, dict]:
         self.calls.append((method, path))
@@ -79,6 +83,17 @@ class StandIn:
                 key, _ = self.ids.pop(key_id)
                 self.keys.pop(key, None)
                 return 200, {"success": True, "data": {}}
+        if path == "/api/v1/scans" and method == "POST":
+            # The order of Code Hardener's own checks: key, permission, limits, body.
+            key = (auth or "").removeprefix("ApiKey ")
+            if key not in self.keys:
+                return 401, {"success": False}
+            if "scans:write" not in self.keys[key]:
+                return 403, {"success": False, "error": {
+                    "code": "FORBIDDEN",
+                    "message": "API key lacks the required permission: scans:write"}}
+            self.started += bool(body.get("projectId"))
+            return self.scan_answer
         need = {"/api/v1/projects": "projects:read",
                 "/api/v1/dashboard/summary": "dashboard:read"}.get(path)
         if need and method == "GET":
@@ -261,6 +276,37 @@ def test_a_replaced_key_is_revoked(run, api):
     assert old not in api.keys
     names = [n for _, n in api.ids.values()]
     assert names.count("BPS conductor") == 1 and names.count("BPS dashboard") == 1
+
+
+def test_a_dashboard_key_that_may_only_read_is_replaced_once(run, api):
+    """An install from before the dashboard could start scans: its key still reads, so the GET
+    alone would keep it. Setup, run again, replaces it and revokes the old one."""
+    assert run().returncode == 0
+    old = stored(run, "bphome", "codehardener-read-key")
+    conductor = stored(run, "workspace", "codehardener-api-key")
+    api.keys[old] = [p for p in READER if p != "scans:write"]
+    proc = run()
+    assert proc.returncode == 0, proc.stdout
+    new = stored(run, "bphome", "codehardener-read-key")
+    assert new != old and api.keys[new] == READER and old not in api.keys
+    assert "may not start scans" in proc.stdout
+    assert stored(run, "workspace", "codehardener-api-key") == conductor
+    assert run().stdout.count("kept ") == 2
+    assert api.started == 0, "the check itself started a scan"
+
+
+@pytest.mark.parametrize("answer", [
+    (429, {"success": False, "error": {"code": "RATE_LIMIT_EXCEEDED", "message": "slow down"}}),
+    (403, {"error": "Monthly scan limit reached", "message": "200 of 200 scans used"}),
+    (500, {"success": False}),
+])
+def test_only_the_missing_permission_replaces_a_key_that_reads(run, api, answer):
+    assert run().returncode == 0
+    before = stored(run, "bphome", "codehardener-read-key")
+    api.scan_answer = answer
+    proc = run()
+    assert proc.returncode == 0, proc.stdout
+    assert stored(run, "bphome", "codehardener-read-key") == before
 
 
 def test_no_answer_is_exit_1_not_a_storage_failure(run, api, tmp_path):

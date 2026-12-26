@@ -1,0 +1,15 @@
+{# The overview's Activity panel: the newest lines of the feed (activity.py); Open has the rest
+   and names what is not in it. #}
+<section class="panel {{ span }}" data-panel="activity">
+<header><h2>{{ heading }}</h2><span class="sub">Newest first</span><a class="open" href="{{ opens['activity'] }}" aria-label="Open {{ heading }}">Open</a></header>
+{% if feed.rows %}
+<ul class="feed">
+{% for r in feed.rows[:feed_short] %}
+<li><span class="src">{{ r.source }}</span><span class="txt">{{ r.text }}{% if r.times > 1 %} <span class="sub">{{ r.times }} times</span>{% endif %}</span><time class="when" datetime="{{ r.iso }}" title="{{ r.when }}">{{ r.age }}</time></li>
+{% endfor %}
+</ul>
+{% else %}
+<div class="empty"><span class="word" data-state="none">Nothing yet</span><p>Nothing is recorded yet. Sign-ins, approvals, project changes, memories and scans appear here.</p></div>
+{% endif %}
+{% if feed.notes %}<p class="cap">Not in this feed: {{ feed.notes|map(attribute="name")|join(", ") }}. Open says why.</p>{% endif %}
+</section>
