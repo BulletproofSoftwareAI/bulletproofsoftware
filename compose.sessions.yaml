@@ -18,7 +18,7 @@
 #   SESSIONS_JSONL_DIR=/sessions and lets the three tools (sessions_search, sessions_list,
 #   sessions_read) through; a writable mount leaves both off. Without this file there is no
 #   /sessions, so nothing changes.
-# - It needs a memory release that has the tools: v3.1.1, which components.lock pins, has them
+# - It needs a memory release that has the tools: v3.3.1, which components.lock pins, has them
 #   (v1.1.31 had none).
 # - memory-mcp runs as uid 7501, which must be able to read the files. On Linux they are
 #   usually their owner's alone (mode 0600): give uid 7501 read access (an ACL) or mount a copy

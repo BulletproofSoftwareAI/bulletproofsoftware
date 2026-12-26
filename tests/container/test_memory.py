@@ -167,15 +167,16 @@ def test_memory_runs_as_its_user_with_rekor_off_and_its_proof_state_on_its_volum
 
 
 def test_memory_and_its_setup_see_only_their_own_secrets(stack):
-    """Call 5: memory's directory holds its three files, 440 in group 7009; the setup's holds
-    only the two copies, 440 in group 7017, never the governance key; each copy equals its
-    source."""
+    """Call 5: memory's directory holds its four files, 440 in group 7009; the setup's holds
+    only the two copies, 440 in group 7017, never the governance key or the audit key; each
+    copy equals its source."""
     stack.wait_healthy()
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["memory"]), proc
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/memory"])
-    assert proc.stdout.split() == ["governance-key", "pg-password", "qdrant-api-key"], proc.stdout
-    for name in ("governance-key", "pg-password", "qdrant-api-key"):
+    names = ["audit-key", "governance-key", "pg-password", "qdrant-api-key"]
+    assert proc.stdout.split() == names, proc.stdout
+    for name in names:
         meta = stack.exec(SERVICE, ["stat", "-c", "%a %g", f"/secrets/memory/{name}"])
         assert meta.stdout.split() == ["440", GID], (name, meta)
         assert stack.exec(SERVICE, ["sh", "-c", f": > /secrets/memory/{name}"]).returncode != 0
@@ -186,11 +187,15 @@ def test_memory_and_its_setup_see_only_their_own_secrets(stack):
     assert proc.stdout.split() == [SETUP_UID, "memory-setup", "memory-pg-password",
                                    "qdrant-api-key", "440", SETUP_GID, "440", SETUP_GID], \
         proc.stdout
-    assert "governance" not in proc.stdout
+    assert "governance" not in proc.stdout and "audit" not in proc.stdout
     assert read_secret(stack, "memory-setup", "memory-pg-password") == \
         read_secret(stack, "memory", "pg-password")
     assert read_secret(stack, "memory-setup", "qdrant-api-key") == \
         read_secret(stack, "qdrant", "api-key") == read_secret(stack, "memory", "qdrant-api-key")
+    # memory v3.3.0: one audit key for every writer of the audit log.
+    assert read_secret(stack, "memory", "audit-key") == \
+        read_secret(stack, "memory-dashboard", "memory-audit-key") == \
+        read_secret(stack, "memory-mcp", "memory-audit-key")
     for container in ("front", "workspace", "project-state", "event-router", "a2a-gateway",
                       "memory-dashboard"):
         proc = stack.exec(container, ["sh", "-c", "test -e /secrets/memory"])
@@ -200,7 +205,7 @@ def test_memory_and_its_setup_see_only_their_own_secrets(stack):
 def test_memory_credentials_are_in_no_argv_environment_or_log(stack):
     stack.wait_healthy()
     values = [read_secret(stack, "memory", n) for n in ("governance-key", "pg-password",
-                                                        "qdrant-api-key")]
+                                                        "qdrant-api-key", "audit-key")]
     proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do cat $p/cmdline "
                                 "$p/environ 2>/dev/null; echo; done"])
     assert proc.returncode == 0 and proc.stdout.strip(), proc.stderr
@@ -212,6 +217,7 @@ def test_memory_credentials_are_in_no_argv_environment_or_log(stack):
         assert value not in config and value not in logs
     # The server got its credentials as files, and only its constants.
     assert "GOVERNANCE_API_KEY_FILE=/secrets/memory/governance-key" in environ
+    assert "BPM_AUDIT_KEY_FILE=/secrets/memory/audit-key" in environ
     assert "REKOR_ENABLED=false" in environ and "PROOF_STATE_DIR=/data/memory" in environ
 
 

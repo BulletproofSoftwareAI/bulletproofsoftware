@@ -298,6 +298,8 @@ def test_shared_secret_copies_match(stack):
         # Task 2.2, M8 and M11: the dashboard's copy of memory's Postgres password; bphome's
         # copy of the dashboard's read token.
         "memory/pg-password memory-dashboard/memory-pg-password same",
+        # memory v3.3.0: the audit key, for the dashboard (and memory-mcp below).
+        "memory/audit-key memory-dashboard/memory-audit-key same",
         "memory-dashboard/read-token bphome/memory-dashboard-read-token same",
         # Task 3.4: bphome's copy of docs-portal's token, for the front door's question.
         "docs-portal/token bphome/docs-portal-token same",
@@ -307,9 +309,10 @@ def test_shared_secret_copies_match(stack):
         # F3: memory-mcp's two store copies, and the terminal's copy of memory-mcp's token.
         "memory/pg-password memory-mcp/memory-pg-password same",
         "qdrant/api-key memory-mcp/qdrant-api-key same",
+        "memory/audit-key memory-mcp/memory-audit-key same",
         "memory-mcp/token workspace/memory-mcp-token same"]
-    # The rows in etc/secrets (23) plus the rows in etc/shared-secrets (17) plus the derived
-    # tokens (4): 44 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
+    # The rows in etc/secrets plus the rows in etc/shared-secrets plus the derived tokens
+    # (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
     # copies; Task 2.2 slices A and B 4 secrets, 6 copies and memory-dashboard's Qdrant
     # token; Task 2.3 compliance's 4 secrets and its 2 prefixed tokens; Task 3.2 bphome's
     # session key; Task 3.4 bphome's copy of docs-portal's token; W12 compliance's identity

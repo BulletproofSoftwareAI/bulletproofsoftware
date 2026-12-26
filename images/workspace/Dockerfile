@@ -56,7 +56,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 # compliance's bpc command at the components.lock commit, the same pin as -python-services'
 # (tests/build/test_compliance_build.py ties both to the lock; compliance.sh refuses any other
 # staged commit): the base package in a venv of its own, without bpcd's packages.
-ARG COMPLIANCE_COMMIT=0dfac1b94887fbdfaffdda3bbe0ce5aa0f6752b6
+ARG COMPLIANCE_COMMIT=e400f9019592de32b4b42bf680eb10419d819fd6
 RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/compliance \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \
