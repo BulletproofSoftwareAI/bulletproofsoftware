@@ -144,6 +144,37 @@
 {% block main %}
 {% include "band.html" %}
 <div class="grid status">
+{% if view.pause %}
+<section class="panel c12 state-card" data-panel="paused" id="paused" aria-labelledby="paused-title">
+<h2 id="paused-title">Paused at its token cap</h2>
+<p>The run is not finished and has not failed. It stopped{% if view.pause.since %} on {{ view.pause.since }}{% endif %} at the token limit set for it, and its work so far is on disk.</p>
+{% if view.pause.text %}<p>The run's own note: {{ view.pause.text }}</p>{% endif %}
+<p>To go on, type this in <a href="/terminal">the terminal</a>, in the project folder {{ view.pause.folder }}:</p>
+<p class="cmd"><code>{{ view.pause.resume or "/conductor-dev:conduct resume --token-cap <new cap>" }}</code></p>
+{% if view.pause.resume %}
+<p class="cap">Or a higher cap. The cap is for the whole run, not for what is left. Only you can raise it.</p>
+{% else %}
+<p class="cap">The new cap is for the whole run, not for what is left, and must be more than the run has used: for example 60M, 800k, or none for no limit. The note <code>.conductor-cache/TOKEN-CAP-PAUSED.txt</code> in the project folder says how much was used.</p>
+{% endif %}
+</section>
+{% endif %}
+{% if view.must_fix %}
+<section class="panel c12 state-card" data-panel="must-fix" data-state="red" id="must-fix" aria-labelledby="must-fix-title">
+<h2 id="must-fix-title">{{ view.must_fix.title }}</h2>
+<ul class="rows">
+{% for f in view.must_fix["items"] %}
+<li><strong>{{ f.title }}</strong><span class="side"><span class="pill" data-kind="{{ f.kind }}">{{ f.severity }}</span></span>
+{% if f.id or f.where %}<p class="cap">{% if f.id %}{{ f.id }}{% if f.where %} · {% endif %}{% endif %}{% if f.where %}Found by {{ f.where }}{% endif %}</p>{% endif %}</li>
+{% endfor %}
+</ul>
+{% if view.must_fix.more %}<p class="cap">The state file records {{ view.must_fix.more }} more than shown.</p>{% endif %}
+{% if view.must_fix.stopped %}
+<p>The run stopped because of what its reviewers found. Decide in <a href="/terminal">the terminal</a> how to go on.</p>
+{% else %}
+<p>The run goes on, but nothing is released until the reviewer that found it confirms the fix in a closing review.</p>
+{% endif %}
+</section>
+{% endif %}
 {% if view.live %}
 {% set live = view.live %}
 {% set at = live.glance %}

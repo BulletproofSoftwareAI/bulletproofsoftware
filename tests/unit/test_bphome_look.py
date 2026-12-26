@@ -90,6 +90,23 @@ def test_text_contrast_is_at_least_4_5_in_both_themes():
         assert contrast(palette["paper"], palette["blue-deep"]) >= 4.5, name
 
 
+def test_the_code_hardener_s_tags_leave_the_band_s_chip_alone():
+    """The band is dark in both themes and its chip's text is light: a ground of the page's
+    theme behind it makes the project's run state unreadable. Every tag of the Code hardener
+    view names its kind, the band's chip has none."""
+    css = re.sub(r"/\*.*?\*/", "", CSS, flags=re.S)
+    for selector, rules in re.findall(r"([^{}]+)\{([^{}]*)\}", css):
+        for one in selector.split(","):
+            if re.search(r"\.tag$", one.strip()) and not one.strip().startswith(".band "):
+                assert "background" not in rules and "color" not in rules, one.strip()
+    for name, palette in themes().items():
+        for ground in ("band", "band-2"):
+            assert contrast(palette["band-ink"], palette[ground]) >= 4.5, (name, ground)
+    for path in sorted(TEMPLATES.glob("*.html")):
+        tags = re.findall(r'<span class="tag"[^>]*>', path.read_text())
+        assert all(("data-kind" in tag) == (path.name != "band.html") for tag in tags), path.name
+
+
 def test_contrast_helper_matches_known_values():
     assert round(contrast("#000000", "#ffffff"), 2) == 21.0
     assert round(contrast("#767676", "#ffffff"), 2) == 4.54
@@ -258,6 +275,11 @@ FORMS = {
     "approvals_list.html": [('<form method="post" action="/approvals/decide" class="decide">',
                              ['<button type="submit" name="decision" value="approve" class="action">',
                               '<button type="submit" name="decision" value="deny" class="theme">'])],
+    # The Code hardener view: Start scan, and Scan again on a scan that is over.
+    "codehardener.html": [('<form method="post" action="/codehardener/scan" class="form">',
+                           ['<button type="submit" class="action">'])],
+    "codehardener_scan.html": [('<form method="post" action="/codehardener/scan" class="again">',
+                                ['<button type="submit" class="action">'])],
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 RECONNECT_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
@@ -272,16 +294,18 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
     # The theme script in base.html; Task 5.2: approvals.js, the live approvals list, on the
     # two pages that show it (overview.html, approvals.html); the Terminal page (M4 slice S9)
     # adds its own script, an ES module that imports ghostty-web (the owner's ruling W2); the
-    # Project page adds project.js, the keyboard for its progress chart. Every
+    # Project page adds project.js, the keyboard for its progress chart; one scan's page adds
+    # codehardener.js, which follows a scan that is not over. Every
     # one a file of /static, the added ones deferred (a module is deferred by itself); no other
     # script file, no inline one.
     assert re.findall(r"<script\b[^>]*>", base, re.I) == ['<script src="/static/theme.js">']
     assert sorted(re.findall(r"<script\b[^>]*>", allt, re.I)) == sorted(
         ['<script src="/static/theme.js">'] + ['<script src="/static/approvals.js" defer>'] * 2
         + ['<script src="/static/project.js" defer>']
+        + ['<script src="/static/codehardener.js" defer>']
         + ['<script type="module" src="/static/terminal.js">'])
     assert (len(re.findall(r"<script\b", allt, re.I))
-            == len(re.findall(r"</script>", allt, re.I)) == 5)
+            == len(re.findall(r"</script>", allt, re.I)) == 6)
     assert not re.search(r"<script\b[^>]*>[^<]", allt, re.I), "an inline script"
     found = {}
     buttons_in_forms = 0
@@ -294,8 +318,8 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
         assert text.count("<form") == len(forms), path.name
         for tag, body in forms:
             # Each form posts to this origin, carries its token, and labels what it asks.
-            assert re.fullmatch(r'<form method="post" action="/(setup|login|logout|approvals/decide)" '
-                                r'class="[a-z]+">', tag), tag
+            assert re.fullmatch(r'<form method="post" action="/(setup|login|logout|approvals/decide|'
+                                r'codehardener/scan)" class="[a-z]+">', tag), tag
             assert body.count('<input type="hidden" name="csrf" value="{{') == 1, (path.name, tag)
             for field in re.findall(r"<input\b[^>]*>", body):
                 if 'type="hidden"' in field:

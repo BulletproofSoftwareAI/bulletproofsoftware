@@ -1,0 +1,16 @@
+{# A scan or a finding that cannot be shown: Code Hardener does not have it, or (``trouble``)
+   Code Hardener is not installed, does not answer or refused the key. #}
+{% extends "base.html" %}
+{% block main %}
+<p class="crumb"><a href="/codehardener">All scans</a></p>
+<section class="panel" data-panel="ch-gone" aria-labelledby="gone-title">
+{% if trouble %}
+{% set ch = trouble %}
+<header><span class="dot" data-state="{{ ch.dot }}" aria-hidden="true"></span><h2 id="gone-title">This {{ what }} cannot be shown now</h2></header>
+{% include "codehardener_state.html" %}
+{% else %}
+<header><h2 id="gone-title">No such {{ what }}</h2></header>
+<p>Code hardener no longer has this {{ what }}, or the address is not complete. Open it again from the list of scans.</p>
+{% endif %}
+</section>
+{% endblock %}

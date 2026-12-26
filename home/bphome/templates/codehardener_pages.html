@@ -1,0 +1,5 @@
+{# The page links of a list on the Code hardener view: ``pages`` (codehardener_scans.paged) or
+   None, and ``pages_of``, the links' name for a screen reader. #}
+{% if pages %}
+<nav class="pages" aria-label="{{ pages_of }}">{% if pages.back %}<a href="{{ pages.back }}" rel="prev">Previous</a>{% endif %}<span>Page {{ pages.page }} of {{ pages.pages }}</span>{% if pages.next %}<a href="{{ pages.next }}" rel="next">Next</a>{% endif %}</nav>
+{% endif %}

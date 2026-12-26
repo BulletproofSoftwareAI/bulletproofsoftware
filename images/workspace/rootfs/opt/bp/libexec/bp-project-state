@@ -13,7 +13,8 @@ fixed, small summary to the home app only:
     {"schema": "bp-project-state/1",
      "current": null | {"folder", "updated_at", "name", "milestones",
                         "milestones_total", "step", "tasks", "gates", "gates_total",
-                        "decisions", "decisions_total", "problems", "progress"},
+                        "decisions", "decisions_total", "problems", "must_fix", "usage",
+                        "pause", "progress"},
      "other_runs": n, "more_runs": bool, "skipped": [{"folder", "reason"}],
      "skipped_total": n}
   200 with the summary; 401 without the right token ("bp-project-state: token refused",
@@ -42,6 +43,14 @@ It is read from the same state file and, for the current run, the optional plan 
 /work/<project>/project-plan.json. It has its own limits and its own "problems", so the
 fields above are what they were before it existed, and an older home app ignores it.
 
+"pause", "must_fix" and "usage" are what holds the run up and what it cost
+(docs/project-status-data.md, "What holds a run up"). "pause" is the note the conductor
+leaves in /work/<project>/.conductor-cache when a run stops at its token cap. The note is
+readable by its own user only, so its being there is what counts; its text and the resume
+command are sent when this user can read them, the command only in its exact written form.
+"must_fix" lists the findings of review_budget that block the release. "usage" is the token
+use the state file reports (token_budget, or its other name cost_tracking).
+
 Validation (call 2): only those fields, each against its definition in the kernel
 schema (bulletproof-conductor-kernel schemas/workflow-state.schema.json at the
 components.lock commit; the definitions are copied in
@@ -59,7 +68,7 @@ untrusted agent wrote: every string is cut to 300 characters and loses its contr
 format characters; the page escapes it again (Jinja2 autoescape). At most 1000
 entries are looked at; state files are read newest first until 20 runs are found, at
 most 100 files per request (with a cache keyed by the file's identity and
-modification time), and one plan file under the same rules; at most 200 tasks per list
+modification time), and one plan file and one pause note under the same rules; at most 200 tasks per list
 are examined (1000 for "progress", which stays under 240 KiB by leaving out tasks from
 the end and saying so); and the body stays under 512 KiB.
 
@@ -120,6 +129,8 @@ LISTEN = ("127.0.0.1", 8300)
 REFUSAL = b"bp-project-state: token refused\n"
 STATE_FILE = "conductor-state.json"
 PLAN_FILE = "project-plan.json"
+CACHE_FOLDER = ".conductor-cache"
+PAUSE_FILE = "TOKEN-CAP-PAUSED.txt"
 PLAN_SCHEMA = "bp-project-plan/1"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TEXT = 300
@@ -143,6 +154,12 @@ MAX_RELEASES = 24
 MAX_PHASES = 24
 MAX_PROGRESS = 240 * 1024
 MAX_NOTES = MAX_PROGRESS // 2  # of it, for the decisions, releases and phases together
+# The pause, the must-fix findings and the token use together stay under 36 KiB.
+MAX_PAUSE_BYTES = 8192
+MAX_FINDINGS = 24
+MAX_GATE_NAME = 64
+MAX_PHASE_NAME = 32
+MAX_FIGURE = 10**15
 MAX_TOKEN_BYTES = 8192
 HEADER_LIMIT = 8192
 CONNECTIONS = 16
@@ -189,6 +206,11 @@ STATUS_SHAPE = re.compile(r"[a-z][a-z0-9]*(?:[-_][a-z0-9]+)*")
 MAX_STATUS = 64
 UNNAMED = "unnamed"  # a gate whose key is empty once cleaned, a task without a name
 NO_FILE = "no state file"
+SEVERITIES = ("CRITICAL", "HIGH", "MEDIUM", "LOW", "INFO")  # the worst first
+# The one command a pause may carry: a reader copies it into a terminal, and the note is a
+# file any agent of the run can write.
+RESUME = re.compile(r"`(/conductor-dev:conduct resume --token-cap "
+                    r"(?:none|[0-9]{1,12}(?:\.[0-9]{1,3})?[kKmM]?))`")
 
 
 class WorkError(Exception):
@@ -520,6 +542,64 @@ def decisions(doc: dict, problems: list[str]) -> tuple[list[dict] | None, int]:
     return found[:MAX_DECISIONS], len(found)
 
 
+def label(item: dict, key: str, limit: int) -> str | None:
+    value = item.get(key)
+    if type(value) is int and key in ("id", "phase"):  # real files number them
+        value = str(value) if abs(value) <= MAX_FIGURE else None
+    return (clean(value, limit) or None) if isinstance(value, str) else None
+
+
+def must_fix(doc: dict, problems: list[str]) -> dict | None:
+    """The findings that block the release (review_budget.open_items with the status
+    blocks_run), the worst first, or None when the file records no review budget or one
+    that cannot be read: never an empty list then, which says that none is open."""
+    if "review_budget" not in doc:
+        return None
+    budget = doc["review_budget"]
+    if not isinstance(budget, dict):
+        problems.append(out_of_form("review_budget", "an object"))
+        return None
+    listed = budget.get("open_items", [])
+    if not isinstance(listed, list):
+        problems.append(out_of_form("review_budget.open_items", "a list"))
+        return None
+    if not all(isinstance(item, dict) and isinstance(item.get("status"), str)
+               for item in listed):
+        problems.append(out_of_form("review_budget.open_items",
+                                    "every item is an object with a status"))
+    found = []
+    for item in listed:
+        if not isinstance(item, dict) or item.get("status") != "blocks_run":
+            continue
+        severity = item.get("severity")
+        found.append({"id": label(item, "id", MAX_LABEL), "title": label(item, "title", MAX_LABEL),
+                      "severity": severity if severity in SEVERITIES else None,
+                      "phase": label(item, "phase", MAX_PHASE_NAME),
+                      "gate": label(item, "gate", MAX_GATE_NAME)})
+    # A finding without a known severity is not known to be a small one: it comes first.
+    found.sort(key=lambda f: SEVERITIES.index(f["severity"]) if f["severity"] else -1)
+    return {"stopped": budget.get("stopped") is not None, "total": len(found),
+            "items": found[:MAX_FINDINGS]}
+
+
+def usage(doc: dict) -> dict | None:
+    """The token use the state file reports: the figures its agents wrote, not a count."""
+    for field in ("token_budget", "cost_tracking"):
+        budget = doc.get(field)
+        if not isinstance(budget, dict):
+            continue
+        out = {}
+        for key, name, kinds in (("input_tokens", "total_input_tokens", (int,)),
+                                 ("output_tokens", "total_output_tokens", (int,)),
+                                 ("cost_usd", "total_cost_usd", (int, float))):
+            value = budget.get(name)
+            # NaN is in no range.
+            out[key] = value if type(value) in kinds and 0 <= value <= MAX_FIGURE else None
+        if any(value is not None for value in out.values()):
+            return out
+    return None
+
+
 def summarize(doc: dict) -> dict:
     """The summary fields of one state file (the run's folder and time are added by
     the caller)."""
@@ -531,10 +611,11 @@ def summarize(doc: dict) -> dict:
              for key in ("completed", "blocked", "failed")}
     gate_list, gate_total = gates(doc, problems)
     decision_list, decision_total = decisions(doc, problems)
+    findings = must_fix(doc, problems)
     return {"name": name, "milestones": track, "milestones_total": track_total,
             "step": current_step, "tasks": tasks, "gates": gate_list, "gates_total": gate_total,
             "decisions": decision_list, "decisions_total": decision_total,
-            "problems": problems[:MAX_PROBLEMS]}
+            "must_fix": findings, "usage": usage(doc), "problems": problems[:MAX_PROBLEMS]}
 
 
 # --- the status page's part (docs/project-status-data.md) ---------------------------------
@@ -1193,6 +1274,59 @@ def with_plan(work: int, folder: str, progress: dict, cache: dict | None) -> dic
     return fitted(progress, plan, mtime)
 
 
+def pause_text(cache_fd: int) -> str:
+    """The pause note's text, or "" when this user cannot read it or it is not one plain
+    file: the pause itself does not depend on it."""
+    try:
+        fd = os.open(PAUSE_FILE, OPEN_FLAGS, dir_fd=cache_fd)
+    except OSError:
+        return ""
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            return ""
+        return os.read(fd, MAX_PAUSE_BYTES).decode("utf-8", "replace")
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+def pause_of(work: int, folder: str) -> tuple[dict | None, list[str]]:
+    """(the run's pause at its token cap or None, the problems met). Asked at every request:
+    the note comes and goes while the state file stays the same."""
+    try:
+        folder_fd = open_folder(work, folder)
+    except Skip:
+        return None, []  # gone since it was read
+    try:
+        try:
+            cache_fd = os.open(CACHE_FOLDER, DIR_FLAGS, dir_fd=folder_fd)
+        except OSError as exc:
+            reason = lstat_reason(folder_fd, CACHE_FOLDER, exc)
+            return None, [] if reason == NO_FILE else [
+                f"{CACHE_FOLDER}: {reason}; whether the run is paused is not known"]
+        try:
+            info = os.stat(PAUSE_FILE, dir_fd=cache_fd, follow_symlinks=False)
+            if not stat.S_ISREG(info.st_mode):
+                return None, []
+            text = pause_text(cache_fd)
+        except FileNotFoundError:
+            return None, []
+        except OSError:
+            return None, [f"{CACHE_FOLDER}: not readable; whether the run is paused is not known"]
+        finally:
+            os.close(cache_fd)
+    finally:
+        os.close(folder_fd)
+    command = RESUME.search(text)
+    # The first line says PAUSED, the second how far the run got.
+    lines = text.splitlines()
+    return {"since": int(min(max(info.st_mtime, 0), LAST_TIME)),
+            "text": (clean(lines[1]) or None) if len(lines) > 1 else None,
+            "resume": command.group(1) if command else None}, []
+
+
 def candidates(work: int) -> tuple[list[tuple[str, float]], list[tuple[str, str]]]:
     """Every folder of /work with a state file, newest first, ties by name, and the
     entries refused on the way with their reasons. At most MAX_ENTRIES entries are
@@ -1250,7 +1384,9 @@ def scan(root, cache: dict | None = None) -> dict:
         current = None
         if runs:
             mtime, folder, summary = runs[0]
-            current = {"folder": clean(folder), "updated_at": mtime, **summary,
+            pause, unsure = pause_of(work, folder)
+            current = {"folder": clean(folder), "updated_at": mtime, **summary, "pause": pause,
+                       "problems": [*unsure, *summary["problems"]][:MAX_PROBLEMS],
                        "progress": with_plan(work, folder, summary["progress"], cache)}
     finally:
         os.close(work)

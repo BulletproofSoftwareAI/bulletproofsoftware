@@ -171,10 +171,11 @@ def test_the_scrubbed_real_state_file_is_summarized(ps, tmp_path):
     # carried (W12): every one of them has text to show.
     assert all(isinstance(d, dict) for d in doc["open_decisions"])
     assert cur["decisions_total"] == len(doc["open_decisions"]) == len(cur["decisions"])
-    # Nothing outside call 15's fields (and W12's decisions) reaches the summary.
+    # Nothing outside call 15's fields, W12's decisions and what holds the run up
+    # (test_project_state_run_guards.py) reaches the summary.
     assert set(cur) == {"folder", "updated_at", "name", "milestones", "milestones_total", "step",
                         "tasks", "gates", "gates_total", "decisions", "decisions_total",
-                        "problems", "progress"}
+                        "problems", "must_fix", "usage", "pause", "progress"}
 
 
 @pytest.mark.parametrize("decisions", [["a decision"], [{"id": "d1", "detail": "x"}], []])
@@ -247,7 +248,7 @@ def test_absent_fields_are_absent_not_invented(ps):
     assert out == {"name": None, "milestones": None, "milestones_total": 0, "step": None,
                    "tasks": {"completed": None, "blocked": None, "failed": None},
                    "gates": None, "gates_total": 0, "decisions": None, "decisions_total": 0,
-                   "problems": []}
+                   "must_fix": None, "usage": None, "problems": []}
 
 
 def test_task_counts_stop_at_200(ps):
@@ -488,9 +489,10 @@ def test_every_open_uses_nofollow_and_nonblock(ps, tmp_path, monkeypatch):
     monkeypatch.setattr(ps.os, "open", spy)
     ps.scan(tmp_path)
     # /work, the folder to order the runs, the folder again to read, the file; then the
-    # current run's folder and its plan file, which need not exist.
+    # current run's folder with its cache folder (for the pause note), and again with its
+    # plan file; neither need exist.
     assert [name for name, _ in flags] == [tmp_path.name, "a", "a", STATE, "a",
-                                           "project-plan.json"]
+                                           ".conductor-cache", "a", "project-plan.json"]
     for name, flag in flags:
         assert flag & os.O_NOFOLLOW and flag & os.O_NONBLOCK, (name, flag)
 

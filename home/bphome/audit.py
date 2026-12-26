@@ -24,6 +24,11 @@ admin who decided, each checked against its fixed shape (a request id is 32 hex 
 admin id the store's 22 characters), so it is still no text a client typed:
 
     <UTC time> bphome approval-approve id=<request id> by=<admin id> ip=<address>
+
+A scan started on the Code hardener view is named the same way, with the project's id (a UUID
+without its dashes) in place of the request's:
+
+    <UTC time> bphome codehardener-scan-start id=<project id> by=<admin id> ip=<address>
 """
 
 from __future__ import annotations
@@ -72,6 +77,17 @@ APPROVAL_NOT_SYNCED = "approval-not-synced"
 # The events whose line names the request and the approver (write(..., rid=, by=)).
 DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED,
                        APPROVAL_NOT_SYNCED})
+# Starting a scan on the Code hardener view. The first line is written before Code Hardener is
+# asked; the second follows it when the scan was not started, the third when nobody can say.
+SCAN_START = "codehardener-scan-start"
+SCAN_NOT_STARTED = "codehardener-scan-not-started"
+SCAN_NOT_CONFIRMED = "codehardener-scan-not-confirmed"
+SCAN_REFUSED_CSRF = "codehardener-scan-refused reason=csrf"
+SCAN_REFUSED_MALFORMED = "codehardener-scan-refused reason=malformed"
+SCAN_REFUSED_RATE_LIMITED = "codehardener-scan-refused reason=rate-limited"
+# Every event whose line names a thing and the admin: DECISIONS a request, the others the
+# project the scan is of.
+NAMED = DECISIONS | {SCAN_START, SCAN_NOT_STARTED, SCAN_NOT_CONFIRMED}
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _ADMIN_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
@@ -81,7 +97,9 @@ EVENTS = frozenset({
     SETUP_REFUSED_FIRST_START, SETUP_REFUSED_CSRF, SETUP_REFUSED_CODE, OLLAMA_URL_SET,
     LOGIN_FAILURES_RESET, ADMIN_RESET, APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_REFUSED_CSRF,
     APPROVAL_REFUSED_MALFORMED, APPROVAL_REFUSED_STALE, APPROVAL_REFUSED_CHANGED,
-    APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED, APPROVAL_NOT_SYNCED})
+    APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED, APPROVAL_NOT_SYNCED, SCAN_START,
+    SCAN_NOT_STARTED, SCAN_NOT_CONFIRMED, SCAN_REFUSED_CSRF, SCAN_REFUSED_MALFORMED,
+    SCAN_REFUSED_RATE_LIMITED})
 
 
 def client_ip(text: object) -> str:
@@ -108,19 +126,19 @@ class Audit:
     def write(self, event: str, ip: object, now: float, rid: str | None = None,
               by: str | None = None) -> str:
         """Write one line and return it. ValueError when ``event`` is not in EVENTS, or
-        when ``rid`` and ``by`` are not given exactly for a decision (DECISIONS) in their
+        when ``rid`` and ``by`` are not given exactly for an event that is NAMED, in their
         fixed shapes; StoreError when the log file cannot be appended to (the line has
         reached the stream by then)."""
         if type(event) is not str or event not in EVENTS:
             raise ValueError("not an audit event")
         named = ""
-        if event in DECISIONS:
+        if event in NAMED:
             if type(rid) is not str or not _REQUEST_ID.fullmatch(rid) \
                     or type(by) is not str or not _ADMIN_ID.fullmatch(by):
-                raise ValueError("a decision's line needs the request id and the admin id")
+                raise ValueError("this event's line needs an id and the admin id")
             named = f" id={rid} by={by}"
         elif rid is not None or by is not None:
-            raise ValueError("only a decision's line names a request")
+            raise ValueError("this event's line names nothing")
         stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
         line = f"{stamp} {SERVICE} {event}{named} ip={client_ip(ip)}\n"
         stream = sys.stdout if self.stream is None else self.stream

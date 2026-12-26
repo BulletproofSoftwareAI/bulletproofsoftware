@@ -1,0 +1,42 @@
+{# One finding (codehardener_scans.finding_view), with everything Code Hardener gives for it.
+   A finding quotes the scanned code, so all of it is untrusted: autoescaped, and an address in
+   it is text, never a link. #}
+{% extends "base.html" %}
+{% macro block(value) %}<pre>{{ value.text }}</pre>{% if value.cut %}<p class="hint">The text is longer; it is cut here.</p>{% endif %}{% endmacro %}
+{% macro prose(value) %}<p class="prose">{{ value.text }}</p>{% if value.cut %}<p class="hint">The text is longer; it is cut here.</p>{% endif %}{% endmacro %}
+{% block main %}
+<p class="crumb"><a href="/codehardener">All scans</a> <a href="{{ f.scan_href }}">The scan of {{ f.project or "this project" }}</a></p>
+<article class="panel one-finding" data-panel="ch-finding" aria-labelledby="finding-title">
+<header><h2 id="finding-title">{{ f.title }}</h2></header>
+<p class="tags"><span class="tag" data-kind="{{ f.kind }}">{{ f.severity }}</span> <span class="tag" data-kind="{{ 'wait' if f.open else 'off' }}">{{ f.status }}</span></p>
+{% if f.dismissed %}<h3>Why it was closed</h3>{{ prose(f.dismissed) }}{% endif %}
+<h3>Where</h3>
+{% if f.file %}<p><code class="place">{{ f.file }}</code>{% if f.line %}, line {{ f.line }}{% endif %}</p>{% else %}<p class="cap">The scanner names no file.</p>{% endif %}
+<h3>What is wrong</h3>
+{% if f.description %}{{ prose(f.description) }}{% else %}<p class="cap">The scanner gave no description.</p>{% endif %}
+{% if f.simple and f.simple != f.description %}<h3>In plain words</h3>{{ prose(f.simple) }}{% endif %}
+{% if f.risk %}<h3>Why it matters</h3>{{ prose(f.risk) }}{% endif %}
+<h3>Evidence</h3>
+{% if f.code %}{{ block(f.code) }}{% else %}<p class="cap">The scanner gave no code.</p>{% endif %}
+<h3>Suggested fix</h3>
+{% if f.fix %}{{ prose(f.fix) }}{% endif %}
+{% if f.action %}{{ prose(f.action) }}{% endif %}
+{% if f.fix_code %}{{ block(f.fix_code) }}{% endif %}
+{% if not (f.fix or f.action or f.fix_code) %}<p class="cap">The scanner gave no fix.</p>{% endif %}
+<h3>Details</h3>
+<dl class="facts">
+{% for name, value in f.facts %}
+<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
+{% endfor %}
+</dl>
+{% if f.links %}
+<h3>References</h3>
+<ul class="refs">
+{% for text in f.links %}
+<li>{{ text }}</li>
+{% endfor %}
+</ul>
+<p class="hint">These addresses come from the scanner. Copy one to open it.</p>
+{% endif %}
+</article>
+{% endblock %}

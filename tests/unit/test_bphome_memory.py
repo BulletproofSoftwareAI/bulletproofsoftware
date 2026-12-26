@@ -252,6 +252,14 @@ def test_the_two_off_lines_are_always_said_green_with_their_text(panel):
                          ("green", "Memgraph probe: off. This stack runs no graph tier.")]
 
 
+def test_the_same_answer_feeds_the_activity_feed_with_times(panel):
+    """test_bphome_activity.py has the feed; here, that the source fills its part."""
+    panel.ask()
+    assert len(panel.cache.feed) >= 5
+    assert all(set(row) == {"at", "text"} and row["at"] > 1_700_000_000 for row in panel.cache.feed)
+    assert "must never show" not in str(panel.cache.feed)
+
+
 def test_checking_before_the_first_answer(panel):
     html = panel.html()
     assert state_of(html) == "checking" and "Checking" in html

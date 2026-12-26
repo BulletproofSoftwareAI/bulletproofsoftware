@@ -353,10 +353,11 @@ def test_default_sources_take_presence_from_the_setting(secrets_dir):
             assert answers(sources[name]) == {name: Result(
                 ABSENT, f"{name}: not installed: BP_TOOLS_NOT_INSTALLED names {tool}")}
     # The panels that read a container of a tool that is not installed are not asked at all.
-    assert "metrics-outcomes" not in sources and "memory-panel" not in sources
+    assert not {"metrics-outcomes", "metrics-cost-events", "memory-panel"} & set(sources)
     # Installed (unset): every source is there, the panels' too, as before.
     installed = sources_for(secrets_dir, {}, memory=MemoryCache())
-    assert set(installed) - set(sources) == {"metrics-outcomes", "memory-panel"}
+    assert set(installed) - set(sources) == {"metrics-outcomes", "metrics-cost-events",
+                                             "memory-panel"}
     # One tool named touches its own lights and panels only.
     memory_only = sources_for(secrets_dir, {"BP_TOOLS_NOT_INSTALLED": "memory"},
                               memory=MemoryCache())

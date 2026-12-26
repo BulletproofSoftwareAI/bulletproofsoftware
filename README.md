@@ -24,7 +24,7 @@
 ## Coming
 
 - Next: a PRD tool and a Design tool. They are menu entries now; until each tool ships, its page is a preview with fictional sample data, labelled "Preview · sample data".
-- Release two: Economics (until then its page is a labelled preview with sample data, as is its panel and the Activity panel on the Overview, and the System page's cards for runtime-security, metrics-engine, event-router and a2a-gateway) and the scheduler, so memory's scheduled maintenance runs only from release two.
+- Release two: the agent-economics tool, which records token use as it happens (until then the Economics page says "Not connected" where no cost event was recorded, and shows no figure in its place), and the scheduler, so memory's scheduled maintenance runs only from release two.
 
 To install a release: [docs/install.md](docs/install.md). To install only some of the tools, use `sh bulletproof-install.sh` from the release. It shows a checklist of every Bulletproof tool, and you can install any one of them, a few, or all; scripts use `--tools a,b,c` or `--profile recommended|all` (docs/install.md, "Pick your tools"). It covers the release files and their checks (checksums and image signatures), Ollama, an SSH tunnel for a server, upgrade, backup and restore, and the measured minimums.
 
