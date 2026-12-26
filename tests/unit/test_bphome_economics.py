@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bphome import app as home_app  # noqa: E402
 from bphome.collector import Collector, Entry, Result, Source  # noqa: E402
-from bphome.lights import LIGHTS  # noqa: E402
+from bphome.lights import ABSENT, LIGHTS  # noqa: E402
 from bphome.project import BAND_ENTRY, ProjectCache, normalize  # noqa: E402
 from bphome.secrets import SecretStore  # noqa: E402
 from test_bphome import (EMPTY_RUN, Clock, Fake, FakeServer, cheap_hasher, free_port,  # noqa: E402
@@ -391,6 +391,17 @@ def test_an_event_router_that_is_down_is_said_with_and_without_events(home):
     home.lights["event-router"] = Result("green", "event-router: ok: fake")
     home.round()
     assert "Connected" in home.panel() and "Not connected" not in home.panel()
+
+
+@pytest.mark.parametrize("state, reason", [
+    (ABSENT, "event-router: not installed"), ("amber", "event-router: answers late")])
+def test_an_event_router_that_is_not_green_is_never_called_connected(home, state, reason):
+    home.lights["event-router"] = Result(state, reason)
+    home.answer = {"events": []}
+    home.round()
+    for part in (section(home.main(), "econ-total"), home.panel()):
+        assert '<span class="word" data-state="none">Not connected</span>' in part
+        assert reason in words(part) and "Nothing recorded yet" not in part
 
 
 def test_conductors_own_count_is_named_with_its_command(home):

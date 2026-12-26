@@ -315,8 +315,8 @@ def test_shared_secret_copies_match(stack):
         "valkey/economics agent-economics/valkey-economics same",
         "event-router/token agent-economics/event-router-token same",
         "agent-economics/ingest-token workspace/agent-economics-ingest-token same"]
-    # The rows in etc/secrets (23) plus the rows in etc/shared-secrets (17) plus the derived
-    # tokens (4): 44 (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
+    # secrets_in_place() counts the rows of etc/secrets, etc/shared-secrets and the derived
+    # tokens (main had 8 + 7 + 1; Task 2.5, 2.8 and 2.10 added 4 secrets and 2
     # copies; Task 2.2 slices A and B 4 secrets, 6 copies and memory-dashboard's Qdrant
     # token; Task 2.3 compliance's 4 secrets and its 2 prefixed tokens; Task 3.2 bphome's
     # session key; Task 3.4 bphome's copy of docs-portal's token; W12 compliance's identity

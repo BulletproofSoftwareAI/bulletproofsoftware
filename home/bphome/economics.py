@@ -287,7 +287,7 @@ def not_arriving(router, now: float) -> dict | None:
     if now - router.checked_at > STALE_AFTER_S:
         return {"line": f"{ROUTER}: no answer for {int(now - router.checked_at)} s",
                 "fix": STALE_FIX, "lead": NOT_ARRIVING}
-    if router.state != "red":
+    if router.state == "green":
         return None
     return {"line": router.reason, "fix": router.fix or ROUTER_FIX, "lead": NOT_ARRIVING}
 
