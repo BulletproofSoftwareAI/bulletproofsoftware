@@ -173,6 +173,10 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/prdpage.py": NO_CREDENTIAL,
     "home/bphome/prdsections.py": NO_CREDENTIAL,
     "home/bphome/static/prd.js": NO_CREDENTIAL,
+    # The design page and its pictures: the same, files on this machine only.
+    "home/bphome/design.py": NO_CREDENTIAL,
+    "home/bphome/designpage.py": NO_CREDENTIAL,
+    "home/bphome/pictures.py": NO_CREDENTIAL,
     "home/bphome/ratelimit.py": LOCAL,
     "home/bphome/sessions.py": NO_CREDENTIAL,
     "home/bphome/setupform.py": NO_CREDENTIAL,
