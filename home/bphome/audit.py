@@ -25,8 +25,8 @@ admin id the store's 22 characters), so it is still no text a client typed:
 
     <UTC time> bphome approval-approve id=<request id> by=<admin id> ip=<address>
 
-The PRD page's lines (prd.py) are written the same way, with the document's id, also 32 hex
-digits. An approval, a withdrawal, a deletion, an archiving and a restoring also name the version
+The PRD page's and the Design page's lines (prd.py, design.py) are written the same way, with the
+document's id, also 32 hex digits. An approval, a withdrawal, a deletion, an archiving and a restoring also name the version
 and its SHA-256 (the newest version's for the last three):
 
     <UTC time> bphome prd-approve id=<id> version=<n> sha256=<64 hex digits> by=<admin id> ip=<address>
@@ -93,12 +93,26 @@ PRD_REFUSED_CSRF = "prd-refused reason=csrf"
 PRD_REFUSED_MALFORMED = "prd-refused reason=malformed"
 PRD_REFUSED_CHANGED = "prd-refused reason=changed"
 PRD_REFUSED_NOT_SAVED = "prd-refused reason=not-saved"
+# The Design page's, the same way. An image added or removed is a version saved.
+DESIGN_SAVED = "design-saved"
+DESIGN_APPROVE = "design-approve"
+DESIGN_WITHDRAW = "design-withdraw"
+DESIGN_DELETE = "design-delete"
+DESIGN_ARCHIVE = "design-archive"
+DESIGN_RESTORE = "design-restore"
+DESIGN_NOT_SAVED = "design-not-saved"
+DESIGN_REFUSED_CSRF = "design-refused reason=csrf"
+DESIGN_REFUSED_MALFORMED = "design-refused reason=malformed"
+DESIGN_REFUSED_CHANGED = "design-refused reason=changed"
+DESIGN_REFUSED_NOT_SAVED = "design-refused reason=not-saved"
 # The decisions about a request; their line names it and the admin (write(..., rid=, by=)).
 DECISIONS = frozenset({APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED,
                        APPROVAL_NOT_SYNCED})
-# The decisions about a PRD: their line also names the version and its SHA-256
+# The decisions about a PRD or a design: their line also names the version and its SHA-256
 # (write(..., version=, sha256=)).
-VERSIONED = frozenset({PRD_APPROVE, PRD_WITHDRAW, PRD_DELETE, PRD_ARCHIVE, PRD_RESTORE})
+VERSIONED = frozenset({PRD_APPROVE, PRD_WITHDRAW, PRD_DELETE, PRD_ARCHIVE, PRD_RESTORE,
+                       DESIGN_APPROVE, DESIGN_WITHDRAW, DESIGN_DELETE, DESIGN_ARCHIVE,
+                       DESIGN_RESTORE})
 _SHA = re.compile(r"[0-9a-f]{64}")
 # Starting a scan on the Code hardener view. The first line is written before Code Hardener is
 # asked; the second follows it when the scan was not started, the third when nobody can say.
@@ -109,9 +123,9 @@ SCAN_REFUSED_CSRF = "codehardener-scan-refused reason=csrf"
 SCAN_REFUSED_MALFORMED = "codehardener-scan-refused reason=malformed"
 SCAN_REFUSED_RATE_LIMITED = "codehardener-scan-refused reason=rate-limited"
 # Every event whose line names a thing and the admin: DECISIONS a request, the
-# PRD page's a document, the others the project the scan is of.
-NAMED = DECISIONS | VERSIONED | {PRD_SAVED, PRD_NOT_SAVED, SCAN_START, SCAN_NOT_STARTED,
-                                 SCAN_NOT_CONFIRMED}
+# PRD and the Design page's a document, the others the project the scan is of.
+NAMED = DECISIONS | VERSIONED | {PRD_SAVED, PRD_NOT_SAVED, DESIGN_SAVED, DESIGN_NOT_SAVED,
+                                 SCAN_START, SCAN_NOT_STARTED, SCAN_NOT_CONFIRMED}
 _REQUEST_ID = re.compile(r"[0-9a-f]{32}")
 _ADMIN_ID = re.compile(r"[A-Za-z0-9_-]{22}")
 
@@ -124,7 +138,10 @@ EVENTS = frozenset({
     APPROVAL_REFUSED_NOT_SAVED, APPROVAL_NOT_SAVED, APPROVAL_NOT_SYNCED, PRD_SAVED,
     PRD_APPROVE, PRD_WITHDRAW, PRD_DELETE, PRD_ARCHIVE, PRD_RESTORE, PRD_NOT_SAVED,
     PRD_REFUSED_CSRF, PRD_REFUSED_MALFORMED,
-    PRD_REFUSED_CHANGED, PRD_REFUSED_NOT_SAVED, SCAN_START,
+    PRD_REFUSED_CHANGED, PRD_REFUSED_NOT_SAVED, DESIGN_SAVED, DESIGN_APPROVE, DESIGN_WITHDRAW,
+    DESIGN_DELETE, DESIGN_ARCHIVE, DESIGN_RESTORE, DESIGN_NOT_SAVED, DESIGN_REFUSED_CSRF,
+    DESIGN_REFUSED_MALFORMED, DESIGN_REFUSED_CHANGED, DESIGN_REFUSED_NOT_SAVED,
+    SCAN_START,
     SCAN_NOT_STARTED, SCAN_NOT_CONFIRMED, SCAN_REFUSED_CSRF, SCAN_REFUSED_MALFORMED,
     SCAN_REFUSED_RATE_LIMITED})
 

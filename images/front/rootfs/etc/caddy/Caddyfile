@@ -40,21 +40,22 @@
 #                         stylesheet, script and fonts. GET and HEAD only (405
 #                         here otherwise).
 #      /setup, /login, /logout, /approvals/decide, /codehardener/scan, /prd/approve,
-#      /prd/save
+#      /prd/save, /design/decide, /design/save, /design/images
 #                         bphome, without asking first, and the only paths on
-#                         which a POST passes (GET, HEAD and POST, on /prd/save
-#                         POST only; 405 here
+#                         which a POST passes (GET, HEAD and POST; POST only on
+#                         /prd/save, /design/save and /design/images; 405 here
 #                         otherwise): the setup page, the sign-in form and the
 #                         sign-out control (Task 3.2), an approval or a denial
 #                         of a governance request (Task 5.2), the start of a
-#                         Code Hardener scan and the PRD page's two (these need
-#                         a session, as sign-out does). The home app checks each
-#                         post itself (origin, token, a body within its limit
-#                         that arrived whole) and asks for the session where
-#                         one is needed. A request body on these paths is at
+#                         Code Hardener scan, the PRD page's two and the Design
+#                         page's three (these need a session, as sign-out does).
+#                         The home app checks each post itself (origin, token, a
+#                         body within its limit that arrived whole) and asks for
+#                         the session where one is needed. A request body on these paths is at
 #                         most 8 KB (413 above; request_body sits inside these
-#                         blocks and nowhere else here), and on /prd/save, which
-#                         carries a document's whole text, at most 1 MB.
+#                         blocks and nowhere else here), on /prd/save and
+#                         /design/save, which carry a document's whole text, at
+#                         most 1 MB, and on /design/images at most 9 MB.
 #                         Caddy has relayed about
 #                         8000 bytes to the home app by the time it answers
 #                         413, so the home app never acts on a body it did
@@ -283,7 +284,7 @@
 			}
 		}
 
-		@forms path /setup /login /logout /approvals/decide /codehardener/scan /prd/approve
+		@forms path /setup /login /logout /approvals/decide /codehardener/scan /prd/approve /design/decide
 		handle @forms {
 			@other not method GET HEAD POST
 			header @other Allow "GET, HEAD, POST"
@@ -303,6 +304,32 @@
 			respond @prd_not_post "method not allowed" 405
 			request_body {
 				max_size 1MB
+			}
+			reverse_proxy bphome:8180 {
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+		}
+
+		@design_save path /design/save
+		handle @design_save {
+			@design_not_post not method POST
+			header @design_not_post Allow "POST"
+			respond @design_not_post "method not allowed" 405
+			request_body {
+				max_size 1MB
+			}
+			reverse_proxy bphome:8180 {
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+		}
+
+		@design_images path /design/images
+		handle @design_images {
+			@images_not_post not method POST
+			header @images_not_post Allow "POST"
+			respond @images_not_post "method not allowed" 405
+			request_body {
+				max_size 9MB
 			}
 			reverse_proxy bphome:8180 {
 				header_up X-Bp-Client-Ip {remote_host}
@@ -559,6 +586,17 @@
 			@write not method GET HEAD
 			header @write Allow "GET, HEAD"
 			respond @write "method not allowed" 405
+			reverse_proxy bphome:8180 {
+				header_up X-Bp-Client-Ip {remote_host}
+			}
+		}
+
+		# One stored image of a design: behind the gate like the pages above, but no page.
+		@design_image path /design/image
+		handle @design_image {
+			@image_write not method GET HEAD
+			header @image_write Allow "GET, HEAD"
+			respond @image_write "method not allowed" 405
 			reverse_proxy bphome:8180 {
 				header_up X-Bp-Client-Ip {remote_host}
 			}

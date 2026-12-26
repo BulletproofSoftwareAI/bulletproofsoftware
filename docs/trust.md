@@ -433,9 +433,10 @@ one, so a key and a way to the gateway would serve nothing.
   is release two.
 - **The session gate does not cover every routed path.** Routed without a session: `/healthz`
   and `/static/*`, `/setup`, `/login`, `/logout`, `/approvals/decide`,
-  `/codehardener/scan`, `/prd/save` and `/prd/approve` (the home app checks each post itself,
-  and asks for the session on sign-out, on a decision, Task 5.2, on starting a scan, and on
-  saving or deciding on a PRD),
+  `/codehardener/scan`, `/prd/save`, `/prd/approve`, `/design/save`, `/design/images` and
+  `/design/decide` (the home app checks each post itself, and asks for the session on sign-out,
+  on a decision, Task 5.2, on starting a scan, on saving or deciding on a PRD or a design, and
+  on adding images to a design),
   `/healthz/front` and `/favicon.ico` (Caddy's own answers, with no upstream: 204 for the
   favicon, so a browser's request for it never meets the gate and is never sent to a form
   page; release-one blocker 0, `SECURITY.md`), and the two token-only service APIs, `/api/event-router/*` and the keyed

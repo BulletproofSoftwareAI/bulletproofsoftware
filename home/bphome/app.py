@@ -22,7 +22,7 @@ tool is not installed (FRAME_LIGHTS), say so with the one command that adds it a
 nothing. The Economics view and panel show the cost events metrics-engine recorded and the
 current run's own figures (economics.py), and the activity feed, on the overview and the
 System view, the records this app reads (activity.py); what is not measured or not connected
-says so. The Design view is a preview (PREVIEWS). Every route answers GET and HEAD
+says so. No page shows sample data. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly the paths of
 gate.FORM_PATHS take a form post. Pages carry no inline script and no style of their own, and
 every value from a source is escaped by Jinja2's autoescape.
@@ -30,6 +30,10 @@ every value from a source is escaped by Jinja2's autoescape.
 The PRD page (/prd; docs/design/prd-tool.md, prd.py, prdpage.py) writes, imports, compares and
 approves product requirements documents. They live in this app's data directory; an approved
 version is also written for the workspace, beside the governance decisions.
+
+The Design page (/design; docs/design/design-tool.md, design.py, designpage.py, pictures.py) does
+the same for designs, each a text with reference images, and compares the text with the
+requirements of the PRD it is linked to. /design/image gives one stored image, never as a page.
 
 /healthz is the whole stack: 200 only when every light of the stack is green and fresh (the
 user's Ollama is outside it and is not counted: health.py, Task 3.5). It is open
@@ -104,7 +108,8 @@ from starlette.staticfiles import StaticFiles
 
 from . import approvals as approvals_module
 from . import codehardener_scans as ch_scans
-from . import audit, csrf, identity, ollama, prdpage, setupform, shares, totp
+from . import (audit, csrf, designpage, identity, ollama, prdpage, setupform, shares,
+               totp)
 from . import activity, economics
 from . import gate as gates
 from . import health
@@ -120,8 +125,10 @@ from .codehardener import LIGHT as CODEHARDENER_LIGHT
 from .codehardener import CodeHardenerCache
 from .codehardener import panel_view as codehardener_view
 from .collector import STATES, Collector, ProbeError
+from .design import Designs
 from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
-                   LOGOUT_PATH, PRD_APPROVE_PATH, PRD_SAVE_PATH, SCAN_PATH, SETUP_PATH, Access, Gate,
+                   DESIGN_DECIDE_PATH, DESIGN_IMAGES_PATH, DESIGN_SAVE_PATH, LOGOUT_PATH,
+                   PRD_APPROVE_PATH, PRD_SAVE_PATH, SCAN_PATH, SETUP_PATH, Access, Gate,
                    GateMiddleware)
 from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view, reason_fix
 from .memory import HOST as MEMORY_LIGHT
@@ -151,6 +158,8 @@ ALLOWED = ("GET", "HEAD")
 FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD", "POST"),
                 LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",),
                 PRD_SAVE_PATH: ("POST",), PRD_APPROVE_PATH: ("POST",),
+                DESIGN_SAVE_PATH: ("POST",), DESIGN_IMAGES_PATH: ("POST",),
+                DESIGN_DECIDE_PATH: ("POST",),
                 SCAN_PATH: ("GET", "HEAD", "POST")}
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
@@ -185,7 +194,11 @@ TERMINAL_PATH = "/terminal"
 TERMINAL_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame-ancestors 'self'; "
                 "base-uri 'none'; form-action 'self'")
 # The policy per exact path, where it differs from CSP.
-PAGE_CSP = {TERMINAL_PATH: TERMINAL_CSP}
+# An uploaded image opened by its own address: nothing in it runs or loads anything, whatever a
+# browser takes it for.
+DESIGN_IMAGE_PATH = "/design/image"
+IMAGE_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox"
+PAGE_CSP = {TERMINAL_PATH: TERMINAL_CSP, DESIGN_IMAGE_PATH: IMAGE_CSP}
 
 NAV: tuple[tuple[str, str], ...] = (
     ("/", "Overview"), ("/project", "Project"), ("/memory", "Memory"),
@@ -204,11 +217,6 @@ FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/
 # installed (lights.ABSENT) gets its add line in place of the frame, never a frame of a
 # route with nothing behind it.
 FRAME_LIGHTS = {"/memory": MEMORY_LIGHT, "/compliance": "compliance", "/docs": "docs-portal"}
-# The tools still to come, mocked up (the owner's ruling W24: "Future developed tools should
-# also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
-# data and the PREVIEW label; static, it reads from no service and acts on nothing.
-PREVIEW = "Preview · sample data"
-PREVIEWS = {"/design": "design.html"}
 # The Economics view: recorded token use and its API-equivalent value (economics.py).
 ECONOMICS_PATH = "/economics"
 # The Code hardener view (the owner's ruling, 2026-11-30): Code Hardener's own summary, read by
@@ -277,6 +285,9 @@ OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codeh
 HEALTH_ROUTE = "/healthz/home"
 PROJECT_PATH = "/project"
 PRD_PATH = "/prd"
+DESIGN_PATH = "/design"
+UPLOAD_TOO_LARGE = ("The images are too large to send together. Send at most 8 MiB at once, and "
+                    "2 MiB for one image.")
 PRD_OLD_FORM = ("You signed in again after this form was opened, so nothing was saved. Read your "
                 "text through and save it again: your text is still here.")
 PRD_NOT_SAVED = ("The home app cannot write its data directory. Nothing was changed. Run docker "
@@ -353,6 +364,10 @@ LOCKED_OUT = "Too many failed sign-ins. Try again in {minutes} minutes."
 FORM_EXPIRED = "This form expired. Reload the page and try again."
 FORM_TOO_LARGE = "That form is too large."
 FORM_CUT_SHORT = "The form did not arrive whole. Reload the page and try again."
+FORM_LATE = ("The form did not arrive in time, so nothing was changed. The connection was too slow, "
+             "or it stopped. Check it, go back and try again.")
+UPLOAD_LATE = ("The images did not arrive in time, so none was added. The connection was too slow, or "
+               "it stopped. Add fewer images at a time or smaller ones, or use a faster connection.")
 SIGN_IN_UNAVAILABLE = ("Sign-in is not available: the home app cannot write its data "
                        "directory. Run docker compose logs bphome.")
 # Where a successful sign-in lands: always here (open call 19), never an address a request
@@ -558,13 +573,16 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     gate = gate if gate is not None else Gate()
     store = gate.store
     prds = Prds(store, approvals.decisions_dir, clock)
+    designs = Designs(store, approvals.decisions_dir, clock)
 
     def sync_prds() -> None:
-        """The workspace's copies of the approved PRDs follow the data directory (prd.py)."""
-        try:
-            prds.sync()
-        except StoreError as exc:
-            print(f"bphome: {exc.reason}", file=sys.stderr)
+        """The workspace's copies of the approved PRDs and designs follow the data directory
+        (prd.py, design.py)."""
+        for kept in (prds, designs):
+            try:
+                kept.sync()
+            except StoreError as exc:
+                print(f"bphome: {exc.reason}", file=sys.stderr)
 
     def publish_shares() -> None:
         """W12c and W12 (shares.py): the step-up TOTP copy and the Ollama address follow the
@@ -742,11 +760,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         try:
             body = await csrf.read_body(request.scope["headers"], request.receive, limit)
         except csrf.BodyRefused as refused:
-            raise FormRefused("malformed", refused.status, FORM_TOO_LARGE if refused.status == 413
-                              else FORM_CUT_SHORT) from None
+            raise FormRefused("malformed", refused.status, {
+                413: FORM_TOO_LARGE, 408: FORM_LATE}.get(refused.status, FORM_CUT_SHORT)) from None
         types = request.headers.getlist("content-type")
         try:
-            form = csrf.parse_form(types[0] if len(types) == 1 else None, body, limit)
+            form = csrf.parse_form(types[0] if len(types) == 1 else None, body, limit,
+                                   max(csrf.MAX_FIELDS, len(fields)))
         except csrf.FormError:
             raise FormRefused("malformed") from None
         bound = bind(form.get("csrf"))
@@ -915,12 +934,6 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                     cost=cost_now(), run=economics.run_view(band_now()), basis=economics.BASIS,
                     command=economics.COUNT_COMMAND)
 
-    def preview_view(path: str, label: str):
-        async def preview(request: Request) -> HTMLResponse:
-            return page(PREVIEWS[path], path, label, request=request, sample=PREVIEW)
-        preview.__name__ = f"preview_{label.lower().replace(' ', '_')}"
-        return preview
-
     def frame_view(path: str, label: str):
         async def framed(request: Request) -> HTMLResponse:
             absent = absent_panel(collector, FRAME_LIGHTS[path], clock())
@@ -932,8 +945,6 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     for path, label in NAV:
         if path in FRAMES:
             route(path)(frame_view(path, label))
-        elif path in PREVIEWS:
-            route(path)(preview_view(path, label))
 
     @route(CODEHARDENER_PATH)
     async def codehardener_page(request: Request) -> HTMLResponse:
@@ -1038,6 +1049,12 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                       f"{PRD_PATH}?id={rid}" if known else PRD_PATH,
                       "Open the PRD" if known else "Open the PRDs")
 
+    def linked_designs(rid: str) -> dict:
+        try:
+            return designpage.linked_to(designs, rid)
+        except StoreError:
+            return {"docs": [], "damaged": 0, "unread": True}
+
     @route(PRD_PATH)
     async def prd_view(request: Request) -> Response:
         session = access.session(request.scope)
@@ -1057,6 +1074,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         except StoreError:
             return prd_refused("The home app cannot read its data directory. Run docker compose "
                                "logs bphome.", 503)
+        if want.template == "prd_document.html":
+            fields["designs"] = await asyncio.to_thread(linked_designs, want.id)
         return page(want.template, PRD_PATH, dict(NAV)[PRD_PATH], request=request,
                     token=csrf.token(key, session[0]), **fields)
 
@@ -1156,6 +1175,209 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return prd_refused(PRD_NOT_SAVED, 503)
         return Response(status_code=303, headers={
             "location": PRD_PATH if form["decision"] == "delete" else prdpage.address(doc)})
+
+    # The Design page (docs/design/design-tool.md): design.py keeps the designs, designpage.py
+    # makes what is drawn. Its routes follow those of the PRD page.
+    one_design = asyncio.Semaphore(1)
+
+    def design_refused(line: str, status: int, rid: str = "") -> HTMLResponse:
+        known = rid and status != 404
+        return notice(status, dict(NAV)[DESIGN_PATH], line,
+                      f"{DESIGN_PATH}?id={rid}" if known else DESIGN_PATH,
+                      "Open the design" if known else "Open the designs")
+
+    @route(DESIGN_PATH)
+    async def design_view(request: Request) -> Response:
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        try:
+            want, prd = designpage.asked(request.query_params.multi_items())
+            async with one_design:
+                fields = await asyncio.to_thread(designpage.view, designs, prds, want, prd,
+                                                 session[1])
+        except PrdRefused as refused:
+            status = designpage.STATUS.get(refused.kind, 400)
+            if refused.fields is not None:  # a damaged version: the page leads to the others
+                return page("design_damaged.html", DESIGN_PATH, dict(NAV)[DESIGN_PATH],
+                            request=request, status=status, token=csrf.token(key, session[0]),
+                            **refused.fields)
+            return design_refused(refused.line, status,
+                                  want.id if refused.kind == "archived" else "")
+        except StoreError:
+            return design_refused("The home app cannot read its data directory. Run docker "
+                                  "compose logs bphome.", 503)
+        if want.template == "design.html":
+            fields["running"] = designpage.running(band_view(
+                collector.entries.get(BAND_ENTRY), project, clock(), when,
+                BY_NAME["project-state"].fix))
+        return page(want.template, DESIGN_PATH, dict(NAV)[DESIGN_PATH], request=request,
+                    token=csrf.token(key, session[0]), **fields)
+
+    @route(DESIGN_IMAGE_PATH)
+    async def design_image(request: Request) -> Response:
+        """An uploaded image, with the type that its content has (pictures.py), never one that
+        came with it. The headers of every answer add nosniff and IMAGE_CSP."""
+        try:
+            image, data = await asyncio.to_thread(designpage.image, designs,
+                                                  request.query_params.multi_items())
+        except PrdRefused as refused:
+            return design_refused(refused.line, designpage.STATUS.get(refused.kind, 400))
+        except StoreError:
+            return design_refused("The home app cannot read its data directory. Run docker "
+                                  "compose logs bphome.", 503)
+        return Response(data, media_type=image.type, headers={
+            "content-disposition": f'inline; filename="{image.name}"',
+            "cross-origin-resource-policy": "same-origin"})
+
+    def design_malformed(refused: FormRefused, request: Request) -> None:
+        note(audit.DESIGN_REFUSED_CSRF if refused.kind == "csrf"
+             else audit.DESIGN_REFUSED_MALFORMED, client_ip(request), clock())
+
+    async def design_form(request: Request, fields: frozenset[str],
+                          limit: int = csrf.MAX_BODY) -> tuple[tuple[str, str], dict[str, str]]:
+        """prd_form for the Design page."""
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already; never trust one check
+            raise FormRefused("csrf", 302)
+        try:
+            return session, await read_form(request, session[0], fields, limit)
+        except FormRefused as refused:
+            design_malformed(refused, request)
+            raise
+
+    def design_form_refused(refused: FormRefused) -> Response:
+        if refused.status == 302:
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        return design_refused(refused.line, refused.status)
+
+    @app.post(DESIGN_SAVE_PATH, include_in_schema=False)
+    async def design_save(request: Request) -> Response:
+        """The editor's form: the typed text again with its preview, or a new version. A refused
+        save shows the typed text again too: nothing that was written is lost."""
+        ip, now = client_ip(request), clock()
+        try:
+            session, form = await design_form(request, designpage.SAVE_FIELDS,
+                                              designpage.MAX_FORM)
+        except FormRefused as refused:
+            session, form = access.session(request.scope), refused.form
+            if session is None or set(form) != designpage.SAVE_FIELDS \
+                    or not designpage.known(form):
+                return design_form_refused(refused)
+            # The form of an earlier sign-in: nothing is saved, and the text is shown again.
+            async with one_design:
+                _none, fields, _kind = await asyncio.to_thread(
+                    designpage.save, designs, prds, {**form, "step": "preview"}, session[1])
+            return page("design_editor.html", DESIGN_PATH, dict(NAV)[DESIGN_PATH],
+                        request=request, status=refused.status,
+                        token=csrf.token(key, session[0]), **{**fields, "message": PRD_OLD_FORM})
+        if not designpage.known(form):
+            note(audit.DESIGN_REFUSED_MALFORMED, ip, now)
+            return design_refused(FORM_EXPIRED, 400)
+        try:
+            async with one_design:
+                saved, fields, kind = await asyncio.to_thread(designpage.save, designs, prds,
+                                                              form, session[1])
+        except StoreError:
+            note(audit.DESIGN_REFUSED_NOT_SAVED, ip, now)
+            saved, kind = None, "damaged"
+            base, was = designpage.began(form)
+            fields = await asyncio.to_thread(lambda: designpage.editor(
+                prds, **{name: form[name] for name in ("title", "folder", "prd", "note", "text")},
+                base=base, was=was, rid=form["id"], message=PRD_NOT_SAVED))
+        else:
+            if kind:
+                note(audit.DESIGN_REFUSED_CHANGED if kind in ("conflict", "archived")
+                     else audit.DESIGN_REFUSED_MALFORMED, ip, now)
+        if saved is None:
+            return page("design_editor.html", DESIGN_PATH, dict(NAV)[DESIGN_PATH],
+                        request=request,
+                        status=designpage.STATUS.get(kind, 400) if kind else 200,
+                        token=csrf.token(key, session[0]), **fields)
+        with contextlib.suppress(StoreError):  # the version is saved; the line is in the log
+            log.write(audit.DESIGN_SAVED, ip, now, rid=saved.id, by=session[1])
+        return Response(status_code=303, headers={"location": designpage.address(saved)})
+
+    @app.post(DESIGN_IMAGES_PATH, include_in_schema=False)
+    async def design_images(request: Request) -> Response:
+        """The upload form: a new version with the images added, all of them or none. The session
+        and the origin are checked before the body is read, the token before a file is looked at."""
+        ip, now = client_ip(request), clock()
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already; never trust one check
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+
+        def check(submitted: str) -> None:
+            if not csrf.check_token(key, session[0], submitted):
+                raise FormRefused("csrf")
+
+        try:
+            if not csrf.check_origin(request.headers.items()):
+                raise FormRefused("csrf")
+            try:
+                body = await csrf.read_body(request.scope["headers"], request.receive,
+                                            designpage.MAX_UPLOAD)
+            except csrf.BodyRefused as refused:
+                raise FormRefused("malformed", refused.status, {
+                    413: UPLOAD_TOO_LARGE, 408: UPLOAD_LATE}.get(refused.status,
+                                                                 FORM_CUT_SHORT)) from None
+            types = request.headers.getlist("content-type")
+            async with one_design:
+                saved = await asyncio.to_thread(designpage.attach, designs,
+                                                types[0] if len(types) == 1 else "", body,
+                                                session[1], check)
+        except FormRefused as refused:
+            design_malformed(refused, request)
+            return design_refused(refused.line, refused.status)
+        except PrdRefused as refused:
+            note(audit.DESIGN_REFUSED_CHANGED if refused.kind in ("conflict", "archived")
+                 else audit.DESIGN_REFUSED_MALFORMED, ip, now)
+            return design_refused(refused.line, designpage.STATUS.get(refused.kind, 400), refused.id)
+        except StoreError:
+            note(audit.DESIGN_REFUSED_NOT_SAVED, ip, now)
+            return design_refused(PRD_NOT_SAVED, 503)
+        with contextlib.suppress(StoreError):  # the version is saved; the line is in the log
+            log.write(audit.DESIGN_SAVED, ip, now, rid=saved.id, by=session[1])
+        return Response(status_code=303, headers={
+            "location": designpage.address(saved) + "#images"})
+
+    @app.post(DESIGN_DECIDE_PATH, include_in_schema=False)
+    async def design_decide(request: Request) -> Response:
+        """prd_approve for a design, and the removal of an image (a new version, so its line is
+        that of a save)."""
+        ip, now = client_ip(request), clock()
+        try:
+            session, form = await design_form(request, designpage.DECIDE_FIELDS)
+        except FormRefused as refused:
+            return design_form_refused(refused)
+        recorded = False
+
+        def record() -> None:
+            nonlocal recorded
+            log.write(f"design-{form['decision']}", ip, now, rid=form["id"], by=session[1],
+                      version=int(form["version"].partition(" ")[0]), sha256=form["sha"])
+            recorded = True
+
+        try:
+            doc = await asyncio.to_thread(designpage.decide, designs, form, session[1], record)
+        except PrdRefused as refused:
+            note(audit.DESIGN_REFUSED_MALFORMED if refused.kind == "malformed"
+                 else audit.DESIGN_REFUSED_CHANGED, ip, now)
+            return design_refused(refused.line, designpage.STATUS.get(refused.kind, 400),
+                                  form["id"] if refused.kind in ("changed", "conflict", "archived")
+                                  else "")
+        except StoreError:
+            if recorded:  # its line is in the log: say that it was not done
+                with contextlib.suppress(StoreError):
+                    log.write(audit.DESIGN_NOT_SAVED, ip, now, rid=form["id"], by=session[1])
+            else:
+                note(audit.DESIGN_REFUSED_NOT_SAVED, ip, now)
+            return design_refused(PRD_NOT_SAVED, 503)
+        if form["decision"] == "remove":
+            with contextlib.suppress(StoreError):
+                log.write(audit.DESIGN_SAVED, ip, now, rid=doc.id, by=session[1])
+        return Response(status_code=303, headers={
+            "location": DESIGN_PATH if form["decision"] == "delete" else designpage.address(doc)})
 
     @route(TERMINAL_PATH)
     async def terminal(request: Request) -> HTMLResponse:

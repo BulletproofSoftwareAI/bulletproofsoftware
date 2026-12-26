@@ -150,12 +150,18 @@ def _parents(headings: list[dict]) -> list[int]:
     return parents
 
 
-REQUIRED = tuple((h["number"], h["title"]) for h in _scan(TEMPLATE)
+def required(template: str) -> tuple[tuple[str, str], ...]:
+    """The sections of ``template``: (number or "", title) of each heading below the title."""
+    return tuple((h["number"], h["title"]) for h in _scan(template)
                  if h["level"] > 1 and not h["title"].startswith("["))
 
 
-def check(text: str) -> list[Section]:
-    """Each section of the template, in its order, and what ``text`` has of it."""
+REQUIRED = required(TEMPLATE)
+
+
+def check(text: str, required: tuple[tuple[str, str], ...] = REQUIRED) -> list[Section]:
+    """Each section of the template, in its order, and what ``text`` has of it. The Design page
+    gives its own template's (designpage.py)."""
     headings = _scan(text)
     parents = _parents(headings)
     says = [h["says"] for h in headings]
@@ -164,7 +170,7 @@ def check(text: str) -> list[Section]:
         by_title.setdefault(_key(h["title"]), []).append(i)
     matches = [[i for i in by_title.get(_key(title), [])
                 if not number or headings[i]["number"] in ("", number)]
-               for number, title in REQUIRED]
+               for number, title in required]
     # From the last heading to the first, each adds its count to its parent. Brackets stop at the
     # first section of the template; what is under a heading of the text's own goes further up.
     known = {i for found in matches for i in found}
@@ -175,7 +181,7 @@ def check(text: str) -> list[Section]:
             if i not in known:
                 brackets[parents[i]] += brackets[i]
     out = []
-    for (number, title), found in zip(REQUIRED, matches):
+    for (number, title), found in zip(required, matches):
         count = sum(brackets[i] for i in found)
         blank = not any(says[i] for i in found)
         state = ("missing" if not found else "open" if count else "empty" if blank else "written")

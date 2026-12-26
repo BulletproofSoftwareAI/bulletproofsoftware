@@ -1,0 +1,11 @@
+{# What to know before relying on a design's text (designpage.reading): the places a reader could
+   miss, and the sections of the template. #}
+{% if hidden %}
+<div class="prd-warn"><h3>Easy to miss</h3>
+<p>An agent reads these places, and a person reading the page could overlook them.</p>
+<ul>{% for line, what in hidden %}<li>Line {{ line }}: {{ what }}</li>{% endfor %}</ul></div>
+{% endif %}
+<p class="prd-count"><b>{{ written }} of {{ sections|length }}</b> sections of the template are written.</p>
+<ul class="design-sections">{% for s in sections %}
+<li data-state="{{ s.state }}">{% if s.at %}<a href="#{{ s.at }}">{{ s.label }}</a>{% else %}<span>{{ s.label }}</span>{% endif %} <span class="sub">{% if s.state == "open" %}{{ s.open }} to fill in{% elif s.state != "written" %}{{ s.state }}{% endif %}</span></li>{% endfor %}
+</ul>

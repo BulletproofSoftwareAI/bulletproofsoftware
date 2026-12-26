@@ -59,7 +59,6 @@ _BY = re.compile(r"[A-Za-z0-9_-]{22}")
 _FOLDER = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}")
 _NAME = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 _AT = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z")
-_HANDED = re.compile(r"prd-([0-9a-f]{32})\.json")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
@@ -67,9 +66,11 @@ class PrdRefused(Exception):
     """Nothing was changed. ``line`` says why, for the page; ``kind`` is "malformed", "absent",
     "damaged", "conflict" (a newer version, title or folder exists), "unchanged", "full",
     "archived" or "changed" (not the version that was shown). ``fields`` are those of the page
-    that names the versions left, for a damaged version (prdpage.view)."""
+    that names the versions left, for a damaged version (prdpage.view). ``id`` is the document's,
+    where only the refusing function knows it (designpage.attach)."""
 
     fields: dict | None = None
+    id: str = ""
 
     def __init__(self, line: str, kind: str = "malformed"):
         super().__init__(line)
@@ -170,8 +171,8 @@ def _folder(value: str) -> str:
     return value.strip()
 
 
-def _slug(title: str) -> str:
-    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:56].strip("-") or "prd"
+def _slug(title: str, or_else: str = "prd") -> str:
+    return re.sub(r"[^a-z0-9]+", "-", title.lower()).strip("-")[:56].strip("-") or or_else
 
 
 # --- the documents -------------------------------------------------------------------------
@@ -182,6 +183,20 @@ def _unique(pairs: list[tuple[str, object]]) -> dict[str, object]:
     if len(out) != len(pairs):
         raise ValueError("a field twice")
     return out
+
+
+def _history(doc: dict, versions: tuple, approved: Approval | None) -> dict:
+    """The approval's part of the record ``doc``, checked: was_approved and archived."""
+    if approved is not None and (
+            type(approved.version) is not int or not 1 <= approved.version <= len(versions)
+            or versions[approved.version - 1].sha256 != approved.sha256
+            or not _AT.fullmatch(approved.at) or not _BY.fullmatch(approved.by)):
+        raise ValueError("the approval")
+    once, archived = doc["was_approved"], doc["archived"]
+    if type(once) is not bool or (approved is not None and not once) \
+            or (archived is not None and not (once and _AT.fullmatch(archived))):
+        raise ValueError("the approval's history")
+    return {"was_approved": once, "archived": archived}
 
 
 def _parse(rid: str, data: bytes) -> Prd:
@@ -202,22 +217,33 @@ def _parse(rid: str, data: bytes) -> Prd:
                 or not _AT.fullmatch(v.saved) or not _BY.fullmatch(v.by) \
                 or _note(v.note) != v.note:
             raise ValueError("a version")
-    if approved is not None and (
-            type(approved.version) is not int or not 1 <= approved.version <= len(versions)
-            or versions[approved.version - 1].sha256 != approved.sha256
-            or not _AT.fullmatch(approved.at) or not _BY.fullmatch(approved.by)):
-        raise ValueError("the approval")
-    once, archived = doc["was_approved"], doc["archived"]
-    if type(once) is not bool or (approved is not None and not once) \
-            or (archived is not None and not (once and _AT.fullmatch(archived))):
-        raise ValueError("the approval's history")
     return Prd(rid, doc["title"], doc["folder"], doc["name"], doc["created"], versions, approved,
-               was_approved=once, archived=archived)
+               **_history(doc, versions, approved))
 
 
 class Prds:
     """``store`` is the app's data directory, ``handover`` the directory the workspace reads.
-    Reading raises PrdRefused; writing raises PrdRefused or StoreError."""
+    Reading raises PrdRefused; writing raises PrdRefused or StoreError. design.Designs keeps a
+    second kind of document the same way: what follows here is what differs."""
+
+    directory = DIRECTORY
+    kind = "prd"        # the start of a handed file's name
+    word = "PRD"        # what the lines for the page call one
+    details = "The title or the project folder"
+    schema = SCHEMA
+    max_record = MAX_RECORD
+    made = Prd
+    _parse = staticmethod(_parse)
+
+    def _details(self, doc: Prd) -> tuple[str, ...]:
+        """What can change without a new version, as save()'s ``was`` names it."""
+        return doc.title, doc.folder
+
+    def _text_sha(self, version: Version) -> str:
+        return version.sha256
+
+    def _next(self, doc: Prd, text: str, note: str, by: str) -> Version:
+        return self._version(doc.id, doc.latest.n + 1, text, note, by)
 
     def __init__(self, store: Store, handover: str | os.PathLike,
                  clock: Callable[[], float] = time.time):
@@ -225,7 +251,7 @@ class Prds:
         self._lock = threading.Lock()
 
     def _store(self) -> Store:
-        return self._data.directory(DIRECTORY, 0o700)
+        return self._data.directory(self.directory, 0o700)
 
     def _now(self) -> str:
         return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.clock()))
@@ -236,7 +262,7 @@ class Prds:
         try:
             names = os.listdir(self._store().root)
         except OSError as exc:
-            raise StoreError(f"cannot list the PRDs: {exc.strerror}") from None
+            raise StoreError(f"cannot list the documents: {exc.strerror}") from None
         return sorted(n[:-5] for n in names if n.endswith(".json") and _ID.fullmatch(n[:-5]))
 
     def list(self, archived: bool = False) -> tuple[list[Prd], int]:
@@ -258,9 +284,9 @@ class Prds:
     def get(self, rid: object) -> Prd:
         store = self._store()  # its StoreError is not this document's damage
         try:
-            data = store.read(f"{rid}.json", MAX_RECORD) \
+            data = store.read(f"{rid}.json", self.max_record) \
                 if isinstance(rid, str) and _ID.fullmatch(rid) else None
-            doc = None if data is None else _parse(rid, data)
+            doc = None if data is None else self._parse(rid, data)
         except (StoreError, PrdRefused, ValueError, TypeError, KeyError, AttributeError,
                 RecursionError):
             raise PrdRefused("This document's record is damaged and cannot be read. Restore it "
@@ -278,16 +304,20 @@ class Prds:
             data = store.read(f"{doc.id}.v{n:04d}.md", MAX_BYTES)
         except StoreError:
             data = None
-        if data is None or hashlib.sha256(data).hexdigest() != doc.versions[n - 1].sha256:
+        if data is None or hashlib.sha256(data).hexdigest() != self._text_sha(doc.versions[n - 1]):
             raise PrdRefused(f"Version {n} is damaged: its text is missing or is not what was "
                              "saved. Restore it from a backup, or use another version.",
                              "damaged")
         return data.decode("utf-8")
 
+    def _whole(self, doc: Prd, n: int) -> None:
+        """PrdRefused unless version ``n`` is there as it was saved."""
+        self.text(doc, n)
+
     # -- writing ---------------------------------------------------------------------------
 
     def _write(self, doc: Prd) -> Prd:
-        out = json.dumps({"schema": SCHEMA, **dataclasses.asdict(doc)}, ensure_ascii=False,
+        out = json.dumps({"schema": self.schema, **dataclasses.asdict(doc)}, ensure_ascii=False,
                          indent=1)
         try:
             self._store().write(f"{doc.id}.json", out.encode("utf-8") + b"\n")
@@ -313,32 +343,35 @@ class Prds:
     def _room(self) -> None:
         docs, damaged = self.list()
         if len(docs) + damaged >= MAX_DOCUMENTS:
-            raise PrdRefused(f"There are {MAX_DOCUMENTS} PRDs, the most this page keeps. Delete "
-                             "or archive one first, on its own page.", "full")
+            raise PrdRefused(f"There are {MAX_DOCUMENTS} {self.word}s, the most this page keeps. "
+                             "Delete or archive one first, on its own page.", "full")
 
     def _current(self, rid: str) -> Prd:
         doc = self.get(rid)
         if doc.archived is not None:
-            raise PrdRefused("This PRD is archived. Restore it first.", "archived")
+            raise PrdRefused(f"This {self.word} is archived. Restore it first.", "archived")
         return doc
 
-    def create(self, title: str, folder: str, text: str, note: str, by: str) -> Prd:
+    def create(self, title: str, folder: str, text: str, note: str, by: str, **more) -> Prd:
+        """The first version of a new document. ``more`` is what its kind has besides (Designs)."""
         title, folder, note, text = _title(title), _folder(folder), _note(note), clean(text)
         with self._lock:
             self._room()
-            taken, name, i = self._names(folder), _slug(title), 1
+            stem = _slug(title, self.kind)
+            taken, name, i = self._names(folder), stem, 1
             while name in taken:
                 i += 1
-                name = f"{_slug(title)}-{i}"
+                name = f"{stem}-{i}"
             rid = secrets.token_hex(16)
             version = self._version(rid, 1, text, note, by)
-            return self._write(Prd(rid, title, folder, name, version.saved, (version,), None))
+            return self._write(self.made(rid, title, folder, name, version.saved, (version,), None,
+                                         **more))
 
     def save(self, rid: str, base: int, title: str, folder: str, text: str, note: str,
-             by: str, was: tuple[str, str] | None = None) -> Prd:
+             by: str, was: tuple[str, ...] | None = None, **more) -> Prd:
         """A new version made from version ``base``, which must still be the newest. ``was`` is
         the title and the folder that the writer began from, which must still be the document's:
-        they can change without a new version."""
+        they can change without a new version (_details)."""
         title, folder, note, text = _title(title), _folder(folder), _note(note), clean(text)
         with self._lock:
             doc = self._current(rid)
@@ -348,25 +381,27 @@ class Prds:
                                  "yours was saved, and your text is still here. Compare it with "
                                  f"version {newest}, then save it as the next version.",
                                  "conflict")
-            if was is not None and was != (doc.title, doc.folder):
-                raise PrdRefused("The title or the project folder was changed while you were "
-                                 "writing. Nothing of yours was saved, and your text is still "
-                                 "here. Check both fields, then save again.", "conflict")
+            if was is not None and was != self._details(doc):
+                raise PrdRefused(f"{self.details} was changed while you were writing. Nothing of "
+                                 "yours was saved, and your text is still here. Check these "
+                                 "fields, then save again.", "conflict")
             if folder != doc.folder and doc.name in self._names(folder, doc.id):
-                raise PrdRefused(f"Another PRD of the folder {folder} already uses the file name "
-                                 f"{doc.name}.md.")
-            versions = doc.versions
-            if hashlib.sha256(text.encode("utf-8")).hexdigest() != doc.latest.sha256:
-                if newest >= MAX_VERSIONS:
-                    raise PrdRefused(f"This PRD has {MAX_VERSIONS} versions, the most this page "
-                                     "keeps. Start a new PRD from its text.", "full")
-                versions += (self._version(rid, newest + 1, text, note, by),)
-            elif (title, folder) == (doc.title, doc.folder):
+                raise PrdRefused(f"Another {self.word} of the folder {folder} already uses the "
+                                 f"file name {doc.name}.md.")
+            new, versions = dataclasses.replace(doc, title=title, folder=folder, **more), ()
+            if hashlib.sha256(text.encode("utf-8")).hexdigest() != self._text_sha(doc.latest):
+                self._space(doc)
+                versions = (self._next(doc, text, note, by),)
+            elif new == doc:
                 raise PrdRefused("Nothing changed, so no version was saved.", "unchanged")
-            doc = self._write(dataclasses.replace(doc, title=title, folder=folder,
-                                                  versions=versions))
+            doc = self._write(dataclasses.replace(new, versions=doc.versions + versions))
             self._hand(doc)  # it names the title
             return doc
+
+    def _space(self, doc: Prd) -> None:
+        if doc.latest.n >= MAX_VERSIONS:
+            raise PrdRefused(f"This {self.word} has {MAX_VERSIONS} versions, the most this page "
+                             f"keeps. Start a new {self.word} from its text.", "full")
 
     def approve(self, rid: str, n: int, sha256: str, by: str, record: Callable[[], None]) -> Prd:
         """Approve version ``n`` with the SHA-256 that the page showed. ``record`` (the audit
@@ -377,7 +412,7 @@ class Prds:
                     or doc.versions[n - 1].sha256 != sha256:
                 raise PrdRefused("This is not the version that was shown. Nothing was approved. "
                                  "Open it and read it again.", "changed")
-            self.text(doc, n)
+            self._whole(doc, n)
             record()
             doc = self._write(dataclasses.replace(
                 doc, approved=Approval(n, sha256, self._now(), by), was_approved=True))
@@ -399,12 +434,11 @@ class Prds:
     # recorded in the audit log before it takes effect. ``was`` is the title and the folder that
     # the question showed: they can change without a new version.
 
-    @staticmethod
-    def _shown(doc: Prd, n: int, sha256: str, was: tuple[str, str] | None = None) -> None:
+    def _shown(self, doc: Prd, n: int, sha256: str, was: tuple[str, str] | None = None) -> None:
         if (doc.latest.n, doc.latest.sha256) != (n, sha256) \
                 or (was is not None and was != (doc.title, doc.folder)):
-            raise PrdRefused("This PRD was changed after the page was opened. Nothing was done. "
-                             "Open it and look at it again.", "changed")
+            raise PrdRefused(f"This {self.word} was changed after the page was opened. Nothing "
+                             "was done. Open it and look at it again.", "changed")
 
     def delete(self, rid: str, n: int, sha256: str, record: Callable[[], None],
                was: tuple[str, str] | None = None) -> Prd:
@@ -412,7 +446,8 @@ class Prds:
         with self._lock:
             doc = self._current(rid)
             if doc.was_approved:
-                raise PrdRefused("This PRD was approved, so it cannot be deleted. Archive it.")
+                raise PrdRefused(f"This {self.word} was approved, so it cannot be deleted. "
+                                 "Archive it.")
             self._shown(doc, n, sha256, was)
             record()
             self._remove(doc)
@@ -432,7 +467,7 @@ class Prds:
             finally:
                 os.close(dfd)
         except OSError as exc:
-            raise StoreError(f"cannot remove a PRD: {exc.strerror}") from None
+            raise StoreError(f"cannot remove a {self.word}: {exc.strerror}") from None
 
     def archive(self, rid: str, n: int, sha256: str, record: Callable[[], None],
                 was: tuple[str, str] | None = None) -> Prd:
@@ -441,7 +476,7 @@ class Prds:
         with self._lock:
             doc = self._current(rid)
             if not doc.was_approved:
-                raise PrdRefused("This PRD was never approved. Delete it instead.")
+                raise PrdRefused(f"This {self.word} was never approved. Delete it instead.")
             self._shown(doc, n, sha256, was)
             record()
             doc = self._write(dataclasses.replace(doc, archived=self._now()))
@@ -453,7 +488,8 @@ class Prds:
         with self._lock:
             doc = self.get(rid)
             if doc.archived is None:
-                raise PrdRefused("This PRD is not archived. Nothing was changed.", "changed")
+                raise PrdRefused(f"This {self.word} is not archived. Nothing was changed.",
+                                 "changed")
             self._shown(doc, n, sha256)
             self._room()
             record()
@@ -468,7 +504,7 @@ class Prds:
             return None
         a = doc.approved
         out = {"schema": HANDED_SCHEMA, "id": doc.id, "title": doc.title, "name": doc.name,
-               "version": a.version, "sha256": a.sha256, "approved_at": a.at, "by": a.by,
+               "folder": doc.folder, "version": a.version, "sha256": a.sha256, "approved_at": a.at, "by": a.by,
                "text": self.text(doc, a.version)}
         return (json.dumps(out, sort_keys=True) + "\n").encode("ascii")
 
@@ -478,7 +514,7 @@ class Prds:
         want = None
         try:
             want = self._expected(doc)
-            fd = os.open(os.path.join(self.handover, f"prd-{doc.id}.json"),
+            fd = os.open(os.path.join(self.handover, f"{self.kind}-{doc.id}.json"),
                          os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except FileNotFoundError:
             return want is None
@@ -501,14 +537,14 @@ class Prds:
         stands, handed() tells the page, and the next start tries again."""
         if self.handed(doc):
             return
-        final = os.path.join(self.handover, f"prd-{doc.id}.json")
+        final = os.path.join(self.handover, f"{self.kind}-{doc.id}.json")
         try:
             data = self._expected(doc)
             if data is None:
                 os.unlink(final)
             else:
                 # Approvals.sweep() removes a temporary file that a killed write leaves here.
-                temp = os.path.join(self.handover, f".prd-{doc.id}.{secrets.token_hex(8)}.tmp")
+                temp = os.path.join(self.handover, f".{self.kind}-{doc.id}.{secrets.token_hex(8)}.tmp")
                 fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
                              HANDED_MODE)
                 try:
@@ -539,7 +575,7 @@ class Prds:
                 self._hand(doc)
             try:
                 for name in os.listdir(self.handover):
-                    found = _HANDED.fullmatch(name)
+                    found = re.fullmatch(rf"{self.kind}-([0-9a-f]{{32}})\.json", name)
                     if found and found[1] not in approved:
                         os.unlink(os.path.join(self.handover, name))
             except OSError:

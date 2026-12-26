@@ -286,10 +286,31 @@ FORMS = {
                           ('<form method="post" action="/prd/approve" class="signoff">',
                            ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">',
                             '<button type="submit" name="decision" value="approve" class="action">'])],
+    "design_editor.html": [('<form method="post" action="/design/save" class="editor" id="prd-form" '
+                            'data-bytes="{{ limits.bytes }}">',
+                            ['<button type="submit" name="step" value="preview" class="prd-quiet" '
+                             'formnovalidate>',
+                             '<button type="submit" name="step" value="save" class="action">'])],
+    "design_document.html": [
+        ('<form method="post" action="/design/decide" class="signoff">',
+         ['<button type="submit" name="decision" value="remove" class="design-remove" '
+          'aria-label="Remove {{ i.name }}">']),
+        ('<form method="post" action="/design/images" enctype="multipart/form-data" '
+         'class="design-upload">', ['<button type="submit" class="prd-quiet">']),
+        ('<form method="post" action="/design/decide" class="signoff">',
+         ['<button type="submit" name="decision" value="restore" class="action">']),
+        ('<form method="post" action="/design/decide" class="signoff">',
+         ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">',
+          '<button type="submit" name="decision" value="approve" class="action">'])],
+    "design_unfit.html": [('<form method="post" action="/design/decide" class="signoff">',
+                           ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">'])],
     # A damaged approved version: on the document's page and on the damaged version's.
     "prd_unfit.html": [('<form method="post" action="/prd/approve" class="signoff">',
                         ['<button type="submit" name="decision" value="withdraw" class="prd-quiet">'])],
-    # The question before a PRD is deleted or archived.
+    # The question before a PRD or a design is deleted or archived.
+    "design_remove.html": [('<form method="post" action="/design/decide" class="signoff">',
+                            ['<button type="submit" name="decision" value="archive" class="action">',
+                             '<button type="submit" name="decision" value="delete" class="action">'])],
     "prd_remove.html": [('<form method="post" action="/prd/approve" class="signoff">',
                          ['<button type="submit" name="decision" value="archive" class="action">',
                           '<button type="submit" name="decision" value="delete" class="action">'])],
@@ -301,9 +322,6 @@ FORMS = {
 }
 THEME_BUTTON = '<button type="button" id="theme" class="theme" hidden>'
 RECONNECT_BUTTON = '<button type="button" class="action" id="terminal-reconnect">'
-# W24: a mocked view's controls, drawn as the Demo draws them and disabled; never in a form.
-PREVIEW_BUTTON = re.compile(r'<button type="button" class="btn"(?: data-kind="go")? disabled '
-                            r'title="Preview">')
 
 
 def test_templates_carry_one_script_file_and_only_the_named_forms():
@@ -313,17 +331,18 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
     # two pages that show it (overview.html, approvals.html); the Terminal page (M4 slice S9)
     # adds its own script, an ES module that imports ghostty-web (the owner's ruling W2); the
     # Project page adds project.js, the keyboard for its progress chart; one scan's page adds
-    # codehardener.js, which follows a scan that is not over; and the PRD editor prd.js. Every
+    # codehardener.js, which follows a scan that is not over; and the editors of a PRD and of a
+    # design prd.js. Every
     # one a file of /static, the added ones deferred (a module is deferred by itself); no other
     # script file, no inline one.
     assert re.findall(r"<script\b[^>]*>", base, re.I) == ['<script src="/static/theme.js">']
     assert sorted(re.findall(r"<script\b[^>]*>", allt, re.I)) == sorted(
         ['<script src="/static/theme.js">'] + ['<script src="/static/approvals.js" defer>'] * 2
-        + ['<script src="/static/prd.js" defer>', '<script src="/static/project.js" defer>']
+        + ['<script src="/static/prd.js" defer>'] * 2 + ['<script src="/static/project.js" defer>']
         + ['<script src="/static/codehardener.js" defer>']
         + ['<script type="module" src="/static/terminal.js">'])
     assert (len(re.findall(r"<script\b", allt, re.I))
-            == len(re.findall(r"</script>", allt, re.I)) == 7)
+            == len(re.findall(r"</script>", allt, re.I)) == 8)
     assert not re.search(r"<script\b[^>]*>[^<]", allt, re.I), "an inline script"
     found = {}
     buttons_in_forms = 0
@@ -337,26 +356,25 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
         for tag, body in forms:
             # Each form posts to this origin, carries its token, and labels what it asks.
             assert re.fullmatch(r'<form method="post" action="/(setup|login|logout|approvals/decide|'
-                                r'codehardener/scan|prd/save|prd/approve)" class="[a-z]+"'
-                                r'( id="prd-form" data-bytes="{{ limits.bytes }}")?>', tag), tag
+                                r'codehardener/scan|prd/save|prd/approve|design/save|design/decide)" class="[a-z]+"'
+                                r'( id="prd-form" data-bytes="{{ limits.bytes }}")?>', tag) or (
+                # The one form that carries files: the images of a design.
+                tag == '<form method="post" action="/design/images" '
+                       'enctype="multipart/form-data" class="design-upload">'), tag
             assert body.count('<input type="hidden" name="csrf" value="{{') == 1, (path.name, tag)
             for field in re.findall(r"<input\b[^>]*>", body):
                 if 'type="hidden"' in field:
                     continue
                 ident = re.search(r' id="([a-z0-9-]+)"', field)
                 assert ident and f'<label for="{ident.group(1)}">' in body, (path.name, field)
-                assert " autocomplete=" in field, (path.name, field)
+                assert " autocomplete=" in field or 'type="file"' in field, (path.name, field)
     assert found == FORMS
-    # The only buttons outside a form are the theme switch, on the Terminal page (M4 slice
-    # S9) Reconnect, which opens the page's one socket again and posts nothing, and the
-    # disabled controls of the mocked views (W24), which carry the preview label.
-    previews = [b for p in sorted(TEMPLATES.glob("*.html")) if "{{ sample }}" in p.read_text()
-                for b in re.findall(r"<button\b[^>]*>", p.read_text())]
-    assert previews and all(PREVIEW_BUTTON.fullmatch(b) for b in previews), previews
+    # The only buttons outside a form are the theme switch, and on the Terminal page (M4
+    # slice S9) Reconnect, which opens the page's one socket again and posts nothing.
     assert sorted(re.findall(r"<button\b[^>]*>", allt)) == sorted(
-        [THEME_BUTTON, RECONNECT_BUTTON] + previews
+        [THEME_BUTTON, RECONNECT_BUTTON]
         + [b for forms in FORMS.values() for _, buttons in forms for b in buttons])
-    assert len(re.findall(r"<button\b", allt)) == buttons_in_forms + 2 + len(previews)
+    assert len(re.findall(r"<button\b", allt)) == buttons_in_forms + 2
     assert RECONNECT_BUTTON in (TEMPLATES / "terminal.html").read_text()
     assert '<link rel="stylesheet" href="/static/bphome.css">' in base
     head = base[:base.index("</head>")]

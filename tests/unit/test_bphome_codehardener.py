@@ -75,7 +75,7 @@ SUMMARY = {"success": True, "data": {
                           "severity": "critical", "project": {"id": "p1", "name": "atlas-api"}}]}}
 # Fictional sample data the preview showed; none of it may remain.
 SAMPLE_WORDS = ("harbor-checkout", "field-notes", "tide-tables", "Scan now",
-                "All 4 projects · up 5 since the last scan", home_app.PREVIEW)
+                "All 4 projects · up 5 since the last scan", "Preview · sample data")
 
 
 class Clock:
@@ -203,7 +203,6 @@ def test_the_light_is_outside_the_stack():
     assert (spec.label, spec.source, spec.stack) == ("Code hardener", "codehardener", False)
     assert (codehardener.HOST, codehardener.PORT) == ("codehardener", 4000)
     assert codehardener.CALL_S <= 3
-    assert "/codehardener" not in home_app.PREVIEWS
 
 
 ZERO = {"critical": 0, "high": 0, "medium": 0, "low": 0, "info": 0}

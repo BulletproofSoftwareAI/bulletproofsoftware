@@ -1374,7 +1374,8 @@ def test_the_terminal_page_is_the_home_app_s_own_with_its_own_policy(page_app):
         "default-src 'self';", "default-src 'self'; script-src 'self' 'wasm-unsafe-eval';")
     # xterm.js's style-src 'unsafe-inline' went with it (the owner's ruling W2).
     assert "style-src" not in home_app.TERMINAL_CSP and "unsafe-inline" not in home_app.TERMINAL_CSP
-    assert home_app.PAGE_CSP == {"/terminal": home_app.TERMINAL_CSP}
+    assert home_app.PAGE_CSP == {"/terminal": home_app.TERMINAL_CSP,
+                                 home_app.DESIGN_IMAGE_PATH: home_app.IMAGE_CSP}
     body = r.text
     for ref in ('<script type="module" src="/static/terminal.js"></script>', 'id="terminal-screen"',
                 'id="terminal-reconnect"'):
@@ -1382,7 +1383,6 @@ def test_the_terminal_page_is_the_home_app_s_own_with_its_own_policy(page_app):
     assert "/static/xterm/" not in body
     assert '<a href="/terminal" aria-current="page">Terminal</a>' in body
     assert "This build does not include it yet" not in body
-    assert "/terminal" not in home_app.PREVIEWS
     # Every other path keeps the strict policy, the HEAD of the page too.
     for path in ("/", "/system", "/terminal/", "/TERMINAL", "/static/terminal.js"):
         got = client.get(path)

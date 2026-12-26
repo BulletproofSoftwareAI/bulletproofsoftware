@@ -673,6 +673,11 @@ ADDED_EVENTS = {"login-failures-reset reason=corrupt", "admin-reset",
                 "prd-delete", "prd-archive", "prd-restore",
                 "prd-refused reason=csrf", "prd-refused reason=malformed",
                 "prd-refused reason=changed", "prd-refused reason=not-saved",
+                # The Design page (tests/unit/test_bphome_design_page.py).
+                "design-saved", "design-approve", "design-withdraw", "design-not-saved",
+                "design-delete", "design-archive", "design-restore",
+                "design-refused reason=csrf", "design-refused reason=malformed",
+                "design-refused reason=changed", "design-refused reason=not-saved",
                 # The Code hardener view: a scan asked for, and what became of it.
                 "codehardener-scan-start", "codehardener-scan-not-started",
                 "codehardener-scan-not-confirmed", "codehardener-scan-refused reason=csrf",

@@ -1,6 +1,7 @@
-/* prd.js: the PRD editor (docs/design/prd-tool.md). The page works without it, by form posts.
+/* prd.js: the editor of a PRD and of a design (docs/design/prd-tool.md, design-tool.md). The pages
+ * work without it, by form posts.
  *
- * With it the preview follows the typing: the form is posted to /prd/save with step=preview, which
+ * With it the preview follows the typing: the form is posted to its own address with step=preview, which
  * stores nothing, and the preview of the answer takes the place of the old one. The markup is the
  * server's (bphome/markdown.py), never built here. A chosen file is read into the text field by
  * the browser and sent only with the form.
@@ -18,16 +19,18 @@
   var text = document.getElementById("prd-text");
   var status = document.getElementById("prd-status");
   var file = document.getElementById("prd-file");
+  var home = form.getAttribute("action").replace("/save", ""); // "/prd" or "/design"
   var limit = Number(form.getAttribute("data-bytes"));
   var most = Number(text.getAttribute("data-lines"));
   var fields = ["title", "folder", "note", "text"];
+  var choice = form.elements.prd; // only a design names a PRD
   var first = text.value;
   var opened = typed();
   var timer = null;
   var turn = 0;
   // An answer that shows typed text again (a refusal, or a preview by a form post) holds text
   // that is not saved.
-  var unsaved = window.location.pathname !== "/prd";
+  var unsaved = window.location.pathname !== home;
   var leaving = false;
   var saving = false;
   var late = null;
@@ -44,7 +47,7 @@
   function typed() {
     return JSON.stringify(fields.map(function (name) {
       return form.elements[name].value;
-    }));
+    }).concat(choice ? choice.value : []));
   }
 
   function dirty() {
@@ -67,6 +70,10 @@
   function lock(on) {
     fields.forEach(function (name) {
       form.elements[name].readOnly = on;
+    });
+    // A choice has no readOnly, and a disabled one is not sent: its other options go.
+    Array.from(choice ? choice.options : []).forEach(function (option) {
+      option.disabled = on && !option.selected;
     });
     file.disabled = on;
   }
@@ -132,7 +139,7 @@
     saving = true;
     lock(true);
     say("Saving");
-    window.fetch("/prd?new=import", { redirect: "manual", signal: AbortSignal.timeout(SAVE_MS) })
+    window.fetch(home + "?new=import", { redirect: "manual", signal: AbortSignal.timeout(SAVE_MS) })
       .then(function (answer) {
         if (answer.type === "opaqueredirect") {
           ended("You are signed out. Sign in in another tab, then save again here. Your text is still here.");
@@ -157,8 +164,8 @@
         form.submit();
         // Stopped, or not answered: the page is still here, and so is the text.
         late = window.setTimeout(function () {
-          ended("The dashboard has not answered yet. Your text is still here. Look at the list of " +
-            "PRDs in another tab before you save again: it may be saved.");
+          ended("The dashboard has not answered yet. Your text is still here. Look at the list in " +
+            "another tab before you save again: it may be saved.");
         }, SAVE_MS);
       })
       .catch(function () {

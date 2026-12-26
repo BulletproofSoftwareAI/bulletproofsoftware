@@ -71,9 +71,9 @@ class Desk:
     def check(self, doc, text=TEXT, path=PLACED) -> int:
         return self.run("check", doc.id, sha(text), path)
 
-    def read_by_conductor(self, digest):
+    def read_by_conductor(self, digest, path=PLACED):
         (self.project / "conductor-state.json").write_text(
-            json.dumps({"prd_intake": {"path": PLACED, "sha256": digest}}))
+            json.dumps({"prd_intake": {"path": path, "sha256": digest}}))
 
 
 @pytest.fixture
@@ -100,7 +100,8 @@ def test_place_writes_the_approved_bytes_and_their_record(desk, capsys):
     assert json.loads(Path(RECORD).read_text()) == {
         "schema": "bp-prd-approval/1", "id": doc.id, "version": 1, "sha256": sha(TEXT),
         "approved_at": doc.approved.at, "by": BY}
-    assert "/conductor-dev:conduct new --prd docs/prd/tea-shop.md" in capsys.readouterr().out
+    assert ("\n/conductor-dev:conduct new --prd docs/prd/tea-shop.md "
+            f"--expect-sha256 {sha(TEXT)}\n") in capsys.readouterr().out
     assert sorted(os.listdir("docs/prd")) == ["tea-shop.approval.json", "tea-shop.md"]
     assert desk.run("place", doc.id, sha(TEXT)) == 0, "twice is the same as once"
 
@@ -287,3 +288,84 @@ def test_check_needs_no_record_in_the_project(desk):
     desk.read_by_conductor(sha(TEXT))
     Path(RECORD).unlink()
     assert desk.check(doc) == 0
+
+
+@pytest.mark.parametrize("where", ["other", "shop/sub"])
+def test_another_project_s_folder_needs_a_word(desk, monkeypatch, capsys, where):
+    doc = desk.approved()
+    elsewhere = desk.work / where
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)
+    assert desk.run("place", doc.id, sha(TEXT)) == 1
+    err = capsys.readouterr().err
+    assert "/shop" in err and "--here" in err and not (elsewhere / "docs").exists()
+    assert desk.run("place", doc.id, sha(TEXT), "--here") == 0 and (elsewhere / PLACED).exists()
+    assert desk.run("check", doc.id, sha(TEXT), PLACED) == 1 and "--here" in capsys.readouterr().err
+    desk.run("check", doc.id, sha(TEXT), PLACED, "--here")
+    assert "Approved " in capsys.readouterr().out
+    assert desk.run("place", doc.id, sha(TEXT), "--replace", "--here") == 0
+
+
+def test_a_file_handed_over_without_its_folder_is_not_used(desk, capsys):
+    """One that an earlier dashboard wrote: the next start writes it again."""
+    doc = desk.approved()
+    fields = json.loads(desk.file(doc).read_text())
+    del fields["folder"]
+    desk.file(doc).chmod(0o600)
+    desk.file(doc).write_text(json.dumps(fields))
+    assert desk.run("place", doc.id, sha(TEXT)) == 1
+    err = capsys.readouterr().err
+    # A restart alone keeps the container of the earlier version, and "up" alone keeps one that
+    # is current: the two together write the file again in both cases.
+    assert "docker compose up -d bphome, then docker compose restart bphome" in err
+
+
+def test_a_user_s_own_approval_json_is_kept_unless_told(desk, capsys):
+    doc = desk.approved()
+    Path(RECORD).parent.mkdir(parents=True)
+    Path(RECORD).write_text('{"mine": true}')
+    assert desk.run("place", doc.id, sha(TEXT)) == 1
+    err = capsys.readouterr().err
+    assert "approval.json" in err and "--replace" in err
+    assert Path(RECORD).read_text() == '{"mine": true}' and not Path(PLACED).exists()
+    assert desk.run("place", doc.id, sha(TEXT), "--replace") == 0
+    assert json.loads(Path(RECORD).read_text())["id"] == doc.id
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root reads every file")
+def test_a_state_file_that_cannot_be_read_gets_its_own_hint(desk, capsys, tmp_path):
+    doc = desk.approved()
+    desk.run("place", doc.id, sha(TEXT))
+    state, hint = Path("conductor-state.json"), "must be a file of its own, not a link"
+    (tmp_path / "elsewhere").write_text("{}")
+    state.symlink_to(tmp_path / "elsewhere")
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    err = capsys.readouterr().err
+    assert "conductor-state.json" in err and hint in err and "docs/prd" not in err
+    state.unlink()
+    state.write_text("{}")
+    state.chmod(0)
+    assert desk.check(doc) == 1
+    err = capsys.readouterr().err
+    assert "conductor-state.json: Permission denied" in err and "link" not in err
+    state.unlink()
+    Path(PLACED).unlink()
+    Path(PLACED).symlink_to(tmp_path / "elsewhere")
+    assert desk.check(doc) == 1
+    assert "A link in docs/prd is not followed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("path, said", [("docs/prd/else.md", "'docs/prd/else.md'"),
+                                        ("\x1b[31m", "'\\x1b[31m'"), (None, "no file"),
+                                        (5, "no file")])
+def test_a_record_of_another_file_is_not_the_same(desk, capsys, path, said):
+    """The right SHA-256 is not enough: the run may have been started from a copy."""
+    doc = desk.approved()
+    desk.run("place", doc.id, sha(TEXT))
+    desk.read_by_conductor(sha(TEXT), path)
+    capsys.readouterr()
+    assert desk.check(doc) == 1
+    out = capsys.readouterr().out
+    assert f"The Conductor's record names {said}, not {PLACED}." in out
+    assert "All three are the same" not in out and "\x1b" not in out

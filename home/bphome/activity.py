@@ -10,6 +10,7 @@ reads, with the record's own time:
   starts that were refused or not confirmed. The ids in a line are left out as the address is.
 - PRD, also from the audit log: versions saved, approved or withdrawn, and PRDs deleted,
   archived or restored. A decision that then could not be saved is listed as that only.
+- Design, the same for designs. An image added or removed is a version saved.
 - Approvals: the requests that wait (approvals.py) and the decisions of the audit log.
 - Project: the changes this app recorded of the newest project (projectstatus.py): tasks,
   gates, decisions, releases.
@@ -29,7 +30,7 @@ from __future__ import annotations
 import re
 import time
 
-from .audit import PRD_NOT_SAVED, SERVICE, VERSIONED
+from .audit import DESIGN_NOT_SAVED, PRD_NOT_SAVED, SERVICE, VERSIONED
 from .lights import ABSENT
 from .project import age, iso_seconds
 from .projectstatus import CLOCKS_S, approval_events
@@ -39,7 +40,7 @@ MAX_SHORT = 7
 MAX_LINES = 2000  # of the audit log, the newest
 MAX_TEXT = 220
 DASHBOARD, APPROVALS, PROJECT = "Dashboard", "Approvals", "Project"
-MEMORY, CODE_HARDENER, PRD = "Memory", "Code hardener", "PRD"
+MEMORY, CODE_HARDENER, PRD, DESIGN = "Memory", "Code hardener", "PRD", "Design"
 
 # Each audit event in plain words; the decisions are approval_events' lines.
 WORDS = {
@@ -75,6 +76,18 @@ WORDS = {
         "PRD form refused: it was not complete, not valid or changed nothing",
     "prd-refused reason=changed": "PRD form refused: the PRD had changed",
     "prd-refused reason=not-saved": "PRD form refused: it could not be saved",
+    "design-saved": "Design version saved",
+    "design-approve": "Design version approved",
+    "design-withdraw": "Approval of a design withdrawn",
+    "design-delete": "Design deleted",
+    "design-archive": "Design archived",
+    "design-restore": "Design restored from the archive",
+    "design-not-saved": "Design decision not made: it could not be saved",
+    "design-refused reason=csrf": "Design form refused: it had expired",
+    "design-refused reason=malformed":
+        "Design form refused: it was not complete, not valid or changed nothing",
+    "design-refused reason=changed": "Design form refused: the design had changed",
+    "design-refused reason=not-saved": "Design form refused: it could not be saved",
     "codehardener-scan-start": "Scan asked for from the dashboard",
     "codehardener-scan-not-started": "Scan not started: Code hardener refused it or was not "
                                      "reachable",
@@ -106,19 +119,20 @@ def cut(text: str) -> str:
 def audit_rows(audit_log: str) -> list[dict]:
     """The audit log's lines but the decisions, in plain words."""
     out = []
-    prds: dict[str, dict] = {}  # each PRD's newest decision
+    decided: dict[str, dict] = {}  # each PRD's and each design's newest decision
     for line in audit_log.splitlines()[-MAX_LINES:]:
         found = _LINE.fullmatch(line)
         at = iso_seconds(found[1]) if found else None
         if at is not None and found[2] in WORDS:
             source = (APPROVALS if found[2].startswith("approval-") else
                       CODE_HARDENER if found[2].startswith("codehardener-") else
-                      PRD if found[2].startswith("prd-") else DASHBOARD)
+                      PRD if found[2].startswith("prd-") else
+                      DESIGN if found[2].startswith("design-") else DASHBOARD)
             row = {"at": at, "source": source, "text": WORDS[found[2]]}
             if found[2] in VERSIONED:  # written before it takes effect
-                prds[found[3]] = row
-            elif found[2] == PRD_NOT_SAVED and found[3] in prds:
-                undone = prds.pop(found[3])
+                decided[found[3]] = row
+            elif found[2] in (PRD_NOT_SAVED, DESIGN_NOT_SAVED) and found[3] in decided:
+                undone = decided.pop(found[3])
                 out = [r for r in out if r is not undone]
             out.append(row)
     return out

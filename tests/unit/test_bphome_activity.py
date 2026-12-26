@@ -93,12 +93,14 @@ def test_every_line_the_audit_log_writes_is_in_the_feed(tmp_path):
         out = feed(log.write(event, "203.0.113.9", NOW - 60, **named))
         source = ("Code hardener" if event.startswith("codehardener-") else
                   "PRD" if event.startswith("prd-") else
+                  "Design" if event.startswith("design-") else
                   "Approvals" if event.startswith("approval-") else "Dashboard")
         assert texts(out) == [(source, activity.WORDS[event])], event
         assert "EXAMPLE-admin" not in json.dumps(out) and RID not in json.dumps(out)
 
 
-def test_a_prd_decision_that_was_not_saved_is_not_listed_as_made(tmp_path):
+@pytest.mark.parametrize("kind, name", [("PRD", "PRD"), ("DESIGN", "Design")])
+def test_a_decision_on_a_document_that_was_not_saved_is_not_listed_as_made(tmp_path, kind, name):
     """Its line is written before it takes effect; the one after it says it did not."""
     folder = tmp_path / "data"
     folder.mkdir()
@@ -106,12 +108,17 @@ def test_a_prd_decision_that_was_not_saved_is_not_listed_as_made(tmp_path):
     by = {"by": "EXAMPLE-admin-id-22chr"}
     seal = {"version": 2, "sha256": "ab" * 32}
     other = "f" * 32
-    lines = (log.write(audit.PRD_APPROVE, "203.0.113.9", NOW - 90, rid=RID, **by, **seal)
-             + log.write(audit.PRD_ARCHIVE, "203.0.113.9", NOW - 80, rid=other, **by, **seal)
-             + log.write(audit.PRD_WITHDRAW, "203.0.113.9", NOW - 70, rid=RID, **by, **seal)
-             + log.write(audit.PRD_NOT_SAVED, "203.0.113.9", NOW - 60, rid=RID, **by))
-    assert texts(feed(lines)) == [("PRD", "PRD decision not made: it could not be saved"),
-                                  ("PRD", "PRD archived"), ("PRD", "PRD version approved")]
+
+    def event(what):
+        return getattr(audit, f"{kind}_{what}")
+
+    lines = (log.write(event("APPROVE"), "203.0.113.9", NOW - 90, rid=RID, **by, **seal)
+             + log.write(event("ARCHIVE"), "203.0.113.9", NOW - 80, rid=other, **by, **seal)
+             + log.write(event("WITHDRAW"), "203.0.113.9", NOW - 70, rid=RID, **by, **seal)
+             + log.write(event("NOT_SAVED"), "203.0.113.9", NOW - 60, rid=RID, **by))
+    assert texts(feed(lines)) == [
+        (name, f"{name} decision not made: it could not be saved"), (name, f"{name} archived"),
+        (name, f"{name} version approved")]
 
 
 def test_a_decision_is_listed_once_and_a_waiting_request_too():
@@ -262,7 +269,7 @@ def test_the_system_view_lists_records_of_every_source(page):
         "Dashboard", "Project", "Memory", "Code hardener"}
     times = re.findall(r'<time class="when" datetime="([^"]+)"', part)
     assert times == sorted(times, reverse=True) and len(times) >= 10
-    assert home_app.PREVIEW not in part
+    assert "Preview" not in part
 
 
 def test_the_overview_shows_the_newest_and_opens_the_rest(page):

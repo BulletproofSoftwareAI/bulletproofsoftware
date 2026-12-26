@@ -315,8 +315,6 @@ h1,h2,h3,p{margin:0}
 @media (max-width:1100px){
   .band .rule{display:none}
   .c4,.c5,.c6,.c7,.c8{grid-column:span 12}
-  /* W24: the Design view's screens, two to a row */
-  .frames{grid-template-columns:repeat(2,minmax(0,1fr))}
 }
 @media (max-width:820px){
   /* two rows, the bar and the page: the bar's row is as tall as the bar and the page's
@@ -343,10 +341,6 @@ h1,h2,h3,p{margin:0}
   .page{padding:16px}
   .panel.band{padding:22px 18px}
   .panel.band h2{font-size:24px}
-  /* W24: a mocked view's row labels give the text more room, and a row wraps its figure under the text */
-  .preview .rows .src{width:84px}
-  .preview .rows li{flex-wrap:wrap}
-  .preview .rows .txt{flex:1 1 12em}
 }
 /* at 360 px and less an entry can be wider than the bar between its fades: while the
    keyboard is in the bar nothing fades, so the focused entry is never dimmed */
@@ -359,46 +353,11 @@ h1,h2,h3,p{margin:0}
 .approvals li{border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px}
 .approvals li p{flex-basis:100%;margin:0;color:var(--ink-2);overflow-wrap:anywhere}
 .decide{flex-basis:100%;display:flex;gap:10px;margin-top:4px}
-/* W24: the mocked views of the tools still to come, with fictional sample data (the owner's
-   ruling W24), ported from the landing page's views (governance's landing/welcome.html) onto
-   this sheet's tokens. Each carries the "Preview · sample data" label. */
-.preview-lead{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
-.preview-lead .lead{margin:0}
-.sample{font-size:12px;font-weight:600;border:1px dashed currentColor;border-radius:999px;padding:1px 9px;background:var(--hold-wash);color:var(--hold);white-space:nowrap}
 .panel > header .push{margin-left:auto}
-/* a preview's dot is dashed grey: it draws no health state */
-.dot[data-state="preview"]{background:transparent;border:1.5px dashed var(--idle)}
-.preview .rows{list-style:none;margin:0;padding:0}
-.preview .rows li{display:flex;gap:12px;align-items:baseline;padding:8px 0;border-top:1px solid var(--line-2);font-size:13.5px;min-width:0}
-.preview .rows li:first-child{border-top:0}
-.preview .rows .txt{min-width:0;overflow-wrap:anywhere}
-.preview .rows .src{flex:none;width:104px;color:var(--ink-3);font-size:12px;font-weight:600}
-.preview .rows .when,.preview .rows .meta{margin-left:auto;color:var(--ink-3);font-size:12px;white-space:nowrap;padding-left:8px}
 .chip{font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--pass-wash);color:var(--pass);white-space:nowrap}
 .chip[data-kind="hold"]{background:var(--hold-wash);color:var(--hold)}
 .chip[data-kind="blue"]{background:var(--blue-wash);color:var(--blue-deep)}
 .chip[data-kind="fail"]{background:var(--fail-wash);color:var(--fail)}
-.pill-row{display:flex;gap:6px;flex-wrap:wrap;margin-top:auto;padding-top:12px}
-.pv-h{font-size:13px;font-weight:600;color:var(--ink-3);margin:16px 0 4px}
-/* the tools' controls, drawn as the Demo draws them and disabled: a preview acts on nothing */
-.btn{border-radius:8px;padding:5px 13px;font-weight:600;font-size:13px;line-height:1.5;border:1px solid var(--line);color:var(--ink);background:var(--surface);cursor:default}
-.btn[data-kind="go"]{background:var(--blue-deep);border-color:var(--blue-deep);color:var(--paper)}
-.btn:disabled{background:var(--line-2);border-color:var(--line);color:var(--ink-2)}
-.btn[data-kind="go"]:disabled{background:var(--blue-wash);border-color:var(--blue-wash);color:var(--blue-deep)}
-/* the Design view: each screen drawn in blocks of the theme's own colours */
-.frames{list-style:none;margin:18px 0 0;padding:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px}
-.frame{background:var(--surface);border:1px solid var(--line);border-radius:14px;padding:12px;display:flex;flex-direction:column;gap:8px;align-items:flex-start;min-width:0}
-.frame b{font-size:14px}
-.mock{width:100%;aspect-ratio:3/4;border-radius:10px;background:linear-gradient(180deg,var(--paper),var(--line-2));border:1px solid var(--line-2);padding:12px;display:flex;flex-direction:column;gap:9px}
-.mock i{display:block;border-radius:5px;background:var(--line)}
-.mock .m-bar{height:12px;width:40%;background:var(--blue)}
-.mock .m-line{height:8px;width:85%}
-.mock .m-line.short{width:55%}
-.mock .m-field{height:26px;width:100%;background:var(--surface);border:1px solid var(--line)}
-.mock .m-btn{height:28px;width:60%;margin-top:auto;background:var(--blue)}
-.mock .m-box{height:40%;width:100%;background:var(--blue-wash)}
-.mock .m-note{height:34px;width:100%;background:var(--hold-wash)}
-.mock .m-check{height:54px;width:54px;border-radius:50%;background:var(--pass-wash);margin:16px auto 4px}
 /* the Code hardener's score: a ring filled to the score, and the open findings by severity */
 .ring{--p:0%;width:76px;height:76px;border-radius:50%;background:conic-gradient(var(--blue) var(--p),var(--line-2) 0);display:grid;place-items:center;flex:none}
 .ring[data-score="88"]{--p:88%}
@@ -500,7 +459,6 @@ h1,h2,h3,p{margin:0}
 .checks .dot{flex:none;align-self:center}
 .checks .status{color:var(--ink-2);font-size:12px;font-weight:600}
 .checks .cap{flex:1 1 12em;min-width:0;color:var(--ink-3);font-size:12.5px;overflow-wrap:anywhere}
-.preview .rows .meta + .when{margin-left:0;min-width:5ch;text-align:right}
 /* the Project page (docs/project-status-data.md). Its charts are drawn by the server: positions
    are attributes of the SVG, in percent across and in pixels down; the colours are here. */
 .status [id]{scroll-margin-top:72px}
@@ -690,6 +648,7 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .col > .panel > p{font-size:14px;color:var(--ink-2);margin:0 0 12px}
 .col > .panel > p:last-child{margin-bottom:0}
 .col > .panel > p.prd-note,.prd-note{font-size:13px;color:var(--ink-2);border-left:3px solid var(--hold);padding-left:10px;margin:12px 0 0;overflow-wrap:anywhere}
+.col > .panel > .prd-note + p,.prd-note + p{margin-top:12px}
 .prd-hash code{display:block;margin-top:4px;padding:6px 8px;overflow-wrap:anywhere}
 .signoff{margin:0}
 .signoff .prd-bar{margin-top:16px}
@@ -756,8 +715,41 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .prd-diff del::before{content:"- "}
 .prd-diff [data-kind="new"]{background:var(--pass-wash);color:var(--pass)}
 .prd-diff [data-kind="gone"]{background:var(--fail-wash);color:var(--fail)}
+/* the Design page (docs/design/design-tool.md), beside what it shares with the PRD page */
+.prd-list .design-for{font-size:inherit;font-weight:600}
+.design-fields{grid-template-columns:repeat(2,minmax(0,1fr))}
+.design-sections,.design-links,.design-images{list-style:none;margin:0;padding:0}
+.design-sections li{display:flex;justify-content:space-between;gap:10px;padding:5px 0 5px 11px;border-left:3px solid var(--idle);font-size:14px;margin-top:3px}
+.design-sections li[data-state="written"]{border-color:var(--c-done)}
+.design-sections li[data-state="open"]{border-color:var(--hold)}
+.design-links{margin-bottom:12px;font-size:14px}
+.design-links li{padding:3px 0;overflow-wrap:anywhere}
+.design-source{font-size:14px;color:var(--ink-2);margin:0 0 12px;overflow-wrap:anywhere}
+.design-reqs{overflow:auto;max-height:460px;margin-bottom:12px}
+.design-reqs table{border-collapse:collapse;width:100%;font-size:14px}
+.design-reqs th,.design-reqs td{text-align:left;vertical-align:top;padding:9px 12px;border-top:1px solid var(--line-2);overflow-wrap:anywhere}
+.design-reqs thead th{white-space:nowrap;border-top:0;padding-top:0;color:var(--ink-2);font-weight:600;font-size:13px}
+.design-reqs tbody th{white-space:nowrap;font-weight:600;border-left:3px solid var(--c-done)}
+.design-reqs td:last-child{width:28%}
+.design-reqs [data-met="no"]{background:var(--hold-wash)}
+.design-reqs [data-met="no"] th{border-left-color:var(--hold)}
+.design-reqs [data-met="no"] b{color:var(--hold)}
+.design-images{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(200px,100%),1fr));gap:16px}
+.design-images li{min-width:0;font-size:14px;overflow-wrap:anywhere}
+.design-images a,.design-change a{display:block;border:1px solid var(--line);border-radius:8px;overflow:hidden;background:var(--line-2);margin-bottom:7px}
+.design-images img,.design-change img{display:block;width:100%;height:auto;object-fit:contain}
+.design-images img{aspect-ratio:4/3}
+.design-remove{color:var(--ink-2);font-size:13px;text-decoration:underline;text-underline-offset:2px;padding:5px 0}
+.design-remove:hover{color:var(--fail)}
+.design-upload{display:flex;align-items:center;gap:10px 16px;flex-wrap:wrap;border-top:1px solid var(--line-2);margin-top:16px;padding-top:16px}
+.design-upload .sub{flex-basis:100%}
+.panel .design-part{font-size:15px;margin:18px 0 8px}
+.panel .design-part:first-of-type{margin-top:0}
+.design-change{display:grid;grid-template-columns:repeat(2,minmax(0,360px));gap:4px 16px;margin-bottom:16px;font-size:14px}
+.design-change p{grid-column:1 / -1;margin:0}
 @media (max-width:1100px){
   .col.c4{grid-column:span 12}
+  .col.c8{grid-column:span 12}
   .picks .prd-jump{display:inline-flex}
   .prd-pair{grid-template-columns:minmax(0,1fr)}
   .prd-pair textarea,.prd-scroll{height:60vh}
@@ -767,4 +759,12 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
   .prd-head .picks{grid-column:1;grid-row:auto;margin-top:12px}
   .prd-list .chip{justify-self:start}
   .prd-diff td{padding:0 6px}
+  /* a requirement is a block: its id with its place in the design, then what the PRD asks */
+  .design-reqs{max-height:none}
+  .design-reqs thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .design-reqs table,.design-reqs tbody,.design-reqs tr,.design-reqs th,.design-reqs td{display:block;width:auto}
+  .design-reqs tr{border-left:3px solid var(--c-done);border-top:1px solid var(--line-2);padding:9px 12px}
+  .design-reqs [data-met="no"]{border-left-color:var(--hold)}
+  .design-reqs tbody th,.design-reqs td,.design-reqs td:last-child{border:0;padding:0;width:auto}
+  .design-reqs td:last-child{font-size:13px}
 }

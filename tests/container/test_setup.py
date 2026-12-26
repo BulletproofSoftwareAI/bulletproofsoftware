@@ -71,14 +71,19 @@ def data_files(stack) -> list[str]:
     """What the home app wrote at the top of its data directory: every name but judge/, the
     directory the init image makes there for the user's choice of judge model (Task 4.3, Marc's
     ruling of 2026-11-20), which is there from the start and asserted to be a directory and
-    empty: no test here chooses a judge model, so nothing may be written in it."""
+    empty: no test here chooses a judge model, so nothing may be written in it. The app makes
+    prd/ and design/ when it first looks for documents; no test here has one, so they are left
+    out too, and must be empty."""
     proc = stack.exec("bphome", ["ls", "-Ap", "/data/bphome"])
     assert proc.returncode == 0, proc.stderr
     names = sorted(proc.stdout.split())
     assert "judge/" in names, names
-    judge = stack.exec("bphome", ["ls", "-A", "/data/bphome/judge"])
-    assert (judge.returncode, judge.stdout) == (0, ""), (judge.returncode, judge.stdout, judge.stderr)
-    return [name.rstrip("/") for name in names if name != "judge/"]
+    known = [name for name in names if name in ("judge/", "prd/", "design/")]
+    for name in known:
+        inside = stack.exec("bphome", ["ls", "-A", f"/data/bphome/{name}"])
+        assert (inside.returncode, inside.stdout) == (0, ""), (
+            name, inside.returncode, inside.stdout, inside.stderr)
+    return [name.rstrip("/") for name in names if name not in known]
 
 
 def admin_record(stack) -> str:

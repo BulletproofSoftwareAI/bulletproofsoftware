@@ -46,6 +46,10 @@ DECIDE_PATH = "/approvals/decide"
 # need a session in the same way.
 PRD_SAVE_PATH = "/prd/save"
 PRD_APPROVE_PATH = "/prd/approve"
+# The Design page's (docs/design/design-tool.md): the text, the images, and the approval.
+DESIGN_SAVE_PATH = "/design/save"
+DESIGN_IMAGES_PATH = "/design/images"
+DESIGN_DECIDE_PATH = "/design/decide"
 # The Code hardener view's "Start scan". It needs a session, as DECIDE_PATH does.
 SCAN_PATH = "/codehardener/scan"
 # This container's own health (data/check and the gateway's relay probe ask it; Caddy does
@@ -58,7 +62,7 @@ HEALTH_PATHS = ("/healthz", "/healthz/home")
 OPEN_PATHS = (SETUP_PATH, LOGIN_PATH, *HEALTH_PATHS)
 # The only paths that take a POST (app.ReadOnly); every other path is GET and HEAD.
 FORM_PATHS = (SETUP_PATH, LOGIN_PATH, LOGOUT_PATH, DECIDE_PATH, SCAN_PATH, PRD_SAVE_PATH,
-              PRD_APPROVE_PATH)
+              PRD_APPROVE_PATH, DESIGN_SAVE_PATH, DESIGN_IMAGES_PATH, DESIGN_DECIDE_PATH)
 AUTH_CHECK = "/auth/check"
 AUTH_READY = "/auth/ready"
 # The question Caddy asks before it relays /docs/* (Task 3.4 and W12, docs/trust.md): the

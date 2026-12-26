@@ -1,0 +1,23 @@
+{# Two versions of a design: the images that differ, then the text. #}
+{% extends "base.html" %}
+{% block main %}
+{% set at = "compare" %}
+{% include "design_head.html" %}
+{% macro name(v) %}version {{ v.n }}{% if doc.approved and doc.approved.version == v.n %} (approved){% endif %}{% endmacro %}
+{% macro picture(i, v) %}{% if i %}<a href="/design/image?id={{ doc.id }}&amp;sha={{ i.sha256 }}"><img src="/design/image?id={{ doc.id }}&amp;sha={{ i.sha256 }}" alt="In version {{ v.n }}" width="{{ i.width }}" height="{{ i.height }}" loading="lazy"></a>{% else %}<span class="sub">Not in version {{ v.n }}</span>{% endif %}{% endmacro %}
+<div class="grid">
+<section class="panel c12" aria-labelledby="design-diff-title">
+<header><h2 id="design-diff-title">From {{ name(old) }} to {{ name(new) }}</h2>
+<span class="sub push"><a href="/design?id={{ doc.id }}&amp;v={{ new.n }}">Read version {{ new.n }}</a></span></header>
+<h3 class="design-part">Images</h3>
+{% for i in images %}
+<div class="design-change"><p><b>{{ i.name }}</b> <span class="sub">{{ "replaced" if i.old and i.new else "added" if i.new else "removed" }}</span></p>
+<div>{{ picture(i.old, old) }}</div><div>{{ picture(i.new, new) }}</div></div>
+{% else %}
+<p class="sub">Both versions have the same images.</p>
+{% endfor %}
+<h3 class="design-part">Text</h3>
+{% include "prd_diff.html" %}
+</section>
+</div>
+{% endblock %}

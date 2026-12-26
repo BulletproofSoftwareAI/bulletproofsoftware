@@ -25,6 +25,8 @@ MAX_FORM = 900 * 1024
 SAVE_FIELDS = frozenset({"csrf", "step", "id", "base", "title", "folder", "note", "text"})
 APPROVE_FIELDS = frozenset({"csrf", "id", "version", "sha", "decision"})
 STEPS = ("preview", "save")
+# What can change without a new version, with its label.
+NAMES = {"title": "Title", "folder": "Project folder"}
 DECISIONS = ("approve", "withdraw", "delete", "archive", "restore")
 # The most lines of a comparison that one page shows.
 SHOWN_ROWS = 2000
@@ -34,7 +36,6 @@ STATUS = {"absent": 404, "damaged": 503, "conflict": 409, "changed": 409, "archi
 
 _ID = re.compile(r"[0-9a-f]{32}")
 _NUMBER = re.compile(r"[1-9][0-9]{0,2}")
-_BASE = re.compile(r"0|[1-9][0-9]{0,2}")
 _VIEWS = {None: "prd_document.html", "edit": "prd_editor.html", "source": "prd_source.html",
           "compare": "prd_compare.html", "remove": "prd_remove.html"}
 
@@ -97,12 +98,14 @@ def _stands(doc: Prd) -> bool:
 
 
 def _unfit(prds: Prds, doc: Prd) -> bool:
-    """Whether the stored text of the approved version is damaged. The workspace may still have
-    the copy that was handed over, which bp-prd accepts."""
+    """Whether the approved version is damaged, a design's images included. The workspace may still
+    have the copy that was handed over, which bp-prd and bp-design accept."""
     try:
-        return _stands(doc) and not prds.text(doc, doc.approved.version)
+        if _stands(doc):
+            prds._whole(doc, doc.approved.version)
     except PrdRefused:
         return True
+    return False
 
 
 def _whole(prds: Prds, doc: Prd) -> list[int]:
@@ -133,6 +136,12 @@ def _document(prds: Prds, doc: Prd, want: Asked, by: str) -> dict:
             "commands": commands(doc), **reading(text)}
 
 
+def refused_for(found: Iterable) -> list:
+    """The sections of prdsections.check() without which the Conductor refuses a PRD. It asks for
+    the intent, or derives it."""
+    return [s for s in found if s.blank and not s.intent]
+
+
 def reading(text: str) -> dict:
     """``text`` rendered, and what someone should know before relying on it."""
     shown = markdown.render(text)
@@ -144,11 +153,10 @@ def reading(text: str) -> dict:
                  "state": "open" if s.state == "written" and any(
                      n.startswith(f"{s.number}.") for n in unfilled) else s.state,
                  "at": places.get(s.label) or places.get(s.title)} for s in found]
-    lacking = [s for s in found if s.blank]
     return {"html": shown.html, "sections": sections, "hidden": markdown.hidden(text),
             "written": sum(s["state"] == "written" for s in sections),
-            "lacking": [s for s in lacking if not s.intent],
-            "no_intent": any(s.intent for s in lacking),
+            "lacking": refused_for(found),
+            "no_intent": any(s.blank and s.intent for s in found),
             "to_fill": [s for s in sections if s["open"]]}
 
 
@@ -161,7 +169,8 @@ def commands(doc: Prd) -> dict | None:
     return {"path": path, "folder": folder,
             "place": f"mkdir -p {folder} && cd {folder} && bp-prd place {doc.id} "
                      f"{doc.approved.sha256}",
-            "start": f"/conductor-dev:conduct new --prd {path}",
+            "start": f"/conductor-dev:conduct new --prd {path} --expect-sha256 "
+                     f"{doc.approved.sha256}",
             "check": f"cd {folder} && bp-prd check {doc.id} {doc.approved.sha256} {path}"}
 
 
@@ -232,43 +241,45 @@ def known(form: dict[str, str]) -> bool:
         return False
 
 
-def save(prds: Prds, form: dict[str, str], by: str) -> tuple[Prd | None, dict, str]:
+def save(prds: Prds, form: dict[str, str], by: str, names: dict[str, str] = NAMES, draw=editor,
+         start=began, check=lambda doc: None) -> tuple[Prd | None, dict, str]:
     """Act on the editor's form: (the saved document, {}, "") or, for a preview or a refusal,
-    (None, the editor's fields, the refusal's kind or ""). StoreError when it cannot be saved."""
-    title, folder, note, text = (form[k] for k in ("title", "folder", "note", "text"))
-    rid, (base, was) = form["id"], began(form)
-    fields = {"title": title, "folder": folder, "note": note, "base": base, "text": text,
-              "rid": rid, "was": was}
+    (None, the editor's fields, the refusal's kind or ""). StoreError when it cannot be saved.
+    The Design page passes its own fields, editor and check (designpage.save)."""
+    typed = {name: form[name] for name in (*names, "note", "text")}
+    rid, (base, was) = form["id"], start(form)
+    fields = {**typed, "base": base, "rid": rid, "was": was}
     doc = None
     try:
         doc = prds.get(rid) if rid else None
         if form["step"] == "preview":
-            return None, editor(**fields, doc=doc), ""
+            return None, draw(**fields, doc=doc), ""
+        check(doc)
         if doc is None:
-            return prds.create(title, folder, text, note, by), {}, ""
-        return prds.save(rid, base, title, folder, text, note, by, was), {}, ""
+            return prds.create(**typed, by=by), {}, ""
+        return prds.save(rid, base, **typed, by=by, was=was), {}, ""
     except PrdRefused as refused:
         fields.update(message=refused.line)
         if refused.kind == "absent":
-            fields.update(rid="", base=0, was=None, message=f"{refused.line} Your text is still here: save "
-                                                  "it as a new PRD.")
+            fields.update(rid="", base=0, was=None, message=f"{refused.line} Your text is still "
+                          f"here: save it as a new {prds.word}.")
             doc = None
         if refused.kind == "conflict":
             try:
                 doc = prds.get(rid)
-                now = doc.title, doc.folder
+                now = tuple(getattr(doc, name) for name in names)
                 # The next save is meant, whether the newest text can be shown or not. A field
                 # that the writer left alone follows the document.
                 fields.update(base=doc.latest.n, was=now, moved=tuple(
                     (label, new, old) for label, new, old
-                    in zip(("Title", "Project folder"), now, was) if new != old),
-                    title=now[0] if title == was[0] else title,
-                    folder=now[1] if folder == was[1] else folder)
+                    in zip(names.values(), now, was) if new != old))
+                fields.update({name: new for name, new, old in zip(names, now, was)
+                               if typed[name] == old})
                 fields.update(difference={
-                    "old": doc.latest, **_rows(prds.text(doc, doc.latest.n), clean(text))})
+                    "old": doc.latest, **_rows(prds.text(doc, doc.latest.n), clean(form["text"]))})
             except PrdRefused as also:
                 fields.update(message=f"{refused.line} {also.line}")
-        return None, editor(**fields, doc=doc), refused.kind
+        return None, draw(**fields, doc=doc), refused.kind
 
 
 def decide(prds: Prds, form: dict[str, str], by: str, record) -> Prd:
@@ -279,7 +290,7 @@ def decide(prds: Prds, form: dict[str, str], by: str, record) -> Prd:
     asked_first = form["decision"] in ("delete", "archive")
     if form["decision"] not in DECISIONS or not _NUMBER.fullmatch(number) \
             or (not title if asked_first else number != form["version"]):
-        raise PrdRefused("That is not a decision about a PRD.")
+        raise PrdRefused(f"That is not a decision about a {prds.word}.")
     rid, n, sha = form["id"], int(number), form["sha"]
     if form["decision"] == "approve":
         return prds.approve(rid, n, sha, by, record)

@@ -8,7 +8,7 @@ and which limits it has.
 
 - **The dashboard keeps the drafts**, every saved version and the approval, in `prd/` of its own
   data directory (`bphome-data`, which the backup saves). Each PRD has an id of 32 hex digits
-  that never changes; the Design page can link to it later.
+  that never changes; a design can link to it ([design-tool.md](design-tool.md)).
 - **The project's repository holds the approved copy**, `docs/prd/<name>.md`, beside
   `docs/prd/<name>.approval.json` (id, version, SHA-256, date, approver id). That copy is the
   source of truth for the project: the Conductor and every other tool read it there, and it is
@@ -27,8 +27,11 @@ The dashboard cannot read or write `/work`, and this tool does not change that.
 
 `bp-prd` accepts a handed-over file only when the dashboard's account owns it, it is one regular
 file, its id and SHA-256 are the ones asked for, and the text has that SHA-256. It never follows
-a link. It does not overwrite a copy that was edited in the project unless told to
-(`--replace`), and it never replaces the copy of another PRD.
+a link. It does not overwrite a copy that was edited in the project, or an `approval.json` that it
+did not write, unless told to (`--replace`), and it never replaces the copy of another PRD. The
+handed-over file names the PRD's folder: in any other folder than `/work/<folder>`, `place` and
+`check` refuse unless told to (`--here`). A file handed over by an earlier version of the dashboard
+has no folder and is refused until the dashboard's next start, which writes it again.
 
 ## Versions and approval
 
@@ -57,18 +60,22 @@ the question was shown, its title and folder included, is asked about again.
 
 ## How the build is tied to the approved bytes
 
-`bp-prd place` checks the SHA-256 before it writes. The Conductor records the SHA-256 of the PRD
-that it read (`prd_intake.sha256` in `conductor-state.json`). `bp-prd check <id> <sha256> <file>`
-compares the three: the approval, the file in the project, and the Conductor's record, and ends
-with status 0 only when all three match.
+`bp-prd place` checks the SHA-256 before it writes. The command that starts the Conductor has the
+same SHA-256 (`--expect-sha256`, since conductor-dev 1.10.0): when the file differs, the run does
+not start. The Conductor compares again when the run is resumed and before a release, and for the
+release the file must be committed. It also records the path and the SHA-256 of the PRD that it read
+(`prd_intake` in `conductor-state.json`). `bp-prd check <id> <sha256> <file>` compares the three:
+the approval, the file in the project, and the Conductor's record, and ends with status 0 only when
+all three have the same SHA-256 and the record names this file.
 
 The id and the SHA-256 come from the PRD page's command, never from the project, where an agent
 can write every file. They and the file's name must all be those of an approval that is still
 valid; a withdrawn or replaced one fails.
 
 This is a comparison, not a proof. The Conductor's record is a file that an agent can write, so a
-match says what the record names and not what was built. The Conductor itself does not check an
-approval today, so a person can still start it from any file. The page says both.
+match says what the record names and not what was built. The Conductor compares the file with the
+SHA-256 it was given. It does not know who approved that, or whether the approval was withdrawn
+since, and without the option a person can still start it from any file.
 
 A program that runs as the Terminal's user can also fake what the Terminal shows, for example with
 a function named `bp-prd` in the shell's profile. No code in the workspace can fully prevent that.

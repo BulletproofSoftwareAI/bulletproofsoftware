@@ -137,7 +137,7 @@ def test_the_figures_are_the_sums_of_the_recorded_events(home):
     assert "2027-01-15 421.5 K $1.73" in days and "2027-01-14 2.7 M $9.00" in days
     agents = words(section(main, "econ-agents"))
     assert "backend-builder 2.7 M $9.12" in agents and "critic 420 K $1.60" in agents
-    assert "sample" not in main.lower() and home_app.PREVIEW not in main
+    assert "sample" not in main.lower() and "Preview" not in main
 
 
 def test_a_dollar_figure_is_an_equivalent_and_never_a_bill(home):

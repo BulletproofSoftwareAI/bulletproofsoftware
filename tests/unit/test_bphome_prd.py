@@ -298,7 +298,8 @@ def test_an_approval_hands_exactly_the_approved_bytes_to_the_workspace(box):
     assert stat.S_IMODE(file.stat().st_mode) == 0o640
     out = json.loads(file.read_text())
     assert out == {"schema": "bp-prd-approved/1", "id": doc.id, "title": "Receipt mail",
-                   "name": "receipt-mail", "version": 1, "sha256": doc.latest.sha256,
+                   "name": "receipt-mail", "folder": doc.folder, "version": 1,
+                   "sha256": doc.latest.sha256,
                    "approved_at": "2027-01-15T08:00:00Z", "by": ADMIN, "text": "# A\n\nOne\n"}
     assert hashlib.sha256(out["text"].encode()).hexdigest() == out["sha256"]
     assert prds.handed(doc) and doc.state == "approved"
