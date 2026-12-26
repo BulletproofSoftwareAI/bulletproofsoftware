@@ -232,7 +232,7 @@ def test_the_canary_is_the_one_shipped_secret_of_the_terminal():
     """The secrets table generates exactly one file for workspace, named as a canary; the
     table and 10-secrets.sh say in a comment that it is one and holds no credential. Since F3
     one copy joins it, memory-mcp's token (bp's scoped token for memory's MCP server, plan
-    Task 4.5); no table derives or prefixes one there."""
+    Task 4.5), and since v1.0.8 agent-economics' (it records token counts); no table derives or prefixes one there."""
     assert [r for r in shipped_rows("secrets") if r[0] == "workspace"] == [["workspace", CANARY]]
     assert "canary" in CANARY
     for path in (ROOTFS / "etc" / "secrets", STEP):
@@ -240,9 +240,10 @@ def test_the_canary_is_the_one_shipped_secret_of_the_terminal():
         assert re.search(rf"^#.*\bworkspace {CANARY}\b", text, re.M), path
         assert re.search(r"^#.*\bnot a credential\b", text, re.M), path
     assert ["workspace", "7014"] in shipped_rows("secret-groups")
-    # The one other file of the terminal's directory: the copy of memory-mcp's token (F3).
+    # The other files of the terminal's directory: the copies of memory-mcp's token (F3) and
+    # of agent-economics' (v1.0.8).
     assert [r for r in shipped_rows("shared-secrets") if r[2] == "workspace"] == [
-        ["memory-mcp", "token", "workspace"]]
+        ["memory-mcp", "token", "workspace"], ["agent-economics", "ingest-token", "workspace"]]
     assert [r for r in shipped_rows("derived-secrets") if r[0] == "workspace"] == []
     assert [r for r in shipped_rows("prefixed-secrets") if r[0] == "workspace"] == []
 
@@ -795,7 +796,16 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       ["memory", "pg-password", "memory-mcp"],
                                       ["qdrant", "api-key", "memory-mcp"],
                                       ["memory", "audit-key", "memory-mcp"],
-                                      ["memory-mcp", "token", "workspace"]]
+                                      ["memory-mcp", "token", "workspace"],
+                                      # v1.0.8: the passwords of agent-economics' two Postgres
+                                      # roles for step 40-economics-postgres, its Valkey password,
+                                      # event-router's token, and the terminal's copy of its
+                                      # ingest token.
+                                      ["agent-economics", "pg-password", "firststart"],
+                                      ["economics-setup", "pg-password", "firststart"],
+                                      ["valkey", "economics", "agent-economics"],
+                                      ["event-router", "token", "agent-economics"],
+                                      ["agent-economics", "ingest-token", "workspace"]]
     assert ["metrics-engine", "api-token"] in rows("secrets")
     assert ["project-state", "token"] in rows("secrets")
     # The Qdrant tokens step 30 derives (bphome's, Task 2.2 memory-dashboard's), then the two

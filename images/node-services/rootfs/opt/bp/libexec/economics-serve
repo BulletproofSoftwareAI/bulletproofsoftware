@@ -1,0 +1,419 @@
+#!/usr/bin/python3 -I
+"""economics-serve: agent-economics' API behind one narrow door (v1.0.8).
+
+Started by /opt/bp/services/agent-economics/run, which stack-gateway runs as the container's
+own non-root user, agent-economics (7503). It starts the component's API,
+`node /opt/bp/agent-economics/dist/api/server.js` (v1.1.8), on API, 127.0.0.1:8097, which
+nothing outside this container can reach, and listens itself on ENDPOINT, 127.0.0.1:5683,
+which the gateway relays from :8180 for the peers its BP_GATEWAY_ALLOW names (workspace, and
+bphome for the light).
+
+Why a door: the component has two roles, viewer and admin, and only admin may record. An
+admin token also changes budgets and routing. So no other container gets one: this launcher
+takes one kind of request, checks a token that can do nothing else, and makes the component's
+own short-lived token itself.
+
+The one request: POST /usage, `Authorization: Bearer <agent-economics ingest-token>`, a JSON
+object with exactly the keys of FIELDS:
+  id                  32 hex digits, new for each record;
+  session             32 hex digits, a hash made by the sender;
+  kind                "main" or "subagent";
+  model               a Claude model id (MODEL_SHAPE), at most MAX_MODEL characters: the
+                      component's table holds no longer one;
+  input_tokens, output_tokens, cache_read_tokens   whole numbers, 0 to 2147483647.
+There is no field for a text, a file name or a project, and a request with any other key is
+refused, so none can be recorded. The answers, all JSON but the first:
+  401  no or a wrong token: the fixed text REFUSED for any path and method (the gateway's
+       relay probe tells this service from any other listener by it);
+  400  not that object; 422 a record that can never be taken: a model whose family has no
+       price (FAMILIES; never recorded under a guessed price), a model id that is too long, or
+       a record the component itself calls wrong;
+  200  recorded, now or by an earlier try;
+  503  it is not known to be recorded: send the same record again later.
+
+An id is one row, whatever fails and whichever process restarts: the record's name
+(RECORD_NAME and its id) is in the row, and a unique index of the suite (economics-db.cjs)
+refuses a second one. The component writes the row and only then updates Valkey, and it answers
+an error, or nothing, when Valkey fails then. So
+  - Valkey must answer first; while it does not, nothing is written and the record waits;
+  - without the component's own confirmation the database is asked whether the row is there.
+What remains is the other direction. The component sends each row's event once and does not try
+again. If event-router is down when a record arrives, the record stays in the database but never
+reaches the Economics page, also not after event-router is back. The same happens when Valkey or
+this container fails just after the row was written. So the page can miss records, and it does
+not count one twice.
+
+Credentials, all from /secrets/agent-economics through /opt/bp/lib/secret, each one base64url
+key: ingest-token (read again at every request, so a new value needs no restart), pg-password
+(role economics: reads and adds rows, owns nothing), jwt-secret, valkey-economics (user
+economics: the keys econ:* only) and event-router-token. The component reads its settings from
+environment variables only, with no *_FILE form, so the last four are in the environment of
+the API's process, and the database's address with pg-password in that of economics-db.cjs,
+readable by this container's own user; never in an argv or a log.
+
+Fixed destinations (owner ruling): every endpoint is a constant and the API gets an environment
+built only from constants and those four values; nothing of this process's environment is
+passed on, and RESOLVER is removed before the first lookup. Exit codes: 1 a secret is not usable, the port is taken, or the API ended (the
+gateway restarts the service with backoff).
+"""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+import hmac
+import http.client
+import json
+import os
+import re
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HELPER = "/opt/bp/lib/secret"
+NODE = "/usr/bin/node"
+SERVER = "/opt/bp/agent-economics/dist/api/server.js"
+DATABASE = "/opt/bp/libexec/economics-db.cjs"
+SERVICE = "agent-economics"
+ENDPOINT = ("127.0.0.1", 5683)
+API = ("127.0.0.1", 8097)
+VALKEY = ("valkey", 6379)
+KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
+HELPER_ENV = {"PATH": "/usr/bin:/bin"}
+# The resolver's own variables: glibc would look the stores' names up as they say.
+RESOLVER = ("LOCALDOMAIN", "RES_OPTIONS", "HOSTALIASES", "RESOLV_HOST_CONF")
+API_SECRETS = ("pg-password", "jwt-secret", "valkey-economics", "event-router-token")
+REFUSED = b"bp-economics: refused\n"
+
+FIELDS = {"id", "session", "kind", "model", "input_tokens", "output_tokens", "cache_read_tokens"}
+COUNTS = ("input_tokens", "output_tokens", "cache_read_tokens")
+MAX_COUNT = 2**31 - 1
+HEX_ID = re.compile(r"[0-9a-f]{32}")
+MODEL_SHAPE = re.compile(r"claude-[a-z0-9][a-z0-9.-]*")
+MAX_MODEL = 50             # cost_events.model is a VARCHAR(50)
+# The families the component's price table knows; a model id names one of them.
+FAMILIES = ("haiku", "sonnet", "opus", "fable")
+AGENTS = {"main": "claude-code", "subagent": "claude-code-subagents"}
+PROJECT = "workspace"
+RECORD_NAME = "bp-usage:"
+
+MAX_BODY = 2048
+MAX_REQUESTS = 8
+CLIENT_TIMEOUT_S = 10
+# Together less than the reporter waits for an answer (its TIMEOUT_S).
+VALKEY_TIMEOUT_S = 1.5     # for the connection, and again for the answer
+API_TIMEOUT_S = 4
+ASK_TIMEOUT_S = 4
+TOKEN_LIFE_S = 60
+STOP_WAIT_S = 8
+
+
+def say(msg: str) -> None:
+    print(f"economics-serve: {msg}", file=sys.stderr, flush=True)
+
+
+def secret(name: str) -> str | None:
+    try:
+        proc = subprocess.run([HELPER, SERVICE, name], capture_output=True, text=True,
+                              timeout=15, stdin=subprocess.DEVNULL, env=HELPER_ENV)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        say(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return None
+    if proc.returncode != 0:
+        reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
+        say(f"the {SERVICE} {name} secret is not usable: {reason}")
+        return None
+    value = proc.stdout.strip()
+    if not KEY_SHAPE.fullmatch(value):
+        say(f"the {SERVICE} {name} secret is not usable: not one base64url key")
+        return None
+    return value
+
+
+def database_url(held: dict[str, str]) -> str:
+    return f"postgresql://economics:{held['pg-password']}@postgres:5432/economics"
+
+
+def api_env(held: dict[str, str]) -> dict[str, str]:
+    """The API's whole environment. The passwords are base64url, so they need no escaping in
+    a URL."""
+    return {
+        "PATH": "/usr/bin:/bin",
+        "HOME": "/nonexistent",
+        "NODE_ENV": "production",
+        "ECONOMICS_BIND_HOST": API[0],
+        "ECONOMICS_PORT": str(API[1]),
+        "DATABASE_URL": database_url(held),
+        "REDIS_URL": f"redis://economics:{held['valkey-economics']}@valkey:6379/0",
+        "ECONOMICS_JWT_SECRET": held["jwt-secret"],
+        "EVENT_ROUTER_URL": "http://event-router:8180",
+        "EVENT_ROUTER_TOKEN": held["event-router-token"],
+        "AUDIT_FORWARDER_ENABLED": "false",
+    }
+
+
+def api_token(key: str, now: int) -> str:
+    """The component's own token (HS256), good for one minute, made for one request."""
+    def part(data: bytes) -> str:
+        return base64.urlsafe_b64encode(data).rstrip(b"=").decode("ascii")
+
+    head = part(json.dumps({"alg": "HS256", "typ": "JWT"}).encode())
+    claims = part(json.dumps({"iss": "agent-economics", "sub": "economics-serve", "role": "admin",
+                              "iat": now, "exp": now + TOKEN_LIFE_S}).encode())
+    signed = f"{head}.{claims}"
+    return f"{signed}.{part(hmac.new(key.encode(), signed.encode(), hashlib.sha256).digest())}"
+
+
+def tier_of(model: str) -> str | None:
+    named = set(re.split(r"[.-]", model)) & set(FAMILIES)
+    return named.pop() if len(named) == 1 else None
+
+
+def problem(record: object) -> str | None:
+    """Why `record` is not the one object this door takes; None when it is."""
+    if not isinstance(record, dict) or set(record) != FIELDS:
+        return "the body must be one object with exactly the fields of a usage record"
+    for name in ("id", "session"):
+        if not isinstance(record[name], str) or not HEX_ID.fullmatch(record[name]):
+            return f"{name} must be 32 hex digits"
+    if not isinstance(record["kind"], str) or record["kind"] not in AGENTS:
+        return "kind must be main or subagent"
+    if not isinstance(record["model"], str) or not MODEL_SHAPE.fullmatch(record["model"]):
+        return "model must be a Claude model id"
+    for name in COUNTS:
+        if type(record[name]) is not int or not 0 <= record[name] <= MAX_COUNT:
+            return f"{name} must be a whole number from 0 to {MAX_COUNT}"
+    return None
+
+
+def valkey_answers(key: str) -> bool:
+    """Whether Valkey signs this service's user in and answers a PING."""
+    try:
+        with socket.create_connection(VALKEY, timeout=VALKEY_TIMEOUT_S) as conn:
+            conn.sendall(f"AUTH economics {key}\r\nPING\r\n".encode())
+            until, got = time.monotonic() + VALKEY_TIMEOUT_S, b""
+            while got.count(b"\n") < 2:
+                conn.settimeout(max(until - time.monotonic(), 0.001))
+                part = conn.recv(1024)
+                if not part:
+                    break
+                got += part
+    except OSError as exc:
+        say(f"Valkey does not answer: {exc.__class__.__name__}; nothing was written")
+        return False
+    if got != b"+OK\r\n+PONG\r\n":
+        say("Valkey does not answer as it should; nothing was written")
+        return False
+    return True
+
+
+def is_recorded(name: str, url: str) -> bool:
+    """Whether the database holds the row of this name; False also when it does not say."""
+    try:
+        code = subprocess.run([NODE, DATABASE, "recorded"], input=name, text=True, cwd="/",
+                              timeout=ASK_TIMEOUT_S,
+                              env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
+                                   "NODE_ENV": "production", "DATABASE_URL": url}).returncode
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        say(f"the database did not say whether a record is there: {exc.__class__.__name__}")
+        return False
+    return code == 0
+
+
+def forward(record: dict, tier: str, key: str) -> bool | None:
+    """Record it in the component: True on its own 201 with recorded: true, False when it calls
+    the record wrong (it wrote nothing), None when it is not known."""
+    event = {"agent_id": AGENTS[record["kind"]], "session_id": record["session"],
+             "project_id": PROJECT, "model": record["model"], "routed_tier": tier,
+             "event_type": "llm_call", **{name: record[name] for name in COUNTS},
+             "override_by": RECORD_NAME + record["id"]}
+    conn = http.client.HTTPConnection(*API, timeout=API_TIMEOUT_S)
+    try:
+        conn.request("POST", "/economics/events", body=json.dumps(event).encode(),
+                     headers={"Content-Type": "application/json",
+                              "Authorization": f"Bearer {api_token(key, int(time.time()))}"})
+        resp = conn.getresponse()
+        body = resp.read(65536)
+        if resp.status != 201:
+            say(f"the API answered {resp.status} to a record")
+            return False if resp.status == 400 else None
+        answer = json.loads(body)
+        return True if isinstance(answer, dict) and answer.get("recorded") is True else None
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        say(f"the API did not confirm a record: {exc.__class__.__name__}")
+        return None
+    finally:
+        conn.close()
+
+
+class Door(ThreadingHTTPServer):
+    daemon_threads = True
+
+    def __init__(self, address: tuple[str, int], api_key: str, store_key: str,
+                 url: str) -> None:
+        self.api_key, self.store_key, self.url = api_key, store_key, url
+        # One record at a time: a repeated id does not overtake its first copy.
+        self.recording = threading.Lock()
+        self.slots = threading.BoundedSemaphore(MAX_REQUESTS)
+        super().__init__(address, Request)
+
+    def process_request(self, request, client_address) -> None:
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address) -> None:
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, request, client_address) -> None:
+        exc = sys.exc_info()[0]
+        say(f"a request failed: {exc.__name__ if exc else 'unknown'}")
+
+    def record(self, record: dict, tier: str) -> str | None:
+        """"recorded", "refused" for good, or None: not known, to be sent again."""
+        with self.recording:
+            if not valkey_answers(self.store_key):
+                return None
+            done = forward(record, tier, self.api_key)
+            if done is None:
+                # The row may be there all the same, now or since an earlier try.
+                done = is_recorded(RECORD_NAME + record["id"], self.url) or None
+        return done if done is None else "recorded" if done else "refused"
+
+
+class Request(BaseHTTPRequestHandler):
+    server: Door
+    timeout = CLIENT_TIMEOUT_S
+
+    def version_string(self) -> str:
+        return "bp-economics"
+
+    def log_message(self, format: str, *args) -> None:
+        """No request line in the log."""
+
+    def reply(self, status: int, body: bytes, kind: str = "application/json") -> None:
+        self.close_connection = True
+        self.send_response(status)
+        self.send_header("Content-Type", kind)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def answer(self, status: int, **fields: str) -> None:
+        self.reply(status, json.dumps(fields).encode() + b"\n")
+
+    def allowed(self) -> bool:
+        sent = self.headers.get("Authorization", "")
+        if not sent.startswith("Bearer "):
+            return False
+        token = secret("ingest-token")
+        return token is not None and hmac.compare_digest(
+            sent[len("Bearer "):].encode("utf-8", "surrogateescape"), token.encode())
+
+    def handle_any(self) -> None:
+        if not self.allowed():
+            self.reply(401, REFUSED, "text/plain; charset=utf-8")
+        elif self.command != "POST" or self.path != "/usage":
+            self.answer(404, error="the one request is POST /usage")
+        else:
+            self.usage()
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = handle_any
+
+    def usage(self) -> None:
+        length = self.headers.get("Content-Length", "")
+        if not re.fullmatch(r"[0-9]{1,6}", length) or int(length) > MAX_BODY:
+            self.answer(400, error=f"the body must be at most {MAX_BODY} bytes, with its length")
+            return
+        try:
+            record = json.loads(self.rfile.read(int(length)))
+        except (ValueError, RecursionError):
+            self.answer(400, error="the body is not JSON")
+            return
+        reason = problem(record)
+        if reason is not None:
+            self.answer(400, error=reason)
+            return
+        tier = tier_of(record["model"])
+        if tier is None:
+            self.answer(422, error="no price is known for this model")
+            return
+        if len(record["model"]) > MAX_MODEL:
+            self.answer(422, error=f"a model id has at most {MAX_MODEL} characters")
+            return
+        result = self.server.record(record, tier)
+        if result == "refused":
+            self.answer(422, error="agent-economics does not take this record")
+        elif result is None:
+            self.answer(503, error="not confirmed; send the same record again later")
+        else:
+            self.answer(200, result=result)
+
+
+def main() -> int:
+    for name in RESOLVER:
+        os.environ.pop(name, None)
+    if secret("ingest-token") is None:
+        return 1
+    held = {}
+    for name in API_SECRETS:
+        value = secret(name)
+        if value is None:
+            return 1
+        held[name] = value
+    try:
+        door = Door(ENDPOINT, held["jwt-secret"], held["valkey-economics"], database_url(held))
+    except OSError as exc:
+        say(f"cannot listen on {ENDPOINT[0]}:{ENDPOINT[1]}: {exc.__class__.__name__}")
+        return 1
+    try:
+        api = subprocess.Popen([NODE, SERVER], stdin=subprocess.DEVNULL, env=api_env(held), cwd="/")
+    except OSError as exc:
+        say(f"cannot start the API: {exc.__class__.__name__}")
+        door.server_close()
+        return 1
+    stopping = threading.Event()
+
+    def stop(_signum, _frame) -> None:
+        stopping.set()
+        api.terminate()
+
+    signal.signal(signal.SIGTERM, stop)
+    signal.signal(signal.SIGINT, stop)
+    threading.Thread(target=door.serve_forever, daemon=True).start()
+    say(f"listening on {ENDPOINT[0]}:{ENDPOINT[1]}")
+    stop_by = None
+    while True:
+        try:
+            status = api.wait(timeout=0.5)
+            break
+        except subprocess.TimeoutExpired:
+            if not stopping.is_set():
+                continue
+            if stop_by is None:
+                stop_by = time.monotonic() + STOP_WAIT_S
+            elif time.monotonic() >= stop_by:
+                api.kill()
+    door.server_close()
+    if stopping.is_set():
+        return 0
+    say(f"the API ended with status {status}")
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

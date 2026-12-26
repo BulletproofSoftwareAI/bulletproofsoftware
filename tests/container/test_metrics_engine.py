@@ -443,7 +443,7 @@ def test_metrics_engine_reaches_event_router_only_through_its_gateway(stack):
     # a2a-gateway is allowed too: its audit events (Task 2.7); and bphome, for the light:
     # the home app reads the gateway's health on :8099, and the one allow list covers both
     # listeners (compose.yaml, event-router, since the merge of Milestone 3).
-    assert "BP_GATEWAY_ALLOW=front,bphome,a2a-gateway,metrics-engine" in allow.splitlines(), \
+    assert "BP_GATEWAY_ALLOW=front,bphome,a2a-gateway,metrics-engine,agent-economics" in allow.splitlines(), \
         allow
 
 
@@ -559,7 +559,7 @@ def test_home_shows_metrics_engine(stack):
         assert re.search(r'data-light="event-router" data-state="green"', html), "event-router"
         # One line, names only (Milestone 3 spec, open call 10); the reason is on the light.
         status, text = stack.http("/healthz")
-        assert (status, text) == healthz_answer(21, ("metrics-engine",)), text
+        assert (status, text) == healthz_answer(22, ("metrics-engine",)), text
     finally:
         assert signal_service(stack, SERVICE, "CONT")
     wait_light(stack, "green", "pulling from event-router")

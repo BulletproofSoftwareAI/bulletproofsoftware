@@ -54,7 +54,7 @@ TTYD_ENV = {"HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
 STEP_ENV = {"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
 # The constants of the run script, each on a line of its own; a test copy replaces them.
 RUN_CONSTANTS = ("BP_UID", "BP_GID", "STATE", "CHECK", "SEED", "PLUGINS", "MCP", "BPC",
-                 "TTYD", "WORK")
+                 "USAGE", "TTYD", "WORK")
 
 
 def load(path: Path, name: str):
@@ -101,12 +101,14 @@ def staged(tmp_path):
         recorder(fakes / "plugins", "plugins", out, *plugins)
         recorder(fakes / "mcp", "mcp", out, *mcp)
         recorder(fakes / "bpc", "bpc", out, *bpc)
+        recorder(fakes / "usage", "usage", out)
         recorder(fakes / "ttyd", "ttyd", out)
         values = {"BP_UID": str(os.getuid() if uid is None else uid),
                   "BP_GID": str(os.getgid() if gid is None else gid),
                   "STATE": str(tmp_path / "state"), "CHECK": str(fakes / "check"),
                   "SEED": str(fakes / "seed"), "PLUGINS": str(fakes / "plugins"),
                   "MCP": str(fakes / "mcp"), "BPC": str(fakes / "bpc"),
+                  "USAGE": str(fakes / "usage"),
                   "TTYD": str(fakes / "ttyd"), "WORK": str(work)}
         text = RUN.read_text()
         for key in RUN_CONSTANTS:
@@ -182,6 +184,26 @@ def test_run_checks_seeds_installs_then_execs_ttyd_with_a_constant_argv_and_envi
     # ttyd.
     times = [(out / n).stat().st_mtime_ns for n in names]
     assert times == sorted(times)
+
+
+def test_run_starts_the_usage_report_beside_the_terminal(staged):
+    """v1.0.8: bp-usage-report runs in the background with the steps' constant environment;
+    ttyd starts while it still runs."""
+    script, out, state = staged()
+    usage = Path(script).parent / "fakes" / "usage"
+    usage.write_text(usage.read_text().replace("import json, os, sys\n",
+                                               "import json, os, sys, time\n", 1)
+                     .replace("sys.exit(0)", "time.sleep(1.5)\n"
+                              f"open({str(out / 'usage-end')!r}, 'w').close()\nsys.exit(0)"))
+    proc = subprocess.Popen([str(script)], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, env={"PATH": "/usr/bin:/bin"})
+    assert proc.wait(timeout=30) == 0
+    assert recorded(out, "ttyd") is not None and not (out / "usage-end").exists()
+    deadline = time.monotonic() + 10
+    while not (out / "usage-end").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+    assert recorded(out, "usage")["argv"] == [] and recorded(out, "usage")["env"] == STEP_ENV
 
 
 def test_run_makes_its_state_fresh_at_every_start(staged):
@@ -699,6 +721,7 @@ def test_start_accepts_the_locked_release_and_records_its_identity(ck, install, 
     assert (code, out) == (0, f"workspace: Claude Code 2.1.317 is the locked release ({binary})\n")
     record = json.loads((Path(settings.state) / "claude").read_text())
     st = binary.stat()
+    assert abs(record.pop("up") - time.monotonic()) < 60
     assert record == {"state": "ok", "version": "2.1.317", "path": str(binary), "dev": st.st_dev,
                       "ino": st.st_ino, "size": st.st_size, "mtime_ns": st.st_mtime_ns,
                       "ctime_ns": st.st_ctime_ns}
@@ -714,6 +737,118 @@ def test_the_green_line_needs_ttyd_claude_code_and_the_sign_in(ck, install, caps
     assert (code, out) == (0, f"workspace: ok: ttyd answers on 127.0.0.1:{ttyd.port}; Claude "
                               f"Code 2.1.317, signed in\n")
     assert ttyd.paths == ["/terminal/token"]
+
+
+def usage(settings, minutes: int = 0, asleep: int = 0, trouble=None, ago: int = 0,
+          skipped: int = 0) -> None:
+    """The reporter's sign of life, MINUTES old; the computer slept ASLEEP minutes since, which
+    the wall clock counts and the monotonic one does not. TROUBLE began AGO seconds ago."""
+    wall, up = int(time.time()) - 60 * asleep, int(time.monotonic())
+    (Path(settings.state) / "usage").write_text(json.dumps(
+        {"time": wall - 60 * minutes, "up": up - 60 * minutes, "trouble": trouble,
+         "since": wall - ago if trouble else None, "since_up": up - ago if trouble else None,
+         "skipped": skipped}))
+
+
+def started(settings, minutes: int) -> None:
+    """The start's record says the terminal started MINUTES of running time ago."""
+    path = Path(settings.state) / "claude"
+    path.write_text(json.dumps({**json.loads(path.read_text()),
+                                "up": int(time.monotonic()) - 60 * minutes}))
+
+
+def test_a_usage_reporter_that_stopped_or_cannot_record_is_amber(ck, install, capsys):
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    ended = ": token use is not being recorded\n"
+    usage(settings, 4)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    usage(settings, 16)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and out.startswith("workspace: the usage reporter has not reported since 20")
+    assert out.endswith(" UTC" + ended)
+    # A trouble that is new may be over by the next round; one that lasts is said.
+    usage(settings, trouble="agent-economics answered 503", ago=60)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    usage(settings, trouble="agent-economics answered 503", ago=1000)
+    assert answer(ck, settings, [], capsys) == (
+        2, "workspace: agent-economics answered 503" + ended)
+    (Path(settings.state) / "usage").write_text("[")
+    assert answer(ck, settings, [], capsys) == (
+        2, "workspace: the usage reporter's sign of life is damaged" + ended)
+
+
+def test_a_computer_that_slept_is_not_a_reporter_that_stopped(ck, install, capsys):
+    """The reporter's sleep stands still with the computer, so after a wake-up it still has the
+    rest of its round to go: only time the computer ran counts."""
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    night = 8 * 60
+    usage(settings, 5, asleep=night)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    usage(settings, 0, asleep=night, trouble="agent-economics answered 503", ago=60)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    # Asleep before the first report: the wall clock says the terminal started long ago.
+    (Path(settings.state) / "usage").unlink()
+    old = time.time() - 60 * night
+    os.utime(Path(settings.state) / "phase", (old, old))
+    started(settings, 5)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    # One that is late by running time stays late.
+    usage(settings, 16, asleep=night)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and "has not reported since" in out
+
+
+def test_a_usage_reporter_that_never_reported_is_amber_after_a_while(ck, install, capsys):
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    assert answer(ck, settings, [], capsys)[0] == 0
+    old = time.time() - 1000
+    os.utime(Path(settings.state) / "phase", (old, old))
+    started(settings, 17)
+    code, out = answer(ck, settings, [], capsys)
+    assert (code, out) == (2, "workspace: the usage reporter has not reported since the terminal "
+                              "started: token use is not being recorded\n")
+    # Beside another amber reason, which stays last: the light's fix goes by the end.
+    Path(settings.credentials).unlink()
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and "token use is not being recorded; " in out
+    assert out.endswith("Claude Code is not signed in: open the terminal and run /login\n")
+
+
+def test_the_green_line_says_how_many_token_counts_were_skipped(ck, install, capsys):
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings)
+    usage(settings, skipped=3)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 0 and out.endswith("signed in; 3 token counts skipped\n")
+
+
+def test_an_amber_line_says_how_many_token_counts_were_skipped_too(ck, install, capsys):
+    """Before the other reason, whose sentence stays last (lights.reason_fix)."""
+    settings, _, _ = install
+    assert answer(ck, settings, ["--start"], capsys)[0] == 0
+    ready(settings, signed_in=False)
+    sign_in = "Claude Code is not signed in: open the terminal and run /login\n"
+    usage(settings, skipped=3)
+    assert answer(ck, settings, [], capsys) == (
+        2, "workspace: 3 token counts skipped; " + sign_in)
+    usage(settings, 16, skipped=1)
+    code, out = answer(ck, settings, [], capsys)
+    assert code == 2 and out.endswith(
+        ": token use is not being recorded; 1 token count skipped; " + sign_in)
+
+
+def test_the_check_waits_for_three_rounds_of_the_reporter(ck):
+    report = (WS / "libexec" / "bp-usage-report").read_text()
+    every = int(re.search(r"^INTERVAL_S = (\d+)", report, re.M).group(1))
+    assert ck.USAGE_LATE_S == 3 * every
+    assert f'STATUS = "{ck.Settings().state}/usage"' in report
 
 
 def test_not_signed_in_is_amber_and_the_credentials_are_never_opened(ck, install, capsys,

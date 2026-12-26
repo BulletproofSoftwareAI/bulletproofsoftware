@@ -41,7 +41,7 @@ SERVICE = "authz-broker"
 UID = "7111"
 # test_runtime_security.py's count, with the AAB release's own light.
 # G6 added markdown-for-agents' (Page converter): 21.
-LIGHTS = 21
+LIGHTS = 22
 LIGHT = re.compile(r'<li class="light" data-light="authz-broker" data-state="([a-z]+)">'
                    r'(.*?)</li>', re.S)
 ADMIN = "/opt/bp/libexec/authz-broker-admin"
@@ -485,7 +485,7 @@ def test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_t
         status, body = stack.request("GET", path, bearer(token))
         assert (status, body) == (404, "not found"), (path, status, body[:200])
     # The console's own limits pass; a larger one, two at once or no number is Caddy's 400.
-    for query in ("feed?limit=500", "replay?limit=1000"):
+    for query in ("feed?limit=500", "replay?agent_class=none&limit=1000"):
         assert stack.request("GET", "/authz/v1/" + query, bearer(token))[0] == 200, query
     for query in ("replay?limit=1001", "replay?limit=10000", "replay?%6Cimit=10000",
                   "replay?limit=5&limit=10000", "replay?limit=&limit=10000", "feed?limit=x"):

@@ -24,7 +24,8 @@ jobs:
     runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.BP_RUNNER_LINUX_SUDO || 'ubuntu-latest' }}
     # The offline suite took 14.7 minutes on the self-hosted runner (2026-11-28) and was still
     # at 79% when a GitHub-hosted runner reached 15 minutes, so 15 was too tight for either.
-    timeout-minutes: 45
+    # A GitHub-hosted runner needed 42.6 minutes on 2026-12-26, too close to the former 45.
+    timeout-minutes: 75
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

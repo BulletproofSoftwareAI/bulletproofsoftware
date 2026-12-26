@@ -103,7 +103,9 @@ STACK_NAMES = frozenset({"init", "pre-init", "firststart", "postgres", "qdrant",
                          # The AAB release: the agent authorization broker.
                          "authz-broker",
                          # G6: a2a-gateway's page-read converter.
-                         "markdown-for-agents"})
+                         "markdown-for-agents",
+                         # v1.0.8: the cost service and the one-shot that makes its tables.
+                         "economics-setup", "agent-economics"})
 ROUTES = frozenset({("GET", "/api/tags"), ("GET", "/api/version"), ("POST", "/api/show"),
                     ("POST", "/api/embed"), ("POST", "/api/embeddings"),
                     ("POST", "/api/generate")})

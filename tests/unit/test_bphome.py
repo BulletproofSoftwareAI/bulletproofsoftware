@@ -53,6 +53,9 @@ EXEMPT = {"init": "one-shot: it runs once at start and exits; it has no service 
           # --check for both stores, so it stays red until the setup has completed (M7).
           "memory-setup": "one-shot: it sets up memory's stores once at start and exits; it has "
                           "no service to light",
+          # v1.0.8: agent-economics waits for it, so its outcome is that light's.
+          "economics-setup": "one-shot: it applies agent-economics' migrations once at start and "
+                             "exits; it has no service to light",
           # Task 8.1, review 1, finding 1. init's twin with the argument early: it holds the
           # version check that init holds, and runs no step on older data.
           "pre-init": "one-shot: it checks the data's version once at start and exits; it has "
@@ -134,7 +137,8 @@ def fake_sources() -> dict[str, Fake]:
             "runtime-security": Fake(("runtime-security",)),
             "metrics-engine": Fake(("metrics-engine",)),
             "compliance": Fake(("compliance",)),
-            "docs-portal": Fake(("docs-portal",)), "memory": Fake(("memory",)),
+            "docs-portal": Fake(("docs-portal",)),
+            "agent-economics": Fake(("agent-economics",)), "memory": Fake(("memory",)),
             "memory-dashboard": Fake(("memory-dashboard",)),
             "memory-mcp": Fake(("memory-mcp",)),
             "ollama-relay": Fake(("ollama-relay",)),
@@ -484,14 +488,14 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     # Before the first round: nothing is known, so the stack is not green.
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == "healthz: 0 of 21 services healthy; not healthy: " + \
+    assert r.text.splitlines()[0] == "healthz: 0 of 22 services healthy; not healthy: " + \
         ", ".join(STACK_LIGHTS)
     collector.round_started_at = clock.t
     assert client.get("/healthz/home").status_code == 200
     assert client.get("/healthz/front").status_code == 404
     run_round(collector)
     r = client.get("/healthz")
-    assert (r.status_code, r.text) == (200, "healthz: ok: 21 of 21 services healthy\n")
+    assert (r.status_code, r.text) == (200, "healthz: ok: 22 of 22 services healthy\n")
     assert r.headers["content-type"].startswith("text/plain")
     fakes["valkey"].answer = {"valkey": Result("red", "valkey: PING did not answer PONG")}
     fakes["event-router"].answer = {"event-router": Result(
@@ -506,7 +510,7 @@ def test_healthz_is_the_whole_stack_and_healthz_home_is_the_home_app(home):
     assert r.status_code == 503
     # One line, names only (Milestone 3 spec, open call 10): the route is open, so the
     # reasons stay on the System page.
-    assert r.text == "healthz: 19 of 21 services healthy; not healthy: valkey, event-router\n"
+    assert r.text == "healthz: 20 of 22 services healthy; not healthy: valkey, event-router\n"
     assert "PING did not answer PONG" in htmllib.unescape(client.get("/system").text)
     # The home app's own check does not follow the other services...
     own = client.get("/healthz/home")
@@ -531,7 +535,7 @@ def test_healthz_is_not_200_until_first_start_is_complete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 20 of 21 services healthy; not healthy: first-start\n"
+    assert r.text == "healthz: 21 of 22 services healthy; not healthy: first-start\n"
     light = lights_of(client.get("/system").text)["first-start"]
     assert (light["state"], light["word"]) == ("red", "Down"), light
     assert f"Fix: {lights_module.BY_NAME['first-start'].fix}" in htmllib.unescape(light["body"])
@@ -548,7 +552,7 @@ def test_healthz_is_not_200_while_memory_s_setup_is_incomplete(home):
     run_round(collector)
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text == "healthz: 20 of 21 services healthy; not healthy: memory\n"
+    assert r.text == "healthz: 21 of 22 services healthy; not healthy: memory\n"
     assert reason not in r.text
     light = lights_of(client.get("/system").text)["memory"]
     assert (light["state"], light["word"], light["reason"]) == ("red", "Down", reason), light
@@ -1294,10 +1298,11 @@ def test_first_start_steps_are_the_init_image_s_store_steps():
     "complete" means complete for this image version: an image that adds a step reads red until
     first start has run that step."""
     assert list(probes.FIRSTSTART_STEPS) == store_step_names()
-    # Task 2.2, M5: memory's step 30-memory-postgres is the third; Task 2.10 added step 90,
-    # process-knowledge-mcp's collection, the fourth.
+    # Task 2.2, M5: memory's step 30-memory-postgres is the third; v1.0.8 added step 40,
+    # agent-economics' database, and Task 2.10 step 90, process-knowledge-mcp's collection.
     assert probes.FIRSTSTART_STEPS == ("postgres-health-role", "qdrant-health-collection",
-                                       "memory-postgres", "process-knowledge-collection")
+                                       "memory-postgres", "economics-postgres",
+                                       "process-knowledge-collection")
     assert probes.FIRSTSTART_MARKS == "/state/firststart"
 
 
@@ -1369,7 +1374,7 @@ def test_default_first_start_source_reads_the_mounted_markers(tmp_path, monkeypa
         (marks / f"{name}.done").write_text("2026-11-16T00:00:00Z\n")
     # Four shipped steps: 10 and 20 (Task 2.1), 30 (Task 2.2), 90 (Task 2.10).
     assert asyncio.run(fn())["first-start"] == Result(
-        "green", "first-start: complete: 4 of 4 store steps done")
+        "green", "first-start: complete: 5 of 5 store steps done")
 
 
 def test_front_probe(secrets_dir):
@@ -1553,8 +1558,8 @@ def test_default_sources_cover_every_light(secrets_dir):
                                         "event-router", "a2a-gateway", "authz-broker", "egress",
                                         "markdown-for-agents", "project-state",
                                         BAND_ENTRY, "runtime-security", "metrics-engine",
-                                        "compliance", "docs-portal", "memory", "memory-dashboard",
-                                        "memory-mcp", "ollama-relay", "bphome", "front", "workspace",
+                                        "compliance", "docs-portal", "agent-economics", "memory",
+                                        "memory-dashboard", "memory-mcp", "ollama-relay", "bphome", "front", "workspace",
                                         "ollama", "codehardener", "agentxdr",
                                         "metrics-outcomes", "metrics-cost-events"}
     band = next(s for s in sources if s.key == BAND_ENTRY)
@@ -1645,7 +1650,7 @@ def test_home_shows_runtime_security(home):
     assert lights["event-router"]["word"] == "Healthy"
     r = client.get("/healthz")
     assert r.status_code == 503
-    assert r.text.splitlines()[0] == ("healthz: 20 of 21 services healthy; not healthy: "
+    assert r.text.splitlines()[0] == ("healthz: 21 of 22 services healthy; not healthy: "
                                       "runtime-security")
     # One line, names only since Milestone 3 (open call 10): the reason is on System.
     assert "the admin token is not set" not in r.text

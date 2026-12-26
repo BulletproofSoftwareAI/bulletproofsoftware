@@ -57,8 +57,11 @@ SERVICES = {"init", "pre-init", "firststart", "postgres", "qdrant", "valkey", "e
             # The AAB release (v1.0.4): the agent authorization broker, in its own container.
             "authz-broker",
             # G6: the converter of a2a-gateway's page-read route, the component's own image.
-            "markdown-for-agents"}
-ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup", "claude-install", "judge-dir"}
+            "markdown-for-agents",
+            # v1.0.8: the record of measured token use, and the one-shot that makes its tables.
+            "agent-economics", "economics-setup"}
+ONE_SHOT = {"init", "pre-init", "firststart", "memory-setup", "claude-install", "judge-dir",
+            "economics-setup"}
 # init and its twin pre-init (Task 8.1, review 1, finding 1): one block, two commands
 # (init_twin_violations); what a rule says of init's mounts and groups holds for both.
 INIT_TWINS = ("init", "pre-init")
@@ -123,6 +126,10 @@ SECRET_DIRS = {"postgres": "postgres", "qdrant": "qdrant", "valkey": "valkey",
                # F3: memory's MCP server for the terminal (group 7016): its token and copies
                # of memory's two store credentials, never the governance key.
                "memory-mcp": "memory-mcp",
+               # v1.0.8: the cost service (7023: its ingest token, its API's key and database
+               # password, copies of event-router's token and its own Valkey password) and its
+               # migrations (7024: the table owner's password, which the service never holds).
+               "agent-economics": "agent-economics", "economics-setup": "economics-setup",
                # Task 4.5 (M4 slice S10; spec M4 open call N13, option a): the terminal's one
                # secret mount, /secrets/workspace, read-only. Empty in release one.
                "workspace": "workspace"}
@@ -421,8 +428,16 @@ def test_stores_accept_only_scoped_probe_credentials():
     assert tmpfs_options(services(cfg)["postgres"])["/docker-entrypoint-initdb.d"] == {
         "uid": "999", "gid": "999", "mode": "0700"}
     vk = " ".join(services(cfg)["valkey"]["entrypoint"])
-    assert "printf 'user health on >%s resetkeys resetchannels -@all +ping\\nrequirepass " in vk, vk
-    assert '"$$(cat /secrets/valkey/health)" "$$(cat /secrets/valkey/password)" > ' in vk
+    # v1.0.8: agent-economics' user reaches its own keys only (econ:*), may publish on its one
+    # channel, and holds no category, so no administrative command.
+    assert ("printf 'user health on >%s resetkeys resetchannels -@all +ping\\n"
+            "user economics on >%s resetkeys ~econ:* resetchannels &events -@all +ping ") in vk, vk
+    economics = vk[vk.index("user economics"):vk.index("\\nrequirepass ")]
+    assert "+@" not in economics and "allkeys" not in economics and economics.count("~") == 1
+    for command in ("+config", "+acl", "+flushall", "+flushdb", "+keys", "+scan", "+save"):
+        assert command not in economics, command
+    assert ('"$$(cat /secrets/valkey/health)" "$$(cat /secrets/valkey/economics)" '
+            '"$$(cat /secrets/valkey/password)" > ') in vk
     qd = " ".join(services(cfg)["qdrant"]["entrypoint"])
     assert "printf 'service:\\n  api_key: \"%s\"\\n  jwt_rbac: true\\n" in qd, qd
 
@@ -488,6 +503,11 @@ def test_stores_only_on_internal_network():
         elif name == "memory-mcp":
             # F3: the stores and the Ollama relay on internal; agent, where the terminal
             # reaches its gateway. Both internal; nothing published.
+            assert nets == {"internal", "agent"}
+            assert not spec.get("ports") and not spec.get("expose")
+        elif name == "agent-economics":
+            # v1.0.8: its stores and event-router on internal; agent, where the terminal's
+            # usage report reaches its gateway. Both internal; nothing published.
             assert nets == {"internal", "agent"}
             assert not spec.get("ports") and not spec.get("expose")
         elif name == "a2a-gateway":
@@ -673,7 +693,9 @@ OUTSIDE = {"front", "bphome", "egress", "ollama-relay"}
 # markdown-for-agents and bphome, which reads its health for the light, and nothing else.
 NETWORK_MEMBERS = {"install": {"egress", "claude-install"},
                    "agent": {"egress", "workspace", "front", "bphome", "ollama-relay",
-                             "memory-mcp"},
+                             "memory-mcp",
+                             # v1.0.8: where the terminal's usage report reaches it.
+                             "agent-economics"},
                    "web": {"a2a-gateway", "markdown-for-agents"},
                    "web-health": {"bphome", "markdown-for-agents"}}
 # The host-stores profile (opt-in, memory migration plan gap 7a): its relay publishes Postgres
@@ -1107,9 +1129,10 @@ def test_the_audit_token_is_copied_from_event_router_to_a2a_gateway():
     # The AAB release adds the gateway's one other copy: the broker's pep token.
     assert [r for r in read_table("shared-secrets") if r[2] == "a2a-gateway"] == [
         ["event-router", "token", "a2a-gateway"], ["authz-broker", "pep-token", "a2a-gateway"]]
-    # Task 2.5 adds the one other copy of event-router's token, metrics-engine's.
+    # Task 2.5 adds metrics-engine's copy of event-router's token, v1.0.8 agent-economics'.
     assert [r for r in read_table("shared-secrets") if r[0] == "event-router"] == [
-        ["event-router", "token", "a2a-gateway"], ["event-router", "token", "metrics-engine"]]
+        ["event-router", "token", "a2a-gateway"], ["event-router", "token", "metrics-engine"],
+        ["event-router", "token", "agent-economics"]]
     spec = services(base())["a2a-gateway"]
     assert spec["group_add"] == [dict(read_table("secret-groups"))["a2a-gateway"]]
     assert dict(read_table("secret-groups"))["event-router"] not in spec["group_add"]
@@ -1157,7 +1180,8 @@ def test_metrics_engine_pulls_from_event_router_through_its_gateway():
     cfg = base()
     router = services(cfg)["event-router"]["environment"]["BP_GATEWAY_ALLOW"].split(",")
     # Task 2.7 lets a2a-gateway through as well (its audit events); Milestone 3 bphome.
-    assert router == ["front", "bphome", "a2a-gateway", "metrics-engine"]
+    # v1.0.8: agent-economics, which hands it each recorded estimate.
+    assert router == ["front", "bphome", "a2a-gateway", "metrics-engine", "agent-economics"]
     assert services(cfg)["metrics-engine"]["environment"]["BP_GATEWAY_ALLOW"] == "front,bphome"
     assert ["event-router", "token", "metrics-engine"] in read_table("shared-secrets")
     assert not [s for s in strings_of(services(cfg)["metrics-engine"])
@@ -1195,7 +1219,7 @@ def test_nothing_in_compose_chooses_where_metrics_engine_sends_a_credential():
 # or hook would reach metrics-engine, runtime-security or agent-economics (Revision 9,
 # open call 11, option (a): ECONOMICS_EVENTS_URL stays unset).
 EVENT_ROUTER_ENV = {"BP_SERVICE": "event-router", "BP_GATEWAY_FORWARD": "8180:8085",
-                    "BP_GATEWAY_ALLOW": "front,bphome,a2a-gateway,metrics-engine"}
+                    "BP_GATEWAY_ALLOW": "front,bphome,a2a-gateway,metrics-engine,agent-economics"}
 BRIDGE_VARIABLES = ("METRICS_ENGINE_BASE_URL", "METRICS_BACKFILL_HMAC_SECRET",
                     "METRICS_BACKFILL_ENABLED", "RUNTIME_SECURITY_URL", "ECONOMICS_EVENTS_URL",
                     "ECONOMICS_TOKEN_PATH", "ECONOMICS_DSN", "EVENT_ROUTER_BASE_URL",
@@ -1445,12 +1469,14 @@ SERVICE_UIDS = {"event-router": "7100", "a2a-gateway": "7101", "runtime-security
                 "memory": "7500", "memory-dashboard": "7106", "bphome": "7108",
                 "ollama-relay": "7109", "egress": "7110", "memory-mcp": "7501",
                 # The AAB release: the broker, 7111 (services table), on 8440.
-                "authz-broker": "7111"}
+                "authz-broker": "7111",
+                # v1.0.8: the cost service, the Node image's 7503, its narrow door on 5683.
+                "agent-economics": "7503"}
 LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security": 8093,
                   "metrics-engine": 8086, "compliance": 8740, "docs-portal": 8094,
                   "memory": 5681, "memory-dashboard": 8092, "bphome": 8001,
                   "ollama-relay": 11434, "egress": 3128, "memory-mcp": 5682,
-                  "authz-broker": 8440}
+                  "authz-broker": 8440, "agent-economics": 5683}
 # Call 4: who may reach each service through its gateway (BP_GATEWAY_ALLOW), only what is
 # built. A component task adds its callers (Task 2.7 adds a2a-gateway to event-router,
 # Task 2.4 adds event-router to its targets).
@@ -1488,7 +1514,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # Since the owner's decision DEC-17, option (a) (2026-12-17), front too: Caddy's read-only
 # console route (/authz/console/ and the console's own reads); the operator still changes the
 # policy with authz-broker-admin inside the container (docs/trust.md).
-REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
+REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine",
+                          "agent-economics"],
          "authz-broker": ["front", "bphome", "a2a-gateway"],
          "a2a-gateway": ["front", "bphome"], "runtime-security": ["front", "bphome"],
          "metrics-engine": ["front", "bphome"], "compliance": ["front", "bphome"],
@@ -1498,7 +1525,10 @@ REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine"],
          "egress": ["bphome", "workspace", "claude-install"],
          # F3: memory's MCP server for the terminal: workspace (bp-memory-mcp), and bphome,
          # whose light reads the gateway's :8099, which the same list guards.
-         "memory-mcp": ["bphome", "workspace"]}
+         "memory-mcp": ["bphome", "workspace"],
+         # v1.0.8: workspace sends the terminal's token counts; bphome reads its light. Never
+         # front: the cost service has no route at the front door.
+         "agent-economics": ["bphome", "workspace"]}
 # The networks of a service container when they are not internal alone: the home app also
 # asks the exporter (project-state) on work and, since Task 3.3, the user's Ollama through edge,
 # and since slice S9 the terminal's light on agent. The Ollama relay (M10) reaches the user's
@@ -1512,6 +1542,8 @@ SERVICE_NETWORKS = {"bphome": {"edge", "internal", "work", "agent", "xdr", "web-
                     # F3: internal for the stores and the Ollama relay, agent where the
                     # terminal reaches its gateway; both internal, so no way out.
                     "memory-mcp": {"internal", "agent"},
+                    # v1.0.8: the same two, for its stores and for the terminal's counts.
+                    "agent-economics": {"internal", "agent"},
                     # G6: web, where the page-read route reaches markdown-for-agents;
                     # internal, so no way out.
                     "a2a-gateway": {"internal", "web"}}
@@ -1547,7 +1579,7 @@ def image_services_table() -> dict[str, str]:
 
 
 # Task 2.2, M6: the -node-services image's one-shots, each with its own uid.
-ONESHOT_UIDS = {"memory-setup": "7502"}
+ONESHOT_UIDS = {"memory-setup": "7502", "economics-setup": "7504"}
 
 
 def test_one_service_per_container():
@@ -2523,14 +2555,17 @@ def test_judge_dir_is_the_owner_one_shot_that_makes_judge():
     assert [JUDGE_DIR_MOUNT[2]] in read_table("volume-mounts")
 
 
-def test_firststart_holds_exactly_the_four_copies():
+def test_firststart_holds_exactly_the_six_copies():
     """Task 2.1, spec call 3: its own directory (group 7007) holds copies of the Postgres
     superuser password, the probe password and Qdrant's key, and no generated secret.
     Task 2.2, M5: plus memory's Postgres password, which step 30-memory-postgres sets on role
-    memory (3 + 1 = 4 copies)."""
+    memory; v1.0.8: plus the passwords of agent-economics' two roles, which step
+    40-economics-postgres sets (4 + 2 = 6 copies)."""
     assert dict(read_table("secret-groups"))["firststart"] == "7007"
     assert [r for r in read_table("secrets") if r[0] == "firststart"] == []
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "firststart") == [
+        ("agent-economics", "pg-password", "firststart"),
+        ("economics-setup", "pg-password", "firststart"),
         ("memory", "pg-password", "firststart"), ("postgres", "bp-health", "firststart"),
         ("postgres", "superuser", "firststart"), ("qdrant", "api-key", "firststart")]
 
@@ -2703,6 +2738,11 @@ DEPENDS = {
     # F3: each session starts memory's server, which calls both stores, on what the setup made.
     "memory-mcp": {"init": DONE, "postgres": HEALTHY, "qdrant": HEALTHY, "firststart": DONE,
                    "memory-setup": DONE},
+    # v1.0.8: the migrations need the database and role step 40-economics-postgres makes; the
+    # service needs its tables, both stores, and event-router, which it sends to at once.
+    "economics-setup": {"init": DONE, "postgres": HEALTHY, "firststart": DONE},
+    "agent-economics": {"init": DONE, "postgres": HEALTHY, "valkey": HEALTHY,
+                        "event-router": HEALTHY, "economics-setup": DONE},
     # The exporter needs nothing but its token; the home app does not wait for it (the band
     # says so while it is down).
     "project-state": {"init": DONE},
@@ -2749,10 +2789,11 @@ def test_dependencies():
     assert services(cfg)["claude-install"]["restart"] == "no"
     # Task 2.1, spec calls 1 and 2 (Revision 8, call 7): firststart waits for init and the
     # two stores its steps use (not Valkey); its waiters are the services that use a store
-    # (Task 2.2: memory-setup, memory and memory-dashboard). Task 3.1: not the home app, and
+    # (Task 2.2: memory-setup, memory and memory-dashboard; v1.0.8: economics-setup). Task 3.1: not the home app, and
     # so not front.
     waiters = {n for n, s in services(cfg).items() if "firststart" in (s.get("depends_on") or {})}
-    assert waiters == {"memory-setup", "memory", "memory-dashboard", "memory-mcp"}
+    assert waiters == {"memory-setup", "memory", "memory-dashboard", "memory-mcp",
+                       "economics-setup"}
     assert {n for n, s in services(cfg).items() if "bphome" in (s.get("depends_on") or {})} == {
         "front"}
     for name in long_running(cfg):
@@ -2896,7 +2937,8 @@ def test_each_role_image_is_built_by_one_container_and_shared_by_the_rest():
                                                                 "bphome", "ollama-relay",
                                                                 "egress", "authz-broker"}
     assert set(role_containers(base())["node-services"]) == {"memory", "memory-setup",
-                                                             "memory-mcp"}
+                                                             "memory-mcp", "agent-economics",
+                                                             "economics-setup"}
     assert set(role_containers(base())["workspace"]) == {"project-state", "claude-install",
                                                          "workspace"}
 
@@ -3454,7 +3496,9 @@ def test_workspace_secret_directory_is_its_own_and_holds_the_canary_and_memory_s
     assert [r for r in read_table("secrets") if r[0] == "workspace"] == [
         ["workspace", "canary-token"]]
     assert [r for r in read_table("shared-secrets") if r[2] == "workspace"] == [
-        ["memory-mcp", "token", "workspace"]]
+        ["memory-mcp", "token", "workspace"],
+        # v1.0.8: the cost service's ingest token, which records token counts and reads nothing.
+        ["agent-economics", "ingest-token", "workspace"]]
     assert [r for r in read_table("derived-secrets") if r[0] == "workspace"] == []
     for cfg in (base(), merged()):
         spec = services(cfg)["workspace"]
@@ -3873,7 +3917,8 @@ MUTANTS = [
     ("work-volume-host-bind", "  work: {}",
      "  work: {driver: local, driver_opts: {type: none, o: bind, device: /home}}", "volumes"),
     # Task 1.7: the probe-only credentials the stores accept
-    ("valkey-acl-password-literal", ">%s resetkeys", ">hunter2hunter2 resetkeys", "literal"),
+    ("valkey-acl-password-literal", "user health on >%s resetkeys",
+     "user health on >hunter2hunter2 resetkeys", "literal"),
     ("postgres-bp-health-literal", "PASSWORD '%s'", "PASSWORD 'hunter2hunter2'", "literal"),
     ("postgres-initdb-step-off-tmpfs", "> /docker-entrypoint-initdb.d/10-bp-health.sql",
      "> /var/lib/postgresql/data/10-bp-health.sql", "read"),
@@ -3891,11 +3936,11 @@ MUTANTS = [
     ("bphome-state-root", "target: /state/firststart, read_only: true, volume: {subpath: "
                           "firststart}}", "target: /state, read_only: true}", "state"),
     # Task 2.4: no bridge setting reaches event-router, nor any container (open call 11 (a)).
-    ("event-router-metrics-bridge-url", 'BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine"}',
+    ("event-router-metrics-bridge-url", 'BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine,agent-economics"}',
      'BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine", '
      "METRICS_ENGINE_BASE_URL: http://metrics-engine:8180}", "bridge"),
     ("event-router-runtime-security-url-from-shell",
-     'BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine"}',
+     'BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine,agent-economics"}',
      'BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine", '
      'RUNTIME_SECURITY_URL: "${RUNTIME_SECURITY_URL:-}"}', "bridge"),
     # The mutated file is written to a scratch directory, so the env file is named absolutely.

@@ -101,6 +101,18 @@ PROGRAMS: dict[str, object] = {
     f"{NODE}/services/memory-mcp/data/check": LOOPBACK,
     f"{NODE}/services/memory-mcp/run": via(GATEWAY, "it execs memory-mcp-serve"),
     f"{WORKSPACE}/libexec/bp-memory-mcp": CLEARS,
+    # v1.0.8: it sends the terminal's token counts to the cost service by name.
+    f"{WORKSPACE}/libexec/bp-usage-report": CLEARS,
+    # v1.0.8: the cost service. The launcher signs in to Valkey by name after clearing the
+    # variables, and gives its children environments of constants, as the migrations' launcher
+    # does; the check asks the two stores by name after clearing the variables.
+    f"{INIT}/lib/economics-postgres": via(f"{INIT}/bin/init", "it runs memory-postgres' own code"),
+    f"{NODE}/libexec/economics-serve": CLEARS,
+    f"{NODE}/libexec/economics-setup": BUILDS_ENV,
+    f"{NODE}/libexec/economics-db.cjs": via(f"{NODE}/libexec/economics-serve",
+                                            "both launchers give it an environment of constants"),
+    f"{NODE}/services/agent-economics/data/check": CLEARS,
+    f"{NODE}/services/agent-economics/run": via(GATEWAY, "it execs economics-serve"),
     f"{INIT}/libexec/codehardener-pair": CLEARS,
     f"{WORKSPACE}/libexec/bp-claude-mcp": NO_CREDENTIAL,
     f"{WORKSPACE}/libexec/bp-bpc-link": NO_CREDENTIAL,
@@ -218,7 +230,8 @@ PROGRAMS: dict[str, object] = {
     "home/bphome/status.py": via(f"{PY}/libexec/bp", "it runs in bp status's process"),
     **{f"{INIT}/lib/firststart-stores/{step}.{kind}": via(f"{INIT}/bin/init", "an init step")
        for step in ("10-postgres-health-role", "20-qdrant-health-collection",
-                    "30-memory-postgres", "90-process-knowledge-collection")
+                    "30-memory-postgres", "40-economics-postgres",
+                    "90-process-knowledge-collection")
        for kind in ("sh", "check")},
     **{f"{INIT}/lib/firststart/{step}.sh": via(f"{INIT}/bin/init", "an init step")
        for step in ("00-volume-check", "10-secrets", "12-secret-dirs", "15-prefixed-secrets",

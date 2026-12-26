@@ -193,9 +193,10 @@ def test_memory_mcp_runs_as_its_own_user_with_its_own_secrets(stack):
     assert status == "healthy", status
     proc = stack.exec(SERVICE, ["/opt/bp/services/memory-mcp/data/check"])
     assert (proc.returncode, proc.stdout.strip()) == (0, OK), proc.stdout + proc.stderr
-    # The terminal holds a copy of the token, and no memory credential.
+    # The terminal holds copies of tokens, and no memory credential.
     proc = stack.exec("workspace", ["ls", "/secrets/workspace"], user=BP)
-    assert sorted(proc.stdout.split()) == ["canary-token", "memory-mcp-token"], proc.stdout
+    assert sorted(proc.stdout.split()) == ["agent-economics-ingest-token", "canary-token",
+                                           "memory-mcp-token"], proc.stdout
 
 
 def test_memory_store_and_recall_from_the_terminal_through_memory_mcp(ollama_stack):

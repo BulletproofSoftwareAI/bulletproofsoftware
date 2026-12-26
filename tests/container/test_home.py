@@ -42,17 +42,20 @@ SECRET = "/opt/bp/lib/secret"
 # ("Terminal"), after front. A test stack has no Claude Code (claude-install is scaled to 0), so
 # that light is amber by design with the reason EXPECTED_AMBER names (compose_harness.py);
 # HEALTHY_LIGHTS are the ones that must read Healthy in a whole stack.
-# G6: markdown-for-agents ("Page converter"), after authz-broker.
+# G6: markdown-for-agents ("Page converter"), after authz-broker. v1.0.8: agent-economics
+# ("Token use records"), after docs-portal.
 LIGHT_NAMES = ["first-start", "postgres", "qdrant", "valkey", "event-router", "a2a-gateway",
                "authz-broker", "markdown-for-agents", "egress", "project-state", "runtime-security", "metrics-engine", "compliance",
-               "docs-portal", "memory", "memory-mcp", "memory-dashboard", "ollama-relay", "bphome",
-               "front", "workspace"]
+               "docs-portal", "agent-economics", "memory", "memory-mcp", "memory-dashboard",
+               "ollama-relay", "bphome", "front", "workspace"]
 TERMINAL_LIGHT = "workspace"
 HEALTHY_LIGHTS = [name for name in LIGHT_NAMES if name not in EXPECTED_AMBER]
 # Lights whose own check uses a store (Task 2.2, M7: memory runs the initialiser's --check for
-# both stores; M8: memory-dashboard's check needs its /health to see both connected), so
+# both stores; M8: memory-dashboard's check needs its /health to see both connected; v1.0.8:
+# agent-economics' check asks Postgres and Valkey, since a record needs both), so
 # they go red with their own reason while that store is stopped.
-USES_STORE = {"postgres": ["memory", "memory-dashboard"], "qdrant": ["memory", "memory-dashboard"]}
+USES_STORE = {"postgres": ["memory", "memory-dashboard", "agent-economics"],
+              "qdrant": ["memory", "memory-dashboard"], "valkey": ["agent-economics"]}
 # Task 3.5: the one light outside the stack, the user's Ollama. These stacks are set up by
 # seeding the admin record (wait_healthy), so no address is stored and the light reads
 # "Degraded", not set yet; /healthz does not count it. tests/container/test_lights.py sets a
@@ -473,7 +476,7 @@ def test_panel_isolated_when_source_down(stack):
               "project-state": ["project-state"],
               "runtime-security": ["runtime-security"],
               "metrics-engine": ["metrics-engine"], "compliance": ["compliance"],
-              "docs-portal": ["docs-portal"],
+              "docs-portal": ["docs-portal"], "agent-economics": ["agent-economics"],
               "memory": ["memory"], "memory-dashboard": ["memory-dashboard"],
               "memory-mcp": ["memory-mcp"]}
     for service, names in covers.items():
@@ -529,7 +532,9 @@ def test_no_stale_as_live(stack):
             time.sleep(2)
         assert seen[-1][2] == "valkey: no answer within 4 s", seen
         status, body = stack.http("/healthz")
-        assert (status, body) == healthz_answer(len(LIGHT_NAMES), ("valkey",)), body
+        # agent-economics' own check asks Valkey (USES_STORE).
+        assert (status, body) == healthz_answer(len(LIGHT_NAMES),
+                                                ("valkey", "agent-economics")), body
     finally:
         stack.compose("unpause", "valkey", check=True, timeout_s=60)
     wait_light(stack, "valkey", "Healthy")

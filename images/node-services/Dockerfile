@@ -1,5 +1,5 @@
 # bulletproofsoftware-node-services: the role image of every Node service container
-# (memory's governance HTTP and its store setup, Task 2.2). As in
+# (memory's governance HTTP and its store setup, Task 2.2; agent-economics). As in
 # -python-services (plan Revision 8), each service runs in its own container, all started from
 # this one image: compose names the service (BP_SERVICE) and its uid, and stack-gateway, the
 # entrypoint, runs that one service as its child. No supervisor; compose gives every container
@@ -16,6 +16,7 @@
 # "bpbuild" = build/, "bpinit" = images/init/rootfs, "bpgateway" =
 # images/python-services/rootfs, "bpcomponents" = .build/components):
 #   python3 build/stage_component.py memory
+#   python3 build/stage_component.py agent-economics
 #   docker compose --env-file dev.env build memory
 #
 # Base: the stack's one base, Wolfi, pinned by digest. npm is a build tool: it is installed in
@@ -45,6 +46,14 @@ RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory 
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory.sh /tmp/bp-src/memory /opt/bp/memory \
       "$MEMORY_COMMIT" /tmp/bp-build
+
+# agent-economics' API and migrations at the components.lock commit
+# (tests/build/test_agent_economics_build.py ties this pin to the lock).
+ARG AGENT_ECONOMICS_COMMIT=2d5baff0e1653c5e3cef4c899932ba9a529b05ea
+RUN --mount=type=bind,from=bpcomponents,source=agent-economics,target=/tmp/bp-src/agent-economics \
+    --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
+    sh /tmp/bp-build/components/agent-economics.sh /tmp/bp-src/agent-economics \
+      /opt/bp/agent-economics "$AGENT_ECONOMICS_COMMIT" /tmp/bp-build
 
 # --- runtime -------------------------------------------------------------------
 FROM cgr.dev/chainguard/wolfi-base:latest@sha256:d69a74aa929a006d05880a9287fbbf89aa278d55d7239955331f239122824ba6
@@ -97,6 +106,9 @@ RUN set -eu; d=/opt/bp/memory/node_modules/better-sqlite3; \
     { [ ! -e "$d/build" ] && [ ! -L "$d/build" ]; } || { echo "$d/build exists; the binding must be the prebuild" >&2; exit 1; }; \
     [ -n "$(find "$f" -user 0 -group 0 ! -perm -0020 ! -perm -0002)" ] \
       || { echo "$f is not owned by root or is not writable only by root" >&2; exit 1; }
+
+# agent-economics' finished tree (dist/, migrations/, the production node_modules).
+COPY --from=builder /opt/bp/agent-economics /opt/bp/agent-economics
 
 # The gateway, its self-check, the bounded runner and Docker's health check: the
 # -python-services image's own files (one file of each; Revision 8 step A, reviews 1-5).

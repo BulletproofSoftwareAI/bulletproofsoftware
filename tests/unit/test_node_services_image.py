@@ -185,10 +185,13 @@ def test_the_default_user_is_the_builder_container_s():
     assert users == [f"{BUILDER[1]}:{BUILDER[1]}"], users
 
 
-def test_agent_economics_is_not_part_of_this_release():
-    for path in (DOCKERFILE, TABLE):
-        assert "agent-economics" not in path.read_text(), path
-    assert not (NODE / "rootfs" / "opt" / "bp" / "services" / "agent-economics").exists()
+def test_agent_economics_runs_as_its_own_user_and_its_setup_as_another():
+    """v1.0.8. Its own web dashboard is not in the image: the home app shows the figures."""
+    rows = dict(line.split() for f in ("services", "oneshots")
+                for line in (TABLE.parent / f).read_text().splitlines()
+                if line and not line.startswith("#"))
+    assert (rows["agent-economics"], rows["economics-setup"]) == ("7503", "7504")
+    assert not (TABLE.parents[1] / "services" / "economics-setup").exists()
 
 
 # --- Task 2.2, M4 and M6: memory's two containers -----------------------------------------
@@ -202,13 +205,13 @@ ONESHOTS = NODE / "rootfs" / "opt" / "bp" / "etc" / "oneshots"
 LIBEXEC = NODE / "rootfs" / "opt" / "bp" / "libexec"
 
 
-def test_the_services_table_holds_memory():
-    assert table_rows() == [BUILDER, ("memory-mcp", "7501")]
+def test_the_services_table_holds_memory_and_agent_economics():
+    assert table_rows() == [BUILDER, ("memory-mcp", "7501"), ("agent-economics", "7503")]
 
 
-def test_the_one_shots_table_holds_memory_setup_with_its_own_uid():
+def test_the_one_shots_table_holds_the_two_setups_with_their_own_uids():
     rows = table_rows(ONESHOTS)
-    assert rows == [("memory-setup", "7502")]
+    assert rows == [("memory-setup", "7502"), ("economics-setup", "7504")]
     assert not {r[1] for r in rows} & {r[1] for r in table_rows()}
     py_uids = {r[1] for r in table_rows(PY_TABLE)}
     gids = {r[1] for r in table_rows(SECRET_GROUPS)}

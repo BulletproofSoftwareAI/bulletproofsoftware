@@ -356,8 +356,9 @@ def test_outside_name_does_not_resolve_on_an_internal_only_network(stack_factory
 def test_existing_containers_gained_no_route_to_egress(stack):
     """Only the front door (front, bphome) and the Ollama relay share a network with egress
     (edge, and since Task 4.3 agent, which the relay joined for the terminal's judge; egress's
-    gateway lets neither front nor the relay in); every other container of the
-    stack cannot even resolve it, so none gained a way out (the compose rule
+    gateway lets neither front nor the relay in), and agent-economics shares agent with it and
+    is not let in either; every other container of the stack cannot even resolve it, so none
+    gained a way out (the compose rule
     test_only_egress_and_front_join_a_network_with_outside_access, driven for real)."""
     stack.wait_healthy()
     probe = ("import socket\n"
@@ -372,6 +373,15 @@ def test_existing_containers_gained_no_route_to_egress(stack):
                       "authz-broker"):
         proc = stack.exec(container, ["/usr/bin/python3", "-I", "-c", probe])
         assert (proc.returncode, proc.stdout.strip()) == (0, "no answer"), (container, proc)
+    # agent-economics shares agent with egress, where the terminal reaches it: the name resolves
+    # there, and egress's gateway closes the connection without an answer and logs it. bphome,
+    # which that gateway lets in, gets the proxy's own refusal of the same unlisted name.
+    assert connect(stack, f"{UNLISTED}:443", caller="bphome").get("status") == 403
+    refused = "(allowed: bphome, workspace, claude-install and loopback)"
+    before = stack.logs(SERVICE).count(refused)
+    answer = connect(stack, f"{UNLISTED}:443", caller="agent-economics")
+    assert answer in ({"status": 0, "body": ""}, {"error": "ConnectionResetError"}), answer
+    assert stack.logs(SERVICE).count(refused) > before, stack.logs(SERVICE)[-2000:]
     peer = f"{stack.project}-peer-{uuid.uuid4().hex[:8]}"
     for network in ("internal", "work"):
         cmd = ["docker", "run", "--rm", "--pull", "never", "--name", peer,

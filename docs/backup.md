@@ -59,6 +59,7 @@ The manifest also records the format (`bp-backup/1`), the version of the data (`
 | `docs-portal` | It keeps no state. It reads the documents in `work`, which the `workspace` row saves. |
 | `project-state` | It keeps nothing on disk. It reads `work`, which the `workspace` row saves. |
 | `memory-setup` | A one-shot with no volume. It makes memory's schema and collections again on every start, and they are in the `postgres` and `qdrant` rows. |
+| `agent-economics`, `economics-setup` | They have no volume. Their records are the database `economics`, in the `postgres` row; the figures the Economics page shows are metrics-engine's, in its row. |
 | `memory-dashboard` | It writes no file. It reads memory's stores, which the `postgres` and `qdrant` rows save. |
 | `pre-init` | `init`'s twin (Task 8.1): it writes the same secrets, which the `init` row saves. |
 | `ollama-relay` | It holds no secret and keeps no state. The Ollama address is in the file you give to `--env-file`. |

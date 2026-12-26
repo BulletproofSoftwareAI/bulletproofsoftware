@@ -136,7 +136,7 @@ x-init-base: &init-base
   # chgrp each secret to its service.
   user: "7000:7000"
   group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-              "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022"]
+              "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024"]
   # init touches no service over the network: it generates the secrets the
   # stores read, so it ends before they start. The steps that talk to a store
   # run in firststart, below.
@@ -404,13 +404,16 @@ services:
     # gets PONG, and NOPERM for GET, CONFIG GET, ACL WHOAMI and INFO; the default
     # user still answers with requirepass - pinned by
     # test_probe_credentials_are_least_privilege.
+    # A second ACL user, economics (v1.0.8), is agent-economics' own: the keys econ:*, the
+    # channel events, and only the commands its recording uses (INFO for the client's ready
+    # check; its CLIENT SETINFO is refused, which it ignores). It cannot list keys, flush, read or change the configuration, or see others' keys.
     entrypoint:
       - /bin/sh
       - -c
       - >-
         umask 077 &&
-        printf 'user health on >%s resetkeys resetchannels -@all +ping\nrequirepass "%s"\ndir /data\nappendonly yes\n'
-        "$$(cat /secrets/valkey/health)" "$$(cat /secrets/valkey/password)" > /run/valkey/valkey.conf &&
+        printf 'user health on >%s resetkeys resetchannels -@all +ping\nuser economics on >%s resetkeys ~econ:* resetchannels &events -@all +ping +info +get +set +del +mget +incrby +expire +zadd +zrangebyscore +zremrangebyscore +rpush +lrange +eval +publish\nrequirepass "%s"\ndir /data\nappendonly yes\n'
+        "$$(cat /secrets/valkey/health)" "$$(cat /secrets/valkey/economics)" "$$(cat /secrets/valkey/password)" > /run/valkey/valkey.conf &&
         exec valkey-server /run/valkey/valkey.conf
     tmpfs:
       - /run/valkey
@@ -437,7 +440,8 @@ services:
 
   # event-router (Task 1.5) in its own container (plan Revision 8): the router on
   # 127.0.0.1:8085 inside it, reached only through its gateway's relay on :8180, by
-  # front (Caddy's /api/event-router/*), by a2a-gateway (its audit events, Task 2.7) and
+  # front (Caddy's /api/event-router/*), by a2a-gateway (its audit events, Task 2.7),
+  # by agent-economics (each recorded cost estimate, v1.0.8) and
   # by metrics-engine (its pull of the routing log, Task 2.5). bphome is allowed for the
   # light: the home app reads the gateway's health on :8099, and the one allow list
   # covers both listeners (as it did while the home app shared front's container).
@@ -464,7 +468,7 @@ services:
     container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-event-router
     user: "7100:7100"
     group_add: ["7004"]
-    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine"}
+    environment: {BP_SERVICE: event-router, BP_GATEWAY_FORWARD: "8180:8085", BP_GATEWAY_ALLOW: "front,bphome,a2a-gateway,metrics-engine,agent-economics"}
     volumes:
       - {type: volume, source: event-router-data, target: /data/event-router}
       - {type: volume, source: secrets, target: /secrets/event-router, read_only: true, volume: {subpath: event-router}}
@@ -699,7 +703,8 @@ services:
       context: images/node-services
       # build/check_arch.sh and the locks; bpinit: the one secret helper and reader;
       # bpgateway: the gateway's files, -python-services' own; bpcomponents: memory at its
-      # components.lock commit (python3 build/stage_component.py memory; git-ignored).
+      # components.lock commit (python3 build/stage_component.py memory; git-ignored), and
+      # agent-economics (python3 build/stage_component.py agent-economics).
       additional_contexts:
         bpbuild: ./build
         bpinit: ./images/init/rootfs
@@ -784,6 +789,60 @@ services:
       firststart:
         condition: service_completed_successfully
       memory-setup:
+        condition: service_completed_successfully
+
+  # economics-setup (v1.0.8): agent-economics' database migrations, a one-shot on the Node
+  # image, as its own user (7504, the image's one-shots table) with only its own secrets
+  # directory: the password of role economics_owner, which may change the tables. Step
+  # 40-economics-postgres made the database and both roles; the component's runner skips what
+  # is applied, so every up may run it, and a run killed half-way is resumed by the next.
+  economics-setup:
+    <<: *node-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-economics-setup
+    restart: "no"
+    entrypoint: ["/opt/bp/libexec/economics-setup"]
+    user: "7504:7504"
+    group_add: ["7024"]
+    # A one-shot has no health check: it exits, and agent-economics waits for it to complete.
+    healthcheck: {disable: true}
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/economics-setup, read_only: true, volume: {subpath: economics-setup}}
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      firststart:
+        condition: service_completed_successfully
+
+  # agent-economics (v1.0.8): the record of measured token use behind the dashboard's Economics
+  # page. Its launcher (/opt/bp/libexec/economics-serve) listens on 127.0.0.1:5683 inside it,
+  # reached only through its gateway's relay on :8180, by workspace (bp-usage-report, which
+  # sends the terminal's token counts with its copy of the ingest token) and by bphome, for its
+  # light. The component's own API, whose one recording role is its admin, stays on loopback
+  # behind that launcher, so no other container can reach a budget or a routing rule. agent is
+  # where workspace reaches it (agent is internal, so it gives no way out); internal is where it
+  # reaches postgres (role economics: reads, adds and updates rows), valkey (user economics)
+  # and event-router, which passes each estimate on to metrics-engine and so to the page. It
+  # publishes no port and has no route at the front door, and mounts no volume: its records are
+  # in Postgres.
+  agent-economics:
+    <<: *node-service
+    container_name: ${BP_NAME_PREFIX:-bulletproofsoftware}-agent-economics
+    user: "7503:7503"
+    group_add: ["7023"]
+    environment: {BP_SERVICE: agent-economics, BP_GATEWAY_FORWARD: "8180:5683", BP_GATEWAY_ALLOW: "bphome,workspace"}
+    volumes:
+      - {type: volume, source: secrets, target: /secrets/agent-economics, read_only: true, volume: {subpath: agent-economics}}
+    networks: [internal, agent]
+    depends_on:
+      <<: *after-init
+      postgres:
+        condition: service_healthy
+      valkey:
+        condition: service_healthy
+      event-router:
+        condition: service_healthy
+      economics-setup:
         condition: service_completed_successfully
 
   # memory-dashboard (Task 2.2, M8) in its own container: memory v1.1.23's dashboard on
@@ -1581,7 +1640,7 @@ services:
     user: "7000:7000"
     # Every secret group init has (secret-groups), and the tools' group.
     group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7020"]
+                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024", "7020"]
     command: ["import", "init"]
     volumes:
       - {type: volume, source: backups, target: /backups}

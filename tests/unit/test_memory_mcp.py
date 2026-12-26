@@ -637,7 +637,8 @@ def test_the_workspace_reaches_no_other_memory_container():
     reached = sorted(n for n, s in svcs.items()
                      if "workspace" in (s.get("environment") or {})
                      .get("BP_GATEWAY_ALLOW", "").split(","))
-    assert reached == ["egress", "memory-mcp", "ollama-relay"]
+    # v1.0.8: agent-economics' gateway takes the terminal's token counts.
+    assert reached == ["agent-economics", "egress", "memory-mcp", "ollama-relay"]
     assert "memory-mcp" in allow(svcs["ollama-relay"])
 
 
@@ -658,6 +659,6 @@ def test_who_holds_memory_mcp_s_secrets():
         ["memory", "audit-key", "memory-mcp"], ["memory", "pg-password", "memory-mcp"],
         ["qdrant", "api-key", "memory-mcp"]]
     assert sorted(r for r in shared if r[2] == "workspace") == [
-        ["memory-mcp", "token", "workspace"]]
+        ["agent-economics", "ingest-token", "workspace"], ["memory-mcp", "token", "workspace"]]
     assert [r for r in shared if r[0] == "memory-mcp"] == [["memory-mcp", "token", "workspace"]]
     assert not [r for r in shared if r[:2] == ["memory", "governance-key"]]
