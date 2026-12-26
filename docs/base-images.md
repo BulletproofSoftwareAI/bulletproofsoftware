@@ -1325,8 +1325,8 @@ together with the pydantic and pyyaml overrides.
   and with or without the token, before the relay (`images/front/rootfs/etc/caddy/Caddyfile`,
   `@router_closed`; `tests/container/test_gate.py::test_four_service_apis_need_the_sign_in`).
   The component still serves `/metrics` without a token to whoever reaches its relay, which only
-  `front`, `bphome`, `a2a-gateway` and `metrics-engine` may (`BP_GATEWAY_ALLOW`); the upstream
-  fix is unchanged.
+  `front`, `bphome`, `a2a-gateway`, `metrics-engine` and (since v1.0.8) `agent-economics` may
+  (`BP_GATEWAY_ALLOW`); the upstream fix is unchanged.
 - **The websocket accepts the token in the query string.** `app/main.py:1177` falls back to
   `?token=` on `/ws` when no header carries it. uvicorn's access log records the path with its
   query string (`uvicorn/protocols/websockets/websockets_impl.py:273`, `'%s - "WebSocket %s"

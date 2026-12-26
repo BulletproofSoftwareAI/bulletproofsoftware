@@ -50,7 +50,8 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
 - **Services with a container of their own.** `compose.yaml` has a service, named after the
   component, for a2a-gateway, authz-broker, event-router, runtime-security, metrics-engine,
   compliance and docs-portal (all from the `python-services` image) and for memory (from `node-services`,
-  with `memory-setup` from the same image and `memory-dashboard` from `python-services`).
+  with `memory-setup` from the same image and `memory-dashboard` from `python-services`) and for
+  agent-economics (from `node-services`, with `economics-setup` from the same image).
   Each has a build script `build/components/<name>.sh` (memory's dashboard has
   `build/components/memory-dashboard.sh`) and a service directory under
   `images/<image>/rootfs/opt/bp/services/`. The front door
