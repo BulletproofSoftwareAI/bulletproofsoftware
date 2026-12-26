@@ -42,12 +42,24 @@ _VIEWS = {None: "design_document.html", "edit": "design_editor.html",
 # (REQ-001, INT-001, AC-1), also with parts or a letter (FR-1.1, FR-001a). The Conductor's PRD
 # check has no rule for ids, so this one is the page's own. Each id is counted as it is written: a
 # range such as "FR-001 to FR-004" names two. A word that is only like an id is never cut to one
-# that counts; the page lists it as not counted.
+# that counts; the page lists it as not counted, and so it does "FR-001\u2013004", which names one.
 _KINDS = "AC|BR|FR|INT|NFR|REQ|SEC|UR|US"
 _REQUIREMENT = re.compile(rf"(?:{_KINDS})-[A-Z]{{0,3}}[0-9]{{1,4}}(?:\.[0-9]{{1,4}}){{0,4}}[A-Za-z]?")
-_WORD = re.compile(r"(?<![\w.-])(?:N?FR|REQ) [0-9][\w.-]*|[\w.-]+")
+# Characters that nobody sees, such as a soft hyphen or a zero-width space. An id with one inside
+# is not the id that it looks like.
+_UNSEEN = "\u00ad\u034f\u061c\u180e\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff"
+_HIDDEN = re.compile(f"[{_UNSEEN}]")
+# A word, or a kind and a number without a plain hyphen between them ("FR 001", "FR:001").
+_GAP = rf"(?:[^\S\n]|[{_UNSEEN}])"
+_WORD = re.compile(rf"(?<![\w.-])(?P<apart>[{_UNSEEN}]*+(?:{_KINDS}){_GAP}{{0,2}}"
+                   rf"(?:[:#\u2012-\u2015\u2212]|-(?={_GAP})|{_GAP}-?){_GAP}{{0,2}}"
+                   rf"[A-Z]{{0,3}}[0-9][\w.{_UNSEEN}-]*)|[\w.{_UNSEEN}-]+")
+_TRIMMED = ".-_" + "".join(c for c in map(chr, range(0x10000)) if _HIDDEN.match(c))
+# The rest of a range or a list whose ids are not written out: "FR-001\u2013004", "FR-001, 002".
+_REST = re.compile(r" ?(?:[\u2012-\u2015\u2212\u2026~/,&+-]|\.{2,3}|(?<= )(?:to|and|or)(?= ))"
+                   r" ?(?P<to>[0-9]{1,4})(?!\w|[.,-][0-9])")
 _ALIKE = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]*[-_][\w.-]*[0-9]"
-                    rf"|(?i:{_KINDS})[-_][\w.-]*[0-9]|(?:N?FR|REQ) [0-9]|(?:{_KINDS})S?\.?[0-9])")
+                    rf"|(?i:{_KINDS})[-_][\w.-]*[0-9]|(?:{_KINDS})S?\.?[0-9])")
 _HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+)$")
 _CODE_OR_COMMENT = re.compile(r"`[^`]+`|<!--")
 _MARKS = re.compile(r"[*`]{1,3}|(?<![A-Za-z0-9])_{1,3}|_{1,3}(?![A-Za-z0-9])")
@@ -56,7 +68,7 @@ _HYPHENS = str.maketrans("\u2010\u2011", "--")
 # minus sign in its place. "FR-001\u2013FR-004" stays two ids.
 _ESCAPE = re.compile(r"\\(?=[-_.])")
 _DASH = re.compile(rf"(?<![A-Za-z0-9])((?i:{_KINDS})(?=[\u2012-\u2015\u2212])|[A-Z]+(?=[\u2012\u2013\u2212]))"
-                   r".(?=[A-Z]{0,3}[0-9])")
+                   rf".(?=[{_UNSEEN}]{{0,2}}[A-Z]{{0,3}}[0-9])")
 MAX_REQUIREMENTS = 500
 MAX_WORD = 80            # what is looked at of one word, and shown of one that is not counted
 MAX_UNCOUNTED = 20       # so many of those are named, the rest as a number
@@ -314,13 +326,20 @@ def _mentions(text: str) -> tuple[dict[str, str], dict[str, str], dict[str, None
         plain = _DASH.sub(r"\1-", plain).strip().strip("|").strip()
         plain = re.sub(r"^(?:[-+]|\d+[.)]|#{1,6})\s+(?:\[[ xX]\]\s+)?", "", plain)
         for found in _WORD.finditer(plain):
-            word = found[0].lstrip(".-_")
+            word = found[0].lstrip(_TRIMMED)
             start = found.end() - len(word)
-            word = word.rstrip(".-_")
+            word = word.rstrip(_TRIMMED)
             if len(word) > MAX_WORD or not _REQUIREMENT.fullmatch(word):
-                if _ALIKE.search(word[:MAX_WORD]):
+                seen = word[:MAX_WORD]
+                if found["apart"] or _ALIKE.search(seen) or _ALIKE.search(_HIDDEN.sub("", seen)):
+                    word = _HIDDEN.sub(lambda c: f"(U+{ord(c[0]):04X})", word[:MAX_WORD + 1])
                     other[word if len(word) <= MAX_WORD else word[:MAX_WORD - 1] + "\u2026"] = None
                 continue
+            rest = _REST.match(plain, start + len(word))
+            # Beside a space it may be prose ("FR-001 \u2013 3 retries"), unless it is as long.
+            if rest and (" " not in rest[0] or word[-len(rest["to"]):].isdigit()
+                         and not word[-len(rest["to"]) - 1].isdigit()):
+                other[plain[start:rest.end()]] = None
             rid, opens = word, start == 0
             where.setdefault(rid, heading)
             if rid not in said or (opens and not first[rid]):

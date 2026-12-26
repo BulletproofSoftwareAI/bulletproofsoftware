@@ -29,9 +29,13 @@ An id is one of `AC`, `BR`, `FR`, `INT`, `NFR`, `REQ`, `SEC`, `UR` and `US`, a h
 capital letters and a number, which can have parts or end in a letter: `FR-001`, `NFR-S001`,
 `FR-1.1`, `AC-1a`. The Conductor's PRD check has no rule for ids, so this one is the page's own. An
 escaped hyphen (`FR\-001`), or a dash or minus sign in its place, counts as the hyphen. A word that
-only looks like an id (`REQ-AUTH-001`, `STORY-7`, `SEC001`, but also `SHA-256`) is listed as not
-counted. Ids in a hidden comment do not count, in a quote either. Hidden is what the page itself
-hides, so a `<!--` in code hides nothing.
+only looks like an id (`REQ-AUTH-001`, `STORY-7`, `SEC001`, `FR 001`, `FR:001`, but also `SHA-256` or
+the "US 3" of a sentence) is listed as not counted. So is an id with a character inside that nobody
+sees, such as a soft hyphen, which the list shows as `FR-(U+00AD)001`. A range counts only the ids
+that are written in full: `FR-001–004` counts `FR-001`, and the list names the range. Ids in a hidden
+comment do not count, in a quote either. Hidden is what the page itself hides, so a `<!--` in code
+hides nothing. One exception: a comment that opens inside bold text and closes after it is shown, but
+the ids in it do not count.
 
 What cannot be read is never shown as "none": the PRD's page says how many design records cannot be
 read, and names archived designs as archived.

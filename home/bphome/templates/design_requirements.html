@@ -26,7 +26,7 @@
 <p>No PRD is linked, so there is nothing to compare.{% if not doc.archived %} <a href="/design?id={{ doc.id }}&amp;view=edit">Edit the design</a> to choose one.{% endif %}</p>
 {% endif %}
 {% for place, other in requirements.uncounted.items() if other.words %}
-<p class="prd-note">Not counted in {{ place }}: {% for w in other.words %}<b>{{ w }}</b>{{ "" if loop.last else ", " }}{% endfor %}{% if other.more %} and {{ other.more }} more{% endif %}. {% if loop.last %}These look like ids but are not written like FR-001, NFR-S001, FR-1.1 or AC-1a.{% endif %}</p>
+<p class="prd-note">Not counted in {{ place }}: {% for w in other.words %}<b>{{ w }}</b>{{ "" if loop.last else ", " }}{% endfor %}{% if other.more %} and {{ other.more }} more{% endif %}. {% if loop.last %}These look like ids but are not written like FR-001, NFR-S001, FR-1.1 or AC-1a, each in full.{% endif %}</p>
 {% endfor %}
 {% if requirements.state in ("none", "gone") and requirements.named %}
 <p>This design names {% for r in requirements.named %}<b>{{ r.id }}</b> ({{ place(r) }}){{ "" if loop.last else ", " }}{% endfor %}.</p>

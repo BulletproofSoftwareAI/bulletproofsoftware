@@ -308,7 +308,9 @@ def test_a_file_handed_over_without_its_folder_is_not_used(desk, capsys):
     desk.file(doc).write_text(json.dumps(fields))
     assert desk.place(doc) == 1
     err = capsys.readouterr().err
-    assert "Restart the dashboard" in err and "docker compose restart bphome" in err
+    # A restart alone keeps the container of the earlier version, and "up" alone keeps one that
+    # is current: the two together write the file again in both cases.
+    assert "docker compose up -d bphome, then docker compose restart bphome" in err
 
 
 def test_a_user_s_own_approval_json_is_kept_unless_told(desk, capsys):

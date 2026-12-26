@@ -35,8 +35,8 @@ MAX_HANDED = 4 * 1024 * 1024
 MAX_FILE = 8 * 1024 * 1024
 MAX_STATE = 64 * 1024 * 1024
 STATE = "conductor-state.json"
-RESTART = ("Restart the dashboard, on the computer that runs it (docker compose restart bphome): it "
-           "writes the file again.")
+RESTART = ("On the computer that runs the dashboard, run docker compose up -d bphome, then docker "
+           "compose restart bphome: it writes the file again when it starts.")
 RECORD_SCHEMA = "bp-prd-approval/1"
 SHAPES = {"id": r"[0-9a-f]{32}", "sha256": r"[0-9a-f]{64}", "name": r"[a-z0-9][a-z0-9-]{0,63}",
           "folder": r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}",

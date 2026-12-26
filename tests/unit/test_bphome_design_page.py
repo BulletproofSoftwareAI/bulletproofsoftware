@@ -325,10 +325,52 @@ def test_requirement_ids_are_read_whole(text, ids):
 
 @pytest.mark.parametrize("token", ["FR-001a-2", "FR-12345", "REQ-AUTH-001", "STORY-7", "fr-001",
                                    "FR001", "FR_001", "FR-001-FR-004", "FR-1.1.1.1.1.1", "FR 001",
-                                   "SEC001", "BR001", "AC1", "NFRS001", "FR.001"])
+                                   "SEC001", "BR001", "AC1", "NFRS001", "FR.001", "SEC 001",
+                                   "BR 001", "AC 1", "US 3", "INT 4", "UR 1", "FR:001", "FR: 001",
+                                   "FR#1", "FR - 001", "FR- 001", "FR\u00a0001", "NFR  S001", "\u00adFR 001"])
 def test_what_only_looks_like_an_id_is_listed_and_never_cut(token):
     said, _, other = designpage._mentions(f"- {token}: x\n")
-    assert not said and list(other) == [token]
+    assert not said and list(other) == [token.lstrip("\u00ad")]
+
+
+@pytest.mark.parametrize("token, shown", [
+    ("FR-\u00ad001", "FR-(U+00AD)001"), ("FR\u200b-001", "FR(U+200B)-001"),
+    ("FR-0\u200b01", "FR-0(U+200B)01"), ("FR-001\u200d2", "FR-001(U+200D)2"),
+    ("FR\u2060001", "FR(U+2060)001"), ("FR\\-\ufeff001", "FR-(U+FEFF)001"),
+    ("FR\u2013\u00ad001", "FR-(U+00AD)001"), ("SEC\u200b 001", "SEC(U+200B) 001"),
+    ("see\u200bFR-001", "see(U+200B)FR-001")])
+def test_an_id_with_a_character_that_nobody_sees_is_listed_with_it(token, shown):
+    said, _, other = designpage._mentions(f"- {token}: x\n")
+    assert not said and list(other) == [shown]
+
+
+def test_a_character_that_nobody_sees_beside_an_id_changes_nothing():
+    said, _, other = designpage._mentions("\ufeffFR-001\u200b, \u00adsoft\u00adware 3\u200b000 FR-2\n")
+    assert sorted(said) == ["FR-001", "FR-2"] and not other
+
+
+@pytest.mark.parametrize("text, ids, listed", [
+    ("FR-001\u2013004", ["FR-001"], ["FR-001\u2013004"]),
+    ("**FR-001** \u2013 004: x", ["FR-001"], ["FR-001 \u2013 004"]),
+    ("FR-001 to 004", ["FR-001"], ["FR-001 to 004"]), ("FR-1\u201412", ["FR-1"], ["FR-1\u201412"]),
+    ("FR-001 - 004", ["FR-001"], ["FR-001 - 004"]), ("FR-001/002", ["FR-001"], ["FR-001/002"]),
+    ("FR-001, 002 x", ["FR-001"], ["FR-001, 002"]), ("FR-001..004", [], ["FR-001..004"]),
+    ("FR-001-004", [], ["FR-001-004"]), ("FR-001\u2026004", ["FR-001"], ["FR-001\u2026004"]),
+    # Two ids, and what follows an id in a sentence.
+    ("FR-001\u2013FR-004", ["FR-001", "FR-004"], []), ("FR-001 \u2013 3 retries", ["FR-001"], []),
+    ("FR-001: 200 users", ["FR-001"], []), ("FR-001 \u2013 2026-12-25", ["FR-001"], []),
+    ("FR-001 \u2013 300ms", ["FR-001"], []), ("FR-1.1, 2.5 s", ["FR-1.1"], [])])
+def test_the_rest_of_a_range_is_listed_as_not_counted(text, ids, listed):
+    said, _, other = designpage._mentions(f"- {text}\n")
+    assert sorted(said) == ids and list(other) == listed
+
+
+def test_prose_that_looks_like_an_id_is_listed_and_the_list_stays_short():
+    text = "The AC 1 kW unit, US 3 million.\n" + "".join(f"US {n} sold\n" for n in range(100, 150))
+    said, _, other = designpage._mentions(text)
+    assert not said and list(other)[:2] == ["AC 1", "US 3"]
+    listed = designpage._uncounted(other)
+    assert len(listed["words"]) == designpage.MAX_UNCOUNTED and listed["more"] == 32
 
 
 def test_ordinary_words_are_no_ids():
@@ -345,7 +387,9 @@ def test_an_id_stands_under_its_heading_without_the_closing_marks(line, heading)
 @pytest.mark.parametrize("text", [
     "# x" + " " * 262_000 + "y", "# x" + "#" * 262_000 + "y", "# \t" * 87_000 + "y", "~" * 262_000 + "`",
     "<!--" * 65_000, "`" * 262_000, "A-" * 131_000, "<!--\n" * 9_990, "FR-" * 87_000, "\\-" * 131_000,
-    "FR\u2013" * 52_000, "> <!--\n" * 9_990, "- a\n  <!--\n" * 4_990, "> " * 131_000],
+    "FR\u2013" * 52_000, "FR " * 87_000, "US 3 " * 52_000, "FR:" * 87_000, "FR-1 " * 52_000,
+    "FR-1\u2013" * 43_000, "FR-1 to " * 32_000, "\u200b" * 87_000, "F\u00ad" * 87_000,
+    "FR\u200b-" * 43_000, "FR" + " " * 262_000 + "1", "FR-1" + " " * 262_000 + "2", "> <!--\n" * 9_990, "- a\n  <!--\n" * 4_990, "> " * 131_000],
     ids=lambda text: ascii(text[:8]))
 def test_a_text_of_hostile_lines_is_read_quickly(text):
     """At the largest size that the page takes. Some took minutes; now each takes well under a
