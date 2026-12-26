@@ -2549,8 +2549,8 @@ def test_memory_holds_its_own_secrets_and_the_setup_only_copies():
     Postgres password, its governance key and its audit key, all generated there, and init's
     copy of Qdrant's key; memory-setup's own directory (group 7017, the conductor's allocation) holds
     only copies of the Postgres password and Qdrant's key. The governance key is copied
-    nowhere, and the audit key only to the two other programs that write memory's audit log
-    (memory-dashboard and memory-mcp), so the setup holds neither. Each container mounts only its own directory and
+    nowhere, and the audit key only to memory-mcp, which writes memory's audit log too, and to
+    memory-dashboard, which reads it, so the setup holds neither. Each container mounts only its own directory and
     adds only its own group; init adds both."""
     groups = dict(read_table("secret-groups"))
     assert (groups["memory"], groups["memory-setup"]) == ("7009", "7017")

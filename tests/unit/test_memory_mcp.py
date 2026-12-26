@@ -641,6 +641,13 @@ def test_the_workspace_reaches_no_other_memory_container():
     assert "memory-mcp" in allow(svcs["ollama-relay"])
 
 
+def test_the_check_reads_every_secret_memory_mcp_holds():
+    """Its own rows in etc/secrets, and init's copies, which are named <role>-<name>."""
+    own = [r[1] for r in read_table("secrets") if r[0] == "memory-mcp"]
+    copies = [f"{r[0]}-{r[1]}" for r in read_table("shared-secrets") if r[2] == "memory-mcp"]
+    assert sorted(load(CHECK, "memory_mcp_check").HELD) == sorted(own + copies)
+
+
 def test_who_holds_memory_mcp_s_secrets():
     secrets_rows = read_table("secrets")
     shared = read_table("shared-secrets")
