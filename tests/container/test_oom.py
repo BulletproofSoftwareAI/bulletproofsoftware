@@ -127,12 +127,13 @@ print(json.dumps({"pid1": pid1, "gateway": [adj for _, adj in gateway],
 def memory_override(tmp_path: Path, limit: str) -> Path:
     """A compose override (JSON is YAML) that limits only SERVICE's container, swap included."""
     path = tmp_path / "compose.oom.yaml"
-    # metrics-engine waits for a healthy event-router (compose.yaml). With SERVICE unable to
-    # start, `up` would fail on that wait before the test sees anything, so here the wait is
-    # only for SERVICE's container to have started. Nothing else of the stack changes.
+    # metrics-engine and agent-economics wait for a healthy event-router (compose.yaml). With
+    # SERVICE unable to start, `up` would fail on that wait before the test sees anything, so
+    # here they wait only for SERVICE's container to have started. Nothing else changes.
     path.write_text(json.dumps({"services": {
         SERVICE: {"mem_limit": limit, "memswap_limit": limit},
-        "metrics-engine": {"depends_on": {SERVICE: {"condition": "service_started"}}}}}))
+        **{waiting: {"depends_on": {SERVICE: {"condition": "service_started"}}}
+           for waiting in ("metrics-engine", "agent-economics")}}}))
     return path
 
 

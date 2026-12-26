@@ -376,6 +376,7 @@ def test_a_worker_that_dies_is_started_again(tmp_path):
     script = tmp_path / "drive.py"
     script.write_text(f"""
 import importlib.machinery, importlib.util, os, signal, sys
+sys.dont_write_bytecode = True
 sys.path.insert(0, {str(BP / "lib")!r})
 loader = importlib.machinery.SourceFileLoader("r", {str(PROGRAM)!r})
 r = importlib.util.module_from_spec(importlib.util.spec_from_loader("r", loader))
