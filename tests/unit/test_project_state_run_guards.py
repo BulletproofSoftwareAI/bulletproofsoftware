@@ -36,7 +36,7 @@ def ps():
     return load()
 
 
-def note(root: Path, folder: str, text: str | bytes = NOTE, mode: int = 0o644) -> Path:
+def note(root: Path, folder: str, text: str | bytes = NOTE, mode: int = 0o600) -> Path:
     path = root / folder / ".conductor-cache"
     path.mkdir(parents=True, exist_ok=True)
     target = path / "TOKEN-CAP-PAUSED.txt"
