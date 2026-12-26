@@ -26,7 +26,7 @@ uvicorn runs with --no-proxy-headers, as the release's own image does, and uvico
 trusted forwarders is never set (the dashboard refuses to start with it in this mode), so the
 peer the dashboard sees is the TCP peer, never one taken from X-Forwarded-For.
 
-Four credentials, all from this container's one directory, /secrets/memory-dashboard:
+Five credentials, all from this container's one directory, /secrets/memory-dashboard:
   - memory-dashboard session-secret: signs the session cookie (SESSION_SECRET). No one can
     log in with a password (DASHBOARD_PASS_HASH is not set, and the trusted-header mode refuses
     the form and every cookie); the dashboard still requires the key at start;
@@ -38,7 +38,9 @@ Four credentials, all from this container's one directory, /secrets/memory-dashb
     is "ok" only while it is connected, so it is pointed at the one database there is;
   - memory-dashboard qdrant-token: the read-only Qdrant token first start derives from
     Qdrant's key (lib/qdrant-token, global read access), never the key itself: in the
-    stack the dashboard only reads (its write routes need a session no one can get).
+    stack the dashboard only reads (its write routes need a session no one can get);
+  - memory-dashboard memory-audit-key: init's copy of memory's audit key (BPM_AUDIT_KEY,
+    memory v3.3.0), the key of the fingerprints in the audit log, the server's value.
 Each is read first through /opt/bp/lib/secret (the stack's one reader and its placeholder
 list; it must also have its kind's shape), which stops the start when one is not usable,
 and is then handed to the dashboard only as <NAME>_FILE, the path the reader checked, all
@@ -91,6 +93,7 @@ CREDENTIALS = (
     ("qdrant-token", TOKEN_SHAPE, "one signed token", ("QDRANT_API_KEY",)),
     ("memory-pg-password", KEY_SHAPE, "one base64url key",
      ("MEMPG_PASSWORD", "DECISIONS_PG_PASSWORD")),
+    ("memory-audit-key", KEY_SHAPE, "one base64url key", ("BPM_AUDIT_KEY",)),
 )
 DASHBOARD_ENV = {
     "PATH": "/usr/bin:/bin",
@@ -112,8 +115,8 @@ DASHBOARD_ENV = {
     "DASHBOARD_USER": "admin",
     "DASHBOARD_TRUSTED_HEADER_FILE": TRUSTED_HEADER_FILE,
     "BPM_REQUIRED_VARS": "SESSION_SECRET DASHBOARD_READ_TOKEN QDRANT_API_KEY MEMPG_PASSWORD "
-                         "DECISIONS_PG_PASSWORD MEMPG_USER MEMPG_DB DECISIONS_PG_USER "
-                         "DECISIONS_PG_DB",
+                         "DECISIONS_PG_PASSWORD BPM_AUDIT_KEY MEMPG_USER MEMPG_DB "
+                         "DECISIONS_PG_USER DECISIONS_PG_DB",
 }
 ARGV = ["-I", "-B", "-m", "uvicorn", "--app-dir", APP_DIR, "--host", ENDPOINT[0],
         "--port", str(ENDPOINT[1]), "--workers", "1", "--no-proxy-headers",

@@ -283,6 +283,42 @@ def test_the_canary_is_generated_once_kept_and_recreated_if_missing(env):
     assert remade not in third.stdout + third.stderr
 
 
+# --- memory's audit key (memory v3.3.0) ---------------------------------------------------
+
+
+AUDIT_ROWS = (["memory", "audit-key"], ["memory", "audit-key", "memory-dashboard"],
+              ["memory", "audit-key", "memory-mcp"])
+
+
+def test_an_upgrade_gets_memory_s_audit_key_and_keeps_every_other_secret(env):
+    """An install whose secrets were made before memory had an audit key: the next start makes
+    it, puts the same value where the dashboard and memory-mcp read it, changes no other
+    secret, and gives the terminal none. The start after that changes nothing."""
+    secrets, shared = shipped_rows("secrets"), shipped_rows("shared-secrets")
+    env.groups.write_text("".join(f"{s} {env.gid}\n" for s, _ in shipped_rows("secret-groups")))
+
+    def start(own: list[list[str]], copies: list[list[str]]) -> dict[str, str]:
+        env.list.write_text("".join(" ".join(r) + "\n" for r in own))
+        env.shared.write_text("".join(" ".join(r) + "\n" for r in copies))
+        for step in (STEP, SHARED_STEP):
+            proc = env.run(step)
+            assert proc.returncode == 0, proc.stderr
+        return {str(p.relative_to(env.root)): p.read_text()
+                for p in sorted(env.root.rglob("*")) if p.is_file()}
+
+    before = start([r for r in secrets if r not in AUDIT_ROWS],
+                   [r for r in shared if r not in AUDIT_ROWS])
+    assert not [name for name in before if "audit-key" in name]
+    after = start(secrets, shared)
+    assert {k: v for k, v in after.items() if k in before} == before
+    new = {k: v for k, v in after.items() if k not in before}
+    assert sorted(new) == ["memory-dashboard/memory-audit-key", "memory-mcp/memory-audit-key",
+                           "memory/audit-key"]
+    (value,) = set(new.values())
+    assert re.fullmatch(r"[A-Za-z0-9_-]{43}", value)
+    assert start(secrets, shared) == after
+
+
 # --- the runner ----------------------------------------------------------------------
 
 
@@ -744,6 +780,9 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       # Task 2.2, M8, M9 and M11: the dashboard's two pools,
                                       # and its read token for the Memory panel.
                                       ["memory", "pg-password", "memory-dashboard"],
+                                      # memory v3.3.0: the key of the audit log's
+                                      # fingerprints, one for all its writers.
+                                      ["memory", "audit-key", "memory-dashboard"],
                                       ["memory-dashboard", "read-token", "bphome"],
                                       # Task 3.4: the home app's copy of docs-portal's token,
                                       # which its /auth/docs-portal answer gives Caddy.
@@ -756,6 +795,7 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       # a copy of memory-mcp's token.
                                       ["memory", "pg-password", "memory-mcp"],
                                       ["qdrant", "api-key", "memory-mcp"],
+                                      ["memory", "audit-key", "memory-mcp"],
                                       ["memory-mcp", "token", "workspace"],
                                       # v1.0.8: the passwords of agent-economics' two Postgres
                                       # roles for step 40-economics-postgres, its Valkey password,

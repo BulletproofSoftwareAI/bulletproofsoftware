@@ -193,7 +193,7 @@ def test_memory_dashboard_takes_the_read_token_on_its_three_routes_only(stack):
 
 
 def test_memory_dashboard_runs_as_its_user_and_sees_only_its_own_secrets(stack):
-    """Calls 2 and 5: uid 7106; its directory holds its four files, 440 in group 7010; the
+    """Calls 2 and 5: uid 7106; its directory holds its five files, 440 in group 7010; the
     copy equals memory's Postgres password, bphome's copy equals the read token, and the
     Qdrant credential is the derived token, not Qdrant's key."""
     stack.wait_healthy()
@@ -201,7 +201,8 @@ def test_memory_dashboard_runs_as_its_user_and_sees_only_its_own_secrets(stack):
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets"])
     assert (proc.returncode, proc.stdout.split()) == (0, ["memory-dashboard"]), proc
     proc = stack.exec(SERVICE, ["ls", "-A", "/secrets/memory-dashboard"])
-    names = ["memory-pg-password", "qdrant-token", "read-token", "session-secret"]
+    names = ["memory-audit-key", "memory-pg-password", "qdrant-token", "read-token",
+             "session-secret"]
     assert proc.stdout.split() == names, proc.stdout
     for name in names:
         meta = stack.exec(SERVICE, ["stat", "-c", "%a %g", f"/secrets/memory-dashboard/{name}"])
@@ -247,7 +248,8 @@ def test_the_dashboard_s_qdrant_token_reads_every_collection_and_writes_none(sta
 def test_memory_dashboard_credentials_are_in_no_argv_environment_or_log(stack):
     stack.wait_healthy()
     values = [read_secret(stack, SERVICE, n) for n in ("session-secret", "read-token",
-                                                       "memory-pg-password", "qdrant-token")]
+                                                       "memory-pg-password", "qdrant-token",
+                                                       "memory-audit-key")]
     proc = stack.exec(SERVICE, ["sh", "-c", "for p in /proc/[0-9]*; do cat $p/cmdline "
                                 "$p/environ 2>/dev/null; echo; done"])
     assert proc.returncode == 0 and proc.stdout.strip(), proc.stderr
@@ -259,6 +261,7 @@ def test_memory_dashboard_credentials_are_in_no_argv_environment_or_log(stack):
         assert value not in config and value not in logs
     assert "SESSION_SECRET_FILE=/secrets/memory-dashboard/session-secret" in environ
     assert "QDRANT_API_KEY_FILE=/secrets/memory-dashboard/qdrant-token" in environ
+    assert "BPM_AUDIT_KEY_FILE=/secrets/memory-dashboard/memory-audit-key" in environ
     assert "MEMGRAPH_PROBE_ENABLED=false" in environ and "DASHBOARD_PASS_HASH" not in environ
 
 
