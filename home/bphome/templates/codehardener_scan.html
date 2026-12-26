@@ -7,12 +7,13 @@
 {% block main %}
 <p class="crumb"><a href="/codehardener">All scans</a></p>
 <p class="vh" role="status" id="scan-said"></p>
-<div id="scan-live" data-active="{{ 'true' if s.active else 'false' }}" data-busy="{{ 'true' if s.busy else 'false' }}" data-said="{{ s.project }}: {{ s.status }}">
+<div id="scan-live" data-active="{{ 'true' if s.active else 'false' }}" data-busy="{{ 'true' if s.busy else 'false' }}" data-why="{{ s.why }}" data-said="{{ s.project }}: {{ s.status }}">
 <div class="live stale" data-state="amber" id="scan-stale" hidden><p class="fix"></p></div>
 {% if s.unread %}
 <section class="panel" data-panel="ch-scan" aria-labelledby="scan-title">
 <header><h2 id="scan-title">Scan result too large to show</h2></header>
 <div class="live" data-state="amber"><p class="reason">{{ s.unread.line }}. Its status, score and tools are not shown; its findings are asked for page by page, below.</p><p class="fix">{{ s.unread.fix }}.</p></div>
+<p class="hint">This page cannot tell whether the scan is over, so it keeps asking by itself.</p>
 </section>
 {% else %}
 <section class="panel" data-panel="ch-scan" aria-labelledby="scan-title">
@@ -39,6 +40,7 @@
 <div><dt>Findings</dt><dd><b>{{ s.found }}</b></dd></div>
 {% if s.tools %}<div><dt>Tools</dt><dd><b>{{ s.tools.line }}</b></dd></div>{% endif %}
 </dl>
+{% if s.partial %}<p class="cap">The score covers only the tools that finished: a failed tool looked at nothing.</p>{% endif %}
 {% if s.capped %}<p class="cap">{{ s.capped }}</p>{% endif %}
 {% endif %}
 {% if not s.active %}
