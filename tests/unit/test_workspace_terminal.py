@@ -1141,12 +1141,7 @@ def test_a_paste_goes_through_term_paste_with_its_markers_stripped():
     left (a paste cannot close the bracket early) and CR LF and LF turned into CR."""
     code = js_code()
     assert 'var PASTE_START = "\\x1b[200~";' in code and 'var PASTE_END = "\\x1b[201~";' in code
-    clean = code[code.index("function cleanPaste(text) {"):code.index("async function engine(screen) {")]
     assert 'var PASTE_START_C1 = "\\u009b200~";' in code and 'var PASTE_END_C1 = "\\u009b201~";' in code
-    assert re.search(r"do \{\s*before = clean;\s*clean = clean\.split\(PASTE_START\)\.join\(\"\"\)"
-                     r"\.split\(PASTE_END\)\.join\(\"\"\)\s*\.split\(PASTE_START_C1\)\.join\(\"\"\)"
-                     r"\.split\(PASTE_END_C1\)\.join\(\"\"\);\s*\} while \(clean !== before\);", clean), clean
-    assert clean.rstrip().endswith('return clean.replace(/\\r?\\n/g, "\\r");\n}'), clean
     body = code[code.index("async function engine(screen) {"):code.index("async function start() {")]
     found = re.search(r"term\.open\(screen\);\n  screen\.addEventListener\(\"paste\", function \(event\) \{"
                       r"(.*?)\n  \}, true\);\n  return \{ term: term, fit: fit \};", body, re.S)
@@ -1160,6 +1155,60 @@ def test_a_paste_goes_through_term_paste_with_its_markers_stripped():
     # The one paste listener and the one paste; nothing sends the text another way.
     assert code.count('addEventListener("paste"') == 1 and code.count("term.paste(") == 1
     assert code.count("cleanPaste(") == 2 and "term.input(" not in code
+
+
+# cleanPaste beside the plain rule: right, but slow on markers inside markers. PLAIN takes away
+# every marker again and again until none is left; cleanPaste must give the same text.
+PASTE_HARNESS = r"""
+const MARKERS = ["\x1b[200~", "\x1b[201~", "\u009b200~", "\u009b201~"];
+function plain(text) {
+  let before;
+  do {
+    before = text;
+    for (const marker of MARKERS) text = text.split(marker).join("");
+  } while (text !== before);
+  return text.replace(/\r?\n/g, "\r");
+}
+const parts = [...MARKERS, "\x1b", "\u009b", "[", "2", "0", "1", "~", "00~", "[20", "\x1b[20",
+               "\x1b[200", "\u009b20", "\n", "\r\n", "\r", "a", "\u00e9", "\ud83d", "\ude00"];
+let seed = 108;
+const pick = (n) => (seed = (seed * 48271) % 2147483647) % n;
+const wrong = [];
+let nested = 0;
+for (let i = 0; i < 40000; i++) {
+  let text = "";
+  for (let k = pick(14) + 1; k > 0; k--) text += parts[pick(parts.length)];
+  for (let k = pick(3); k > 0; k--) {  // a marker inside another
+    const at = pick(5) + 1, outer = MARKERS[pick(4)];
+    text = text.slice(0, pick(9)) + outer.slice(0, at) + text + outer.slice(at) + MARKERS[pick(4)];
+  }
+  const once = MARKERS.reduce((t, m) => t.split(m).join(""), text);
+  if (MARKERS.some((m) => once.includes(m))) nested++;
+  if (cleanPaste(text) !== plain(text)) wrong.push(text);
+}
+const n = 16000;
+const began = performance.now();
+const left = [cleanPaste("\x1b[200".repeat(n) + "~".repeat(n)),
+              cleanPaste("\u009b201".repeat(n) + "~".repeat(n)),
+              cleanPaste("\x1b[2".repeat(n) + "01~".repeat(n))];
+console.log(JSON.stringify({ wrong: wrong.slice(0, 5), nested, left, ms: performance.now() - began }));
+"""
+
+
+def test_the_pasted_text_keeps_no_marker_and_nested_ones_take_no_time(tmp_path):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("no node here to run terminal.js")
+    code = TERMINAL_JS.read_text()
+    harness = tmp_path / "paste.mjs"
+    harness.write_text(code[code.index("var PASTE_START ="):code.index("async function engine(")]
+                       + PASTE_HARNESS)
+    done = subprocess.run([node, harness], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    seen = json.loads(done.stdout)
+    assert seen["wrong"] == [] and seen["nested"] > 100
+    assert seen["left"] == ["", "", ""]
+    assert seen["ms"] < 1000
 
 
 @pytest.fixture

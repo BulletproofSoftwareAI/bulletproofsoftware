@@ -557,21 +557,22 @@ def approval_log(store: Store) -> str:
 
 def approval_events(audit_log: str) -> list[dict]:
     """The decisions of the audit log. One that could not be saved was not made."""
-    out: list[tuple[str, dict]] = []
+    out: list[dict | None] = []
+    made: dict[str, list[int]] = {}  # each request's decisions: their places in out
     for line in audit_log.splitlines():
         found = _DECISION.fullmatch(line)
         at = approval_time(found[1]) if found else None
         if at is None:
             continue
         if found[2] == APPROVAL_NOT_SAVED:
-            last = next((i for i in range(len(out) - 1, -1, -1) if out[i][0] == found[3]), None)
-            if last is not None:
-                del out[last]
+            if made.get(found[3]):
+                out[made[found[3]].pop()] = None
             continue
         word = "granted" if found[2] == APPROVAL_APPROVE else "denied"
-        out.append((found[3], {"at": int(at), "kind": "approval",
-                               "text": f"Approval {word}: request {found[3][:8]}"}))
-    return [event for _, event in out]
+        made.setdefault(found[3], []).append(len(out))
+        out.append({"at": int(at), "kind": "approval",
+                    "text": f"Approval {word}: request {found[3][:8]}"})
+    return [event for event in out if event is not None]
 
 
 # --- what the page shows -----------------------------------------------------------------
