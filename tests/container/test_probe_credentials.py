@@ -298,6 +298,8 @@ def test_shared_secret_copies_match(stack):
         # Task 2.2, M8 and M11: the dashboard's copy of memory's Postgres password; bphome's
         # copy of the dashboard's read token.
         "memory/pg-password memory-dashboard/memory-pg-password same",
+        # memory v3.3.0: the audit key, for the dashboard (and memory-mcp below).
+        "memory/audit-key memory-dashboard/memory-audit-key same",
         "memory-dashboard/read-token bphome/memory-dashboard-read-token same",
         # Task 3.4: bphome's copy of docs-portal's token, for the front door's question.
         "docs-portal/token bphome/docs-portal-token same",
@@ -307,6 +309,7 @@ def test_shared_secret_copies_match(stack):
         # F3: memory-mcp's two store copies, and the terminal's copy of memory-mcp's token.
         "memory/pg-password memory-mcp/memory-pg-password same",
         "qdrant/api-key memory-mcp/qdrant-api-key same",
+        "memory/audit-key memory-mcp/memory-audit-key same",
         "memory-mcp/token workspace/memory-mcp-token same",
         # v1.0.8: agent-economics' two database passwords for step 40, its Valkey password, its
         # copy of event-router's token, and the terminal's copy of its ingest token.

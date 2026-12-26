@@ -52,6 +52,7 @@ CLIENT = WS_ROOT / "opt/bp/libexec/bp-memory-mcp"
 TOKEN = "t" * 43
 PG = "p" * 43
 QD = "q" * 43
+AK = "a" * 43
 GOOD = b"bp-memory-mcp/1 " + TOKEN.encode() + b"\n"
 REFUSED_BODY = b"bp-memory-mcp: refused\n"
 ALLOWED = ["memory_recall", "memory_store", "memory_forget"]
@@ -126,7 +127,8 @@ def serve(tmp_path, request):
     helper.write_text(textwrap.dedent(f"""\
         #!{sys.executable}
         import sys
-        values = {{"token": {TOKEN!r}, "memory-pg-password": {PG!r}, "qdrant-api-key": {QD!r}}}
+        values = {{"token": {TOKEN!r}, "memory-pg-password": {PG!r}, "qdrant-api-key": {QD!r},
+                  "memory-audit-key": {AK!r}}}
         if sys.argv[1:2] != ["memory-mcp"] or sys.argv[2] not in values:
             sys.exit(4)
         print(values[sys.argv[2]])
@@ -253,15 +255,20 @@ def test_the_token_opens_a_session_with_memory_s_server_on_the_connection(serve)
     env, argv = report["env"], report["argv"]
     assert argv[1:] == ["/opt/bp/memory/dist/index.js"]
     assert TOKEN not in json.dumps(report) and PG not in json.dumps(report) \
-        and QD not in json.dumps(report), "a value reached the server's argv or environment"
+        and QD not in json.dumps(report) and AK not in json.dumps(report), "a value reached the server's argv or environment"
     assert env["CLAUDE_MEMORY_PG_PASSWORD_FILE"] == "/secrets/memory-mcp/memory-pg-password"
     assert env["QDRANT_API_KEY_FILE"] == "/secrets/memory-mcp/qdrant-api-key"
+    # memory v3.3.0: the same key as memory's own server and the dashboard, or the
+    # fingerprints of the terminal's entries match nobody else's.
+    assert env["BPM_AUDIT_KEY_FILE"] == "/secrets/memory-mcp/memory-audit-key"
+    assert "BPM_AUDIT_KEY" in env["BPM_REQUIRED_VARS"].split()
     assert not any(k.startswith("GOVERNANCE") for k in env), "memory-mcp starts a bridge"
     assert "PROOF_STATE_DIR" not in env
     assert env["REKOR_ENABLED"] == "false"
     assert env["OLLAMA_URL"] == "http://ollama-relay:8180"
     assert {k for k in env if k.endswith("_FILE")} == {"CLAUDE_MEMORY_PG_PASSWORD_FILE",
-                                                       "QDRANT_API_KEY_FILE"}
+                                                       "QDRANT_API_KEY_FILE",
+                                                       "BPM_AUDIT_KEY_FILE"}
     serve_mod = load(SERVE, "memory_mcp_serve")
     assert set(env) - {"PWD", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"} == set(serve_mod.SERVER_ENV)
 
@@ -635,6 +642,13 @@ def test_the_workspace_reaches_no_other_memory_container():
     assert "memory-mcp" in allow(svcs["ollama-relay"])
 
 
+def test_the_check_reads_every_secret_memory_mcp_holds():
+    """Its own rows in etc/secrets, and init's copies, which are named <role>-<name>."""
+    own = [r[1] for r in read_table("secrets") if r[0] == "memory-mcp"]
+    copies = [f"{r[0]}-{r[1]}" for r in read_table("shared-secrets") if r[2] == "memory-mcp"]
+    assert sorted(load(CHECK, "memory_mcp_check").HELD) == sorted(own + copies)
+
+
 def test_who_holds_memory_mcp_s_secrets():
     secrets_rows = read_table("secrets")
     shared = read_table("shared-secrets")
@@ -642,7 +656,8 @@ def test_who_holds_memory_mcp_s_secrets():
     assert ["memory-mcp", "token"] in secrets_rows
     assert groups["memory-mcp"] == "7016"
     assert sorted(r for r in shared if r[2] == "memory-mcp") == [
-        ["memory", "pg-password", "memory-mcp"], ["qdrant", "api-key", "memory-mcp"]]
+        ["memory", "audit-key", "memory-mcp"], ["memory", "pg-password", "memory-mcp"],
+        ["qdrant", "api-key", "memory-mcp"]]
     assert sorted(r for r in shared if r[2] == "workspace") == [
         ["agent-economics", "ingest-token", "workspace"], ["memory-mcp", "token", "workspace"]]
     assert [r for r in shared if r[0] == "memory-mcp"] == [["memory-mcp", "token", "workspace"]]

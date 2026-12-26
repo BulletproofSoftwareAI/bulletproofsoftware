@@ -23,7 +23,7 @@ BIN = REPO_ROOT / "images" / "workspace" / "rootfs" / "usr" / "local" / "bin"
 LINK = REPO_ROOT / "images/workspace/rootfs/opt/bp/libexec/bp-bpc-link"
 PLUGIN = REPO_ROOT / ".build" / "components" / "compliance" / "plugin"
 HOOK = PLUGIN / "hooks" / "bpc-hook.sh"
-KEY = "v0.3.0-" + "a" * 64
+KEY = "v0.4.0-" + "a" * 64
 
 
 def run(argv: list[str], home: Path, path: str) -> subprocess.CompletedProcess:

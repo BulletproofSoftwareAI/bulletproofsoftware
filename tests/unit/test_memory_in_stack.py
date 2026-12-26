@@ -4,7 +4,7 @@ These are the standing checks of tests/unit/test_memory_waits_for_release.py, wh
 the task while it waited for memory's release and is retired now that M1 to M14 are built
 (docs/plan.md, Task 2.2). Its to-do list (the plan's pending pieces) went with it; what stays
 true after the wiring stays checked here:
-1. components.lock pins memory v3.1.1, a release carrying feat/stack-integration, so a bump
+1. components.lock pins memory v3.3.1, a release carrying feat/stack-integration, so a bump
    fails here and sends the builder back to what the containers read from that release;
 2. the three containers are in compose and nothing else of memory is: the rows in the
    secret tables, no Caddy route, one light each for the two long-running containers;
@@ -44,9 +44,11 @@ MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
 # v1.1.31 (for v1.0.4: the server's optional AAB signer, src/aab-principal.ts, off unless
 # AAB_AGENT_KEY_FILE is set, which the stack does not set; no dependency changed); 2026-12-23 v3.1.0 (for v1.0.7: from release/1.1.x to
 # memory's main; the dashboard's fastapi 0.166.0, uvicorn 0.56.0 and httpx 0.29.0);
-# 2026-12-25 v3.1.1 (for v1.0.8: fixes in the server and the dashboard; no launcher setting is new).
-RELEASED_TAG = "v3.1.1"
-RELEASED_COMMIT = "eddc037c49dfb4ae34aafeb6cfb3f907b8c4ead0"
+# 2026-12-25 v3.1.1 (for v1.0.8: fixes in the server and the dashboard; no launcher setting is new);
+# 2026-12-26 v3.3.1 (for v1.0.8: BPM_AUDIT_KEY for the three launchers that write the audit log; team
+# memory's settings stay unset; no dependency changed).
+RELEASED_TAG = "v3.3.1"
+RELEASED_COMMIT = "c5590ff904e8c20651044464a1801ca21b2867df"
 MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard", "memory-mcp"}
 
 BUMP_MESSAGE = (
@@ -61,7 +63,7 @@ def memory_lock() -> dict:
 
 
 def test_memory_is_locked_to_the_stack_integration_release():
-    """M1, Task 3.4, W12: components.lock pins v3.1.1, which carries memory's feat/stack-integration."""
+    """M1, Task 3.4, W12: components.lock pins v3.3.1, which carries memory's feat/stack-integration."""
     lock = memory_lock()
     assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
         BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)
@@ -84,19 +86,23 @@ def test_memory_s_three_containers_are_wired_and_nothing_else_of_memory():
         "memory", "memory-mcp"]
     assert re.findall(r"^memory\S*", (node / "etc" / "oneshots").read_text(), re.M) == [
         "memory-setup"]
-    # M5 and M9: the groups of all three, memory's Postgres password and governance key, the
+    # M5 and M9: the groups of all three, memory's Postgres password, governance key and (since
+    # memory v3.3.0) audit key, the
     # dashboard's session secret and read token, and the copies the setup, memory, the
     # dashboard, firststart's step and the panel read. F3: memory-mcp's token, and the copies
-    # memory-mcp (the store credentials, never the governance key) and the terminal read.
+    # memory-mcp (the store credentials and the audit key, never the governance key) and the
+    # terminal read.
     assert [r for r in read_table("secrets") if r[0].startswith("memory")] == [
-        ["memory", "pg-password"], ["memory", "governance-key"],
+        ["memory", "pg-password"], ["memory", "governance-key"], ["memory", "audit-key"],
         ["memory-dashboard", "session-secret"], ["memory-dashboard", "read-token"],
         ["memory-mcp", "token"]]
     assert [r for r in read_table("shared-secrets") if any(c.startswith("memory") for c in r)] == [
         ["memory", "pg-password", "firststart"], ["qdrant", "api-key", "memory"],
         ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"],
-        ["memory", "pg-password", "memory-dashboard"], ["memory-dashboard", "read-token", "bphome"],
+        ["memory", "pg-password", "memory-dashboard"], ["memory", "audit-key", "memory-dashboard"],
+        ["memory-dashboard", "read-token", "bphome"],
         ["memory", "pg-password", "memory-mcp"], ["qdrant", "api-key", "memory-mcp"],
+        ["memory", "audit-key", "memory-mcp"],
         ["memory-mcp", "token", "workspace"]]
     # memory has no route (its governance HTTP is bphome's to read); the dashboard has one
     # since W12 (2026-11-23), its read-only pages inside the frame, /memory/* to its gateway
