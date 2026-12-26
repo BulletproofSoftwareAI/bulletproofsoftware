@@ -198,10 +198,14 @@ def terminal_paste(page, received: list) -> list:
 
 # How many pixels of the first row have ghostty-web 0.4.0's selection colour, #d4d4d4 (its
 # default theme's selectionBackground, ghostty-web.js:1316). Text at rest has none or a few.
+# Read from a copy: Chromium warns in the console when the page's own canvas is read repeatedly.
 SELECTED = ("() => { const c = document.querySelector('#terminal-screen canvas');"
             " const r = devicePixelRatio;"
-            " const d = c.getContext('2d').getImageData(0, 0, Math.round(200 * r),"
-            " Math.round(12 * r)).data; let n = 0;"
+            " const w = Math.round(200 * r), h = Math.round(12 * r);"
+            " const k = document.createElement('canvas'); k.width = w; k.height = h;"
+            " const x = k.getContext('2d', {willReadFrequently: true});"
+            " x.drawImage(c, 0, 0, w, h, 0, 0, w, h);"
+            " const d = x.getImageData(0, 0, w, h).data; let n = 0;"
             " for (let i = 0; i < d.length; i += 4)"
             " if (d[i] === 212 && d[i + 1] === 212 && d[i + 2] === 212) n++; return n; }")
 TERMINAL_BOX = ("() => { const h = e => Math.round(document.querySelector(e)"
