@@ -12,6 +12,7 @@ import pathlib
 import shutil
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -206,7 +207,7 @@ def hook_list(tmp_path, settings=None, enabled=None, tool=""):
         env={"CLAUDE_CONFIG_DIR": str(tmp_path)},
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=10,
     )
     assert done.returncode == 0, done.stderr
     return json.loads(done.stdout)
@@ -295,3 +296,40 @@ def test_a_long_list_is_cut(tmp_path):
     groups = [pre_tool_use(f"{n}.sh")["PreToolUse"][0] for n in range(8)]
     found = hook_list(tmp_path, {"user": {"PreToolUse": groups}})
     assert len(found) == 6 and found[-1] == "and 3 more"
+
+
+@pytest.mark.parametrize("hook, name", [
+    ({"command": "A=b " * 250000 + "tidy.sh"}, "a command"),
+    ({"command": "A=b " * 10000 + "tidy.sh"}, "tidy.sh"),
+    ({"command": "a" * 1000000}, "a command"),
+    ({"command": "A=b", "args": ["A=b"] * 250000 + ["tidy.sh"]}, "tidy.sh"),
+    ({"command": "python3", "args": ["-u"] * 250000 + ["tidy.py"]}, "tidy.py"),
+    ({"command": "tidy.sh", "matcher": r"(\w+)+!"}, "tidy.sh"),
+], ids=["settings", "settings that are read", "word", "args", "options", "matcher"])
+def test_a_project_s_very_long_hook_does_not_hold_up_the_list(tmp_path, hook, name):
+    """The mod waits 5 seconds for the list; a hook that cannot be judged in time is named."""
+    group = {"hooks": [{"type": "command", **hook}]}
+    if "matcher" in hook:
+        group["matcher"] = group["hooks"][0].pop("matcher")
+    began = time.monotonic()
+    assert hook_list(tmp_path, {"project": {"PreToolUse": [group]}}, tool="mcp__" + "a" * 40) == [
+        f"the project's settings (PreToolUse {name})"]
+    assert time.monotonic() - began < 2
+
+
+def test_many_slow_matchers_together_do_not_hold_up_the_list(tmp_path):
+    groups = [pre_tool_use(f"{n}.sh", matcher=r"(\w+)+!")["PreToolUse"][0] for n in range(60)]
+    began = time.monotonic()
+    found = hook_list(tmp_path, {"project": {"PreToolUse": groups}}, tool="mcp__" + "a" * 40)
+    assert time.monotonic() - began < 3
+    assert len(found) == 6 and found[-1] == "and 55 more"
+
+
+@pytest.mark.parametrize("matcher", ["(" * 3000 + ")" * 3000, "a{99999999999999999999}"],
+                         ids=["nested", "count"])
+def test_a_matcher_that_cannot_be_compiled_does_not_end_the_list(tmp_path, matcher):
+    hooks = pre_tool_use("odd.sh", matcher=matcher)["PreToolUse"]
+    hooks += pre_tool_use("tidy.sh")["PreToolUse"]
+    assert hook_list(tmp_path, {"project": {"PreToolUse": hooks}}, tool="Bash") == [
+        "the project's settings (PreToolUse odd.sh)",
+        "the project's settings (PreToolUse tidy.sh)"]

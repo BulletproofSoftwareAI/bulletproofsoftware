@@ -15,6 +15,7 @@ import asyncio
 import html as htmllib
 import json
 import os
+import random
 import re
 import socket
 import subprocess
@@ -938,6 +939,34 @@ def test_sanitize_rules():
     for form in (urllib.parse.quote(odd, safe=""), urllib.parse.quote(odd),
                  urllib.parse.quote_plus(odd)):
         assert sanitize(f"x {form} y", [odd]) == "x [redacted] y", form
+
+
+# The rule for a user name and password in an address, written plainly: right, but slow on a
+# long text. sanitize() must give the same text.
+PLAIN_USERINFO = re.compile(r"([A-Za-z][A-Za-z0-9+.-]*://)[^\s@/?#]*(?:[/?#][^\s@]*)?@")
+
+
+def test_sanitize_hides_all_that_the_plain_rule_hides(monkeypatch):
+    monkeypatch.setattr("bphome.sanitize.MAX_LEN", 10**6)
+    parts = ["a", "Z", "9", "+", ".", "-", ":", "/", "//", "://", "a://", "9a+://", "@", "@", "?",
+             "#", " ", "\t", "\u00a0", "\u2028", "\u00e9", "%40", "[", "u:p", "https://u:p@h/x"]
+    pick = random.Random(108)
+    hidden = 0
+    for _ in range(20000):
+        text = "".join(pick.choice(parts) for _ in range(pick.randrange(1, 16)))
+        plain = PLAIN_USERINFO.sub(lambda m: f"{m[1]}[redacted]@", text)
+        hidden += plain != text
+        assert sanitize(text, []) == " ".join(plain.split()), repr(text)
+    assert hidden > 2000
+
+
+@pytest.mark.parametrize("part", ["a", "9", "a://", "a://b/", "://", "a@", "a://b@"])
+def test_sanitize_is_quick_on_the_longest_answer(part):
+    """A gateway's reason can fill a whole answer, and every other page waits meanwhile."""
+    text = (part * probes.MAX_RESPONSE)[:probes.MAX_RESPONSE]
+    began = time.process_time()
+    sanitize(text, [])
+    assert time.process_time() - began < 0.5
 
 
 def test_no_service_token_in_browser(home, secrets_dir):

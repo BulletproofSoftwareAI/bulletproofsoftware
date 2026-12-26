@@ -74,15 +74,22 @@ var PASTE_END = "\x1b[201~";
 var PASTE_START_C1 = "\u009b200~";
 var PASTE_END_C1 = "\u009b201~";
 
+// One pass: a marker is taken away as soon as its "~" is read, so what stands before it meets
+// what comes after it, and a marker formed that way is found at its own "~".
 function cleanPaste(text) {
-  var clean = text;
-  var before;
-  do {
-    before = clean;
-    clean = clean.split(PASTE_START).join("").split(PASTE_END).join("")
-      .split(PASTE_START_C1).join("").split(PASTE_END_C1).join("");
-  } while (clean !== before);
-  return clean.replace(/\r?\n/g, "\r");
+  var kept = [];
+  for (var i = 0; i < text.length; i++) {
+    kept.push(text[i]);
+    if (text[i] === "~") {
+      var end = kept.slice(-PASTE_START.length).join("");
+      [PASTE_START, PASTE_END, PASTE_START_C1, PASTE_END_C1].forEach(function (marker) {
+        if (end.endsWith(marker)) {
+          kept.length -= marker.length;
+        }
+      });
+    }
+  }
+  return kept.join("").replace(/\r?\n/g, "\r");
 }
 
 async function engine(screen) {
