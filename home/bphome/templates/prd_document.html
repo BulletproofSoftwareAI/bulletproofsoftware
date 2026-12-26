@@ -59,9 +59,11 @@
 {% endif %}
 <section class="panel" aria-labelledby="prd-designs-title">
 <header><h2 id="prd-designs-title">Designs</h2></header>
-{% if designs %}<ul class="design-links">{% for d in designs %}
-<li><a href="/design?id={{ d.id }}">{{ d.title }}</a> <span class="sub">{{ "version %d approved"|format(d.approved.version) if d.approved else "draft" }}</span></li>{% endfor %}
-</ul>{% else %}<p>No design is linked to this PRD.</p>{% endif %}
+{% if designs.docs %}<ul class="design-links">{% for d in designs.docs %}
+<li><a href="/design?id={{ d.id }}">{{ d.title }}</a> <span class="sub">{{ "archived" if d.archived else "version %d approved"|format(d.approved.version) if d.approved else "draft" }}</span></li>{% endfor %}
+</ul>{% elif not designs.unread and not designs.damaged %}<p>No design is linked to this PRD.</p>{% endif %}
+{% if designs.unread %}<p class="prd-note">The designs cannot be read, so it is not known which are linked to this PRD. Run <code>docker compose logs bphome</code>.</p>
+{% elif designs.damaged %}<p class="prd-note">{{ designs.damaged }} design record{{ "" if designs.damaged == 1 else "s" }} cannot be read, so it is not known whether {{ "it is" if designs.damaged == 1 else "they are" }} linked to this PRD. Restore the dashboard's data from a backup.</p>{% endif %}
 {% if not doc.archived %}<p><a href="/design?new=template&amp;prd={{ doc.id }}">Start a design for it</a></p>{% endif %}
 </section>
 <section class="panel" aria-labelledby="prd-checks-title">

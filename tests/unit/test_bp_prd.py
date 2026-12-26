@@ -287,3 +287,41 @@ def test_check_needs_no_record_in_the_project(desk):
     desk.read_by_conductor(sha(TEXT))
     Path(RECORD).unlink()
     assert desk.check(doc) == 0
+
+
+@pytest.mark.parametrize("where", ["other", "shop/sub"])
+def test_another_project_s_folder_needs_a_word(desk, monkeypatch, capsys, where):
+    doc = desk.approved()
+    elsewhere = desk.work / where
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)
+    assert desk.run("place", doc.id, sha(TEXT)) == 1
+    err = capsys.readouterr().err
+    assert "/shop" in err and "--here" in err and not (elsewhere / "docs").exists()
+    assert desk.run("place", doc.id, sha(TEXT), "--here") == 0 and (elsewhere / PLACED).exists()
+    assert desk.run("check", doc.id, sha(TEXT), PLACED) == 1 and "--here" in capsys.readouterr().err
+    desk.run("check", doc.id, sha(TEXT), PLACED, "--here")
+    assert "Approved " in capsys.readouterr().out
+    assert desk.run("place", doc.id, sha(TEXT), "--replace", "--here") == 0
+
+
+def test_a_file_handed_over_without_its_folder_is_not_used(desk, capsys):
+    """One that an earlier dashboard wrote: the next start writes it again."""
+    doc = desk.approved()
+    fields = json.loads(desk.file(doc).read_text())
+    del fields["folder"]
+    desk.file(doc).chmod(0o600)
+    desk.file(doc).write_text(json.dumps(fields))
+    assert desk.run("place", doc.id, sha(TEXT)) == 1 and "Restart the dashboard" in capsys.readouterr().err
+
+
+def test_a_user_s_own_approval_json_is_kept_unless_told(desk, capsys):
+    doc = desk.approved()
+    Path(RECORD).parent.mkdir(parents=True)
+    Path(RECORD).write_text('{"mine": true}')
+    assert desk.run("place", doc.id, sha(TEXT)) == 1
+    err = capsys.readouterr().err
+    assert "approval.json" in err and "--replace" in err
+    assert Path(RECORD).read_text() == '{"mine": true}' and not Path(PLACED).exists()
+    assert desk.run("place", doc.id, sha(TEXT), "--replace") == 0
+    assert json.loads(Path(RECORD).read_text())["id"] == doc.id

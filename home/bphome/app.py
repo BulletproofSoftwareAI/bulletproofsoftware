@@ -360,6 +360,7 @@ LOCKED_OUT = "Too many failed sign-ins. Try again in {minutes} minutes."
 FORM_EXPIRED = "This form expired. Reload the page and try again."
 FORM_TOO_LARGE = "That form is too large."
 FORM_CUT_SHORT = "The form did not arrive whole. Reload the page and try again."
+FORM_LATE = "The form did not arrive in time. Check the connection and try again."
 SIGN_IN_UNAVAILABLE = ("Sign-in is not available: the home app cannot write its data "
                        "directory. Run docker compose logs bphome.")
 # Where a successful sign-in lands: always here (open call 19), never an address a request
@@ -737,8 +738,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         try:
             body = await csrf.read_body(request.scope["headers"], request.receive, limit)
         except csrf.BodyRefused as refused:
-            raise FormRefused("malformed", refused.status, FORM_TOO_LARGE if refused.status == 413
-                              else FORM_CUT_SHORT) from None
+            raise FormRefused("malformed", refused.status, {
+                413: FORM_TOO_LARGE, 408: FORM_LATE}.get(refused.status, FORM_CUT_SHORT)) from None
         types = request.headers.getlist("content-type")
         try:
             form = csrf.parse_form(types[0] if len(types) == 1 else None, body, limit,
@@ -933,11 +934,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                       f"{PRD_PATH}?id={rid}" if known else PRD_PATH,
                       "Open the PRD" if known else "Open the PRDs")
 
-    def linked_designs(rid: str) -> list:
+    def linked_designs(rid: str) -> dict:
         try:
             return designpage.linked_to(designs, rid)
         except StoreError:
-            return []
+            return {"docs": [], "damaged": 0, "unread": True}
 
     @route(PRD_PATH)
     async def prd_view(request: Request) -> Response:
@@ -1198,14 +1199,15 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         try:
             if not csrf.check_origin(request.headers.items()):
                 raise FormRefused("csrf")
+            try:
+                body = await csrf.read_body(request.scope["headers"], request.receive,
+                                            designpage.MAX_UPLOAD)
+            except csrf.BodyRefused as refused:
+                raise FormRefused("malformed", refused.status, {
+                    413: UPLOAD_TOO_LARGE, 408: FORM_LATE}.get(refused.status,
+                                                               FORM_CUT_SHORT)) from None
+            types = request.headers.getlist("content-type")
             async with one_design:
-                try:
-                    body = await csrf.read_body(request.scope["headers"], request.receive,
-                                                designpage.MAX_UPLOAD)
-                except csrf.BodyRefused as refused:
-                    raise FormRefused("malformed", refused.status, UPLOAD_TOO_LARGE
-                                      if refused.status == 413 else FORM_CUT_SHORT) from None
-                types = request.headers.getlist("content-type")
                 saved = await asyncio.to_thread(designpage.attach, designs,
                                                 types[0] if len(types) == 1 else "", body,
                                                 session[1], check)

@@ -16,7 +16,7 @@ from pathlib import Path
 import markupsafe
 
 from . import markdown, pictures, prdpage, prdsections
-from .design import MAX_IMAGES, MAX_TOTAL, Design, Designs
+from .design import MAX_IMAGES, MAX_TOTAL, Design, Designs, Version
 from .prd import MAX_BYTES, MAX_LINES, MAX_NOTE, MAX_TITLE, PrdRefused, Prds, _folder, _title
 from .prdpage import (_ID, _NUMBER, MAX_FORM, STATUS, STEPS, Asked, _rows,  # noqa: F401
                       _unfit, _whole)
@@ -38,14 +38,24 @@ _VIEWS = {None: "design_document.html", "edit": "design_editor.html",
           "source": "design_source.html", "compare": "design_compare.html",
           "remove": "design_remove.html"}
 
-# A requirement's id as the PRD template writes it (FR-001, NFR-S001) or the Conductor's tracker
-# does (REQ-001). Each id is counted as it is written: a range such as "FR-001 to FR-004" names
-# two.
-_REQUIREMENT = re.compile(r"(?<![\w-])(?:BR|FR|NFR|REQ|SEC|UR|US)-[A-Z]{0,3}[0-9]{1,4}(?![\w-])")
+# A requirement's id as the PRD template writes it (FR-001, NFR-S001) or the Conductor's agents do
+# (REQ-001, INT-001, AC-1), also with parts or a letter (FR-1.1, FR-001a). The Conductor's PRD
+# check has no rule for ids, so this one is the page's own. Each id is counted as it is written: a
+# range such as "FR-001 to FR-004" names two. A word that is only like an id is never cut to one
+# that counts; the page lists it as not counted.
+_KINDS = "AC|BR|FR|INT|NFR|REQ|SEC|UR|US"
+_REQUIREMENT = re.compile(rf"(?:{_KINDS})-[A-Z]{{0,3}}[0-9]{{1,4}}(?:\.[0-9]{{1,4}}){{0,4}}[A-Za-z]?")
+_WORD = re.compile(r"(?<![\w.-])(?:N?FR|REQ) [0-9][\w.-]*|[\w.-]+")
+_ALIKE = re.compile(r"(?<![A-Za-z0-9])(?:[A-Z][A-Z0-9]*[-_][\w.-]*[0-9]"
+                    rf"|(?i:{_KINDS})[-_][\w.-]*[0-9]|(?:N?FR|REQ) ?[0-9])")
 _HEADING = re.compile(r" {0,3}#{1,6}[ \t]+(.+?)[ \t#]*$")
-_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})")
-_COMMENT = re.compile(r"<!--.*?(?:-->|\Z)", re.S)
+_FENCE = re.compile(r" {0,3}(`{3,}|~{3,})[^`]*$")
+_CODE_OR_COMMENT = re.compile(r"`[^`]+`|<!--")
+_MARKS = re.compile(r"[*`]{1,3}|(?<![A-Za-z0-9])_{1,3}|_{1,3}(?![A-Za-z0-9])")
+_HYPHENS = str.maketrans("\u2010\u2011", "--")
 MAX_REQUIREMENTS = 500
+MAX_WORD = 80            # what is looked at of one word, and shown of one that is not counted
+MAX_UNCOUNTED = 20       # so many of those are named, the rest as a number
 MAX_SAID = 160
 
 
@@ -132,12 +142,23 @@ def _document(designs: Designs, prds: Prds, doc: Design, want: Asked, by: str) -
     read = reading(text)
     linked = link(prds, doc.prd)
     return {"doc": doc, "version": version, "by": by, "handed": designs.handed(doc),
-            "unfit": _unfit(designs, doc),
+            "unfit": _unfit(designs, doc), "damaged": _damaged(designs, doc, version),
             "newest": version.n == doc.latest.n and doc.archived is None, "linked": linked,
             "commands": commands(doc, linked), "requirements": requirements(
                 prds, linked, text, read["headings"]),
             "limits": {"images": MAX_IMAGES, "mib": pictures.MAX_BYTES // 1024 ** 2,
                        "total": MAX_TOTAL // 1024 ** 2}, **read}
+
+
+def _damaged(designs: Designs, doc: Design, version: Version) -> set[str]:
+    """The SHA-256 of each image of ``version`` that is not stored as it was saved."""
+    found = set()
+    for image in version.images:
+        try:
+            designs.image(doc, image.sha256)
+        except PrdRefused:
+            found.add(image.sha256)
+    return found
 
 
 def reading(text: str) -> dict:
@@ -163,9 +184,12 @@ def link(prds: Prds, rid: str) -> dict | None:
         return {"id": rid, "doc": None, "line": refused.line}
 
 
-def linked_to(designs: Designs, rid: str) -> list[Design]:
-    """The designs made for the PRD ``rid``, for its page."""
-    return [d for d in designs.list()[0] if d.prd == rid]
+def linked_to(designs: Designs, rid: str) -> dict:
+    """The designs made for the PRD ``rid``, for its page, the archived ones last, and how many
+    records cannot be read: any of those may be for this PRD too."""
+    docs, damaged = designs.list()
+    return {"docs": [d for d in docs + designs.list(archived=True)[0] if d.prd == rid],
+            "damaged": damaged, "unread": False}
 
 
 def commands(doc: Design, linked: dict | None) -> dict | None:
@@ -213,43 +237,93 @@ def _comparison(designs: Designs, doc: Design, n: int) -> dict:
 # --- the requirements ----------------------------------------------------------------------
 
 
-def _mentions(text: str) -> tuple[dict[str, str], dict[str, str]]:
+def _uncommented(line: str) -> str:
+    """``line`` without the comments that open and close on it. In code, or never closed, a
+    "<!--" is text (markdown.inline)."""
+    out, at, last = [], 0, line.rfind("-->")
+    while (found := _CODE_OR_COMMENT.search(line, at)) and last >= 0:
+        end = found.end()
+        if found[0] == "<!--":
+            close = line.find("-->", end) if last >= end else -1
+            if close < 0:
+                break
+            out.append(line[at:found.start()])
+            end = close + 3
+        else:
+            out.append(line[at:end])
+        at = end
+    return "".join(out) + line[at:]
+
+
+def _visible(text: str) -> Iterable[tuple[str, bool]]:
+    """Each line that the page shows as the document's own, as markdown.py reads it, and whether
+    it is code. What it shows as a hidden comment is left out."""
+    lines = text.split("\n")
+    closes = max((i for i, line in enumerate(lines) if "-->" in line), default=-1)
+    fence, within = "", False
+    for i, line in enumerate(lines):
+        if fence:
+            end = line.strip()
+            if end and not end.strip(fence[0]) and len(end) >= len(fence):
+                fence = ""
+            yield line, True
+        elif within:
+            if "-->" in line:
+                within = False
+                yield _uncommented(line.partition("-->")[2]), False
+        elif mark := _FENCE.match(line):
+            fence = mark[1]
+            yield line, True
+        elif line.lstrip().startswith("<!--") and "-->" not in line and closes > i:
+            within = True
+        else:
+            yield _uncommented(line), False
+
+
+def _mentions(text: str) -> tuple[dict[str, str], dict[str, str], dict[str, None]]:
     """(each requirement id of ``text`` with the line that names it, each with the heading it
-    stands under). A line that starts with an id says what the requirement is, so it is taken
-    before an earlier line that only refers to it. Comments are left out: no reader sees them."""
+    stands under, the words that are like an id and do not count). A line that starts with an id
+    says what the requirement is, so it is taken before an earlier line that only refers to it."""
     said: dict[str, str] = {}
     where: dict[str, str] = {}
     first: dict[str, bool] = {}
-    heading, fence = "", ""
-    # A comment's line ends stay, so that no two lines become one.
-    for line in _COMMENT.sub(lambda m: "\n" * m[0].count("\n"), text).split("\n"):
-        mark = _FENCE.match(line)
-        if mark and not fence:
-            fence = mark[1][0] * 3
-        elif mark and mark[1].startswith(fence):
-            fence = ""
-        elif not fence and (title := _HEADING.match(line)):
+    other: dict[str, None] = {}
+    heading = ""
+    for line, code in _visible(text):
+        if not code and (title := _HEADING.match(line)):
             heading = title[1]
-        plain = re.sub(r"[*_`]{1,3}", "", line).strip().strip("|").strip()
+        plain = _MARKS.sub("", line).translate(_HYPHENS).strip().strip("|").strip()
         plain = re.sub(r"^(?:[-+]|\d+[.)]|#{1,6})\s+(?:\[[ xX]\]\s+)?", "", plain)
-        for found in _REQUIREMENT.finditer(plain):
-            rid, opens = found[0], found.start() == 0
+        for found in _WORD.finditer(plain):
+            word = found[0].lstrip(".-_")
+            start = found.end() - len(word)
+            word = word.rstrip(".-_")
+            if len(word) > MAX_WORD or not _REQUIREMENT.fullmatch(word):
+                if _ALIKE.search(word[:MAX_WORD]):
+                    other[word if len(word) <= MAX_WORD else word[:MAX_WORD - 1] + "\u2026"] = None
+                continue
+            rid, opens = word, start == 0
             where.setdefault(rid, heading)
             if rid not in said or (opens and not first[rid]):
-                rest = plain[found.end():].lstrip(" :.|-\u2013\u2014") if opens else plain
+                rest = plain[start + len(rid):].lstrip(" :.|-\u2013\u2014") if opens else plain
                 said[rid] = rest if len(rest) <= MAX_SAID else rest[:MAX_SAID - 1] + "\u2026"
                 first[rid] = opens
-    return said, where
+    return said, where, other
+
+
+def _uncounted(other: dict[str, None]) -> dict:
+    return {"words": list(other)[:MAX_UNCOUNTED], "more": max(len(other) - MAX_UNCOUNTED, 0)}
 
 
 def requirements(prds: Prds, linked: dict | None, text: str, headings) -> dict:
     """Which requirements of the linked PRD the design names, which not, and which it names that
     the PRD does not have. The PRD's approved version counts, or its newest when none is."""
-    _, where = _mentions(text)
+    _, where, other = _mentions(text)
     places = {h.text: h.id for h in reversed(headings)}
     named = [{"id": rid, "section": where[rid], "at": places.get(where[rid])}
              for rid in sorted(where)][:MAX_REQUIREMENTS]
-    out = {"state": "none", "named": named, "rows": [], "extra": [], "met": 0}
+    out = {"state": "none", "named": named, "rows": [], "extra": [], "met": 0,
+           "uncounted": {"this design": _uncounted(other)}}
     if linked is None:
         return out
     if linked["doc"] is None:
@@ -257,13 +331,14 @@ def requirements(prds: Prds, linked: dict | None, text: str, headings) -> dict:
     prd = linked["doc"]
     n = prd.approved.version if prd.approved else prd.latest.n
     try:
-        said, _ = _mentions(prds.text(prd, n))
+        said, _, others = _mentions(prds.text(prd, n))
     except PrdRefused as refused:
         return {**out, "state": "gone", "line": refused.line}
     rows = [{"id": rid, "said": said[rid], "met": rid in where, "section": where.get(rid, ""),
              "at": places.get(where.get(rid, ""))} for rid in sorted(said)]
     return {**out, "state": "read" if rows else "empty", "version": n,
             "approved": prd.approved is not None, "total": len(rows),
+            "uncounted": {"the PRD": _uncounted(others), **out["uncounted"]},
             "met": sum(r["met"] for r in rows), "rows": rows[:MAX_REQUIREMENTS],
             "extra": [m for m in named if m["id"] not in said]}
 
@@ -292,13 +367,14 @@ def editor(prds: Prds, *, title: str, folder: str, note: str, base: int, text: s
            was: tuple[str, ...] | None = None, moved: tuple = ()) -> dict:
     """prdpage.editor for a design, with the PRDs it can be linked to."""
     try:
-        choices = [{"id": p.id, "title": p.title, "folder": p.folder} for p in prds.list()[0]]
+        docs, damaged = prds.list()
+        choices = [{"id": p.id, "title": p.title, "folder": p.folder} for p in docs]
         # An archived PRD is offered only where a design has it already.
         choices += [{"id": p.id, "title": f"{p.title}, archived", "folder": p.folder}
                     for p in prds.list(archived=True)[0]
                     if p.id == prd or (doc is not None and p.id == doc.prd)]
     except StoreError:  # what was typed is shown again whatever the state of the PRDs
-        choices = []
+        choices, damaged = [], None
     if prd and prd not in {c["id"] for c in choices}:
         choices.append({"id": prd, "title": "A PRD that cannot be read", "folder": ""})
     titles = {"": "none", **{c["id"]: c["title"] for c in choices}}
@@ -309,7 +385,7 @@ def editor(prds: Prds, *, title: str, folder: str, note: str, base: int, text: s
             "base": base, "moved": moved,
             "began": f"{base} {was[1]} {was[2] or '-'} {was[0]}" if was else str(base),
             "text": text, "source": source, "kind": kind, "message": message,
-            "prd": prd, "choices": choices, "difference": difference, "limits": {
+            "prd": prd, "choices": choices, "unlisted": damaged, "difference": difference, "limits": {
                 "title": MAX_TITLE, "note": MAX_NOTE, "bytes": MAX_BYTES,
                 "kib": MAX_BYTES // 1024, "lines": MAX_LINES},
             **reading(text.replace("\r\n", "\n"))}

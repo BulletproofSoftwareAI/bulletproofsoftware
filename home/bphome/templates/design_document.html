@@ -19,7 +19,7 @@
 {% if version.images %}
 <ul class="design-images">
 {% for i in version.images %}
-<li><a href="/design/image?id={{ doc.id }}&amp;sha={{ i.sha256 }}"><img src="/design/image?id={{ doc.id }}&amp;sha={{ i.sha256 }}" alt="{{ i.name }}" width="{{ i.width }}" height="{{ i.height }}" loading="lazy"></a>
+<li>{% if i.sha256 in damaged %}<p class="alert" role="alert">The image {{ i.name }} is damaged: it is missing or is not what was saved. {% if newest %}To repair it, upload the same file again below, or restore it from a backup.{% else %}Restore it from a backup.{% endif %}</p>{% else %}<a href="/design/image?id={{ doc.id }}&amp;sha={{ i.sha256 }}"><img src="/design/image?id={{ doc.id }}&amp;sha={{ i.sha256 }}" alt="{{ i.name }}" width="{{ i.width }}" height="{{ i.height }}" loading="lazy"></a>{% endif %}
 <b>{{ i.name }}</b> <span class="sub">{{ i.width }} by {{ i.height }}, {{ (i.size / 1024)|round(0, "ceil")|int }} KiB</span>
 {% if newest %}<form method="post" action="/design/decide" class="signoff"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="version" value="{{ version.n }}"><input type="hidden" name="sha" value="{{ i.sha256 }}">
 <button type="submit" name="decision" value="remove" class="design-remove" aria-label="Remove {{ i.name }}">Remove</button></form>{% endif %}</li>
@@ -32,7 +32,7 @@
 <form method="post" action="/design/images" enctype="multipart/form-data" class="design-upload"><input type="hidden" name="csrf" value="{{ token }}"><input type="hidden" name="id" value="{{ doc.id }}"><input type="hidden" name="base" value="{{ version.n }}">
 <div class="prd-file"><label for="design-files">Add images</label><input id="design-files" name="image" type="file" accept="image/png,image/jpeg,image/webp" multiple required></div>
 <button type="submit" class="prd-quiet">Upload as version {{ version.n + 1 }}</button>
-<p class="sub">PNG, JPEG or WebP, up to {{ limits.mib }} MiB each and {{ limits.total }} MiB together.</p>
+<p class="sub">PNG, JPEG or WebP, up to {{ limits.mib }} MiB each and {{ limits.total }} MiB together. What a file holds besides its picture, such as where and when a photo was taken, is kept and goes into the project with it.</p>
 </form>
 {% endif %}
 </section>

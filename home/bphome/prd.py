@@ -492,7 +492,7 @@ class Prds:
             return None
         a = doc.approved
         out = {"schema": HANDED_SCHEMA, "id": doc.id, "title": doc.title, "name": doc.name,
-               "version": a.version, "sha256": a.sha256, "approved_at": a.at, "by": a.by,
+               "folder": doc.folder, "version": a.version, "sha256": a.sha256, "approved_at": a.at, "by": a.by,
                "text": self.text(doc, a.version)}
         return (json.dumps(out, sort_keys=True) + "\n").encode("ascii")
 

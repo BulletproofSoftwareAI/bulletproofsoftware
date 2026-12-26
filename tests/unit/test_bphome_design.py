@@ -251,3 +251,41 @@ def test_the_number_of_designs_and_versions_has_a_limit(place, monkeypatch):
     refused("full", designs.save, doc.id, 2, "Shop", "shop", "x\n", "", BY)
     refused("full", designs.attach, doc.id, 2, [("c.webp", webp())], BY)
     refused("full", designs.remove, doc.id, 2, doc.latest.images[0].sha256, BY)
+
+
+def test_a_failed_record_leaves_no_new_image_behind(place, monkeypatch):
+    designs, root, _ = place
+    doc = made(designs)
+    before = {p.name for p in root.iterdir() if len(p.name) == 64}
+    assert len(before) == 2
+    write = Store.write
+
+    def failing(self, name, data, *more):
+        if name == f"{doc.id}.json":
+            raise StoreError("full")
+        return write(self, name, data, *more)
+    monkeypatch.setattr(Store, "write", failing)
+    with pytest.raises(StoreError):
+        designs.attach(doc.id, 2, [("new.webp", webp())], BY)
+    monkeypatch.undo()
+    assert {p.name for p in root.iterdir() if len(p.name) == 64} == before
+    assert designs.get(doc.id) == doc
+    assert len(designs.attach(doc.id, 2, [("new.webp", webp())], BY).latest.images) == 3
+
+
+def test_an_image_stays_when_its_record_was_written_after_all(place, monkeypatch):
+    """The rename took effect and only what follows it failed."""
+    designs, _, _ = place
+    doc = made(designs)
+    write = Store.write
+
+    def late(self, name, data, *more):
+        write(self, name, data, *more)
+        if name == f"{doc.id}.json":
+            raise StoreError("not flushed")
+    monkeypatch.setattr(Store, "write", late)
+    with pytest.raises(StoreError):
+        designs.attach(doc.id, 2, [("new.webp", webp())], BY)
+    monkeypatch.undo()
+    doc = designs.get(doc.id)
+    assert doc.latest.n == 3 and [designs.image(doc, i.sha256) for i in doc.latest.images]

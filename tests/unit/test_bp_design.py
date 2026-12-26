@@ -151,7 +151,12 @@ def test_an_image_edited_here_is_not_removed(desk, capsys):
     desk.place(doc)
     Path(IMAGE).write_text("mine\n")
     doc = desk.approve(desk.designs.remove(doc.id, 2, doc.latest.images[0].sha256, BY))
-    assert desk.place(doc) == 0
+    capsys.readouterr()
+    for _ in range(2):  # and again when the record no longer knows it
+        assert desk.place(doc) == 0
+        out = capsys.readouterr().out
+        assert "docs/design/tea-shop/login.png" in out and "not part of the approved version" in out
+        assert "bp-design check" in out
     assert Path(IMAGE).read_text() == "mine\n"
     assert desk.check(doc) == 1
     assert "also has 'login.png', which is not approved" in capsys.readouterr().out
@@ -276,3 +281,41 @@ def test_check_believes_the_command_and_never_the_project_s_record(desk, capsys)
     assert "docs/design/cups.md" in capsys.readouterr().err
     assert desk.check(other, "docs/design/cups.md") == 0
     assert desk.run("check", doc.id, "0" * 64, PLACED) == 1
+
+
+@pytest.mark.parametrize("where", ["other", "shop/sub"])
+def test_another_project_s_folder_needs_a_word(desk, monkeypatch, capsys, where):
+    doc = desk.approved()
+    elsewhere = desk.work / where
+    elsewhere.mkdir(parents=True)
+    monkeypatch.chdir(elsewhere)
+    assert desk.place(doc) == 1
+    err = capsys.readouterr().err
+    assert "/shop" in err and "--here" in err and not (elsewhere / "docs").exists()
+    assert desk.place(doc, "--here") == 0 and (elsewhere / PLACED).exists()
+    assert desk.run("check", doc.id, doc.approved.sha256, PLACED) == 1 and "--here" in capsys.readouterr().err
+    desk.run("check", doc.id, doc.approved.sha256, PLACED, "--here")
+    assert "Approved " in capsys.readouterr().out
+    assert desk.place(doc, "--replace", "--here") == 0
+
+
+def test_a_file_handed_over_without_its_folder_is_not_used(desk, capsys):
+    """One that an earlier dashboard wrote: the next start writes it again."""
+    doc = desk.approved()
+    fields = json.loads(desk.file(doc).read_text())
+    del fields["folder"]
+    desk.file(doc).chmod(0o600)
+    desk.file(doc).write_text(json.dumps(fields))
+    assert desk.place(doc) == 1 and "Restart the dashboard" in capsys.readouterr().err
+
+
+def test_a_user_s_own_approval_json_is_kept_unless_told(desk, capsys):
+    doc = desk.approved()
+    Path(RECORD).parent.mkdir(parents=True)
+    Path(RECORD).write_text('{"mine": true}')
+    assert desk.place(doc) == 1
+    err = capsys.readouterr().err
+    assert "approval.json" in err and "--replace" in err
+    assert Path(RECORD).read_text() == '{"mine": true}' and not Path(PLACED).exists()
+    assert desk.place(doc, "--replace") == 0
+    assert json.loads(Path(RECORD).read_text())["id"] == doc.id

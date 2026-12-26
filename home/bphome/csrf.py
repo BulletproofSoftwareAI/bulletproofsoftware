@@ -78,6 +78,7 @@ No message here repeats a header, a body or a token.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import hmac
@@ -119,7 +120,8 @@ class FormError(Exception):
 
 class BodyRefused(Exception):
     """A form body that is not read: ``status`` is 413 when it is declared too large, 400
-    when its length is not declared plainly or it ended short."""
+    when its length is not declared plainly or it ended short, 408 when it did not arrive in
+    time."""
 
     def __init__(self, status: int):
         super().__init__("the form body is refused")
@@ -127,6 +129,13 @@ class BodyRefused(Exception):
 
 
 _LENGTH = re.compile(rb"[0-9]{1,7}")
+BODY_SECONDS = 20.0      # for any body, however small
+BODY_RATE = 64 * 1024    # and a second more for this many bytes
+
+
+def body_seconds(length: int) -> float:
+    """How long a body of ``length`` bytes may take to arrive."""
+    return BODY_SECONDS + length / BODY_RATE
 
 
 async def read_body(headers: Iterable[tuple[bytes, bytes]], receive,
@@ -134,7 +143,8 @@ async def read_body(headers: Iterable[tuple[bytes, bytes]], receive,
     """The whole request body, at most ``limit`` bytes. ``headers`` are the ASGI scope's
     pairs and ``receive`` its channel. BodyRefused before anything is read when the length
     is not declared once as a plain number or is too large, and after reading when the
-    bytes that arrived are not exactly that many."""
+    bytes that arrived are not exactly that many, or not all there after body_seconds. Call it
+    before taking a lock: a sender that stalls must not hold up anyone else."""
     pairs = list(headers)
     lengths = [value for name, value in pairs if name.lower() == b"content-length"]
     chunked = any(name.lower() == b"transfer-encoding" for name, _ in pairs)
@@ -144,15 +154,22 @@ async def read_body(headers: Iterable[tuple[bytes, bytes]], receive,
     if length > limit:
         raise BodyRefused(413)
     body = bytearray()
-    while True:
-        message = await receive()
-        if message["type"] != "http.request":  # the client went away: the body ended short
-            raise BodyRefused(400)
-        body += message.get("body", b"")
-        if len(body) > length:
-            raise BodyRefused(400)
-        if not message.get("more_body", False):
-            break
+
+    async def arrive() -> None:
+        while True:
+            message = await receive()
+            if message["type"] != "http.request":  # the client went away: the body ended short
+                raise BodyRefused(400)
+            body.extend(message.get("body", b""))
+            if len(body) > length:
+                raise BodyRefused(400)
+            if not message.get("more_body", False):
+                return
+
+    try:
+        await asyncio.wait_for(arrive(), body_seconds(length))
+    except asyncio.TimeoutError:
+        raise BodyRefused(408) from None
     if len(body) != length:
         raise BodyRefused(400)
     return bytes(body)

@@ -27,8 +27,11 @@ The dashboard cannot read or write `/work`, and this tool does not change that.
 
 `bp-prd` accepts a handed-over file only when the dashboard's account owns it, it is one regular
 file, its id and SHA-256 are the ones asked for, and the text has that SHA-256. It never follows
-a link. It does not overwrite a copy that was edited in the project unless told to
-(`--replace`), and it never replaces the copy of another PRD.
+a link. It does not overwrite a copy that was edited in the project, or an `approval.json` that it
+did not write, unless told to (`--replace`), and it never replaces the copy of another PRD. The
+handed-over file names the PRD's folder: in any other folder than `/work/<folder>`, `place` and
+`check` refuse unless told to (`--here`). A file handed over by an earlier version of the dashboard
+has no folder and is refused until the dashboard's next start, which writes it again.
 
 ## Versions and approval
 

@@ -5,6 +5,7 @@ test_bphome_pictures.py, the Terminal's command in test_bp_design.py."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import html as htmllib
 import json
@@ -22,7 +23,7 @@ from test_bphome_pictures import form as multipart  # noqa: E402
 from test_bphome_pictures import jpeg, png, webp  # noqa: E402
 from test_bphome_prd_page import ADMIN, NOW, ORIGIN, Site  # noqa: E402
 
-from bphome import designpage  # noqa: E402
+from bphome import csrf, designpage  # noqa: E402
 
 PRD = ("# Shop\n\n## 3. Requirements\n\nSee FR-002 below.\n\n- FR-001: As a guest, I want a basket\n"
        "- **FR-002**: Pay by card\n- [ ] NFR-S001: No card number is stored\n<!-- FR-009: old -->\n")
@@ -291,6 +292,182 @@ def test_a_linked_prd_that_is_gone_is_said_and_the_design_stays(desk):
     assert "For a PRD that cannot be read" in words(desk.page())
     # The broken link does not stop an edit.
     assert desk.write(TEXT + "x\n", rid=rid, base="1", prd=prd).status_code == 303
+
+
+def counted(text):
+    return sorted(designpage._mentions(text)[0])
+
+
+@pytest.mark.parametrize("text, ids", [
+    ("FR-1.1: cart\nFR-1.2: pay", ["FR-1.1", "FR-1.2"]), ("FR-001a: x, FR-001b.", ["FR-001a", "FR-001b"]),
+    ("AC-1, INT-004 and REQ-12.", ["AC-1", "INT-004", "REQ-12"]), ("See FR-1.", ["FR-1"]),
+    ("**FR-1.1**: a, _FR-2_, `FR-3`, FR\u2011004", ["FR-004", "FR-1.1", "FR-2", "FR-3"]),
+    # What the page shows as text or code hides nothing.
+    ("The mark `<!--` opens one.\n\nFR-001: a\n", ["FR-001"]),
+    ("```\n<!--\n```\nFR-001: a\n", ["FR-001"]), ("Then <!-- is text\nFR-001 -->\n", ["FR-001"]),
+    ("<!-- never closed\nFR-001: a\n", ["FR-001"]),
+    # What it shows as a hidden comment does.
+    ("<!-- FR-9 -->FR-1\n<!--\nFR-8\n--> FR-2\n", ["FR-1", "FR-2"]),
+    ("a <!-- FR-9 --> `<!-- FR-3 -->`\n", ["FR-3"])])
+def test_requirement_ids_are_read_whole(text, ids):
+    assert counted(text) == ids
+
+
+@pytest.mark.parametrize("token", ["FR-001a-2", "FR-12345", "REQ-AUTH-001", "STORY-7", "fr-001",
+                                   "FR001", "FR_001", "FR-001-FR-004", "FR-1.1.1.1.1.1", "FR 001"])
+def test_what_only_looks_like_an_id_is_listed_and_never_cut(token):
+    said, _, other = designpage._mentions(f"- {token}: x\n")
+    assert not said and list(other) == [token]
+
+
+def test_ordinary_words_are_no_ids():
+    said, where, other = designpage._mentions("x86-64, utf-8, v1.2, 2026-12-25, well-known, h2.\n")
+    assert not said and not where and not other
+
+
+def test_a_long_line_of_hostile_text_is_read_quickly():
+    for text in ("<!--" * 60_000, "`" * 200_000, "A-" * 100_000, "<!--\n" * 40_000, "FR-" * 80_000):
+        designpage._mentions(text)
+
+
+def test_ids_that_are_not_counted_are_named_on_the_page(desk):
+    prd = desk.made("# Shop\n\nFR-1.1: cart\n\nFR-1.2: pay\n\nREQ-<b>AUTH-001: in\n\nSTORY-7: x\n")
+    rid = desk.design("# D\n\n## Architecture\n\nFR-1.1 here, and TASK-9.\n", prd=prd)
+    page = desk.page(f"?id={rid}")
+    assert [(r[0], r[2]) for r in table(page)] == [("FR-1.1", "Architecture"), ("FR-1.2", "Not named")]
+    text = words(page)
+    assert "1 of 2 named in this design" in text
+    assert "Not counted in the PRD: AUTH-001 , STORY-7 ." in text
+    assert "Not counted in this design: TASK-9 ." in text
+    # Without one id that counts, those that do not are still named.
+    page = words(desk.page(f"?id={desk.design(prd=desk.made('# A' + chr(10) * 2 + 'STORY-7: x' + chr(10)))}"))
+    assert "no requirement ids such as" in page and "Not counted in the PRD: STORY-7 ." in page
+
+
+# --- what cannot be read is said ------------------------------------------------------------
+
+
+def test_the_prd_page_never_says_none_for_designs_it_cannot_read(desk):
+    prd = desk.made(PRD)
+    assert "No design is linked to this PRD." in desk.get(f"?id={prd}")
+    first, second = desk.design(prd=prd), desk.design(prd=prd, title="Second")
+    records = desk.data / "design"
+    (records / f"{second}.json").write_text("{}")
+    page = desk.get(f"?id={prd}")
+    assert f'href="/design?id={first}"' in page and "1 design record cannot be read" in words(page)
+    (records / f"{first}.json").write_text("{}")
+    page = words(desk.get(f"?id={prd}"))
+    assert "No design is linked" not in page and "2 design records cannot be read" in page
+    records.rename(desk.data / "away")
+    records.write_text("no directory")
+    page = words(desk.get(f"?id={prd}"))
+    assert "No design is linked" not in page and "The designs cannot be read" in page
+
+
+def test_the_prd_page_names_archived_designs(desk):
+    prd = desk.made(PRD)
+    rid = desk.design(prd=prd)
+    sha = desk.sha(rid)
+    assert desk.act(rid, 1, sha).status_code == 303
+    assert desk.act(rid, 1, sha, "archive").status_code == 303
+    page = desk.get(f"?id={prd}")
+    assert f'href="/design?id={rid}"' in page and "No design is linked" not in page
+    assert "Shop design archived" in words(page)
+
+
+def test_the_editor_says_when_prds_cannot_be_read(desk):
+    prd = desk.made(PRD)
+    assert "cannot be read" not in words(desk.page("?new=template"))
+    (desk.data / "prd" / f"{prd}.json").write_text("{}")
+    assert "1 PRD cannot be read, so it is not in the list." in words(desk.page("?new=template"))
+    token = desk.client.get("/design?new=template").text
+    token = re.search(r'name="csrf" value="([^"]+)"', token)[1]
+    (desk.data / "prd").rename(desk.data / "away")
+    (desk.data / "prd").write_text("no directory")
+    got = desk.client.post("/design/save", headers={"origin": ORIGIN}, data={
+        "csrf": token, "step": "preview", "id": "", "base": "0", "title": "T", "folder": "shop",
+        "prd": "", "note": "", "text": "Typed\n"})
+    assert "Typed" in got.text and "The PRDs cannot be read, so none can be chosen." in words(got.text)
+
+
+# --- a body that does not arrive ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("path, view", [("/design/images", "/design"), ("/design/save", "/design"),
+                                        ("/design/decide", "/design"), ("/prd/save", "/prd"),
+                                        ("/prd/approve", "/prd"), ("/login", "/login")])
+def test_a_stalled_body_blocks_nobody_and_ends(desk, monkeypatch, path, view):
+    monkeypatch.setattr(csrf, "BODY_SECONDS", .6, raising=False)
+    cookie = "; ".join(f"{c.name}={c.value}" for c in desk.client.cookies.jar)
+
+    async def call(method, where, receive, *extra):
+        out = []
+
+        async def send(message):
+            out.append(message)
+        await desk.app({"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1",
+                        "method": method, "scheme": "http", "path": where,
+                        "raw_path": where.encode(), "query_string": b"", "root_path": "",
+                        "client": ("127.0.0.1", 1), "server": ("x", 80),
+                        "headers": [(b"host", ORIGIN.partition("//")[2].encode()),
+                                    (b"cookie", cookie.encode()), *extra]}, receive, send)
+        return out[0]["status"], b"".join(m.get("body", b"") for m in out[1:])
+
+    async def main():
+        async def stalled():
+            await asyncio.Event().wait()
+
+        async def empty():
+            return {"type": "http.request", "body": b"", "more_body": False}
+        upload = asyncio.create_task(call(
+            "POST", path, stalled, (b"origin", ORIGIN.encode()), (b"content-length", b"1000"),
+            (b"content-type", b"multipart/form-data; boundary=x" if path == "/design/images"
+             else b"application/x-www-form-urlencoded")))
+        await asyncio.sleep(.1)
+        assert not upload.done()
+        status, _ = await asyncio.wait_for(call("GET", view, empty), 5)
+        assert status in (200, 303) and not upload.done(), "the page waited for the upload"
+        return await asyncio.wait_for(upload, 5)
+
+    status, body = asyncio.run(main())
+    assert status == 408 and b"did not arrive in time" in body
+    assert "reason=malformed" in desk.lines()[-1]
+
+
+def test_a_large_body_has_more_time_than_a_small_one():
+    assert csrf.body_seconds(0) == csrf.BODY_SECONDS <= 30
+    assert 60 < csrf.body_seconds(designpage.MAX_UPLOAD) < 300
+
+
+# --- damaged images -------------------------------------------------------------------------
+
+
+def test_a_damaged_image_is_said_and_the_same_file_repairs_it(desk):
+    rid = desk.design()
+    desk.send(rid, ("a.png", png()), ("b.jpg", jpeg()))
+    assert "damaged" not in words(desk.page(f"?id={rid}"))
+    file = desk.data / "design" / hashlib.sha256(png()).hexdigest()
+    file.write_bytes(b"x")
+    page = desk.page(f"?id={rid}")
+    assert "The image a.png is damaged" in words(page) and "upload the same file again" in words(page)
+    assert re.findall(r'<img [^>]*alt="([^"]+)"', page) == ["b.jpg"]
+    assert "b.jpg is damaged" not in words(page)
+    assert desk.act(rid, 2, desk.sha(rid)).status_code != 303
+    assert desk.send(rid, ("again.png", png()), base=2).status_code == 303
+    page = desk.page(f"?id={rid}")
+    assert file.read_bytes() == png() and "damaged" not in words(page) and "Version 3" not in page
+    assert desk.send(rid, ("again.png", png()), base=2).status_code == 400
+    assert desk.act(rid, 2, desk.sha(rid)).status_code == 303
+    # The approved version too, and the Terminal's copy stays right.
+    file.unlink()
+    assert "a.png is damaged" in words(desk.page(f"?id={rid}"))
+    assert desk.send(rid, ("again.png", png()), base=2).status_code == 303
+    assert "damaged" not in words(desk.page(f"?id={rid}"))
+
+
+def test_the_page_says_that_an_image_s_hidden_data_is_kept(desk):
+    text = words(desk.page(f"?id={desk.design()}"))
+    assert "where and when" in text and "is kept and goes into the project" in text
 
 
 # --- approval ------------------------------------------------------------------------------

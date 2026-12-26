@@ -25,6 +25,16 @@ The page reads the requirement ids of the linked PRD (such as `FR-001` or `NFR-S
 approved version if there is one and else from its newest one. For each it shows the section of the
 design that names it, or "Not named". It also lists ids in the design that the PRD does not have.
 
+An id is one of `AC`, `BR`, `FR`, `INT`, `NFR`, `REQ`, `SEC`, `UR` and `US`, a hyphen, up to three
+capital letters and a number, which can have parts or end in a letter: `FR-001`, `NFR-S001`,
+`FR-1.1`, `AC-1a`. The Conductor's PRD check has no rule for ids, so this one is the page's own. A
+word that only looks like an id (`REQ-AUTH-001`, `STORY-7`, but also `SHA-256`) is listed as not
+counted. Ids in a hidden comment do not count. Hidden is what the page itself hides, so a `<!--` in
+code hides nothing.
+
+What cannot be read is never shown as "none": the PRD's page says how many design records cannot be
+read, and names archived designs as archived.
+
 This compares ids. Whether the design answers a requirement is for the reader to judge.
 
 ## Images
@@ -34,9 +44,16 @@ This compares ids. Whether the design answers a requirement is for the reader to
   files with something behind the image are refused. The pixels are not decoded.
 - One bad file refuses the whole upload. Adding or removing images makes a new version.
 - Names are made from the uploaded ones with `a-z`, `0-9` and `-` only.
+- **What a file holds besides its picture is kept.** A photo can name the place, the time and the
+  camera. The dashboard removes none of it, and it goes into the project with the image. Remove it
+  before the upload if the project is shared.
+- A stored image that is missing or changed is named on every version that shows it. Uploading the
+  same file again repairs it, without a new version, while the newest version has it.
 - An image is served only to a signed-in session, only when the named version has it, with a
   fixed content type, `nosniff` and a policy that runs nothing.
 - The front door takes a larger body on `/design/images` only (9 MB) and `/design/save` (1 MB).
+  A body has 20 seconds to arrive, and one more for each 64 KiB. One that stalls holds up no other
+  request. This holds for every form of the dashboard.
 
 ## Approval
 
@@ -47,11 +64,13 @@ handed-over copy back. On approval the dashboard writes
 `design-<id>.json`, with the text and the images, into the volume in which it already hands
 approved PRDs to the workspace.
 
-In the Terminal, in the project's folder:
+In the Terminal, in the project's folder. Both commands refuse any other folder than the design's
+own, `/work/<folder>`, unless `--here` is added:
 
 - `bp-design place <id> <sha256>` checks the hash and writes the files. It follows no link, keeps a
-  copy that was edited in the project unless told `--replace`, and takes away an image that it
-  placed and the approved version no longer has.
+  copy that was edited in the project, or an `approval.json` that it did not write, unless told
+  `--replace`, and takes away an image that it placed and the approved version no longer has. Such
+  an image that was edited in the project stays, and the command names it.
 - `bp-design check <id> <sha256> docs/design/<name>.md` ends with status 0 only when the project has
   exactly the approved files. The id and the SHA-256 come from the page's command, never from the
   project, where an agent can write every file.

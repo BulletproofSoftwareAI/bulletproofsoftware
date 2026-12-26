@@ -148,7 +148,8 @@ class Designs(Prds):
             data = None
         if data is None or hashlib.sha256(data).hexdigest() != sha256:
             raise PrdRefused(f"The image {image.name} is damaged: it is missing or is not what "
-                             "was saved. Restore it from a backup, or remove it.", "damaged")
+                             "was saved. Restore it from a backup, upload the same file "
+                             "again, or remove it.", "damaged")
         return image, data
 
     def _whole(self, doc: Design, n: int) -> None:
@@ -189,7 +190,8 @@ class Designs(Prds):
 
     def attach(self, rid: str, base: int, files: list[tuple[str, bytes]], by: str) -> Design:
         """A new version with ``files``, (the name it came with, its bytes), added. All of them
-        or none."""
+        or none. A file that the newest version has, and whose stored copy is damaged, repairs
+        that copy; with nothing else to add there is no new version."""
         if not files:
             raise PrdRefused("Choose at least one image.")
         looked = []
@@ -203,14 +205,18 @@ class Designs(Prds):
         with self._lock:
             doc = self._base(rid, base)
             self._space(doc)
-            images, new = list(doc.latest.images), {}
+            images, new, mend = list(doc.latest.images), {}, {}
             for given, data, found in looked:
                 sha = hashlib.sha256(data).hexdigest()
                 if sha in {i.sha256 for i in images}:
+                    if sha not in new and not self._stored(doc, sha):
+                        mend[sha] = data
                     continue
                 name = pictures.name(given, found.kind, {i.name for i in images})
                 images.append(Image(name, sha, len(data), found.width, found.height))
                 new[sha] = name, data
+            if not new and mend:
+                return self._mend(doc, mend)
             if not new:
                 raise PrdRefused("The design already has this image, so no version was saved.",
                                  "unchanged")
@@ -229,12 +235,40 @@ class Designs(Prds):
                 raise PrdRefused(f"This page keeps at most {MAX_STORED} images, those of earlier "
                                  "versions included, and that many are stored.", "full")
             text = self.text(doc, doc.latest.n)
-            for sha, (_, data) in new.items():
-                store.write(sha, data)
+            self._mend(doc, mend)
             note = "Added " + ", ".join(name for name, _ in new.values())
             note = note if len(note) <= MAX_NOTE else f"Added {len(new)} images"
-            return self._write(dataclasses.replace(doc, versions=(
-                *doc.versions, self._next(doc, text, note, by, tuple(images)))))
+            try:
+                for sha, (_, data) in new.items():
+                    store.write(sha, data)
+                return self._write(dataclasses.replace(doc, versions=(
+                    *doc.versions, self._next(doc, text, note, by, tuple(images)))))
+            except StoreError:
+                self._drop(doc, set(new) - stored)
+                raise
+
+    def _stored(self, doc: Design, sha256: str) -> bool:
+        try:
+            self.image(doc, sha256)
+        except PrdRefused:
+            return False
+        return True
+
+    def _mend(self, doc: Design, images: dict[str, bytes]) -> Design:
+        for sha, data in images.items():
+            self._store().write(sha, data)
+        if images:
+            self._hand(doc)  # the approved version may be whole again
+        return doc
+
+    def _drop(self, doc: Design, images: set[str]) -> None:
+        """Remove images that a failed attach has stored, unless its record was written after
+        all or cannot be read."""
+        with contextlib.suppress(PrdRefused, StoreError):
+            if self.get(doc.id).latest.n == doc.latest.n:
+                for sha in images:
+                    with contextlib.suppress(OSError):
+                        os.unlink(os.path.join(self._store().root, sha))
 
     def remove(self, rid: str, base: int, sha256: str, by: str) -> Design:
         """A new version without one image. Earlier versions keep it."""
@@ -271,6 +305,6 @@ class Designs(Prds):
             self.image(doc, i.sha256)[1]).decode("ascii")}
             for i in doc.versions[a.version - 1].images]
         out = {"schema": HANDED_SCHEMA, "id": doc.id, "title": doc.title, "name": doc.name,
-               "version": a.version, "sha256": a.sha256, "approved_at": a.at, "by": a.by,
+               "folder": doc.folder, "version": a.version, "sha256": a.sha256, "approved_at": a.at, "by": a.by,
                "text": self.text(doc, a.version), "images": images}
         return (json.dumps(out, sort_keys=True) + "\n").encode("ascii")
