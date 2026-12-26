@@ -43,10 +43,12 @@ long; each side drops the other's empty lines, so neither reaches Claude Code or
 The terminal's client is /opt/bp/libexec/bp-memory-mcp in the -workspace image, which reads
 its copy of the token from /secrets/workspace/memory-mcp-token (init's shared-secrets).
 
-Credentials: memory's server gets only the two store credentials (copies in this container's
-own directory, /secrets/memory-mcp: memory's Postgres password and Qdrant's key), each checked
-through /opt/bp/lib/secret at start and handed to memory only as <NAME>_FILE. It never gets
-memory's governance key: no GOVERNANCE_API_KEY, so memory starts no governance HTTP bridge
+Credentials: memory's server gets only the two store credentials and memory's audit key (copies
+in this container's own directory, /secrets/memory-mcp: memory's Postgres password, Qdrant's key,
+and the key of the audit log's fingerprints, the same value as memory's own server has), each
+checked through /opt/bp/lib/secret at start and handed to memory only as <NAME>_FILE. None of
+them reaches the terminal. memory's server here never gets memory's governance key: no
+GOVERNANCE_API_KEY, so memory starts no governance HTTP bridge
 here. No value is ever in an argv or an environment.
 
 Fixed destinations (owner ruling): the interpreter, the package, the reader and every
@@ -104,7 +106,8 @@ REFUSED = (b"HTTP/1.0 401 Unauthorized\r\nContent-Type: text/plain\r\nConnection
            b"Content-Length: 23\r\n\r\nbp-memory-mcp: refused\n")
 # (secret in SECRETS, the variable memory reads it from)
 CREDENTIALS = (("memory-pg-password", "CLAUDE_MEMORY_PG_PASSWORD"),
-               ("qdrant-api-key", "QDRANT_API_KEY"))
+               ("qdrant-api-key", "QDRANT_API_KEY"),
+               ("memory-audit-key", "BPM_AUDIT_KEY"))
 SERVER_ENV = {
     "PATH": "/usr/bin:/bin",
     "HOME": "/nonexistent",
@@ -118,7 +121,7 @@ SERVER_ENV = {
     "OLLAMA_URL": "http://ollama-relay:8180",
     "OLLAMA_HOST": "http://ollama-relay:8180",
     "RERANK_ENABLED": "false",
-    "BPM_REQUIRED_VARS": "CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
+    "BPM_REQUIRED_VARS": "CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY BPM_AUDIT_KEY "
                          "CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
     **{f"{var}_FILE": f"{SECRETS}/{name}" for name, var in CREDENTIALS},
 }

@@ -51,7 +51,8 @@ GATEWAY = REPO / "images" / "python-services" / "rootfs" / "opt" / "bp" / "libex
 PG_PASSWORD = "p" * 43
 QDRANT_KEY = "q" * 43
 GOVERNANCE_KEY = "g" * 43
-ALL_VALUES = (PG_PASSWORD, QDRANT_KEY, GOVERNANCE_KEY)
+AUDIT_KEY = "a" * 43
+ALL_VALUES = (PG_PASSWORD, QDRANT_KEY, GOVERNANCE_KEY, AUDIT_KEY)
 
 # The shipped constant lines a test copy replaces.
 SHIPPED_HELPER = 'HELPER = "/opt/bp/lib/secret"\n'
@@ -85,7 +86,7 @@ SERVER_ENV = {
     "OLLAMA_HOST": "http://ollama-relay:8180",
     "RERANK_ENABLED": "false",
     "BPM_REQUIRED_VARS": "GOVERNANCE_API_KEY CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
-                         "CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
+                         "BPM_AUDIT_KEY CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
 }
 # A start environment that tries every way to move a credential or load other code.
 HOSTILE = {
@@ -508,7 +509,8 @@ def test_setup_refuses_an_unusable_secret_before_node_runs(world, odd, value, mo
 def serve_world(world: World, **kw) -> Path:
     write_secrets(world.root, "memory", {"governance-key": GOVERNANCE_KEY,
                                          "pg-password": PG_PASSWORD,
-                                         "qdrant-api-key": QDRANT_KEY}, **kw)
+                                         "qdrant-api-key": QDRANT_KEY,
+                                         "audit-key": AUDIT_KEY}, **kw)
     return world.copy(SERVE, MEMORY_SECRETS)
 
 
@@ -528,11 +530,12 @@ def test_launcher_starts_the_server_with_files_constants_and_stdin_dev_null(worl
     assert call["env"] == {**SERVER_ENV,
                            "GOVERNANCE_API_KEY_FILE": str(own / "governance-key"),
                            "CLAUDE_MEMORY_PG_PASSWORD_FILE": str(own / "pg-password"),
-                           "QDRANT_API_KEY_FILE": str(own / "qdrant-api-key")}
+                           "QDRANT_API_KEY_FILE": str(own / "qdrant-api-key"),
+                           "BPM_AUDIT_KEY_FILE": str(own / "audit-key")}
     no_value_in(proc.stdout, proc.stderr, json.dumps(call["env"]).replace(str(world.root), ""))
 
 
-@pytest.mark.parametrize("odd", ["governance-key", "pg-password", "qdrant-api-key"])
+@pytest.mark.parametrize("odd", ["governance-key", "pg-password", "qdrant-api-key", "audit-key"])
 @pytest.mark.parametrize("mode, value, reason", [
     (0o440, "changeme", "placeholder"),
     (0o660, None, "mode 0660"),
@@ -540,7 +543,7 @@ def test_launcher_starts_the_server_with_files_constants_and_stdin_dev_null(worl
 ])
 def test_launcher_refuses_an_unusable_secret_before_node_runs(world, odd, mode, value, reason):
     files = {"governance-key": GOVERNANCE_KEY, "pg-password": PG_PASSWORD,
-             "qdrant-api-key": QDRANT_KEY}
+             "qdrant-api-key": QDRANT_KEY, "audit-key": AUDIT_KEY}
     if value is not None:
         files[odd] = value
     write_secrets(world.root, "memory", files, odd=odd, odd_mode=mode)
@@ -600,7 +603,8 @@ def memory_http():
 def check_world(world: World, port: int, **kw) -> Path:
     write_secrets(world.root, "memory", {"governance-key": GOVERNANCE_KEY,
                                          "pg-password": PG_PASSWORD,
-                                         "qdrant-api-key": QDRANT_KEY}, **kw)
+                                         "qdrant-api-key": QDRANT_KEY,
+                                         "audit-key": AUDIT_KEY}, **kw)
     return world.copy(CHECK, MEMORY_SECRETS, port=port)
 
 
@@ -697,8 +701,10 @@ def test_no_script_reads_a_variable_that_could_choose_where_a_credential_goes():
     assert SETUP.read_text().count(SETUP_SECRETS) == 1
     for script in (SERVE, CHECK):
         assert script.read_text().count(MEMORY_SECRETS) == 1, script.name
-    # The setup never holds the governance key; nothing reads another container's directory.
+    # The setup never holds the governance key or the audit key (it writes no audit entry);
+    # nothing reads another container's directory.
     assert "governance-key" not in SETUP.read_text()
+    assert "audit-key" not in SETUP.read_text()
     for script in (SETUP, SERVE, CHECK, RUN):
         text = script.read_text()
         for other in ("/secrets/qdrant", "/secrets/postgres", "/secrets/firststart"):
