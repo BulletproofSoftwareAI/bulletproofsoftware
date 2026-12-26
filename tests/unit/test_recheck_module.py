@@ -315,3 +315,21 @@ def test_a_project_s_very_long_hook_does_not_hold_up_the_list(tmp_path, hook, na
     assert hook_list(tmp_path, {"project": {"PreToolUse": [group]}}, tool="mcp__" + "a" * 40) == [
         f"the project's settings (PreToolUse {name})"]
     assert time.monotonic() - began < 2
+
+
+def test_many_slow_matchers_together_do_not_hold_up_the_list(tmp_path):
+    groups = [pre_tool_use(f"{n}.sh", matcher=r"(\w+)+!")["PreToolUse"][0] for n in range(60)]
+    began = time.monotonic()
+    found = hook_list(tmp_path, {"project": {"PreToolUse": groups}}, tool="mcp__" + "a" * 40)
+    assert time.monotonic() - began < 3
+    assert len(found) == 6 and found[-1] == "and 55 more"
+
+
+@pytest.mark.parametrize("matcher", ["(" * 3000 + ")" * 3000, "a{99999999999999999999}"],
+                         ids=["nested", "count"])
+def test_a_matcher_that_cannot_be_compiled_does_not_end_the_list(tmp_path, matcher):
+    hooks = pre_tool_use("odd.sh", matcher=matcher)["PreToolUse"]
+    hooks += pre_tool_use("tidy.sh")["PreToolUse"]
+    assert hook_list(tmp_path, {"project": {"PreToolUse": hooks}}, tool="Bash") == [
+        "the project's settings (PreToolUse odd.sh)",
+        "the project's settings (PreToolUse tidy.sh)"]
