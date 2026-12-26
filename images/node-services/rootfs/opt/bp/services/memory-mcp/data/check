@@ -6,8 +6,8 @@ of reason on stdout. It exercises the service, not a port (F3):
   1. a connection to ENDPOINT that opens with a wrong token (random, of the stack key's
      shape) gets memory-mcp-serve's one refusal and is closed: the token gate is on;
   2. a connection that opens with no preface at all (an HTTP request) gets the same refusal;
-  3. the three secrets memory-mcp holds (its token, and its copies of memory's Postgres
-     password and Qdrant's key) are usable through /opt/bp/lib/secret.
+  3. the four secrets memory-mcp holds (its token, and its copies of memory's Postgres
+     password, Qdrant's key and memory's audit key) are usable through /opt/bp/lib/secret.
 No value is printed or sent: the check never sends the real token, so it starts no memory
 server (a session is the terminal's, and starting one takes longer than the gateway's 4 s).
 
@@ -30,7 +30,7 @@ SERVICE = "memory-mcp"
 ENDPOINT = ("127.0.0.1", 5682)
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 HELPER_ENV = {"PATH": "/usr/bin:/bin"}
-HELD = ("token", "memory-pg-password", "qdrant-api-key")
+HELD = ("token", "memory-pg-password", "qdrant-api-key", "memory-audit-key")
 REFUSAL = b"bp-memory-mcp: refused\n"
 
 

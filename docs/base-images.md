@@ -1289,7 +1289,7 @@ pycparser, and setuptools, wheel and packaging for the build, removed afterwards
 build also checks the staged source against the digest in the plugin's `bpc.lock`, so the image
 installs exactly what the plugin's launcher would fetch. The final stage copies it to
 `/opt/bp/compliance/venv`, links `/usr/local/bin/bpc` to it and runs `bpc dossier --help`
-(v0.3.0 has no `--version`; the build script checks the installed version against the tag). The
+(v0.4.0 has no `--version`; the build script checks the installed version against the tag). The
 script removes `bpcd` from this venv: it cannot start without the server's packages.
 
 A newer compliance release needs these changes together:

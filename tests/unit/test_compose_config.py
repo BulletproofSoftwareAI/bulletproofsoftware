@@ -2546,20 +2546,25 @@ def test_memory_s_postgres_password_is_generated_in_its_own_directory():
 
 def test_memory_holds_its_own_secrets_and_the_setup_only_copies():
     """Task 2.2, M4, M6 and M9 (the server's rows): memory's directory (group 7009) holds its
-    Postgres password and its governance key, both generated there, and init's copy of
-    Qdrant's key; memory-setup's own directory (group 7017, the conductor's allocation) holds
+    Postgres password, its governance key and its audit key, all generated there, and init's
+    copy of Qdrant's key; memory-setup's own directory (group 7017, the conductor's allocation) holds
     only copies of the Postgres password and Qdrant's key. The governance key is copied
-    nowhere, so the setup never holds it. Each container mounts only its own directory and
+    nowhere, and the audit key only to the two other programs that write memory's audit log
+    (memory-dashboard and memory-mcp), so the setup holds neither. Each container mounts only its own directory and
     adds only its own group; init adds both."""
     groups = dict(read_table("secret-groups"))
     assert (groups["memory"], groups["memory-setup"]) == ("7009", "7017")
     assert [r for r in read_table("secrets") if r[0] == "memory"] == [
-        ["memory", "pg-password"], ["memory", "governance-key"]]
+        ["memory", "pg-password"], ["memory", "governance-key"], ["memory", "audit-key"]]
     shared = read_table("shared-secrets")
     assert [r for r in shared if r[2] == "memory"] == [["qdrant", "api-key", "memory"]]
     assert [r for r in shared if r[2] == "memory-setup"] == [
         ["memory", "pg-password", "memory-setup"], ["qdrant", "api-key", "memory-setup"]]
     assert not [r for r in shared if r[:2] == ["memory", "governance-key"]]
+    # Every writer of the audit log needs the same key, and nobody else holds it: not the
+    # terminal, whose agent could otherwise test guesses of a deleted text.
+    assert [r[2] for r in shared if r[:2] == ["memory", "audit-key"]] == ["memory-dashboard",
+                                                                          "memory-mcp"]
     assert {"7009", "7017"} <= set(services(base())["init"]["group_add"])
     for name in ("memory", "memory-setup"):
         spec = services(base())[name]
@@ -2571,7 +2576,7 @@ def test_memory_holds_its_own_secrets_and_the_setup_only_copies():
 def test_memory_dashboard_holds_its_own_secrets_and_only_read_credentials():
     """Task 2.2, M8 and M9: the dashboard's directory (group 7010, the allocation table's)
     holds its session secret and its read token, both generated there; init's copy of role
-    memory's Postgres password (both its pools); and the read-only Qdrant token first start
+    memory's Postgres password (both its pools) and of memory's audit key; and the read-only Qdrant token first start
     derives for it (global read access), never Qdrant's key: in the stack the dashboard only
     reads. Its read token is copied to bphome only; memory's governance key never reaches
     it. It mounts only its own directory and adds only its own group; init adds it too."""
@@ -2581,7 +2586,7 @@ def test_memory_dashboard_holds_its_own_secrets_and_only_read_credentials():
         ["memory-dashboard", "session-secret"], ["memory-dashboard", "read-token"]]
     shared = read_table("shared-secrets")
     assert [r for r in shared if r[2] == "memory-dashboard"] == [
-        ["memory", "pg-password", "memory-dashboard"]]
+        ["memory", "pg-password", "memory-dashboard"], ["memory", "audit-key", "memory-dashboard"]]
     assert [r for r in shared if r[0] == "memory-dashboard"] == [
         ["memory-dashboard", "read-token", "bphome"]]
     assert ["memory-dashboard", "qdrant-token"] in read_table("derived-secrets")
