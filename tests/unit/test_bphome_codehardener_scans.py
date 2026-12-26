@@ -783,7 +783,10 @@ def test_reading_in_parts_stops_when_code_hardener_is_busy(site, api, monkeypatc
         return real(method, target, auth, body)
 
     monkeypatch.setattr(api, "handle", handle)
-    assert "too many requests" in words(site.get()) and len(asked) == 3
+    html = site.get()
+    assert "too many requests" in words(html) and len(asked) == 3
+    assert [sid for sid in ids[:10] if f"?scan={sid}" in html] == ids[:2]
+    assert "This list is not complete: 8 scans on this page" in words(html)
 
 
 def test_a_scan_too_large_to_read_still_lists_its_findings(site, api, monkeypatch):
@@ -1017,6 +1020,7 @@ def test_a_list_of_which_nothing_came_in_time_says_so(site, api, monkeypatch):
     monkeypatch.setattr(site.module, "LIST_S", 0.4, raising=False)
     page = words(site.get())
     assert "The list of scans cannot be read" in page and "within 0.4 s" in page
+    assert "too large to read at once" in page
 
 
 def test_the_limits_of_a_page_stay_below_the_script_s():
@@ -1024,3 +1028,76 @@ def test_the_limits_of_a_page_stay_below_the_script_s():
     js = (REPO_ROOT / "home/bphome/static/codehardener.js").read_text()
     assert module.LIST_S <= 10
     assert 2 * module.CALL_S * 1000 < int(re.search(r"var ANSWER = (\d+);", js).group(1))
+
+
+def parts_answer(site, api, monkeypatch, answers: dict) -> list[str]:
+    """A list too large as a whole, whose parts of two (by page, 1 to 5; 0 for every one)
+    answer as given: (status, body), or a number of seconds to wait first."""
+    ids = slow_list(site, api, monkeypatch, 0)
+    real = api.handle
+
+    def handle(method, target, auth, body):
+        m = re.fullmatch(r"/api/v1/scans\?page=(\d+)&limit=2", target)
+        answer = answers.get(int(m.group(1)), answers.get(0)) if m else None
+        if isinstance(answer, tuple):
+            return answer
+        time.sleep(answer or 0)
+        return real(method, target, auth, body)
+
+    monkeypatch.setattr(api, "handle", handle)
+    return ids
+
+
+@pytest.mark.parametrize("answer, why", [
+    ((503, error("X", "no")), "HTTP 503"), ((429, error("X", "no")), "too many requests"),
+    (1.0, "no answer within 0.4 s")], ids=["503", "429", "slow"])
+def test_a_part_that_fails_does_not_hide_the_scans_already_read(site, api, monkeypatch, answer,
+                                                                why):
+    ids = parts_answer(site, api, monkeypatch, {5: answer})
+    monkeypatch.setattr(site.module, "CALL_S", 0.4)
+    html = site.get()
+    assert [sid for sid in ids[:10] if f"?scan={sid}" in html] == ids[:8]
+    page = words(html)
+    assert "This list is not complete: 2 scans on this page" in page and why in page
+    assert "cannot be read" not in page and "Page 1 of 2" in page
+
+
+def test_the_parts_after_one_that_failed_are_still_asked_for(site, api, monkeypatch):
+    ids = parts_answer(site, api, monkeypatch, {1: (500, error("X", "no"))})
+    html = site.get()
+    assert [sid for sid in ids[:10] if f"?scan={sid}" in html] == ids[2:10]
+    assert "2 scans on this page" in words(html) and "HTTP 500" in words(html)
+
+
+def test_a_key_refused_between_two_parts_reads_as_a_refused_key(site, api, monkeypatch):
+    ids = parts_answer(site, api, monkeypatch, {3: (401, error("UNAUTHORIZED", "no"))})
+    html = site.get()
+    assert "The list of scans cannot be read" in words(html)
+    assert "refused the home app's key" in words(html) and f"?scan={ids[0]}" not in html
+
+
+def test_when_every_part_fails_the_list_cannot_be_read(site, api, monkeypatch):
+    parts_answer(site, api, monkeypatch, {0: (503, error("X", "no"))})
+    page = words(site.get())
+    assert "The list of scans cannot be read" in page and "HTTP 503" in page
+    assert "too large to read at once" in page and "not complete" not in page
+
+
+def test_many_slow_parts_stay_within_the_limit_of_the_list(site, api, monkeypatch):
+    parts_answer(site, api, monkeypatch, {0: 0.8})
+    monkeypatch.setattr(site.module, "CALL_S", 0.4)
+    monkeypatch.setattr(site.module, "LIST_S", 1.0)
+    began = time.monotonic()
+    page = words(site.get())
+    assert time.monotonic() - began < 1.7   # five parts of 0.4 s are 2 s
+    assert "The list of scans cannot be read" in page
+    assert "within 1 s" in page and "within 0.4 s" in page
+
+
+def test_time_that_runs_out_among_scans_too_large_says_both(site, api, monkeypatch):
+    ids = slow_list(site, api, monkeypatch, 0.4)
+    monkeypatch.setattr(site.module, "ANSWER_LIMIT", len(json.dumps(api.scans[ids[0]])) // 2)
+    monkeypatch.setattr(site.module, "LIST_S", 1.6)
+    page = words(site.get())
+    assert "The list of scans cannot be read" in page and "within 1.6 s" in page
+    assert "2 scans are too large to show" in page

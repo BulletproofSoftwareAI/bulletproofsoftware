@@ -467,20 +467,27 @@ def scan_row(item: dict, secrets) -> dict:
 async def scans_in_parts(client: Client, page: int, whole: Trouble, until: float) -> dict:
     """A page of the list whose answer was too large (``whole``): the same scans in parts of
     SCANS_A_PART, and those of a part too large again one by one. One after the other, so one
-    answer at a time is in memory. It stops at ``until`` (the event loop's time) with what it
-    has. {"data", "meta", "left_out", "late"}: how many were too large, and whether time ran
-    out; "missing" is then how many were not asked for or not answered, 0 when not known."""
+    answer at a time is in memory. A part that fails for now is left out and the next one is
+    asked for, but after a 429 no more are; any other trouble, a refused key say, is the whole
+    list's. It stops at ``until`` (the event loop's time). {"data", "meta", "left_out",
+    "missing", "cause"}: how many were too large, how many were not read for another reason (0
+    when not known), and that reason, "" when there is none. Trouble when no scan was read."""
     first, rows, total, left_out = (page - 1) * SCANS_A_PAGE, {}, None, 0
-    late = False
+    late, failed = False, None
 
     async def part(at: int, size: int) -> bool:
-        nonlocal total
+        """False for a part too large to read."""
+        nonlocal total, failed
         try:
             doc = await client.get(SCANS, page=at // size + 1, limit=size)
         except Trouble as exc:
-            if not exc.large:
+            if exc.passing:
+                failed = failed or exc
+                if exc.busy:
+                    raise
+            elif not exc.large:
                 raise
-            return False
+            return not exc.large
         meta = doc.get("meta")
         total = number(meta.get("total")) if isinstance(meta, dict) else total
         # By id: a scan that starts meanwhile moves the others down by one.
@@ -498,10 +505,21 @@ async def scans_in_parts(client: Client, page: int, whole: Trouble, until: float
                             left_out += not await part(one, 1)
     except TimeoutError:
         late = True
+    except Trouble as exc:
+        if not exc.busy:
+            raise
+    causes = [f"not all of it arrived within {LIST_S:g} s"] if late else []
+    if failed:
+        causes.append(failed.line.removeprefix(f"{LIGHT}: "))
     if not rows:
-        raise out_of_time(SCANS, LIST_S) if late else whole
+        if not causes:
+            raise whole
+        if left_out:
+            causes.insert(0, f"{plural(left_out, 'scan is', 'scans are')} too large to show")
+        raise Trouble(f"{LIGHT}: the list is too large to read at once, and no scan could be read "
+                      f"in parts: {'; '.join(causes)}", passing=True)
     here = min(SCANS_A_PAGE, max(0, (total or 0) - first))
-    return {"data": list(rows.values()), "left_out": left_out, "late": late,
+    return {"data": list(rows.values()), "left_out": left_out, "cause": "; ".join(causes),
             "missing": max(0, here - len(rows) - left_out),
             "meta": {"totalPages": -(-(total or 0) // SCANS_A_PAGE)}}
 
@@ -550,8 +568,8 @@ async def index_view(client: Client, query, project: str, kind: str) -> dict:
                             f"{TOO_LARGE_FIX}." if left_out else "",
                 "late": f"This list is not complete: "
                         f"{plural(missing, 'scan', 'scans') if missing else 'some scans'} on this "
-                        f"page did not arrive within {LIST_S:g} s. Open the page again to ask for "
-                        "them." if doc.get("late") else "",
+                        f"page could not be read ({doc['cause']}). Open the page again in a "
+                        "minute to ask for them." if doc.get("cause") else "",
                 "pages": paged(doc.get("meta"), page, lambda n: f"{PAGE}?page={n}")}
 
     choices, listed = await asyncio.gather(
