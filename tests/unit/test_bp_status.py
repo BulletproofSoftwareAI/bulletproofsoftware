@@ -147,15 +147,15 @@ def test_the_live_collector_is_the_one_the_app_serves_with(secrets_dir, monkeypa
     assert isinstance(collector, Collector) and len(made) == 1
     assert isinstance(made[0][0], SecretStore)
     assert [s.key for s in collector.sources] == [s.key for s in real(*made[0])]
-    # Every light of the page is filled; pull request 39's outcomes source fills the
-    # System view's panel, not a light, and the band's summary (M4 slice S8) an entry of its
-    # own (probes.py: "Three sources fill no light"; the Memory panel's is not passed here).
+    # Every light of the page is filled; the outcomes and cost sources fill
+    # panels, not a light, and the band's summary (M4 slice S8) an entry of its
+    # own (probes.py: "Four sources fill no light"; the Memory panel's is not passed here).
     filled = [light for s in collector.sources for light in s.lights]
     names = {spec.name for spec in lights_module.LIGHTS}
     assert sorted(light for light in filled if light in names) == sorted(names)
-    from bphome import outcomes, project
+    from bphome import economics, outcomes, project
     assert sorted(light for light in filled if light not in names) == sorted(
-        [project.BAND_ENTRY, outcomes.KEY])
+        [project.BAND_ENTRY, economics.KEY, outcomes.KEY])
     source = (REPO_ROOT / "home" / "bphome" / "app.py").read_text()
     # Since pull request 39 the app also hands default_sources its panels' caches (and Code
     # hardener's and, since C5.3, AgentXDR's view their caches); the lights' sources are the same with or without them
@@ -163,7 +163,7 @@ def test_the_live_collector_is_the_one_the_app_serves_with(secrets_dir, monkeypa
     assert ("collector = Collector(default_sources(store, project, outcomes=outcomes, "
             "memory=memory_cache,\n                                          "
             "codehardener=codehardener, agentxdr=agentxdr,\n"
-            "                                          history=history),") in source
+            "                                          history=history, costs=costs),") in source
     assert "return Collector(default_sources(store, ProjectCache()), store)" in (
         REPO_ROOT / "home" / "bphome" / "status.py").read_text()
     assert 'SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))' in source

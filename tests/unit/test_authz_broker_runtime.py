@@ -406,6 +406,12 @@ def test_launcher_builds_the_broker_from_init_s_secrets(fake_root, secret_helper
         assert value not in proc.stdout + proc.stderr
 
 
+def test_launcher_pins_admin_writes_off_when_nothing_sets_them(fake_root, secret_helper):
+    proc = run_serve(fake_root, secret_helper())
+    assert proc.returncode == 0, proc.stderr
+    assert fake_run(proc)["admin_writes"] == "0"
+
+
 def test_launcher_publishes_the_node_id_and_seeds_the_policy_once(fake_root, secret_helper):
     data = fake_root.parent / "data"
     assert run_serve(fake_root, secret_helper()).returncode == 0

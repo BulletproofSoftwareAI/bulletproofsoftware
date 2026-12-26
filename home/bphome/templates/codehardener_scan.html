@@ -1,0 +1,85 @@
+{# One scan (codehardener_scans.scan_view): the step it is in, its result or why it failed, its
+   tools and its findings. While it is not over, codehardener.js asks for this page again and
+   puts the new #scan-live in place of the old; without the script the Refresh link does it.
+   All text from the scan is untrusted: autoescaped, never a class or a request. #}
+{% extends "base.html" %}
+{% block head %}<script src="/static/codehardener.js" defer></script>{% endblock %}
+{% block main %}
+<p class="crumb"><a href="/codehardener">All scans</a></p>
+<p class="vh" role="status" id="scan-said"></p>
+<div id="scan-live" data-active="{{ 'true' if s.active else 'false' }}" data-busy="{{ 'true' if s.busy else 'false' }}" data-said="{{ s.project }}: {{ s.status }}">
+<div class="live stale" data-state="amber" id="scan-stale" hidden><p class="fix"></p></div>
+{% if s.unread %}
+<section class="panel" data-panel="ch-scan" aria-labelledby="scan-title">
+<header><h2 id="scan-title">Scan result too large to show</h2></header>
+<div class="live" data-state="amber"><p class="reason">{{ s.unread.line }}. Its status, score and tools are not shown; its findings are asked for page by page, below.</p><p class="fix">{{ s.unread.fix }}.</p></div>
+</section>
+{% else %}
+<section class="panel" data-panel="ch-scan" aria-labelledby="scan-title">
+<header><h2 id="scan-title">{{ s.project }}</h2><span class="tag" data-kind="{{ s.look }}">{{ s.status }}</span></header>
+<p class="cap">{{ s.kind }} scan, started {{ s.when }}{% if s.branch %}, branch {{ s.branch }}{% endif %}{% if s.commit %}, commit <code>{{ s.commit }}</code>{% endif %}</p>
+<ol class="stages">
+{% for step in s.steps %}
+<li data-step="{{ step.state }}"{% if step.state == "current" %} aria-current="step"{% endif %}><b>{{ step.name }}</b><span>{{ step.note }}</span></li>
+{% endfor %}
+</ol>
+{% if s.active %}
+<p class="hint">Code hardener reports the step, not how much is left. This page refreshes itself. <a id="scan-refresh" href="{{ s.here }}">Refresh now</a></p>
+{% if s.late %}
+<div class="live" data-state="amber"><p class="reason">{{ s.late.line }}</p><p class="fix">{{ s.late.fix }}</p></div>
+{% endif %}
+{% endif %}
+{% if s.failure %}
+<div class="live failure" data-state="red"><p class="reason">{{ s.failure.line }}</p><p class="fix">{{ s.failure.fix }}.</p>
+{% if s.failure.said %}<p class="cap">Code hardener's own message:</p><pre class="said">{{ s.failure.said.text }}</pre>{% endif %}
+</div>
+{% elif s.over %}
+<dl class="figures">
+<div><dt>Quality score</dt><dd><b>{{ s.score }}</b>{% if s.level %} <span>{{ s.level }}</span>{% endif %}</dd></div>
+<div><dt>Findings</dt><dd><b>{{ s.found }}</b></dd></div>
+{% if s.tools %}<div><dt>Tools</dt><dd><b>{{ s.tools.line }}</b></dd></div>{% endif %}
+</dl>
+{% if s.capped %}<p class="cap">{{ s.capped }}</p>{% endif %}
+{% endif %}
+{% if not s.active %}
+<form method="post" action="/codehardener/scan" class="again"><input type="hidden" name="csrf" value="{{ scan_token }}"><input type="hidden" name="project" value="{{ s.project_id }}"><input type="hidden" name="kind" value="{{ s.kind_key }}"><button type="submit" class="action">Scan again</button></form>
+{% endif %}
+{% if s.tools %}
+<details class="more tools"{% if s.tools.failed %} open{% endif %}><summary>What each tool did</summary>
+<ul class="ledger">
+{% for tool in s.tools.rows %}
+<li><span class="tag" data-kind="{{ {'success': 'ok', 'error': 'fail'}.get(tool.status, 'off') }}">{{ tool.word }}</span><div><strong>{{ tool.name }}</strong><p class="cap">{{ tool.note }}</p></div></li>
+{% endfor %}
+</ul>
+</details>
+{% endif %}
+</section>
+{% endif %}
+{% if s.findings or s.findings_trouble %}
+<section class="panel findings" data-panel="ch-findings" aria-labelledby="findings-title">
+<header><h2 id="findings-title">Findings</h2></header>
+<nav class="filter" aria-label="Filter the findings by severity">
+<ul>
+{% for f in s.filters %}
+<li><a href="{{ f.href }}" data-kind="{{ f.kind }}"{% if f.current %} aria-current="true"{% endif %}>{% if f.count is none %}<b class="uncounted">{{ s.uncounted }}</b>{% else %}<b>{{ f.count }}</b>{% endif %}<span>{{ f.label }}</span></a></li>
+{% endfor %}
+</ul>
+</nav>
+{% if s.status_filter == "all" and not s.unread %}<p class="hint">The numbers count open findings only. The list below also has the closed ones.</p>{% endif %}
+<p class="which"><span>Show</span> <a href="{{ s.open_href }}"{% if s.status_filter == "open" %} aria-current="true"{% endif %}>Open findings</a> <a href="{{ s.all_href }}"{% if s.status_filter == "all" %} aria-current="true"{% endif %}>Open and closed</a>{% if s.severity %} <a href="{{ s.every_href }}">Every severity</a>{% endif %}</p>
+{% if s.findings_trouble %}
+<div class="live"><p class="reason">The findings cannot be read. {{ s.findings_trouble.line }}</p><p class="fix">{% if s.busy %}This page asks again by itself. {% endif %}Fix: {{ s.findings_trouble.fix }}</p></div>
+{% elif s.findings.rows %}
+<ul class="ledger">
+{% for f in s.findings.rows %}
+<li class="finding"><span class="tag" data-kind="{{ f.kind }}">{{ f.severity }}</span><div><a href="{{ f.href }}">{{ f.title }}</a><p class="cap">{% if f.place %}<span class="place">{{ f.place }}</span>{% else %}No file{% endif %}, found by {{ f.tool }}</p></div>{% if f.status %}<p class="found">{{ f.status }}</p>{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<p>{% if s.findings.total %}There is no finding on this page.{% elif s.unread %}Code hardener lists no finding here.{% elif not s.over %}The scan did not finish, so its findings are not measured.{% elif not s.measured %}The findings of this scan were not measured: no tool finished, or Code hardener gave no count.{% elif s.severity %}No {{ "open " if s.status_filter == "open" }}finding of this severity.{% elif s.status_filter == "open" %}No open finding. The tools that ran found nothing that is still open.{% else %}No finding.{% endif %}</p>
+{% endif %}
+{% if s.findings %}{% set pages = s.findings.pages %}{% set pages_of = "Pages of findings" %}{% include "codehardener_pages.html" %}{% endif %}
+</section>
+{% endif %}
+</div>
+{% endblock %}

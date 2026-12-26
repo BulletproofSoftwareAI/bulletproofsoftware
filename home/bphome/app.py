@@ -4,7 +4,9 @@ setup-only gate of Task 3.1 (/setup, /auth/check and /auth/ready; gate.py), sinc
 sign-in (/login and /logout, and a session for every page) and since Task 3.3 the setup
 form on /setup.
 
-Every page renders from the collector's cache and never waits on a source. A
+Every page renders from the collector's cache and never waits on a source, but the Code
+hardener view: its projects, scans and findings are asked for while it is made, each request cut
+off after 3 s (codehardener_scans.py). A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
 with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
@@ -17,11 +19,13 @@ health document, or that it is not installed or not reachable, from the same cac
 (agentxdr.py, C5.3). The /memory, /compliance and /docs views frame
 each component's own pages (W12, FRAMES and templates/frame.html), or, when the component's
 tool is not installed (FRAME_LIGHTS), say so with the one command that adds it and frame
-nothing. Every other panel and navigation view says truthfully that
-it is not installed (or, for Activity, not connected) in this build. Every route answers GET and HEAD
+nothing. The Economics view and panel show the cost events metrics-engine recorded and the
+current run's own figures (economics.py), and the activity feed, on the overview and the
+System view, the records this app reads (activity.py); what is not measured or not connected
+says so. No page shows sample data. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly the paths of
-FORM_METHODS take a form post. Pages carry no inline script and no style of their own, and every
-value from a source is escaped by Jinja2's autoescape.
+gate.FORM_PATHS take a form post. Pages carry no inline script and no style of their own, and
+every value from a source is escaped by Jinja2's autoescape.
 
 The PRD page (/prd; docs/design/prd-tool.md, prd.py, prdpage.py) writes, imports, compares and
 approves product requirements documents. They live in this app's data directory; an approved
@@ -103,7 +107,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
 from . import approvals as approvals_module
-from . import audit, csrf, designpage, identity, ollama, prdpage, setupform, shares, totp
+from . import codehardener_scans as ch_scans
+from . import (audit, csrf, designpage, identity, ollama, prdpage, setupform, shares,
+               totp)
+from . import activity, economics
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
@@ -117,11 +124,12 @@ from .agentxdr import panel_view as agentxdr_view
 from .codehardener import LIGHT as CODEHARDENER_LIGHT
 from .codehardener import CodeHardenerCache
 from .codehardener import panel_view as codehardener_view
-from .collector import Collector, ProbeError
+from .collector import STATES, Collector, ProbeError
 from .design import Designs
 from .gate import (AUTH_CHECK, AUTH_COMPLIANCE, AUTH_DOCS_PORTAL, AUTH_IDENTITY, AUTH_READY, DECIDE_PATH, LOGIN_PATH,
                    DESIGN_DECIDE_PATH, DESIGN_IMAGES_PATH, DESIGN_SAVE_PATH, LOGOUT_PATH,
-                   PRD_APPROVE_PATH, PRD_SAVE_PATH, SETUP_PATH, Access, Gate, GateMiddleware)
+                   PRD_APPROVE_PATH, PRD_SAVE_PATH, SCAN_PATH, SETUP_PATH, Access, Gate,
+                   GateMiddleware)
 from .lights import ABSENT, BY_NAME, LIGHTS, WORDS, absent_view, add_view, reason_fix
 from .memory import HOST as MEMORY_LIGHT
 from .memory import MemoryCache
@@ -138,6 +146,8 @@ from .sessions import Sessions
 from .store import AlreadySetUp, Store, StoreError
 
 STALE_AFTER_S = 30
+# The lights whose version is the program's own, not the release of the suite's image.
+OWN_VERSIONS = frozenset({"postgres", AGENTXDR_LIGHT})
 # The collector that refreshes the lights runs in this app, in bphome's container.
 STALE_FIX = ("This light has not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
@@ -149,7 +159,8 @@ FORM_METHODS = {SETUP_PATH: ("GET", "HEAD", "POST"), LOGIN_PATH: ("GET", "HEAD",
                 LOGOUT_PATH: ("POST",), DECIDE_PATH: ("POST",),
                 PRD_SAVE_PATH: ("POST",), PRD_APPROVE_PATH: ("POST",),
                 DESIGN_SAVE_PATH: ("POST",), DESIGN_IMAGES_PATH: ("POST",),
-                DESIGN_DECIDE_PATH: ("POST",)}
+                DESIGN_DECIDE_PATH: ("POST",),
+                SCAN_PATH: ("GET", "HEAD", "POST")}
 # form-action 'self' since Task 3.2 (spec D14): the forms post to this origin, nowhere else.
 CSP = "default-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'"
 STATIC_DIR = Path(__file__).with_name("static")
@@ -206,22 +217,15 @@ FRAMES = {"/memory": "/memory/", "/compliance": "/compliance/", "/docs": "/docs/
 # installed (lights.ABSENT) gets its add line in place of the frame, never a frame of a
 # route with nothing behind it.
 FRAME_LIGHTS = {"/memory": MEMORY_LIGHT, "/compliance": "compliance", "/docs": "docs-portal"}
-# The tools still to come, mocked up (the owner's ruling W24: "Future developed tools should
-# also be mocked up. That is what a Demo is"): each view's own template, with fictional sample
-# data and the PREVIEW label; static, it reads from no service and acts on nothing.
-PREVIEW = "Preview · sample data"
-PREVIEWS = {"/economics": "economics.html"}
-# The overview's panels that are mocked up the same way, each its own template.
-PANEL_PREVIEWS = {"activity": "preview_activity.html",
-                  "economics": "preview_economics.html"}
+# The Economics view: recorded token use and its API-equivalent value (economics.py).
+ECONOMICS_PATH = "/economics"
 # The Code hardener view (the owner's ruling, 2026-11-30): Code Hardener's own summary, read by
 # codehardener.py; its overview panel is templates/codehardener_panel.html.
 CODEHARDENER_PATH = "/codehardener"
 
 # The overview's panels other than System: (key, heading, word, what appears here, grid
 # span). The spans are the mockup's 12-column layout; since C5.3 the third and fourth rows
-# are three c4 panels each, AgentXDR beside Code hardener. A panel in PANEL_PREVIEWS shows its
-# sample data under the PREVIEW label, and its line says what it will hold.
+# are three c4 panels each, AgentXDR beside Code hardener.
 # The Memory panel of an app made without memory's reader (tests; serve() always passes one).
 MEMORY_UNREAD = "Not read by this page"
 # A live panel (Task 2.10) shows its service's light from the same cache, in full, with
@@ -237,8 +241,9 @@ MEMORY_UNREAD = "Not read by this page"
 # into with the broker's own token, so this app holds no broker token and reads no feed.
 LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance", "authz": "authz-broker"}
 AUTHZ_GAP = ("Open shows the broker's console, read-only: sign in there with the broker's "
-             "read-only console token (auditor). Every change stays on authz-broker-admin in "
-             "the broker's container.")
+             "read-only console token (auditor), printed by docker compose exec -T "
+             "authz-broker /opt/bp/lib/secret authz-broker console-token. Every change stays "
+             "on authz-broker-admin in the broker's container.")
 DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
             "portal can hand them to this page.")
 COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
@@ -248,8 +253,7 @@ PANELS = (
     ("needs-you", "Needs you", "Nothing waits on you",
      "A governance approval appears here as soon as the workspace asks for one, and stays "
      "until it is answered or expires.", "c5"),
-    ("activity", "Activity", PREVIEW,
-     "Will list what every part of BPS.ai did, latest first.", "c7"),
+    ("activity", "Activity", None, "What the parts of BPS.ai did, newest first.", "c7"),
     ("memory", "Memory", MEMORY_UNREAD,
      "Totals, today's additions and recent decisions appear here once this page can read "
      "memory's dashboard.", "c4"),
@@ -262,8 +266,8 @@ PANELS = (
     ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
     ("docs", "Documentation", None, DOCS_GAP, "c4"),
     ("authz", "Agent authorization", None, AUTHZ_GAP, "c4"),
-    ("economics", "Economics", PREVIEW,
-     "Will show the value figure for this month and its trend.", "c4"),
+    ("economics", "Economics", None,
+     "Recorded token use and its API-equivalent value, from metrics-engine.", "c4"),
 )
 # The band without a run (Task 1.8): what makes one appear. The line names the file the
 # conductor writes, which a run started in the Terminal creates.
@@ -274,7 +278,7 @@ BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project
 # and refuses to be framed (frame-ancestors 'none'), so it opens on its own.
 OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codehardener",
          "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
-         "system": "/system", "activity": "/system#event-router", "authz": "/authz/console/"}
+         "system": "/system", "activity": "/system#activity", "authz": "/authz/console/"}
 
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
@@ -398,6 +402,14 @@ def when(t: float | None) -> str:
     return time.strftime("%Y-%m-%d %H:%M:%S UTC", time.gmtime(t))
 
 
+def version_words(name: str, version: str | None) -> str:
+    """The version a light's last answer named. A service of the suite names the release its
+    image was built as (its gateway reads /opt/bp/etc/version); others name their own."""
+    if version is None:
+        return "Version not measured"
+    return f"{'Version' if name in OWN_VERSIONS else 'Release'} {version}"
+
+
 def view(collector: Collector, now: float) -> list[dict]:
     """Each light as the page shows it, computed now from the cache. A tool's light that is
     not installed carries ``add``, the line that adds the tool (lights.add_view), and no
@@ -407,7 +419,7 @@ def view(collector: Collector, now: float) -> list[dict]:
     for spec in LIGHTS:
         entry = collector.entries.get(spec.name)
         light = {"name": spec.name, "label": spec.label, "checked": None, "last_good": None,
-                 "fix": None, "add": None}
+                 "fix": None, "add": None, "version": None}
         if entry is None:
             light.update(state="checking", reason=f"{spec.name}: no result yet")
         elif now - entry.checked_at > STALE_AFTER_S:
@@ -429,6 +441,8 @@ def view(collector: Collector, now: float) -> list[dict]:
                 light.update(last_good=when(entry.last_good_at),
                              fix=entry.fix or reason_fix(spec.name, entry.reason) or spec.fix)
         light["word"] = WORDS[light["state"]]
+        if light["state"] in STATES:
+            light["version"] = version_words(spec.name, entry.version)
         out.append(light)
     # Task 3.5: what /healthz counts, and amber for a light whose service needs an amber one.
     return health.finish(out)
@@ -515,8 +529,10 @@ class ReadOnly:
 def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                start_collector: bool = True, project: ProjectCache | None = None,
                outcomes: OutcomesCache | None = None,
+               costs: economics.CostCache | None = None,
                memory: MemoryCache | None = None,
                codehardener: CodeHardenerCache | None = None,
+               scans: ch_scans.Client | None = None,
                agentxdr: AgentXDRCache | None = None,
                history: ProjectHistory | None = None,
                gate: Gate | None = None, session_key: bytes | None = None,
@@ -540,7 +556,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     docs-portal's token (serve() reads bphome's copy at every call, so a rotated value is
     picked up); None, the default, and /auth/docs-portal never opens (503, Task 3.4).
     ``codehardener`` is the Code hardener view's cache, filled by its source with its light
-    (codehardener.py); None makes an empty one, so the view says "Checking". ``agentxdr`` is
+    (codehardener.py); None makes an empty one, so the view says "Checking". ``scans``
+    asks Code Hardener for that view's projects, scans and findings and starts a scan
+    (codehardener_scans.py); None, and the view shows the summary alone. ``agentxdr`` is
     the AgentXDR panel's cache, filled by its source with its light (agentxdr.py); None makes
     an empty one, so the panel says "Checking". ``history`` is what the band's source recorded
     of each project (projectstatus.py); None, and the Project view has no recorded days."""
@@ -550,6 +568,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     approvals = approvals if approvals is not None else Approvals()
     approvals.sweep()
     outcomes = outcomes if outcomes is not None else OutcomesCache()
+    costs = costs if costs is not None else economics.CostCache()
     # The real data directory and markers unless a test names others: never "no gate".
     gate = gate if gate is not None else Gate()
     store = gate.store
@@ -764,21 +783,45 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         with contextlib.suppress(StoreError):
             log.write(event, ip, now)
 
+    def band_now() -> dict:
+        return band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
+                         BY_NAME["project-state"].fix)
+
+    def cost_now() -> dict:
+        return (absent_panel(collector, OUTCOMES_LIGHT, clock())
+                or economics.cost_view(collector.entries.get(economics.KEY), costs, clock(), when))
+
+    def memory_now() -> dict | None:
+        return (absent_panel(collector, MEMORY_LIGHT, clock(), notes=())
+                or (memory_panel_view(memory, clock(), when) if memory is not None else None))
+
+    def codehardener_now() -> dict:
+        return codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
+                                 when)
+
+    async def feed_now(waiting) -> dict:
+        """The activity feed, from files and caches only (activity.py)."""
+        mem = memory_now() or {"state": "down", "word": MEMORY_UNREAD, "line": "It has no reader.",
+                               "fix": "none"}
+
+        def read() -> dict:
+            now = clock()
+            return activity.feed(now, approval_log(store), waiting,
+                                 history.view(None, now) if history else None, mem,
+                                 memory.feed if memory is not None else [], codehardener_now(),
+                                 view(collector, now))
+        return await asyncio.to_thread(read)
+
     @route("/")
     async def overview(request: Request) -> HTMLResponse:
-        band = band_view(collector.entries.get(BAND_ENTRY), project, clock(), when,
-                         BY_NAME["project-state"].fix)
         # A tool that is not installed: its panel says so and how to add it, never red.
-        mem = (absent_panel(collector, MEMORY_LIGHT, clock(), notes=())
-               or (memory_panel_view(memory, clock(), when) if memory is not None else None))
-        ch = codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
-                               when)
         ax = agentxdr_view(collector.entries.get(AGENTXDR_LIGHT), agentxdr, clock(), when)
         waiting = await asyncio.to_thread(approvals.pending)
         return page("overview.html", "/", "Overview", request=request, panels=PANELS,
-                    opens=OPENS, band=band, band_empty=BAND_EMPTY, live=LIVE_PANELS, mem=mem,
-                    ch=ch, ax=ax, waiting=waiting, decide_token=None, previews=PANEL_PREVIEWS,
-                    sample=PREVIEW)
+                    opens=OPENS, band=band_now(), band_empty=BAND_EMPTY, live=LIVE_PANELS,
+                    mem=memory_now(), ch=codehardener_now(), ax=ax, waiting=waiting,
+                    decide_token=None, cost=cost_now(), feed=await feed_now(waiting),
+                    feed_short=activity.MAX_SHORT)
 
     async def approvals_page(request: Request, message: str | None = None,
                              status: int = 200) -> HTMLResponse:
@@ -878,14 +921,15 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         panel = (absent_panel(collector, OUTCOMES_LIGHT, clock(), note=None, checked=None)
                  or panel_view(collector.entries.get(OUTCOMES_KEY),
                                collector.entries.get(OUTCOMES_LIGHT), outcomes, clock(), when))
+        waiting = await asyncio.to_thread(approvals.pending)
         return page("system.html", "/system", "System", request=request, outcomes=panel,
-                    sample=PREVIEW)
+                    feed=await feed_now(waiting))
 
-    def preview_view(path: str, label: str):
-        async def preview(request: Request) -> HTMLResponse:
-            return page(PREVIEWS[path], path, label, request=request, sample=PREVIEW)
-        preview.__name__ = f"preview_{label.lower().replace(' ', '_')}"
-        return preview
+    @route(ECONOMICS_PATH)
+    async def economics_page(request: Request) -> HTMLResponse:
+        return page("economics.html", ECONOMICS_PATH, dict(NAV)[ECONOMICS_PATH], request=request,
+                    cost=cost_now(), run=economics.run_view(band_now()), basis=economics.BASIS,
+                    command=economics.COUNT_COMMAND)
 
     def frame_view(path: str, label: str):
         async def framed(request: Request) -> HTMLResponse:
@@ -898,15 +942,80 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     for path, label in NAV:
         if path in FRAMES:
             route(path)(frame_view(path, label))
-        elif path in PREVIEWS:
-            route(path)(preview_view(path, label))
 
     @route(CODEHARDENER_PATH)
     async def codehardener_page(request: Request) -> HTMLResponse:
+        query = request.query_params
+        if scans is None or not ("scan" in query or "finding" in query):
+            return await scans_page(request)
+        template, values, status = await ch_scans.chosen_view(
+            scans, query, when(codehardener.fetched_at), clock())
+        return page(template, CODEHARDENER_PATH, dict(NAV)[CODEHARDENER_PATH], request=request,
+                    status=status, scan_token=scan_token(request), **values)
+
+    def scan_token(request: Request) -> str | None:
+        session = access.session(request.scope)
+        return csrf.token(key, session[0]) if session else None
+
+    async def scans_page(request: Request, message: str | None = None, status: int = 200,
+                         project_id: str = "", kind: str = "") -> HTMLResponse:
+        """The view with its summary, the "Start scan" form and the scans. ``project_id`` and
+        ``kind`` are what a refused start had chosen."""
         ch = codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
                                when)
+        work = None
+        if scans is not None and ch["state"] == "live":
+            work = await ch_scans.index_view(scans, request.query_params, project_id, kind)
         return page("codehardener.html", CODEHARDENER_PATH, dict(NAV)[CODEHARDENER_PATH],
-                    request=request, ch=ch)
+                    request=request, status=status, ch=ch, work=work, message=message,
+                    scan_token=scan_token(request))
+
+    @route(SCAN_PATH)
+    async def scan_form_address() -> Response:
+        """A refused start is answered at the form's address: opened again, it is the page."""
+        return Response(status_code=303, headers={"location": CODEHARDENER_PATH})
+
+    @app.post(SCAN_PATH, include_in_schema=False)
+    async def start_scan(request: Request) -> Response:
+        """Start one scan, for the signed-in admin. The audit line is written before Code
+        Hardener is asked: a start that cannot be logged is not made."""
+        session = access.session(request.scope)
+        if session is None:  # the gate has answered this already; never trust one check
+            return Response(status_code=302, headers={"location": LOGIN_PATH})
+        ip, now, title = client_ip(request), clock(), dict(NAV)[CODEHARDENER_PATH]
+        try:
+            form = await read_form(request, session[0], frozenset({"csrf", "project", "kind"}))
+        except FormRefused as refused:
+            note(audit.SCAN_REFUSED_CSRF if refused.kind == "csrf"
+                 else audit.SCAN_REFUSED_MALFORMED, ip, now)
+            return notice(refused.status, title, refused.line, CODEHARDENER_PATH,
+                          "Open Code hardener")
+        chosen, kind = form["project"], form["kind"]
+        if scans is None or not ch_scans.UUID.fullmatch(chosen) or kind not in ch_scans.KIND_KEYS:
+            note(audit.SCAN_REFUSED_MALFORMED, ip, now)
+            return notice(400, title, ch_scans.UNKNOWN_CHOICE, CODEHARDENER_PATH,
+                          "Open Code hardener")
+        wait = scans.starts.wait(now)
+        if wait:
+            note(audit.SCAN_REFUSED_RATE_LIMITED, ip, now)
+            return await scans_page(
+                request, f"The scan was not started: this page starts at most {ch_scans.STARTS} "
+                f"scans in {ch_scans.STARTS_WINDOW_S // 60} minutes. Try again in "
+                f"{ch_scans.span(wait)}.", 429, chosen, kind)
+        named = {"rid": chosen.replace("-", ""), "by": session[1]}
+        try:
+            log.write(audit.SCAN_START, ip, now, **named)
+        except StoreError:
+            return await scans_page(request, ch_scans.NOT_LOGGED, 503, chosen, kind)
+        try:
+            made = await scans.start(chosen, kind)
+        except ch_scans.NotStarted as refused:
+            # The start's own line is in the log: say what became of it.
+            with contextlib.suppress(StoreError, ValueError):
+                log.write(audit.SCAN_NOT_CONFIRMED if refused.unconfirmed
+                          else audit.SCAN_NOT_STARTED, ip, now, **named)
+            return await scans_page(request, refused.line, 502, chosen, kind)
+        return Response(status_code=303, headers={"location": ch_scans.address(made)})
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
     # the same cache as the overview's band (the exporter's summary, never /work): the band
@@ -1691,16 +1800,18 @@ def serve() -> int:
         return 1
     project = ProjectCache()
     outcomes = OutcomesCache()
+    costs = economics.CostCache()
     memory_cache = MemoryCache()
     codehardener = CodeHardenerCache()
     agentxdr = AgentXDRCache()
     history = ProjectHistory(Store())
     collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache,
                                           codehardener=codehardener, agentxdr=agentxdr,
-                                          history=history),
+                                          history=history, costs=costs),
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
-                     codehardener=codehardener, agentxdr=agentxdr, history=history,
+                     codehardener=codehardener, scans=ch_scans.Client(store),
+                     agentxdr=agentxdr, history=history, costs=costs,
                      session_key=key, placeholders=placeholders,
                      docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
                      compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE),

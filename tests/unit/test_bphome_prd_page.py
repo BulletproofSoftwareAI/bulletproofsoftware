@@ -118,7 +118,7 @@ def textarea(html: str) -> str:
 
 def test_the_page_is_a_tool_now_and_shows_no_sample_data(site):
     page = site.get()
-    assert "/prd" not in home_app.PREVIEWS and home_app.PREVIEW not in page
+    assert "Preview · sample data" not in page
     assert "Payments, rev. 3" not in page
     assert "No PRD yet" in page
     assert 'href="/prd?new=template"' in page and 'href="/prd?new=import"' in page

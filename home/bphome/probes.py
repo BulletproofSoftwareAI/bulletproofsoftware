@@ -33,8 +33,9 @@ web-health, which holds this app and the converter alone; green only when the an
 with "status": "ok", "injection": "on", "envelope": "on" and "trusted_hosts": [], the same
 test as the container's Docker health check, so a converter reporting detection or the
 envelope off, or a trusted host, is red.
-Three sources fill no light: the band's (above), metrics-engine's outcomes for the System
-view's panel (outcomes.py) and, in the running app, the Memory panel's (memory.py, Task 2.2).
+Four sources fill no light: the band's (above), metrics-engine's outcomes for the System
+view's panel (outcomes.py), its cost events for the Economics view (economics.py) and, in the
+running app, the Memory panel's (memory.py, Task 2.2).
 
 Each probe keeps its own time limits under the collector's 4 s cap, reads at most
 64 KiB, and returns Results; the collector turns an exception into a red light.
@@ -65,7 +66,7 @@ from typing import Mapping
 import pg8000.exceptions
 import pg8000.native
 
-from .collector import ProbeError, Result, Source
+from .collector import ProbeError, Result, Source, describe
 from .lights import ABSENT, BY_NAME, LIGHTS
 
 __all__ = ["FRONT_HEALTH", "MFA_HEALTH", "ProbeError", "SELF", "absent_source",
@@ -102,32 +103,62 @@ def _header_safe(value: str) -> str:
     return value
 
 
+class TooLarge(ProbeError):
+    """An answer longer than its caller's limit: the other side works, the answer is not read."""
+
+
+class NotSent(ProbeError):
+    """A request that never left: there was no connection to send it on."""
+
+
 async def http_get(host: str, port: int, path: str,
                    headers: tuple[tuple[str, str], ...] = (),
                    limit: int = MAX_RESPONSE) -> tuple[int, bytes]:
     """One HTTP/1.0 GET; returns the status and the body (at most ``limit`` bytes, 64 KiB
     unless the caller allows more)."""
     reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port), TIMEOUT_S)
+    return await _exchange(reader, writer, "GET", host, port, path, headers, limit, TIMEOUT_S)
+
+
+async def http_post(host: str, port: int, path: str, body: bytes,
+                    headers: tuple[tuple[str, str], ...] = (), limit: int = MAX_RESPONSE,
+                    timeout: float = TIMEOUT_S) -> tuple[int, bytes]:
+    """One HTTP/1.0 POST of a JSON ``body``. NotSent when there was no connection, so the
+    caller can tell "nothing happened" from every later failure, where it may have."""
     try:
-        lines = [f"GET {path} HTTP/1.0", f"Host: {host}:{port}", "User-Agent: bphome-light",
+        reader, writer = await asyncio.wait_for(asyncio.open_connection(host, port),
+                                                min(timeout, TIMEOUT_S))
+    except TimeoutError:
+        raise NotSent("no connection in time") from None
+    except OSError as exc:
+        raise NotSent(describe(exc)) from None
+    headers = (("Content-Type", "application/json"), ("Content-Length", str(len(body))), *headers)
+    return await _exchange(reader, writer, "POST", host, port, path, headers, limit, timeout, body)
+
+
+async def _exchange(reader, writer, method: str, host: str, port: int, path: str,
+                    headers: tuple[tuple[str, str], ...], limit: int, timeout: float,
+                    send: bytes = b"") -> tuple[int, bytes]:
+    try:
+        lines = [f"{method} {path} HTTP/1.0", f"Host: {host}:{port}", "User-Agent: bphome-light",
                  "Accept: */*", *(f"{k}: {_header_safe(v)}" for k, v in headers)]
-        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1"))
+        writer.write(("\r\n".join(lines) + "\r\n\r\n").encode("latin-1") + send)
         await writer.drain()
-        data = b""
+        data = bytearray()
         while True:
-            chunk = await asyncio.wait_for(reader.read(16384), TIMEOUT_S)
+            chunk = await asyncio.wait_for(reader.read(16384), timeout)
             if not chunk:
                 break
             data += chunk
             if len(data) > limit:
-                raise ProbeError(f"GET {path} answered more than {limit // 1024} KiB")
+                raise TooLarge(f"{method} {path} answered more than {limit // 1024} KiB")
     finally:
         writer.close()
-    head, sep, body = data.partition(b"\r\n\r\n")
+    head, sep, body = bytes(data).partition(b"\r\n\r\n")
     status_line = head.split(b"\r\n", 1)[0].decode("latin-1").split(" ", 2)
     if not sep or len(status_line) < 2 or not status_line[0].startswith("HTTP/1.") \
             or not status_line[1].isdigit():
-        raise ProbeError(f"GET {path} did not answer HTTP")
+        raise ProbeError(f"{method} {path} did not answer HTTP")
     return int(status_line[1]), body
 
 
@@ -135,19 +166,22 @@ async def http_get(host: str, port: int, path: str,
 
 
 def postgres_source(store, host: str = "postgres", port: int = 5432) -> Source:
-    def select_one(password: str):
+    def select_one(password: str) -> tuple:
         conn = pg8000.native.Connection(user="bp_health", password=password, host=host, port=port,
                                         database="postgres", timeout=TIMEOUT_S,
                                         application_name="bphome-light")
         try:
-            return conn.run("SELECT 1")
+            rows = conn.run("SELECT 1")
+            # The server names its version at login; no query of its own.
+            named = getattr(conn, "parameter_statuses", None) or {}
+            return rows, named.get("server_version")
         finally:
             conn.close()
 
     async def probe() -> dict[str, Result]:
         password = store.read("postgres-bp-health")
         try:
-            rows = await asyncio.to_thread(select_one, password)
+            rows, version = await asyncio.to_thread(select_one, password)
         except pg8000.exceptions.DatabaseError as exc:
             info = exc.args[0] if exc.args and isinstance(exc.args[0], dict) else {}
             message = str(info.get("M") or exc)
@@ -159,7 +193,10 @@ def postgres_source(store, host: str = "postgres", port: int = 5432) -> Source:
             return {"postgres": Result("red", f"postgres: not reachable: {exc}")}
         if rows != [[1]]:
             return {"postgres": Result("red", "postgres: SELECT 1 did not answer 1")}
-        return {"postgres": Result("green", "postgres: ok: bp_health logged in and ran SELECT 1")}
+        # "17.6 (Debian 17.6-1)": the first word is the version.
+        word = version.split(" ", 1)[0] if isinstance(version, str) else None
+        return {"postgres": Result("green", "postgres: ok: bp_health logged in and ran SELECT 1",
+                                   version=word)}
 
     return Source("postgres", ("postgres",), probe)
 
@@ -319,7 +356,8 @@ def gateway_source(store, service: str, host: str | None = None,
                 fix = (out_of_memory_fix(service)
                        if entry["state"] != "green" and isinstance(last_exit, str)
                        and last_exit.startswith(OUT_OF_MEMORY) else None)
-                return {service: Result(entry["state"], entry["reason"], fix)}
+                return {service: Result(entry["state"], entry["reason"], fix,
+                                        report.get("release"))}
         error = report.get("error")
         if isinstance(error, str):
             return {service: Result("red", f"{service}: {error[:300]}")}
@@ -460,7 +498,7 @@ def markdown_for_agents_source(store, host: str = MFA_HEALTH[0],
 
 def default_sources(store, project, outcomes=None, memory=None,
                     codehardener=None, environ: Mapping[str, str] | None = None,
-                    agentxdr=None, history=None) -> list[Source]:
+                    agentxdr=None, history=None, costs=None) -> list[Source]:
     """One source per light: the stores' and the front door's own probes, the Ollama check
     on the stored address (health.py), Code Hardener's own API (codehardener.py, which fills
     ``codehardener``, a CodeHardenerCache), AgentXDR's own health document (agentxdr.py, which
@@ -469,14 +507,15 @@ def default_sources(store, project, outcomes=None, memory=None,
     service container by its compose name (the app's own on loopback); a light whose tool
     BP_TOOLS_NOT_INSTALLED names is "Not installed" (not_installed). Then the
     sources that are no light's: the band's summary request to the exporter (project.py), the
-    System view's task-outcomes panel (outcomes.py) and, with ``memory`` (a MemoryCache), the
-    Memory panel's source (Task 2.2, M11); the last two only while the tool of the container
+    System view's task-outcomes panel (outcomes.py), the cost events (economics.py) and, with ``memory`` (a MemoryCache), the
+    Memory panel's source (Task 2.2, M11); the last three only while the tool of the container
     they read (metrics-engine, memory-dashboard) is installed. ``environ`` is the home app's
     environment unless one is given."""
     from . import health
     from .agentxdr import AgentXDRCache, agentxdr_source
     from .codehardener import CodeHardenerCache, codehardener_source
     from .memory import HOST as MEMORY_LIGHT
+    from .economics import CostCache, cost_source
     from .outcomes import HOST as OUTCOMES_LIGHT
     from .outcomes import OutcomesCache, outcomes_source
     from .project import band_source
@@ -513,6 +552,7 @@ def default_sources(store, project, outcomes=None, memory=None,
     sources.append(band_source(store, project, history=history))
     if OUTCOMES_LIGHT not in absent:
         sources.append(outcomes_source(store, outcomes))
+        sources.append(cost_source(store, costs if costs is not None else CostCache()))
     if memory is not None and MEMORY_LIGHT not in absent:
         from .memory import memory_source
         sources.append(memory_source(store, memory))

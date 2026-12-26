@@ -11,7 +11,8 @@ Usage:
                                                    except SHA256SUMS itself, sorted by name
   release_lib.py changelog FILE VERSION            print the date and text of VERSION's section
                                                    ("## VERSION - YYYY-MM-DD") of a changelog;
-                                                   1 when there is not exactly one, or no text
+                                                   1 when there is not exactly one (of any
+                                                   form), no such day, or no text to show
   release_lib.py trivy-verdict REPORT              0 when an operating system was detected and
                                                    there is no finding; else 1, findings printed
   release_lib.py sbom-check SBOM                   0 when the SPDX document lists a package
@@ -57,6 +58,7 @@ docker's config file and prints nothing. Exit codes: 0 yes; 1 no; 2 usage or unr
 
 from __future__ import annotations
 
+import datetime
 import hashlib
 import importlib.util
 import json
@@ -149,6 +151,50 @@ def cmd_sums(args: list[str]) -> int:
     return 0
 
 
+def unshown_lines(lines: list[str]) -> tuple[set[int], int | None]:
+    """The numbers of the lines in Markdown's fenced code blocks and HTML comments, first and
+    last line included, and the line that opens one which never ends (or None). As on GitHub, a
+    fence or a comment indented by four or more, counted from the text of the list item it is
+    in, is literal text and opens nothing."""
+    inside: set[int] = set()
+    items: list[int] = []   # the columns where the text of the open list items starts
+    fence, opened = "", None   # fence is "" in a comment
+    for i, line in enumerate(lines):
+        line = line.expandtabs(4)
+        rest = line.lstrip(" ")
+        column = len(line) - len(rest)
+        if opened is not None:
+            inside.add(i)
+            if not fence:
+                ends = "-->" in line
+            else:
+                mark = re.fullmatch(r"(`{3,}|~{3,})\s*", rest)
+                ends = bool(mark and mark[1].startswith(fence)
+                            and column - (items[-1] if items else 0) < 4)
+            if ends:
+                opened = None
+            continue
+        if not rest:
+            continue
+        while items and column < items[-1]:
+            items.pop()
+        while column - (items[-1] if items else 0) < 4:
+            item = re.match(r"(?:[-*+]|\d{1,9}[.)])( +)(?=\S)", rest)
+            if item:
+                # Five spaces or more after the marker: one belongs to it, the rest is code.
+                width = item.end() if len(item[1]) < 5 else item.end() - len(item[1]) + 1
+                items.append(column + width)
+                column, rest = column + item.end(), rest[item.end():]
+                continue
+            mark = re.match(r"`{3,}(?=[^`]*$)|~{3,}", rest)
+            if mark or rest.startswith("<!--"):
+                inside.add(i)
+                if mark or "-->" not in rest:
+                    fence, opened = mark[0] if mark else "", i
+            break
+    return inside, opened
+
+
 def cmd_changelog(args: list[str]) -> int:
     if len(args) != 2:
         raise InputError("changelog needs FILE and VERSION")
@@ -157,18 +203,35 @@ def cmd_changelog(args: list[str]) -> int:
         lines = Path(path).read_text(encoding="utf-8").splitlines()
     except (OSError, UnicodeDecodeError) as exc:
         raise InputError(f"{path} could not be read") from exc
-    head = re.compile(rf"## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})\s*")
-    found = [(i, m[1]) for i, line in enumerate(lines) if (m := head.fullmatch(line))]
-    if len(found) != 1:
-        print(f"{len(found)} sections named \"## {version} - YYYY-MM-DD\"", file=sys.stderr)
+    unshown, unclosed = unshown_lines(lines)
+    # Every heading of the version counts, so a second one in another form is refused too. One
+    # that goes on in words ("## 1.0.8 upgrade notes") is another heading, unless it has a date
+    # or says "unreleased".
+    named = re.compile(rf"##\s+\[?v?{re.escape(version)}(?![\w.-])"
+                       r"(?:\s*(?:[^\w\s].*|\d.*)?|.*(?:\d{4}-\d{2}-\d{2}|\bunreleased\b).*)",
+                       re.IGNORECASE)
+    found = [i for i, line in enumerate(lines) if i not in unshown and named.fullmatch(line)]
+    dated = re.fullmatch(rf"## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})\s*",
+                         lines[found[0]]) if len(found) == 1 else None
+    if not dated:
+        print(f"{len(found)} section(s) of {version}; needed: one, named "
+              f"\"## {version} - YYYY-MM-DD\"", file=sys.stderr)
         return 1
-    start, day = found[0]
-    body = []
-    for line in lines[start + 1:]:
-        if line.startswith("## "):
-            break
-        body.append(line)
-    if not any(line.strip() and not line.startswith("#") for line in body):
+    start, day = found[0], dated[1]
+    try:
+        datetime.date.fromisoformat(day)
+    except ValueError:
+        print(f"the section of {version} is dated {day}, which is no day", file=sys.stderr)
+        return 1
+    end = next((i for i in range(start + 1, len(lines))
+                if i not in unshown and lines[i].startswith("## ")), len(lines))
+    if unclosed is not None and start < unclosed < end:
+        print(f"the section of {version} has a code block or a comment that does not end",
+              file=sys.stderr)
+        return 1
+    body = lines[start + 1:end]
+    shown = re.sub(r"<!--.*?(?:-->|\Z)", "", "\n".join(body), flags=re.DOTALL)
+    if not any(line.strip() and not line.startswith("#") for line in shown.split("\n")):
         print(f"the section of {version} is empty", file=sys.stderr)
         return 1
     print(f"Released {day}.\n\n" + "\n".join(body).strip())

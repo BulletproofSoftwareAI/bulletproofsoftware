@@ -337,6 +337,30 @@ def test_an_approval_that_cannot_be_logged_is_not_made(box):
     assert not list(handover.iterdir()) and prds.get(doc.id).approved is None
 
 
+def test_a_record_that_took_effect_is_never_called_not_saved(box, monkeypatch):
+    """The last sync can fail after the new record is in place. The approval then stands, so
+    it must not be reported as not made; a write that changed nothing still is."""
+    prds = box[0]
+    doc = make(prds)
+    real = Store.write
+
+    def late(self, name, data, *rest):
+        real(self, name, data, *rest)
+        raise StoreError("the last sync failed")
+
+    monkeypatch.setattr(Store, "write", late)
+    assert prds.approve(doc.id, 1, doc.latest.sha256, ADMIN, lambda: None).approved.version == 1
+    assert prds.get(doc.id).approved.version == 1
+
+    def never(self, name, data, *rest):
+        raise StoreError("full")
+
+    monkeypatch.setattr(Store, "write", never)
+    with pytest.raises(StoreError):
+        prds.withdraw(doc.id, 1, doc.latest.sha256, lambda: None)
+    assert prds.get(doc.id).approved.version == 1
+
+
 def test_withdrawing_takes_the_file_away(box):
     prds, _, handover = box
     doc = approve(prds, make(prds))

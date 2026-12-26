@@ -297,8 +297,33 @@ def test_an_image_stays_when_its_record_was_written_after_all(place, monkeypatch
         if name == f"{doc.id}.json":
             raise StoreError("not flushed")
     monkeypatch.setattr(Store, "write", late)
-    with pytest.raises(StoreError):
-        designs.attach(doc.id, 2, [("new.webp", webp())], BY)
+    designs.attach(doc.id, 2, [("new.webp", webp())], BY)
     monkeypatch.undo()
     doc = designs.get(doc.id)
     assert doc.latest.n == 3 and [designs.image(doc, i.sha256) for i in doc.latest.images]
+
+
+def test_a_record_that_took_effect_is_never_called_not_saved(place, monkeypatch):
+    """The last sync can fail after the new record is in place. The approval then stands, so it
+    must not be reported as not made; a write that changed nothing still is."""
+    designs = place[0]
+    doc = made(designs)
+    real = Store.write
+
+    def late(self, name, data, *rest):
+        real(self, name, data, *rest)
+        if name.endswith(".json"):
+            raise StoreError("the last sync failed")
+
+    monkeypatch.setattr(Store, "write", late)
+    assert approve(designs, doc).approved.version == 2
+    kept = designs.attach(doc.id, 2, [("new.webp", webp())], BY)
+    assert kept.latest.n == 3 and designs.get(doc.id) == kept
+
+    def never(self, name, data, *rest):
+        raise StoreError("full")
+
+    monkeypatch.setattr(Store, "write", never)
+    with pytest.raises(StoreError):
+        designs.withdraw(doc.id, 2, doc.latest.sha256, lambda: None)
+    assert designs.get(doc.id).approved.version == 2

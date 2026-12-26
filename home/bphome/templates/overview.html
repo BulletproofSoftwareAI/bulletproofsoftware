@@ -10,9 +10,10 @@
 {% include "codehardener_panel.html" %}
 {% elif key == "agentxdr" %}
 {% include "agentxdr_panel.html" %}
-{% elif key in previews %}
-{# W24: a panel mocked up with sample data, under the preview label. #}
-{% include previews[key] %}
+{% elif key == "activity" %}
+{% include "activity_panel.html" %}
+{% elif key == "economics" %}
+{% include "economics_panel.html" %}
 {% elif key in live %}
 {# A live panel: its service's light from the cache, in full, then what is still to come. #}
 {% set light = lights|selectattr("name", "equalto", live[key])|first %}

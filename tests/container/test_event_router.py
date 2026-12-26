@@ -470,8 +470,8 @@ def test_event_router_runs_without_the_economics_bridge(stack):
         **{n: "absent" for n in EXPECTED_OUTSIDE_ABSENT}}, lights
     status, html = stack.http("/economics")
     assert status == 200, status
-    # Economics is mocked up (the owner's ruling W24): its view shows sample data, labelled.
-    assert '<span class="sample">Preview · sample data</span>' in html
+    # Economics shows recorded cost events only, never sample data.
+    assert "Preview · sample data" not in html
     assert "Not installed in this build" not in html
     # The one amber mark is the bar's dot of all the lights (base.html), amber for the two
     # above; nothing on the page is red.

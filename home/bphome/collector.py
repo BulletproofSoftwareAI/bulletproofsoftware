@@ -12,6 +12,7 @@ sanitized against the current credential values before it is stored.
 from __future__ import annotations
 
 import asyncio
+import re
 import socket
 import sys
 import time
@@ -28,6 +29,7 @@ STATES = ("green", "amber", "red")
 # it; from any other source, a gateway's answer included, it is an unknown state and red, so
 # a service that is installed and down can never drop out of /healthz by saying it.
 ABSENT = "absent"
+_VERSION = re.compile(r"v?[0-9][0-9A-Za-z.+_-]{0,39}")
 
 
 class ProbeError(Exception):
@@ -39,6 +41,8 @@ class Result:
     state: str
     reason: str
     fix: str | None = None
+    # What the service itself reports as its version, when it reports one.
+    version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -48,6 +52,7 @@ class Entry:
     fix: str | None
     checked_at: float
     last_good_at: float | None
+    version: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +64,13 @@ class Source:
     cap: float | None = None
     # Whether this source may report ABSENT (above).
     decides_presence: bool = False
+
+
+def checked_version(value, secrets) -> str | None:
+    """A version as a page may show it: one short word such as 1.0.8, or None."""
+    if not isinstance(value, str) or not _VERSION.fullmatch(value):
+        return None
+    return value if sanitize(value, secrets) == value else None
 
 
 def describe(exc: BaseException) -> str:
@@ -123,7 +135,8 @@ class Collector:
                 entry = Entry(state=result.state, reason=sanitize(result.reason, secrets),
                               fix=sanitize(result.fix, secrets) if result.fix else None,
                               checked_at=now,
-                              last_good_at=now if good else (before.last_good_at if before else None))
+                              last_good_at=now if good else (before.last_good_at if before else None),
+                              version=checked_version(result.version, secrets))
                 self.entries[name] = entry
                 if before is None or before.state != entry.state:
                     log(f"{name}: {entry.state}: {entry.reason}")
