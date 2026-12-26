@@ -289,7 +289,17 @@ class Prds:
     def _write(self, doc: Prd) -> Prd:
         out = json.dumps({"schema": SCHEMA, **dataclasses.asdict(doc)}, ensure_ascii=False,
                          indent=1)
-        self._store().write(f"{doc.id}.json", out.encode("utf-8") + b"\n")
+        try:
+            self._store().write(f"{doc.id}.json", out.encode("utf-8") + b"\n")
+        except StoreError:
+            # Only the last sync may have failed. A record that is in place took effect, and
+            # must not be reported as not saved.
+            try:
+                if self.get(doc.id) == doc:
+                    return doc
+            except PrdRefused:
+                pass
+            raise
         return doc
 
     def _version(self, rid: str, n: int, text: str, note: str, by: str) -> Version:

@@ -71,7 +71,8 @@ WORDS = {
     "prd-restore": "PRD restored from the archive",
     "prd-not-saved": "PRD decision not made: it could not be saved",
     "prd-refused reason=csrf": "PRD form refused: it had expired",
-    "prd-refused reason=malformed": "PRD form refused: it was not complete or not valid",
+    "prd-refused reason=malformed":
+        "PRD form refused: it was not complete, not valid or changed nothing",
     "prd-refused reason=changed": "PRD form refused: the PRD had changed",
     "prd-refused reason=not-saved": "PRD form refused: it could not be saved",
     "codehardener-scan-start": "Scan asked for from the dashboard",
