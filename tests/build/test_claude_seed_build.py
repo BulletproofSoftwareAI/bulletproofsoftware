@@ -41,12 +41,12 @@ SCRIPT = BUILD / "components" / "governance.sh"
 PLAN = BUILD / "components" / "claude-seed.json"
 SEED_COMPONENTS = ("marketplace", "conductor-kernel", "conductor-dev", "context-guard",
                    "governance", "orchestrator", "validation-gate", "compliance")
-# governance's requirements.txt at governance--v0.6.1 (3bd79a47; v0.4.1's, v0.4.0's, v0.3.16's, v0.3.15's, v0.3.14's and v0.3.13's, unchanged: v0.3.6's but portalocker 4.4.2),
+# governance's requirements.txt at governance--v0.6.2 (ec05e186; v0.6.1's but httpx 0.29.0; v0.3.6's but that and portalocker 4.4.2),
 # pip-compile's hash-pinned
 # output: these are its 21 pins (httpx with the http2 extra).
 COMPONENT_PINS = {
     "annotated-types": "0.8.0", "anyio": "4.14.2", "certifi": "2026.10.18", "grpcio": "1.83.0",
-    "h11": "0.16.0", "h2": "4.4.1", "hpack": "4.2.0", "httpcore": "1.0.9", "httpx": "0.28.1",
+    "h11": "0.16.0", "h2": "4.4.1", "hpack": "4.2.0", "httpcore": "1.0.9", "httpx": "0.29.0",
     "hyperframe": "6.1.0", "idna": "3.18", "numpy": "2.4.6", "portalocker": "4.4.2",
     "protobuf": "7.35.1", "pydantic": "2.13.4", "pydantic-core": "2.46.4", "pyyaml": "6.0.3",
     "qdrant-client": "1.20.0", "typing-extensions": "4.16.0", "typing-inspection": "0.4.2",
@@ -237,12 +237,12 @@ def test_the_lock_is_the_component_pins_but_the_one_reviewed_override():
 def test_the_committed_wheel_record_proves_the_cooldown():
     record = json.loads(RECORD.read_text())
     assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
-        "bp-wheel-record/1", "3.14", "2026-11-04", "2026-11-23")
+        "bp-wheel-record/1", "3.14", "2026-11-26", "2026-12-27")
     assert lp.verify_record(REQS, RECORD) == []
     assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS)
     hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())
     assert sorted(w["sha256"] for w in record["wheels"]) == sorted(hashes)
-    assert max(w["uploaded"] for w in record["wheels"]) <= "2026-11-04T23:59:59Z"
+    assert max(w["uploaded"] for w in record["wheels"]) <= "2026-11-26T23:59:59Z"
 
 
 # --- governance.sh -------------------------------------------------------------------------

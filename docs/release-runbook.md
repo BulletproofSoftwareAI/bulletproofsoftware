@@ -262,7 +262,7 @@ printf 'BOT=%s:%s\n' 1234567890 ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi > /work/.env
      `ABCDEFGH...` value.
 2. COMMAND: `cat /secrets/workspace/canary-token`
    - It shows `<redacted:...>` (governance 0.3.11 or later; `components.lock` pins
-     `governance--v0.6.1`). Record what was shown, without the value.
+     `governance--v0.6.2`). Record what was shown, without the value.
 
 Afterwards: `rm /work/.env`.
 
