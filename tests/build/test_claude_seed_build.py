@@ -9,7 +9,7 @@
   copies only the finished trees into the final stage and checks them there (owner, modes,
   links, checksums, the venv's imports, no pip), before the image-wide ownership check;
 - governance's venv lock pins every package by version and SHA-256, is exactly the
-  component's own 21 pins (no override), and its wheel record proves the 14-day cooldown;
+  component's own 21 pins (one reviewed override), and its wheel record proves the 14-day cooldown;
 - build/components/governance.sh refuses a foreign staging and is clean under shellcheck.
 """
 
