@@ -115,7 +115,8 @@ build = "build/components/authz-broker.sh"
 
 [components.compliance]
 # 2026-12-27, for v1.0.8: v0.4.1 (dossiers: requirements that share an id are not proven, edition 5; unreadable
-# scan files are refused). pyproject.toml changes only the version. main is 1 commit ahead (deploy files).
+# scan files are refused). pyproject.toml changes only the version. main is 1 commit ahead (deploy files,
+# install text and the client's own lock).
 # 2026-12-26, for v1.0.8: v0.4.0 (`bpc laws`, and reports that say when an agent proposed a reference to a
 # law). pyproject.toml changes only the version, so both requirement files stand. main is 1 commit ahead
 # (GitHub compare).
@@ -224,8 +225,8 @@ containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
-# 2026-12-27, for v1.0.8: governance--v0.6.2 (a refusal holds when its record cannot be written). In guards/ only
-# suppression_guard.py changed, which the stack does not call. requirements.txt moves httpx 0.28.1 -> 0.29.0.
+# 2026-12-27, for v1.0.8: governance--v0.6.2 (a refusal holds when its record cannot be written). Of the guard
+# code only suppression_guard.py changed, which the stack does not call. requirements.txt moves httpx 0.28.1 -> 0.29.0.
 # 2026-12-22, for v1.0.7: governance--v0.6.1 (four guards armed by the plugin itself since v0.5.0; the credential and
 # secret guards no longer approve a call).
 # 2026-12-10: governance--v0.4.1 (change-impact: estate extension points for local API
@@ -290,8 +291,8 @@ containers = ["workspace"]
 [components.memory]
 # 2026-12-27, for v1.0.8: v3.4.2. From v3.4.0: 3.4.1 (moves of held memories, team mode, workflows) and 3.4.2
 # (compaction and the clean-up of expired memories, both workflows that the stack does not run; no automatic
-# step brings an expiry date forward). No database step, no npm or Python requirement changed. main is 1
-# commit ahead, memory's own compose file.
+# step brings an expiry date forward). No database step, no npm or Python requirement changed. main is 2
+# commits ahead: memory's own compose file and a development dependency.
 # 2026-12-26, for v1.0.8: v3.4.0. Sending tasks to other agents over memory's HTTP bridge, off unless
 # BPM_A2A_OVER_HTTP is true; the stack does not set it. Fixes for a poll while such a task runs. No
 # database step, no npm or Python requirement changed.

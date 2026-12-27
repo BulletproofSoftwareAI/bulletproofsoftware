@@ -73,7 +73,7 @@ source must start with `./` inside the marketplace root, which is why the plugin
 - `tests/build/test_claude_seed_build.py`: the seven file lists, the Dockerfile's two stages,
   governance's commit pinned to the lock and the plan, the final stage's copies and checks
   before the image-wide ownership check, governance's lock (21 pins, SHA-256 per architecture,
-  no override, the wheel record's cooldown: cutoff 2026-11-04, newest wheel 2026-10-22),
+  one reviewed override, the wheel record's cooldown: cutoff and newest wheel 2026-11-26),
   `governance.sh` under shellcheck and refusing a foreign staging.
 - `tests/container/test_workspace_plugins.py` (not run by this slice's builder): without Claude
   Code, the seed in the image is root's and unwritable by bp and equals its manifest, the venv

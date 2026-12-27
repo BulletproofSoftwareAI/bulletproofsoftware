@@ -64,8 +64,8 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **The conductor's hooks and scripts no longer load Python files from your project** (conductor-kernel 0.6.1, conductor-dev 1.11.1). A file such as `json.py` in the project's folder was imported and run. A `PYTHONPATH` you set yourself is still used by some of these calls.
 - A Code Hardener scan without a usable result no longer replaces the conductor's recorded verdict, and a secret of low severity stays open until a person excepts it (conductor-dev 1.11.1).
 - **A refusal by governance holds even when its record cannot be written** (governance 0.6.2). A delegation is refused when the ones before it cannot be counted.
-- `bpc dossier` no longer counts requirements that share an id as proven, and refuses scan files it cannot read instead of copying them (compliance 0.4.1).
-- Memory: a memory whose copy is held for review stays where it is until the copy is released (3.4.1). No automatic step gives a memory an earlier expiry date (3.4.2).
+- `bpc dossier` no longer counts requirements that share an id as proven, and refuses scan files it cannot read instead of copying them (compliance 0.4.1). `bpc dossier verify --require-complete` now fails when tracker entries have no id or share one, also for a dossier you made earlier.
+- Memory: a memory whose copy is held for review stays where it is until the copy is released (3.4.1). No automatic step gives a memory an earlier expiry date (3.4.2). If you lower a memory's sensitivity in the dashboard, it gets the expiry date of the new level: none for `internal` and `public`, 90 days for `sensitive`.
 - Context guard's notices to the model are no longer shown on your screen (3.10.1). The status line shows the level as before.
 
 ### Good to know
