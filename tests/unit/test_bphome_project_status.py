@@ -206,10 +206,17 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     assert gap["forecast"]["state"] == "goes_on" and gap["complete"]["percent"] is None
     past = page(summary(done, phases=[first], gates={"post_qa": "pass"}))["live"]
     assert past["forecast"]["state"] == "finished"
-    # An earlier phase that never ended counts too.
+    started = page(summary(done, phases=[first], gates={"post_qa": "in_progress"}))["live"]
+    assert started["forecast"]["state"] == "goes_on"
+    # The conductor's own word that the run is over counts more than what it left open.
+    for left in ({"phases": [first, second]},
+                 {"phases": [first], "gates": {"post_deployment": "pending"}}):
+        over = page(summary(done, ended=True, **left))["live"]
+        assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
+    # An earlier phase whose end was never written says nothing once a later one has ended.
     early = page(summary(done, phases=[{**first, "completed_at": None},
                                        {**second, "completed_at": NOW}]))["live"]
-    assert early["forecast"]["state"] == "goes_on"
+    assert early["forecast"]["state"] == "finished"
     # A phase without a start says nothing.
     unknown = page(summary(done, phases=[{"name": "Design"}]))["live"]
     assert unknown["forecast"]["state"] == "finished"

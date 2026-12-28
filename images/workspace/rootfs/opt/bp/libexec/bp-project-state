@@ -633,6 +633,9 @@ STATE_ORDER = ("todo", "in_progress", "blocked", "failed", "skipped", "done")
 TASK_LISTS = (("task_queue", None), ("completed_tasks", "done"), ("failed_tasks", "failed"),
               ("blocked_tasks", "blocked"))
 TASK_NAMES = ("name", "description", "title", "task")
+# The words for a run that is over, and the conductor's last phase.
+ENDED = frozenset({"completed", "complete", "released", "failed", "cancelled", "stopped"})
+LAST_PHASE = "7"
 TASK_FIELDS = ("id", "area", "estimate_hours", "started_at", "completed_at", "blocked_reason",
                "blocked_since", "waiting_for")
 TIME_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"
@@ -1086,8 +1089,20 @@ def progress_of(doc: dict) -> dict:
             "partial": partial or tasks.unsure,
             "decisions": decided[:MAX_CHOICES], "decisions_total": len(decided),
             "releases": released[:MAX_RELEASES], "releases_total": len(released),
-            "phases": phases(doc), "plan": None, "unread": unread,
+            "phases": phases(doc), "ended": ended(doc), "plan": None, "unread": unread,
             "problems": problems + notes.lines()}
+
+
+def ended(doc: dict) -> bool:
+    """Whether the conductor says that the run is over: the rule of conductor-kernel's
+    scripts/token-budget.py, finished()."""
+    phase, now = doc.get("current_phase"), doc.get("current_step")
+    phase = phase.get("number") if isinstance(phase, dict) else phase
+    word = doc.get("workflow_status") or doc.get("status")
+    return (doc.get("workflow_complete") is True
+            or isinstance(word, str) and word.lower() in ENDED
+            or type(phase) in (int, str) and str(phase) == LAST_PHASE
+            and isinstance(now, dict) and now.get("status") == "completed")
 
 
 def plan_of(doc: dict) -> dict:

@@ -374,10 +374,8 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
     else:
         note = f"{tasks}. Counted by tasks, because some have no hour estimate." \
             if live["estimated"] else tasks
-    if live["goes_on"] and done["tasks_total"]:
-        note = f"Of the tasks listed so far: {note}"
-    if done["partial"] and done["tasks_total"]:
-        note = f"Of the listed tasks: {note}"
+    if (live["goes_on"] or done["partial"]) and done["tasks_total"]:
+        note = f"Of the {'tasks listed so far' if live['goes_on'] else 'listed tasks'}: {note}"
     mine = [w for w in live["waits"]["items"] if w["who"] == "you"]
     kinds = [w["kind"] for w in mine]
     opened = {w["id"].casefold() for w in mine if w["kind"] == "decision" and w["id"]}

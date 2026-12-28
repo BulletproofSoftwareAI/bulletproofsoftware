@@ -38,7 +38,7 @@ from .approvals import _when as approval_time
 from .audit import (APPROVAL_APPROVE, APPROVAL_DENY, APPROVAL_NOT_SAVED, LOG_FILE, ROTATE_BYTES,
                     SERVICE)
 from .collector import describe, log
-from .project import MAX_TIME, TASK_STATES, age, task_counts
+from .project import MAX_TIME, TASK_STATES, age, gate_kind, task_counts
 from .store import Store, StoreError
 
 SCHEMA = "bp-project-history/1"
@@ -614,16 +614,17 @@ def days_of_work(rows: list[dict], now: float) -> int:
 
 
 def open_phase(phases: list[dict]) -> dict | None:
-    """The phase the run is in: the last one of its history that has begun and not ended.
+    """The phase the run is in: the last one of its history, when it has begun and not ended.
     The tasks of the phases after it are often not listed yet."""
-    return next((p for p in reversed(phases)
-                 if p["started_at"] is not None and p["completed_at"] is None), None)
+    last = phases[-1] if phases else None
+    return last if last and last["started_at"] is not None and last["completed_at"] is None \
+        else None
 
 
-def pending_gates(run: dict) -> int:
+def waiting_gates(run: dict) -> int:
     """The gates a run with phases still has ahead. Between two phases none is open, and these
     are what says that the run goes on."""
-    return sum(g["value"].strip().casefold() == "pending" for g in run["gates"] or []) \
+    return sum(gate_kind(g["value"]) == "wait" for g in run["gates"] or []) \
         if run["progress"]["phases"] else 0
 
 
@@ -839,7 +840,9 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     by_hours = total["hours_total"] is not None
     per_day = finished_per_day(rows, now)
     span = days_of_work(rows, now)
-    phase, gates = open_phase(progress["phases"]), pending_gates(run)
+    # What the conductor says about the end counts more than an entry it left open.
+    phase, gates = (None, 0) if progress["ended"] else \
+        (open_phase(progress["phases"]), waiting_gates(run))
     goes_on = phase is not None or gates > 0
     end = forecast(total, per_day, span, partial is not None, now, goes_on)
     areas = areas_of(rows, by_hours, end["state"] == "known", sum(h for h, _ in per_day), span,
