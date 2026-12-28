@@ -127,8 +127,8 @@ AUTHZ_BIG = ('expression `!({http.request.uri.query.limit} == "" || '
 # Go's parser gives up on more than 10,000 parameters and Caddy then sees no limit at all, while
 # the broker still reads it; so a query longer than any the console sends is refused first.
 AUTHZ_LONG = "expression `size({http.request.uri.query}) > 2048`"
-# The sign-in question carries neither the query nor X-Forwarded-Uri: with a query of more than
-# 16 KB the home app's server could answer 400 itself, before the 414 here.
+# The sign-in question carries neither the query nor X-Forwarded-Uri: with both, and a query of
+# more than about 8 KB, the home app's server could answer 400 itself, before the 414 here.
 AUTHZ = [
     "forward_auth bphome:8180 {", "uri /auth/check?", "header_up X-Bp-Client-Ip {remote_host}",
     "header_up -Authorization", "header_up -X-Forwarded-Uri", "}",
