@@ -591,6 +591,15 @@ def test_all_tasks_skipped_is_not_a_run_without_tasks():
     assert "All 2 tasks of the run are skipped" in plain(panel(text, "glance"))
 
 
+def test_a_run_between_its_phases_is_not_called_finished():
+    text = drawn(summary([task("Set up", "done", completed_at=NOW - DAY)],
+                         phases=[{"label": "2", "name": "Design", "started_at": NOW - DAY}]))
+    said = plain(panel(text, "glance"))
+    assert "Complete Not known" in said and "Of the tasks listed so far: 1 of 1 task" in said
+    assert "Likely finish Not known The run is still in phase 2. Later phases can add tasks." in said
+    assert "Finished" not in said and "Every task is done" not in said
+
+
 def test_a_time_in_the_future_is_not_the_start_of_a_wait():
     late = NOW + 80 * DAY
     doc = summary([task("Pay", "blocked", 2, blocked_since=late, blocked_reason="No key"),

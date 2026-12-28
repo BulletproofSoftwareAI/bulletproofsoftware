@@ -326,6 +326,12 @@ def no_tasks_text(live: dict) -> str:
         f"All {plural(skipped, 'task')} of the run are skipped."
 
 
+def in_phase_text(live: dict) -> str:
+    phase = live["open_phase"]
+    name = phase and (phase["label"] or phase["name"])
+    return f"The run is still in phase {name}." if name else "The run is still in one of its phases."
+
+
 def finish_of(live: dict, now: float) -> dict:
     """The "Likely finish" tile: a date, or why there is none."""
     end, recent = live["forecast"], live["recent"]
@@ -344,6 +350,7 @@ def finish_of(live: dict, now: float) -> dict:
     worked = any(recent[k]["hours"] for k in ("last_7_days", "7_days_before"))
     return {"value": "Finished" if end["state"] == "finished" else UNKNOWN, "note": {
         "finished": "Every task is done.",
+        "in_phase": f"{in_phase_text(live)} Later phases can add tasks.",
         "no_tasks": no_tasks_text(live),
         "partial": f"{unread_text(live)}, so a date would be wrong.",
         "no_estimates": "Needs an hour estimate on every task.",
@@ -365,6 +372,8 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
     else:
         note = f"{tasks}. Counted by tasks, because some have no hour estimate." \
             if live["estimated"] else tasks
+    if live["forecast"]["state"] == "in_phase":
+        note = f"Of the tasks listed so far: {note}"
     if done["partial"] and done["tasks_total"]:
         note = f"Of the listed tasks: {note}"
     mine = [w for w in live["waits"]["items"] if w["who"] == "you"]

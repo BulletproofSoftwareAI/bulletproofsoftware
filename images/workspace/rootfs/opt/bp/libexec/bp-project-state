@@ -165,6 +165,9 @@ HEADER_LIMIT = 8192
 CONNECTIONS = 16
 OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
 DIR_FLAGS = OPEN_FLAGS | os.O_DIRECTORY
+# Conductor lets other users pass through its cache folder but not list it (0711). O_PATH, which
+# only Linux has, opens a folder without asking to read it.
+PLACE_FLAGS = DIR_FLAGS | getattr(os, "O_PATH", 0)
 
 # The kernel schema's types for each field the summary reads (call 2), and for the
 # items of the task lists. tests/unit/test_project_state.py compares them with the
@@ -1301,7 +1304,7 @@ def pause_of(work: int, folder: str) -> tuple[dict | None, list[str]]:
         return None, []  # gone since it was read
     try:
         try:
-            cache_fd = os.open(CACHE_FOLDER, DIR_FLAGS, dir_fd=folder_fd)
+            cache_fd = os.open(CACHE_FOLDER, PLACE_FLAGS, dir_fd=folder_fd)
         except OSError as exc:
             reason = lstat_reason(folder_fd, CACHE_FOLDER, exc)
             return None, [] if reason == NO_FILE else [

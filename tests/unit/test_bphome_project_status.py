@@ -187,6 +187,25 @@ def test_skipped_tasks_are_no_work():
                                    "todo": 1, "skipped": 1}
 
 
+def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
+    """Conductor lists the tasks of a phase when the phase begins (seen in a real run)."""
+    done = [task("a", "done", 5, completed_at=NOW - DAY)]
+    first = {"label": "1", "name": "Plan", "started_at": NOW - DAY, "completed_at": NOW - 60}
+    second = {"label": "2", "name": "Design", "started_at": NOW - 60}
+    live = page(summary(done, phases=[first, second]))["live"]
+    assert live["forecast"]["state"] == "in_phase"
+    assert live["complete"]["percent"] is None and live["complete"]["percent_by_tasks"] is None
+    assert (live["complete"]["tasks_done"], live["complete"]["tasks_total"]) == (1, 1)
+    # Work that is left keeps its share, and a closed last phase is the end.
+    half = page(summary([*done, task("b", hours=5)], phases=[first, second]))["live"]
+    assert half["complete"]["percent"] == 50 and half["forecast"]["state"] != "in_phase"
+    ended = page(summary(done, phases=[first, {**second, "completed_at": NOW}]))["live"]
+    assert ended["complete"]["percent"] == 100 and ended["forecast"]["state"] == "finished"
+    # A phase without a start says nothing.
+    unknown = page(summary(done, phases=[{"name": "Design"}]))["live"]
+    assert unknown["forecast"]["state"] == "finished"
+
+
 def test_100_percent_only_when_every_task_is_done():
     almost = [task("a", "done", 999), task("b", hours=1)]
     assert page(summary(almost))["live"]["complete"]["percent"] == 99
