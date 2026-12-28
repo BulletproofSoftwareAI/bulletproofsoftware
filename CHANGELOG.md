@@ -52,7 +52,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 ### Fixed
 
 - **A harmless command is no longer refused because its output was masked twice.** The suite and the governance plugin both hide secrets in a command's output. For a command of several parts, the second check could not read the two masks and asked for an approval.
-- The Project page no longer says "Finished" and "100%" while the run is still in one of its phases. It says which phase, or how many gates are ahead, and that later phases can add tasks.
+- The Project page no longer says "Finished" and "100%" while the run is still in one of its phases. It says which phase, or how many gates are ahead, and that later phases can add tasks. A run that failed or was stopped has no percentage and no likely finish, and the page says that it stopped.
 - The Project page sees that a run is paused at its token cap. The Conductor kept the folder with that note closed to the dashboard.
 - Terminal page: marked text no longer stays marked when you type or paste.
 - Terminal page: the screen gets shorter again after the window was tall, and it follows the last size when you drag the window.
