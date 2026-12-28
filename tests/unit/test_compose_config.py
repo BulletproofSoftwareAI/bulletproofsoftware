@@ -2146,7 +2146,8 @@ def test_pre_init_is_init_s_block_with_the_argument_early():
 # else that mounts a volume waits, directly or through other services, for init, which on
 # older data runs no step and exits 8 until that backup is recorded and current.
 BEFORE_THE_GATE = {
-    "pre-init": "runs no step on older data (bin/init, `init early`)",
+    "pre-init": "runs no step on older data (bin/init, `init early`); it only takes over the owner "
+                "of Code Hardener's two keys, which that backup would refuse (lib/own-paired-keys)",
     "init": "the gate itself: it decides before any of its steps",
     "postgres": "the backup before an upgrade dumps it, so it must be running (pg_dump)",
     "qdrant": "the backup before an upgrade snapshots it through its API",

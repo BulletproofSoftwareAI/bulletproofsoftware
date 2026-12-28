@@ -51,7 +51,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Fixed
 
-- **The backup works with Code Hardener connected.** Until 1.0.7 it stopped with "is owned by uid 0, not 7000", because connecting Code Hardener stored its two keys as root's files. New keys get the right owner, and the next start of the stack repairs the keys of an existing install.
+- **The backup works with Code Hardener connected.** Until 1.0.7 it stopped with "is owned by uid 0, not 7000", because connecting Code Hardener stored its two keys as root's files. New keys get the right owner, and an update repairs the keys of an existing install before it makes its backup.
 - **A harmless command is no longer refused because its output was masked twice.** The suite and the governance plugin both hide secrets in a command's output. For a command of several parts, the second check could not read the two masks and asked for an approval.
 - The Project page no longer says "Finished" and "100%" while the run is still in one of its phases. It says which phase, or how many gates are ahead, and that later phases can add tasks.
 - The Project page sees that a run is paused at its token cap. The Conductor kept the folder with that note closed to the dashboard.
