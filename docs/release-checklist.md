@@ -142,11 +142,15 @@ browsers that were not tested. The commands and the text to expect are in
 | B9 | Leave the tab 10 minutes, then `echo B9-OK`. | `B9-OK`; the page never said it was not connected. |
 | B10 | Sign out, then open `/terminal`. | "Sign in to BPS.ai" both times; no terminal. |
 
-## Record: v1.0.8 (candidate, not released)
+## Record: v1.0.8
 
-- Release: none yet. This is the record of the candidate; the release's date, its `images.lock` and
-  the amd64 run on the signed images are added when it is published.
-- Commit the images were built from: 0f086957b21e157d94a3dd88b6fbabc9ecbefc7a
+- Release: [v1.0.8](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.8), published 2026-12-28T23:25:32Z.
+- Full amd64 run on the signed images: [run 52374950504](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/actions/runs/52374950504), 451 passed.
+- Release commit: 0e67327936e023aff5d35180561e5ebd417732c6
+- images.lock: d052557934f11c99dc719887f57eb8bf78e3096b30a33853c1b5354ec4dc850c
+- Last candidate of the checks by hand: 0f086957b21e157d94a3dd88b6fbabc9ecbefc7a; the text below says
+  which rows ran on an earlier one. They were not repeated on the released images. In the product, the release differs from it in one route of the
+  front door (`/authz`, [#227](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/pull/227)) and in comments of `compose.yaml`.
 - Date (UTC): 2026-12-28
 - Recorded by: Claude Code, run for the owner. The owner did the subscription sign-in (2.1, 2.2).
 - Machine: a Mac with Apple silicon, macOS 27.3; Docker 29.9.3
@@ -162,7 +166,7 @@ rows were run on the images of 095f4111, the candidate before this one.** Betwee
 init image's start-up changed, with the shared `secret` helper that the Python and Node service
 images also hold (the repair of Code Hardener's two keys). The workspace and front images have the
 same layers in both, so the rows were not run again, except G7, which was repeated; the rows under "Backup, restore and update"
-were run on the images of the commit above. `claude` ran without a person at the
+were run on the images of 0f086957. `claude` ran without a person at the
 keyboard: the commands and keys came from scripts.
 
 | Row | Result | Evidence |
@@ -218,7 +222,10 @@ driven by a script: keys, mouse, copy and paste were sent by the script, not by 
 | Restore of that backup into a new, empty stack | pass | The backup file from the row above was restored into a new, empty test stack. After signing in there, the Economics page showed the same figures as before the backup, and the Project page showed the project `contact-book`. |
 | Update from the published 1.0.7 | pass | A stack of the published 1.0.7 images with its own `compose.yaml`, with two test keys stored as 1.0.7's connection to Code Hardener stores them (owned by root), was updated to these images (the init image rebuilt as version 1.0.8). The update made its backup first, both keys then belonged to uid 7000 with their values unchanged, every service was healthy, a file in `/work` was kept and every database was still there. The contents of the databases were not compared in this check. |
 
-**Automated tests of this commit:**
+**Automated tests of the release commit (arm64):** 452 container tests passed in one run, and the
+emulated amd64 start test passed.
+
+**Automated tests of the candidate:**
 
 - Tests without containers: 9,083 passed, 22 skipped.
 - Container tests on these images: 47 of 49 files passed in the full run. The other two passed
