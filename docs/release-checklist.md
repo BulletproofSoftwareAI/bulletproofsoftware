@@ -161,7 +161,7 @@ The copy was moved from earlier candidates to these images with its data and sig
 rows were run on the images of 095f4111, the candidate before this one.** Between the two only the
 init image's start-up changed, with the shared `secret` helper that the Python and Node service
 images also hold (the repair of Code Hardener's two keys). The workspace and front images have the
-same layers in both, so the rows were not run again; the rows under "Backup, restore and update"
+same layers in both, so the rows were not run again, except G7, which was repeated; the rows under "Backup, restore and update"
 were run on the images of the commit above. `claude` ran without a person at the
 keyboard: the commands and keys came from scripts.
 
