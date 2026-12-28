@@ -1607,6 +1607,20 @@ def test_an_sbom_with_every_npm_package_passes(world):
     assert (world.work / "passed" / "sbom").exists()
 
 
+def test_the_npm_check_stops_on_what_it_cannot_read(tmp_path):
+    listed = tmp_path / "sbom.json"
+    listed.write_text(npm_sbom(("zod", "4.6.7")))
+    broken = tmp_path / "image" / "node_modules" / "zod" / "package.json"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("{not json")
+    proc = lib("sbom-check", str(listed), str(tmp_path / "image"))
+    assert proc.returncode not in (0, 1, 3)
+    assert "node_modules/zod/package.json cannot be read" in proc.stderr
+    proc = lib("sbom-check", str(listed), str(tmp_path / "missing"))
+    assert proc.returncode not in (0, 1, 3)
+    assert "a folder of the image cannot be read" in proc.stderr
+
+
 def test_the_sbom_is_named_after_the_image_not_the_path_it_was_scanned_at(world):
     assert run(world, "all").returncode == 0
     scans = [a for t, a in calls(world) if t == "syft" and a.startswith("scan")]

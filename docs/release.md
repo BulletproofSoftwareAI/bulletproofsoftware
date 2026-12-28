@@ -406,11 +406,10 @@ built and no registry was reached. Open until the first real run:
 - whether `syft scan dir:` lists installed packages as fully as a scan of the image (answered
   2026-12-28 on the 1.0.8 rehearsal's five arm64 images: all but the npm packages, which the sbom
   step now asks for and checks);
-- syft's real output: no SBOM from the real syft has been seen. `--source-name`,
-  `--source-version` and `--base-path` are taken from syft's own command reference
-  (oss.anchore.com, read 2026-11-18); whether they keep every local path out of the SPDX
-  document (its name, namespace and root package) is unproven, and the manifest step's scan of
-  the release files for local paths is what stops a release if they do not;
+- syft's real output (answered 2026-12-28 with syft 1.57.2 on the 1.0.8 rehearsal's ten exports:
+  with `--source-name`, `--source-version` and `--base-path` no local path is in the SPDX
+  documents; the manifest step's scan of the release files for local paths stays the check that
+  stops a release);
 - the exact output of `syft --version` and `cosign version` (neither tool was installed), and
   every cosign and `gh release create --draft` call against the real services;
 - the draft lookup: that `gh api --paginate repos/<repo>/releases --jq '.[].tag_name'` lists

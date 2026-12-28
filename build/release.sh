@@ -939,7 +939,7 @@ step_personal() {
 sbom_one() {
     _sbom=$work/sbom/sbom-$1-$2.spdx.json
     # Named after the image, with paths relative to the export: never the path it lies at here.
-    # For a folder, syft reads npm's lock files only, and the images hold none: without the added
+    # For a folder, syft reads npm's lock files only, and finds none in the images: without the added
     # cataloger the SBOMs up to v1.0.7 left out every npm package. sbom-check compares.
     (cd "$tmpdir/empty" && HOME=$tmpdir/scanner-home XDG_CONFIG_HOME=$tmpdir/scanner-home \
         SYFT_CHECK_FOR_APP_UPDATE=false syft scan "dir:$3" --base-path "$3" \

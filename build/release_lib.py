@@ -274,8 +274,11 @@ def spdx_packages(path: str) -> list[dict]:
 
 def installed_npm(rootfs: str) -> set[tuple[str, str]]:
     """(name, version) of every package in a node_modules folder of an exported image."""
+    def unreadable(exc: OSError) -> None:
+        raise InputError(f"a folder of the image cannot be read: {exc}")
+
     found = set()
-    for folder, dirs, files in os.walk(rootfs):
+    for folder, _dirs, files in os.walk(rootfs, onerror=unreadable):
         parts = Path(folder).parts
         # node_modules/<name> or node_modules/@<scope>/<name>; deeper folders are a package's own.
         is_package = parts[-2:-1] == ("node_modules",) and not parts[-1].startswith(("@", ".")) or (
@@ -284,7 +287,7 @@ def installed_npm(rootfs: str) -> set[tuple[str, str]]:
             try:
                 doc = json.loads(Path(folder, "package.json").read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
-                raise InputError(f"a package.json under node_modules cannot be read: {exc}") from None
+                raise InputError(f"{folder}/package.json cannot be read: {exc}") from None
             if isinstance(doc, dict) and doc.get("name") and doc.get("version"):
                 found.add((str(doc["name"]), str(doc["version"])))
     return found
