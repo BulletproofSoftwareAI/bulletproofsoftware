@@ -1,0 +1,124 @@
+#!/usr/bin/python3 -I
+"""own-paired-keys: make init's user the owner of the two keys Code Hardener's pairing stored.
+
+Usage:
+  own-paired-keys
+
+Run by bin/init (init and init early). Up to 1.0.7 the pairing (libexec/codehardener-pair),
+which runs as root, left its keys owned by root, and the backup refuses a file another user
+owns. So this also runs on older data, before the backup that an upgrade takes first: it is
+the one thing init changes there, and it changes no key's bytes, only who owns the file.
+
+A key of init's user is left alone. Another user's key, a regular file this user may read, is
+written anew beside it with the same bytes, the same group and mode 0440, and renamed over it,
+unless the pairing replaced it meanwhile: the file is compared again just before the rename.
+A temporary file of these two keys that is older than a minute, left by a run that was killed,
+is removed, because the backup would refuse that too.
+
+Environment:
+  BP_SECRETS_DIR  the secrets root, default /secrets
+
+Output: one line on stderr for each file changed or not repaired; never a key's bytes.
+Exit code: 0, always after a normal run: Code Hardener is optional, so a key that cannot be
+repaired is reported and does not keep the stack from starting. The backup still refuses it.
+"""
+
+from __future__ import annotations
+
+import os
+import secrets
+import stat
+import sys
+import time
+
+KEYS = (("workspace", "codehardener-api-key"), ("bphome", "codehardener-read-key"))
+MAX_BYTES = 65536
+OLD_SECONDS = 60
+
+
+def say(text: str) -> None:
+    print(f"own-paired-keys: {text}", file=sys.stderr, flush=True)
+
+
+def same(a: os.stat_result, b: os.stat_result) -> bool:
+    return (a.st_dev, a.st_ino, a.st_size, a.st_mtime_ns) == \
+        (b.st_dev, b.st_ino, b.st_size, b.st_mtime_ns)
+
+
+def clear_leftovers(folder: int, service: str, name: str) -> None:
+    for entry in os.listdir(folder):
+        if not entry.startswith(f".{name}.tmp."):
+            continue
+        info = os.stat(entry, dir_fd=folder, follow_symlinks=False)
+        if stat.S_ISREG(info.st_mode) and time.time() - info.st_mtime > OLD_SECONDS:
+            os.unlink(entry, dir_fd=folder)
+            say(f"removed an unfinished copy of {service}/{name}")
+
+
+def own(folder: int, service: str, name: str, uid: int) -> None:
+    try:
+        found = os.stat(name, dir_fd=folder, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if found.st_uid == uid:
+        return
+    if not stat.S_ISREG(found.st_mode):
+        say(f"warning: {service}/{name} is not a regular file; left as it is")
+        return
+    # Not blocking: the name could have become a pipe since the check above.
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC,
+                 dir_fd=folder)
+    with os.fdopen(fd, "rb") as source:
+        info = os.fstat(source.fileno())
+        data = source.read(MAX_BYTES + 1)
+    if not same(found, info) or len(data) != info.st_size:
+        say(f"warning: {service}/{name} changed while it was read, or is too long; left as it is")
+        return
+    temporary = f".{name}.tmp.{secrets.token_hex(8)}"
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC,
+                 0o600, dir_fd=folder)
+    try:
+        with os.fdopen(fd, "wb") as copy:
+            copy.write(data)
+            copy.flush()
+            os.fchown(copy.fileno(), -1, os.fstat(folder).st_gid)
+            os.fchmod(copy.fileno(), 0o440)
+            os.fsync(copy.fileno())
+        if not same(info, os.stat(name, dir_fd=folder, follow_symlinks=False)):
+            say(f"{service}/{name} was replaced meanwhile; the newer key stays")
+            return
+        os.rename(temporary, name, src_dir_fd=folder, dst_dir_fd=folder)
+        temporary = ""
+        say(f"{service}/{name} now belongs to uid {uid} (its value is unchanged)")
+    finally:
+        if temporary:
+            os.unlink(temporary, dir_fd=folder)
+
+
+def repair(root: str, uid: int) -> None:
+    for service, name in KEYS:
+        try:
+            folder = os.open(os.path.join(root, service),
+                             os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            say(f"warning: cannot open the folder {service}: {exc.strerror}")
+            continue
+        try:
+            for work in (lambda: clear_leftovers(folder, service, name),
+                         lambda: own(folder, service, name, uid)):
+                try:
+                    work()
+                except OSError as exc:
+                    say(f"warning: cannot repair the owner of {service}/{name}: "
+                        f"{exc.strerror}; a backup will refuse it")
+        finally:
+            os.close(folder)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 1:
+        say("usage: own-paired-keys (takes no argument)")
+        sys.exit(2)
+    repair(os.environ.get("BP_SECRETS_DIR") or "/secrets", os.geteuid())

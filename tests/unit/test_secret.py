@@ -925,3 +925,39 @@ def test_directory_needs_an_existing_root(sec, tmp_path):
     assert proc.returncode == 2
     assert f"secrets root {tmp_path / 'absent'} does not exist" in proc.stderr
     assert not (tmp_path / "absent").exists()
+
+
+# --- the owner (the backup saves only files init's user owns) ------------------------
+#
+# A test user cannot be root or make another user's file, so `id`, `ls` and `chown` are
+# replaced on PATH: they say who runs and who owns, and record each chown.
+
+
+def shims(sec, tmp_path, uid: int, owners: dict[str, int]) -> Path:
+    """Put stand-ins first on PATH; ``owners`` maps the end of a path to its owner."""
+    folder, log = tmp_path / "shims", tmp_path / "chown.log"
+    folder.mkdir()
+    log.write_text("")
+    cases = "".join(f"    *{end}) o={owner} ;;\n" for end, owner in owners.items())
+    for name, body in (("id", f"echo {uid}\n"),
+                       ("ls", 'for p; do :; done\no=7000\ncase $p in\n' + cases +
+                        '  esac\nprintf -- "-r--r----- 1 %s 1 1 x\\n" "$o"\n'),
+                       ("chown", f'printf "%s\\n" "$*" >> "{log}"\n')):
+        (folder / name).write_text("#!/bin/sh\n" + body)
+        (folder / name).chmod(0o755)
+    sec.extra["PATH"] = f"{folder}:{os.environ['PATH']}"
+    return log
+
+
+def test_put_as_root_gives_the_root_directorys_owner(two_groups, tmp_path):
+    sec = two_groups
+    log = shims(sec, tmp_path, 0, {"/home/token": 0})
+    proc = sec.run("--put", "home", "token", input=TOKEN)
+    assert (proc.returncode, proc.stderr) == (0, "secret: stored home/token\n")
+    new_dir, new_file = log.read_text().splitlines()
+    assert new_dir == f"-- 7000 {sec.root / 'home'}"
+    assert new_file.startswith(f"-- 7000 {sec.root / 'home'}/.token.tmp.")
+    log.write_text("")   # kept: the file is repaired where it is
+    proc = sec.run("--put", "home", "token", input=TOKEN)
+    assert (proc.returncode, proc.stderr) == (0, "secret: kept home/token\n")
+    assert log.read_text().splitlines() == [f"-- 7000 {sec.path('home', 'token')}"]

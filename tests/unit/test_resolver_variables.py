@@ -245,6 +245,7 @@ PROGRAMS: dict[str, object] = {
     f"{INIT}/lib/bpversion": NO_CREDENTIAL,
     f"{INIT}/lib/secret": LOCAL,
     f"{INIT}/lib/secretfile.py": LOCAL,
+    f"{INIT}/lib/own-paired-keys": LOCAL,
     f"{NODE}/services/memory/run": via(GATEWAY, "it execs memory-serve"),
     f"{PY}/bin/healthcheck": NO_CREDENTIAL,
     f"{PY}/libexec/compliance-init": LOCAL,
