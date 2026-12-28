@@ -309,6 +309,7 @@ def progress_of(value, secrets: list[str]) -> dict:
             "releases": releases,
             "releases_total": max(len(releases), count(value.get("releases_total", 0))),
             "phases": phases, "plan": plan,
+            "ended": next((e for e in ("finished", "stopped") if e == value.get("ended")), None),
             "unread": [k for k in ("decisions", "releases") if k in items(value.get("unread", []))],
             "problems": [text(p, secrets) for p in items(value.get("problems", []))[:MAX_PROBLEMS]]}
 

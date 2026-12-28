@@ -187,6 +187,49 @@ def test_skipped_tasks_are_no_work():
                                    "todo": 1, "skipped": 1}
 
 
+def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
+    """Conductor lists the tasks of a phase when the phase begins (seen in a real run)."""
+    done = [task("a", "done", 5, completed_at=NOW - DAY)]
+    first = {"label": "1", "name": "Plan", "started_at": NOW - DAY, "completed_at": NOW - 60}
+    second = {"label": "2", "name": "Design", "started_at": NOW - 60}
+    live = page(summary(done, phases=[first, second]))["live"]
+    assert live["forecast"]["state"] == "goes_on"
+    assert live["complete"]["percent"] is None and live["complete"]["percent_by_tasks"] is None
+    assert (live["complete"]["tasks_done"], live["complete"]["tasks_total"]) == (1, 1)
+    # Work that is left keeps its share, and a closed last phase is the end.
+    half = page(summary([*done, task("b", hours=5)], phases=[first, second]))["live"]
+    assert half["complete"]["percent"] == 50 and half["forecast"]["state"] != "goes_on"
+    ended = page(summary(done, phases=[first, {**second, "completed_at": NOW}]))["live"]
+    assert ended["complete"]["percent"] == 100 and ended["forecast"]["state"] == "finished"
+    # Between two phases none is open, but the gates ahead say that the run goes on.
+    gap = page(summary(done, phases=[first], gates={"post_qa": "pending"}))["live"]
+    assert gap["forecast"]["state"] == "goes_on" and gap["complete"]["percent"] is None
+    past = page(summary(done, phases=[first], gates={"post_qa": "pass"}))["live"]
+    assert past["forecast"]["state"] == "finished"
+    started = page(summary(done, phases=[first], gates={"post_qa": "in_progress"}))["live"]
+    assert started["forecast"]["state"] == "goes_on"
+    # The conductor's own word that the run is over counts more than what it left open.
+    for left in ({"phases": [first, second]},
+                 {"phases": [first], "gates": {"post_deployment": "pending"}}):
+        over = page(summary(done, ended="finished", **left))["live"]
+        assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
+    # A run that failed or was stopped is over, and never finished.
+    for left in ({}, {"phases": [first]}, {"phases": [first, second]}):
+        off = page(summary(done, ended="stopped", **left))["live"]
+        assert off["forecast"]["state"] == "stopped" and off["complete"]["percent"] is None
+        assert off["timeline"]
+    # Only the exporter's two words count.
+    for odd in (True, 1, "Finished", ["finished"], {}):
+        assert page(summary(done, phases=[second], ended=odd))["live"]["ended"] is None
+    # An earlier phase whose end was never written says nothing once a later one has ended.
+    early = page(summary(done, phases=[{**first, "completed_at": None},
+                                       {**second, "completed_at": NOW}]))["live"]
+    assert early["forecast"]["state"] == "finished"
+    # A phase without a start says nothing.
+    unknown = page(summary(done, phases=[{"name": "Design"}]))["live"]
+    assert unknown["forecast"]["state"] == "finished"
+
+
 def test_100_percent_only_when_every_task_is_done():
     almost = [task("a", "done", 999), task("b", hours=1)]
     assert page(summary(almost))["live"]["complete"]["percent"] == 99

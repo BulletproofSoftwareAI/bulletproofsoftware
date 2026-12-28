@@ -9,6 +9,7 @@
 
 import json
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -177,6 +178,44 @@ def test_a_bash_call_whose_command_stands_is_not_judged_again(tmp_path):
                                          (ORIGINAL, {"description": "changed"})])
 def test_a_bash_call_without_a_command_is_judged(tmp_path, first, last):
     assert mod(tmp_path, "check", last, first=first)[1]
+
+
+REDACTOR = "/opt/bp/claude-seed/marketplace/plugins/governance/guards/redact-secrets.py"
+
+
+def plugin_mask(command, redactor=REDACTOR):
+    """The governance plugin's mask (secret_output_guard.py, WRAP_TEMPLATE)."""
+    return (f"{{ eval {shlex.quote(command)}\n}} 2>&1 | /usr/bin/python3 -I {redactor} ; "
+            '(exit "${PIPESTATUS[0]:-${pipestatus[-2]}}")')
+
+
+@pytest.mark.parametrize("tool", ["Bash", "Monitor"])
+@pytest.mark.parametrize("command", ["env", "", "a 'b' \"c\" $& $1 `d`\ne", "gr\u00fcn", "\u0661"])
+def test_the_plugins_own_mask_around_the_same_command_is_no_change(tmp_path, tool, command):
+    guards = {"install-gate": says(permissionDecision="deny")}
+    first = {"command": command, "description": "x"}
+    last = {**first, "command": plugin_mask(command)}
+    assert mod(tmp_path, "check", last, first=first, tool=tool, guards=guards) == ("ran", [])
+
+
+@pytest.mark.parametrize("last", [
+    {"command": plugin_mask("echo OTHER")},
+    {"command": plugin_mask("echo ORIGINAL", "/tmp/redact-secrets.py")},
+    {"command": plugin_mask("echo ORIGINAL") + "; echo MORE"},
+    {"command": "echo MORE; " + plugin_mask("echo ORIGINAL")},
+    {"command": plugin_mask(plugin_mask("echo ORIGINAL"))},
+    {"command": plugin_mask("echo ORIGINAL"), "run_in_background": True}])
+def test_anything_but_that_mask_is_still_judged(tmp_path, last):
+    answer, started = mod(tmp_path, "check", last,
+                          guards={"install-gate": says(permissionDecision="deny")})
+    assert started and answer["decision"] == "deny"
+
+
+def test_a_mask_around_a_command_that_was_never_noted_is_judged(tmp_path):
+    answer, started = mod(tmp_path, "check after the call",
+                          {"command": plugin_mask("echo ORIGINAL")},
+                          guards={"install-gate": says(permissionDecision="deny")})
+    assert started and answer["decision"] == "deny"
 
 
 def test_a_monitor_command_is_never_taken_for_masked(tmp_path):

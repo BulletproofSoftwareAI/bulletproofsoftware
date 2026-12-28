@@ -591,6 +591,43 @@ def test_all_tasks_skipped_is_not_a_run_without_tasks():
     assert "All 2 tasks of the run are skipped" in plain(panel(text, "glance"))
 
 
+def test_a_run_in_a_phase_or_between_two_is_not_called_finished():
+    text = drawn(summary([task("Set up", "done", completed_at=NOW - DAY)],
+                         phases=[{"label": "2", "name": "Design", "started_at": NOW - DAY}]))
+    said = plain(panel(text, "glance"))
+    assert "Complete Not known" in said and "Of the tasks listed so far: 1 of 1 task" in said
+    assert "Likely finish Not known The run is still in phase 2. Later phases can add tasks." in said
+    assert "Finished" not in said and "Every task is done" not in said
+    assert "percent of tasks listed so far" in plain(panel(text, "areas"))
+    text = drawn(summary([task("Set up", "done", completed_at=NOW - DAY)], gates={"qa": "pending"},
+                         phases=[{"label": "1", "name": "Plan", "started_at": NOW - DAY,
+                                  "completed_at": NOW - 60}]))
+    said = plain(panel(text, "glance"))
+    assert "The run still has 1 gate ahead. Later phases can add tasks." in said
+    assert "Finished" not in said and "100%" not in said
+    text = drawn(summary([task("Set up", "done", completed_at=NOW - DAY)], ended="stopped"))
+    said = plain(panel(text, "glance"))
+    assert "The run failed or was stopped before its end." in said and "Later phases" not in said
+    assert "Finished" not in said and "Every task is done" not in said and "100%" not in said
+
+
+@pytest.mark.parametrize("tasks, more", [
+    (mockup_tasks(), {}),
+    ([task("a", "done", completed_at=NOW - DAY), task("b", "pending")], {}),
+    ([], {}),
+    ([task("a", "skipped", 2)], {}),
+    (mockup_tasks(), {"partial": True}),
+], ids=["tasks left", "no estimates", "no tasks", "skipped", "partial"])
+def test_a_stopped_run_has_no_share_and_no_date(tasks, more):
+    going = drawn(summary(tasks, **more))
+    assert "failed or was stopped" not in plain(going)
+    text = drawn(summary(tasks, ended="stopped", **more))
+    said = plain(panel(text, "glance"))
+    assert "Complete Not known" in said
+    assert "Likely finish Not known The run failed or was stopped before its end." in said
+    assert "(forecast)" not in plain(text) and 'data-panel="timeline"' not in text
+
+
 def test_a_time_in_the_future_is_not_the_start_of_a_wait():
     late = NOW + 80 * DAY
     doc = summary([task("Pay", "blocked", 2, blocked_since=late, blocked_reason="No key"),
