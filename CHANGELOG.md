@@ -70,6 +70,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - `bpc dossier` no longer counts requirements that share an id as proven, and refuses scan files it cannot read instead of copying them (compliance 0.4.1). `bpc dossier verify --require-complete` now fails when tracker entries have no id or share one, also for a dossier you made earlier.
 - Memory: a memory whose copy is held for review stays where it is until the copy is released (3.4.1). No automatic step gives a memory an earlier expiry date (3.4.2). If you lower the sensitivity of a memory that has an expiry date in the dashboard, it gets the date of the new level: none for `internal` and `public`, 90 days for `sensitive`.
 - Context guard's notices to the model are no longer shown on your screen (3.10.1). The status line shows the level as before.
+- **The published parts lists name the npm packages.** Until 1.0.7 the SBOM of the node-services image and the licence list left out every installed npm package. The vulnerability scan did cover them. The release now stops when an installed npm package is missing from the SBOM.
 
 ### Good to know
 

@@ -15,7 +15,8 @@ Usage:
                                                    form), no such day, or no text to show
   release_lib.py trivy-verdict REPORT              0 when an operating system was detected and
                                                    there is no finding; else 1, findings printed
-  release_lib.py sbom-check SBOM                   0 when the SPDX document lists a package
+  release_lib.py sbom-check SBOM ROOTFS            0 when the SPDX document lists a package, and
+                                                  every npm package installed in ROOTFS
   release_lib.py licences OUT SBOM...              write the licence inventory (Markdown) to OUT
   release_lib.py junit-passed REPORT TEST...       0 when every named test ran and passed
   release_lib.py manifest-digest                   print the digest of the manifest JSON on stdin
@@ -271,12 +272,39 @@ def spdx_packages(path: str) -> list[dict]:
             and not str(p.get("SPDXID", "")).startswith("SPDXRef-DocumentRoot")]
 
 
+def installed_npm(rootfs: str) -> set[tuple[str, str]]:
+    """(name, version) of every package in a node_modules folder of an exported image."""
+    found = set()
+    for folder, dirs, files in os.walk(rootfs):
+        parts = Path(folder).parts
+        # node_modules/<name> or node_modules/@<scope>/<name>; deeper folders are a package's own.
+        is_package = parts[-2:-1] == ("node_modules",) and not parts[-1].startswith(("@", ".")) or (
+            parts[-3:-2] == ("node_modules",) and parts[-2].startswith("@"))
+        if is_package and "package.json" in files:
+            try:
+                doc = json.loads(Path(folder, "package.json").read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                raise InputError(f"a package.json under node_modules cannot be read: {exc}") from None
+            if isinstance(doc, dict) and doc.get("name") and doc.get("version"):
+                found.add((str(doc["name"]), str(doc["version"])))
+    return found
+
+
 def cmd_sbom_check(args: list[str]) -> int:
-    if len(args) != 1:
-        raise InputError("sbom-check needs SBOM")
-    count = len(spdx_packages(args[0]))
-    print(f"{count} package(s)")
-    return 0 if count else 1
+    """Status 1: the SBOM lists no package. Status 3: it leaves out installed npm packages."""
+    if len(args) != 2:
+        raise InputError("sbom-check needs SBOM and ROOTFS")
+    packages = spdx_packages(args[0])
+    print(f"{len(packages)} package(s)")
+    if not packages:
+        return 1
+    listed = {(str(p.get("name")), str(p.get("versionInfo"))) for p in packages}
+    missing = sorted(installed_npm(args[1]) - listed)
+    for name, version in missing[:10]:
+        print(f"    not in the SBOM: {name} {version}", file=sys.stderr)
+    if missing:
+        print(f"    {len(missing)} npm package(s) in the image are not in its SBOM", file=sys.stderr)
+    return 3 if missing else 0
 
 
 def licence_of(package: dict) -> str:
