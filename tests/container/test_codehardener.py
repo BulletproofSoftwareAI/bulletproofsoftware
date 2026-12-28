@@ -20,12 +20,12 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import time
 
 import pytest
 
+import compose_harness
 from compose_harness import REPO_ROOT
 
 pytestmark = [pytest.mark.container, pytest.mark.live]
@@ -108,7 +108,15 @@ def paired(stack_factory, tmp_path):
     folder = tmp_path / "install"
     folder.mkdir()
     (folder / "images.lock").write_text(f"BP_INIT_IMAGE={stack.env['BP_INIT_IMAGE']}\n")
-    shutil.copy(OVERRIDE, folder / "codehardener.bps.yaml")
+    # Code Hardener's own network would take a range from Docker's default pools, which a machine
+    # with many networks has none left of. It gets the last one of this stack's block instead.
+    override = OVERRIDE.read_text()
+    assert override.endswith("  codehardener:\n    internal: true\n"), override[-200:]
+    addressing = compose_harness._ADDRESSING[stack.project]
+    subnet = list(addressing.block.subnets(new_prefix=compose_harness.NETWORK_PREFIX))[-1]
+    assert subnet not in addressing.subnets.values(), addressing.subnets
+    (folder / "codehardener.bps.yaml").write_text(
+        f"{override}    ipam:\n      config:\n        - subnet: {subnet}\n")
     ch_project = f"{stack.project}-codehardener"
 
     def setup() -> subprocess.CompletedProcess:
