@@ -1,6 +1,6 @@
 # The components of the stack
 
-This page lists what `components.lock` pins on `main` for release 1.0.7, and where each component goes in the stack's images, so that each component's own README can
+This page lists what `components.lock` pins on `main` for release 1.0.8, and where each component goes in the stack's images, so that each component's own README can
 point here. `components.lock` stays the source: when it changes, this page is
 out of date until it is changed too.
 
