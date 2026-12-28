@@ -235,6 +235,33 @@ def read_kept(stack) -> str:
                              "print(open('/mnt/volume/keep.txt').read(), end='')")
 
 
+PAIRED = {"workspace/codehardener-api-key": 7014, "bphome/codehardener-read-key": 7005}
+
+
+def pair_as_1_0_7(stack) -> None:
+    """The two keys as Code Hardener's pairing left them up to 1.0.7: root's, 0440, with the
+    service's group; and what a killed run leaves. Root has the pairing's capabilities alone."""
+    script = "".join(f"printf test-key-{gid} > /secrets/{path}; chgrp {gid} /secrets/{path}; "
+                     f"chmod 0440 /secrets/{path}; " for path, gid in PAIRED.items())
+    script += "f=/secrets/workspace/.codehardener-api-key.tmp.31; : > $f; touch -t 202001010000 $f"
+    proc = subprocess.run(
+        ["docker", "run", "--rm", "--pull", "never", "--network", "none", "--read-only",
+         "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--cap-add", "DAC_OVERRIDE",
+         "--cap-add", "FOWNER", "--security-opt", "no-new-privileges:true",
+         "--mount", f"type=volume,source={stack.project}_secrets,target=/secrets",
+         "--entrypoint", "/bin/sh", stack.env["BP_INIT_IMAGE"], "-euc", script],
+        capture_output=True, text=True, timeout=120)
+    assert proc.returncode == 0, proc.stderr
+
+
+READ_PAIRED = """
+import glob, os
+for f in sorted(glob.glob("/mnt/volume/*/*codehardener-*") + glob.glob("/mnt/volume/*/.codehardener-*")):
+    i = os.stat(f)
+    print(os.path.relpath(f, "/mnt/volume"), i.st_uid, i.st_gid, oct(i.st_mode & 0o7777), open(f).read())
+"""
+
+
 def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
     """The previous build installs and records its version; its data is kept. A plain `up`
     of the new build refuses the older data in init, before any of its steps: no volume
@@ -275,9 +302,15 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
     assert state(stack)["version"] == f"{PREV_VERSION}\n"
     assert state(stack)["pre-upgrade"] == {}
 
+    # Code Hardener's keys as root's files, which the backup refuses: pre-init repairs them
+    # before that backup, with their value kept.
+    pair_as_1_0_7(stack)
     up = stack.upgrade()
     assert up.returncode == 0, up.stderr[-3000:]
     assert stack.wait_exited("firststart") == 0
+    assert stack.logs("pre-init").count("now belongs to uid 7000") == 2
+    assert stack.read_volume("secrets", "7000:7000", READ_PAIRED).splitlines() == [
+        f"{path} 7000 {gid} 0o440 test-key-{gid}" for path, gid in sorted(PAIRED.items())]
     after = state(stack)
     assert after["version"] == f"{version_under_test()}\n"
     assert list(after["pre-upgrade"]) == [PREV_VERSION]

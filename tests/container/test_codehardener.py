@@ -172,6 +172,11 @@ def test_setup_connects_code_hardener_and_the_conductor_scans_through_it(paired)
     light = parse_lights(system)[LIGHT]
     assert light["state"] == "green", light
 
+    # The backup saves the two keys: init's user owns them, though the pairing runs as root.
+    saved = stack.tool("backup")
+    assert saved.returncode == 0, saved.stderr.decode()[-3000:]
+    assert "bp backup: saved: init (secrets)" in saved.stderr.decode()
+
     # Again: both keys kept.
     second = stack.ch_setup()
     assert second.returncode == 0, (second.stdout + second.stderr)[-3000:]

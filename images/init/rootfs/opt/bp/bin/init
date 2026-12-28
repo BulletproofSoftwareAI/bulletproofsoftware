@@ -22,7 +22,9 @@
 #   the steps only when the data is new (no version: a new install or a restore), of this
 #   image's version, or a restore that is loading its stores. On older data, and on a
 #   finished restore of older data, it runs no step and exits 0: nothing of this release
-#   writes such data before its backup; init runs the steps after it. While a restore of
+#   writes such data before its backup; init runs the steps after it. One exception, on
+#   older data: lib/own-paired-keys makes this user the owner of Code Hardener's two keys
+#   (their bytes stay), because that backup refuses another user's files. While a restore of
 #   older data loads its stores, init refuses and this mode is the one that runs the steps:
 #   the restore's second phase waits for it, not for init (review 2, finding 1).
 #
@@ -224,6 +226,13 @@ case $0 in
 esac
 VERSION_TOOL=${BP_VERSION_TOOL:-$LIBDIR/bpversion}
 VERSION_FILE=${BP_VERSION_FILE:-/opt/bp/etc/version}
+
+# own_paired_keys: the owner of Code Hardener's keys (lib/own-paired-keys). It never stops
+# this script: Code Hardener is optional.
+own_paired_keys() {
+  "$PYTHON" -I "$LIBDIR/own-paired-keys" </dev/null ||
+    printf '%s: warning: could not check who owns the keys of Code Hardener\n' "$PROG" >&2
+}
 
 # version_gate STATE: compare the data's version (STATE/version, or STATE/restored) with
 # the image's, through lib/bpversion, which prints a version only after it matched x.y.z
@@ -834,6 +843,7 @@ case $MODE:$RELATION in
     printf '%s: the data of this install is version %s and this image is %s: no step' \
       "$PROG" "$DATA_VERSION" "$IMAGE_VERSION" >&2
     printf ' runs before the data is backed up; init runs them after the backup, or refuses\n' >&2
+    own_paired_keys
     exit 0
     ;;
   early:restored)
@@ -843,6 +853,7 @@ case $MODE:$RELATION in
     exit 0
     ;;
 esac
+own_paired_keys
 
 DIR=${BP_FIRSTSTART_DIR:-/opt/bp/lib/firststart}
 
