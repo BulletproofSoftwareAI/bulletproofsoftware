@@ -68,7 +68,7 @@ import stat
 import sys
 from pathlib import Path
 
-# governance--v0.6.1 guards/ (the four guards decide by themselves here; the core bundled under
+# governance--v0.6.2 guards/ (these files are v0.6.1's; the four guards decide by themselves here; the core bundled under
 # guards/_vendor is used only by the plugin's own launcher, plugin_guard.py; v0.4.1's were v0.4.0's, unchanged; v0.3.16's but destructive_action_guard.py, whose `git add`
 # staging pattern no longer backtracks exponentially and matches the same strings,
 # install_gate_guard.py, whose log file mode is written with stat constants, the same 0640,

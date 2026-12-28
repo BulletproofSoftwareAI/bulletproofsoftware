@@ -250,14 +250,14 @@ component pin moves or an override goes stale.
 
 **governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
 builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
-its `components.lock` commit (`3bd79a47643ffe56e4e3412efb0665e8fe7537a5`, tag governance--v0.6.1; its
-requirements.in is governance--v0.3.6's, from which the lock was made, and its requirements.txt
-differs from v0.3.6's only in portalocker, 4.4.2 since v0.3.13 and unchanged in v0.3.14, v0.3.15, v0.3.16, v0.4.0, v0.4.1 and v0.6.1, which the stack does not take).
+its `components.lock` commit (`ec05e1860f9b5c5c8e19cacbece1a2de80d385ca`, tag governance--v0.6.2; its
+requirements.txt differs from governance--v0.3.6's, from which the lock was made, in httpx, 0.29.0 since v0.6.2,
+and in portalocker, 4.4.2 since v0.3.13, which the stack does not take).
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,
 httpx, numpy, qdrant-client and their dependencies) by version and wheel SHA-256 for aarch64 and
-x86_64, unchanged apart from portalocker, kept at 3.2.0 (`governance.overrides`: v0.3.13's 4.4.2 is a
+x86_64, those of the component apart from portalocker, kept at 3.2.0 (`governance.overrides`: v0.3.13's 4.4.2 is a
 major bump, which needs the owner). Every wheel was uploaded on or before the
-cutoff 2026-11-04, the newest on 2026-10-22; `governance.wheels.json` is the record
+cutoff 2026-11-26, the newest (httpx 0.29.0) on that day; `governance.wheels.json` is the record
 `build/lock_pypi.py --verify` checks. The final stage copies it to `/opt/bp/governance/venv`, links
 `/usr/local/governance-venv` to it (the interpreter governance's hooks look for when no variable
 names one), and checks that it imports. The plugin's own files are in the plugin seed

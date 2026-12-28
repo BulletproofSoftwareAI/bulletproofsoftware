@@ -20,7 +20,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - The dashboard keeps one total per day and the recent events of up to eight projects on its own volume, for the progress chart and the forecast. The history starts when the new version first sees a project.
 - The dashboard's Code hardener page is now a tool. Choose a project and a kind of scan and start it, follow it to its result, filter its findings by severity, and open one to read its description, file and line, evidence and suggested fix. A failed scan says why and what to do. If you installed Code Hardener with an earlier version, run `sh codehardener-setup.sh` again in the install folder: the dashboard's old key may only read, and this replaces it with one that can also start scans. A scan that no tool finished reads "not measured", not 0 findings, and a result too large to show says so and still lists its findings. An open scan page keeps asking until the scan is over and its findings are read, and says why when a refresh fails. It does not ask again for findings that are refused or too large to read. A scan without a finished tool has no score.
 - **`bpc`, the compliance command, works in the terminal without a download.** `bpc report` and `bpc dossier` run there, also for the conductor. The compliance plugin still records no events by itself: the terminal has no connection to the suite's compliance server.
-- **`bpc laws` lists the law entries a requirement can cite** (compliance 0.4.0). `bpc report` and the dossier now say when an agent proposed such a reference and no person has confirmed it. A dossier with such a reference can only be checked with compliance 0.4.0 or later.
+- **`bpc laws` lists the law entries a requirement can cite** (compliance 0.4.0). `bpc report` and the dossier now say when an agent proposed such a reference and no person has confirmed it. A dossier with such a reference can only be checked with compliance 0.4.0 or later, and one in which requirements share an id only with 0.4.1 or later.
 - **A conductor run can be tied to the PRD and design you approved** (conductor-dev 1.10.0): `/conduct new --prd <path> --expect-sha256 <hash>`. A file with another hash is refused at the start, on resume and before the release.
 
 ### Changed
@@ -61,11 +61,18 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - Terminal page: a paste with many paste markers inside each other no longer freezes the page. No marker reaches the terminal, as before.
 - Workspace: a very long hook command, or hook matchers that take very long or cannot be read, no longer keep back the text that names the hooks that may have changed a refused call. A hook whose matcher cannot be tried in time is named too; one with a command over 65,536 characters is listed as "a command".
 - The conductor's change log (`.conductor/change-log.jsonl`) no longer misses an entry when its hook inherits the shell option `errexit` in a folder without git or before the first commit (conductor-dev 1.10.1). Entries missing from before are not added.
+- **The conductor's hooks and scripts no longer load Python files from your project** (conductor-kernel 0.6.1, conductor-dev 1.11.1). A file such as `json.py` in the project's folder was imported and run. A `PYTHONPATH` you set yourself is still used by some of these calls.
+- A Code Hardener scan without a usable result no longer replaces the conductor's recorded verdict, and a secret of low severity stays open until a person excepts it (conductor-dev 1.11.1).
+- **A refusal by governance holds even when its record cannot be written** (governance 0.6.2). A delegation is refused when the ones before it cannot be counted.
+- `bpc dossier` no longer counts requirements that share an id as proven, and refuses scan files it cannot read instead of copying them (compliance 0.4.1). `bpc dossier verify --require-complete` now fails when tracker entries have no id or share one, also for a dossier you made earlier.
+- Memory: a memory whose copy is held for review stays where it is until the copy is released (3.4.1). No automatic step gives a memory an earlier expiry date (3.4.2). If you lower the sensitivity of a memory that has an expiry date in the dashboard, it gets the date of the new level: none for `internal` and `public`, 90 days for `sensitive`.
+- Context guard's notices to the model are no longer shown on your screen (3.10.1). The status line shows the level as before.
 
 ### Good to know
 
 - Updating needs no extra step: `memory-setup` adds two empty columns and indexes to memory's stores, and init makes the new key. Do not delete the key or replace it: fingerprints from before would no longer match.
 - Memory's team mode (new in memory 3.2.0) is off, and the suite has no setting for it. The suite does not run memory's scheduled workflows.
+- Memory (since 3.4.0) can send tasks to other agents over its HTTP bridge when it runs on its own. In the suite this is off, and the suite has no setting for it.
 - Not tested in running containers yet: the update from 1.0.7 with these versions, the new key in the three memory containers, and the Claude reviewer in the workspace.
 - The forecast needs hour estimates and finished work of the last 14 days, and does not predict time spent waiting for decisions.
 - When tasks cannot be told apart or not all can be read, the page says so and leaves out the percentage and the forecast.

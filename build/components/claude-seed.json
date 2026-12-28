@@ -1,43 +1,43 @@
 {
   "marketplace": {
     "branch": "main",
-    "commit": "92b13e54f7a2988a5b98d923ceb0c7fd23dbbeca",
+    "commit": "38b5e12eb1f5c680a98c759877954313ff75a3b8",
     "component": "marketplace",
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
   },
   "plugins": [
     {
-      "commit": "566efbca04f3a498afa013e86c93b4dd25222388",
+      "commit": "29aaaff7842c08fe082554a6e70a11799a8c02a9",
       "component": "conductor-kernel",
       "name": "conductor-kernel",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
-      "tag": "conductor-kernel--v0.6.0",
-      "version": "0.6.0"
+      "tag": "conductor-kernel--v0.6.1",
+      "version": "0.6.1"
     },
     {
-      "commit": "b9eec272eee15a7252a83b6a3f61441419684448",
+      "commit": "996a48edf95e310c56003c02a40a9ba69c0b2997",
       "component": "conductor-dev",
       "name": "conductor-dev",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-dev",
-      "tag": "conductor-dev--v1.11.0",
-      "version": "1.11.0"
+      "tag": "conductor-dev--v1.11.1",
+      "version": "1.11.1"
     },
     {
-      "commit": "80b7a9770a61e791c0d4784003093aa6d02ef4d7",
+      "commit": "c7369357d0ee2306fc5e5e32fdae42c0dac410dc",
       "component": "context-guard",
       "name": "context-guard",
       "repo": "BulletproofSoftwareAI/bulletproof-context-guard",
-      "tag": "context-guard--v3.10.0",
-      "version": "3.10.0"
+      "tag": "context-guard--v3.10.1",
+      "version": "3.10.1"
     },
     {
-      "commit": "3bd79a47643ffe56e4e3412efb0665e8fe7537a5",
+      "commit": "ec05e1860f9b5c5c8e19cacbece1a2de80d385ca",
       "component": "governance",
       "name": "governance",
       "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
-      "tag": "governance--v0.6.1",
-      "version": "0.6.1"
+      "tag": "governance--v0.6.2",
+      "version": "0.6.2"
     },
     {
       "commit": "b5556eda86218baff21c4ef28d5131a78110ca32",
@@ -56,13 +56,13 @@
       "version": "0.5.0"
     },
     {
-      "commit": "e400f9019592de32b4b42bf680eb10419d819fd6",
+      "commit": "2c275150644d1932fcac4142cbd5f6fd53276ddf",
       "component": "compliance",
       "name": "bulletproof-compliance",
       "repo": "BulletproofSoftwareAI/bulletproof-compliance",
       "subdir": "plugin",
-      "tag": "v0.4.0",
-      "version": "0.4.0"
+      "tag": "v0.4.1",
+      "version": "0.4.1"
     }
   ],
   "schema": "bp-claude-seed-plan/1"

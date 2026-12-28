@@ -114,6 +114,9 @@ containers = ["python-services"]
 build = "build/components/authz-broker.sh"
 
 [components.compliance]
+# 2026-12-27, for v1.0.8: v0.4.1 (dossiers: requirements that share an id are not proven, edition 5; unreadable
+# scan files are refused). pyproject.toml changes only the version. main is 1 commit ahead (deploy files,
+# install text and the client's own lock).
 # 2026-12-26, for v1.0.8: v0.4.0 (`bpc laws`, and reports that say when an agent proposed a reference to a
 # law). pyproject.toml changes only the version, so both requirement files stand. main is 1 commit ahead
 # (GitHub compare).
@@ -138,12 +141,14 @@ build = "build/components/authz-broker.sh"
 # refs/tags/v0.1.0.dev14^{} is this commit (74d6417; dev13 was 2e5ef70).
 # bpcd runs in python-services; bpc runs in workspace, for the terminal, the conductor and the plugin.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.4.0"
-commit = "e400f9019592de32b4b42bf680eb10419d819fd6"
+tag = "v0.4.1"
+commit = "2c275150644d1932fcac4142cbd5f6fd53276ddf"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
 [components.conductor-dev]
+# 2026-12-27, for v1.0.8: conductor-dev--v1.11.1 (no Python module from the project's folder; Code Hardener
+# scans without a usable result).
 # 2026-12-26, for v1.0.8: conductor-dev--v1.11.0 (needs conductor-kernel ^0.6.0).
 # 2026-12-22, for v1.0.7: conductor-dev--v1.6.1.
 # 2026-12-10: conductor-dev--v1.2.14 (adopting or updating existing software defaults to the
@@ -156,11 +161,13 @@ build = "build/components/compliance.sh"
 # 2026-11-29: conductor-dev--v1.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-dev"
-tag = "conductor-dev--v1.11.0"
-commit = "b9eec272eee15a7252a83b6a3f61441419684448"
+tag = "conductor-dev--v1.11.1"
+commit = "996a48edf95e310c56003c02a40a9ba69c0b2997"
 containers = ["workspace"]
 
 [components.conductor-kernel]
+# 2026-12-27, for v1.0.8: conductor-kernel--v0.6.1 (no Python module from the project's folder); schemas/
+# unchanged.
 # 2026-12-26, for v1.0.8: conductor-kernel--v0.6.0 (schemas/workflow-state.schema.json since 0.2.17: only
 # review_budget and gemini_validations changed, which the project-state exporter does not read). Its Claude
 # reviewer needs Claude Code 2.1.248 or later; images/workspace pins a newer one.
@@ -174,18 +181,19 @@ containers = ["workspace"]
 # 2026-11-29: conductor-kernel--v0.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.6.0"
-commit = "566efbca04f3a498afa013e86c93b4dd25222388"
+tag = "conductor-kernel--v0.6.1"
+commit = "29aaaff7842c08fe082554a6e70a11799a8c02a9"
 containers = ["workspace"]
 
 [components.context-guard]
+# 2026-12-27, for v1.0.8: context-guard--v3.10.1 (its notices to the model are not shown on the screen).
 # 2026-12-22, for v1.0.7: context-guard--v3.10.0.
 # 2026-12-07: context-guard--v3.9.0 (the status line ends with a subscription usage meter, on
 # by default, off with CONTEXT_GUARD_USAGE_METER=0; the one-time legacy-state migration copies
 # only the candidate with the newest file); main is at the tag commit (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-context-guard"
-tag = "context-guard--v3.10.0"
-commit = "80b7a9770a61e791c0d4784003093aa6d02ef4d7"
+tag = "context-guard--v3.10.1"
+commit = "c7369357d0ee2306fc5e5e32fdae42c0dac410dc"
 containers = ["workspace"]
 
 [components.docs-portal]
@@ -217,6 +225,8 @@ containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
+# 2026-12-27, for v1.0.8: governance--v0.6.2 (a refusal holds when its record cannot be written). Of the guard
+# code only suppression_guard.py changed, which the stack does not call. requirements.txt moves httpx 0.28.1 -> 0.29.0.
 # 2026-12-22, for v1.0.7: governance--v0.6.1 (four guards armed by the plugin itself since v0.5.0; the credential and
 # secret guards no longer approve a call).
 # 2026-12-10: governance--v0.4.1 (change-impact: estate extension points for local API
@@ -231,8 +241,8 @@ build = "build/components/event-router.sh"
 # accept mcp__bulletproof-memory__* as well as mcp__claude-memory__*; requirements.txt
 # unchanged).
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.6.1"
-commit = "3bd79a47643ffe56e4e3412efb0665e8fe7537a5"
+tag = "governance--v0.6.2"
+commit = "ec05e1860f9b5c5c8e19cacbece1a2de80d385ca"
 containers = ["workspace"]
 build = "build/components/governance.sh"
 
@@ -255,6 +265,7 @@ commit = "384e4abdaed714610d282f28a46157e91a2b6112"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-27, for v1.0.8: main at the catalogue that lists the releases of 2026-12-26 and 2026-12-27.
 # 2026-12-26, for v1.0.8: main at the catalogue that lists the two conductor releases and the compliance
 # release above.
 # 2026-12-22, for v1.0.7: main at the catalogue that lists the releases above.
@@ -274,10 +285,17 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "92b13e54f7a2988a5b98d923ceb0c7fd23dbbeca"
+commit = "38b5e12eb1f5c680a98c759877954313ff75a3b8"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-27, for v1.0.8: v3.4.2. From v3.4.0: 3.4.1 (moves of held memories, team mode, workflows) and 3.4.2
+# (compaction and the clean-up of expired memories, both workflows that the stack does not run; no automatic
+# step brings an expiry date forward). No database step, no npm or Python requirement changed. main is 2
+# commits ahead: memory's own compose file and a development dependency.
+# 2026-12-26, for v1.0.8: v3.4.0. Sending tasks to other agents over memory's HTTP bridge, off unless
+# BPM_A2A_OVER_HTTP is true; the stack does not set it. Fixes for a poll while such a task runs. No
+# database step, no npm or Python requirement changed.
 # 2026-12-26, for v1.0.8: v3.3.1 (on main; main is 1 commit ahead, memory's own compose file). From v3.1.1:
 # 3.1.2 (rolled-back memories stay until the undo), 3.2.0 (team memory, off unless set, and the stack does
 # not set it; 81 tools, the new one is memory_share), 3.3.0 (the audit log holds keyed fingerprints instead
@@ -331,8 +349,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v3.3.1"
-commit = "c5590ff904e8c20651044464a1801ca21b2867df"
+tag = "v3.4.2"
+commit = "8580245cb3ab0468c27b70e4c2d6d3b91a1e4d55"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 

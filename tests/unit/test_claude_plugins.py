@@ -568,7 +568,7 @@ def test_an_install_path_equal_to_the_seed_is_in_place(mod, world, capsys):
     world.control(drop={"context-guard": ["readFromFolder"]},
                   patch={"context-guard": {"installPath": folder}})
     assert mod.run(settings(mod, world)) == 0
-    assert f"context-guard@bulletproof 3.10.0 loads in place from {folder}" in capsys.readouterr().out
+    assert f"context-guard@bulletproof 3.10.1 loads in place from {folder}" in capsys.readouterr().out
 
 
 # --- the source ----------------------------------------------------------------------------

@@ -56,7 +56,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 # compliance's bpc command at the components.lock commit, the same pin as -python-services'
 # (tests/build/test_compliance_build.py ties both to the lock; compliance.sh refuses any other
 # staged commit): the base package in a venv of its own, without bpcd's packages.
-ARG COMPLIANCE_COMMIT=e400f9019592de32b4b42bf680eb10419d819fd6
+ARG COMPLIANCE_COMMIT=2c275150644d1932fcac4142cbd5f6fd53276ddf
 RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/compliance \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \
@@ -65,7 +65,7 @@ RUN --mount=type=bind,from=bpcomponents,source=compliance,target=/tmp/bp-src/com
 
 # governance at the components.lock commit (tests/build/test_claude_seed_build.py ties this pin
 # to the lock and to the seed plan; governance.sh refuses any other staged commit).
-ARG GOVERNANCE_COMMIT=3bd79a47643ffe56e4e3412efb0665e8fe7537a5
+ARG GOVERNANCE_COMMIT=ec05e1860f9b5c5c8e19cacbece1a2de80d385ca
 RUN --mount=type=bind,from=bpcomponents,target=/tmp/bp-src \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     umask 022 \

@@ -267,7 +267,9 @@ def test_upgrade_from_previous_tag_keeps_data(stack_factory, previous_image):
         f"backups volume first; docs/backup.md, \"Upgrades\"). If that was the command, its "
         f"backup failed: {UPGRADE_LOGS}"]
     running = {str(r.get("Service")) for r in stack.ps() if r.get("State") == "running"}
-    assert running - NO_DATA == set(EARLY_STORES), stack.ps()
+    # At most the two stores: compose starts them beside init and stops waiting once init
+    # refuses, so one of them may not run yet.
+    assert running - NO_DATA <= set(EARLY_STORES), stack.ps()
     after_plain = snapshot(stack, skip=EARLY_STORES.values())
     assert after_plain == {v: h for v, h in before.items() if v not in EARLY_STORES.values()}
     assert state(stack)["version"] == f"{PREV_VERSION}\n"
@@ -537,7 +539,9 @@ def test_go_back_while_the_stores_load_starts_nothing_on_the_data(stack_factory,
         f"{version_under_test()}; nothing was changed and nothing else starts. Finish the restore "
         f"with: {RESTORE_STORES}"]
     running = {str(r.get("Service")) for r in b.ps() if r.get("State") == "running"}
-    assert running - NO_DATA == set(EARLY_STORES), b.ps()
+    # At most the two stores: compose starts them beside init and stops waiting once init
+    # refuses, so one of them may not run yet.
+    assert running - NO_DATA <= set(EARLY_STORES), b.ps()
     assert states(b).get("firststart") in (None, "created"), b.ps()
     assert state(b)["version"] is None
     # Review rounds 1 and 2 of the follow-ups: restore-store-steps reads which archive is
