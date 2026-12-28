@@ -407,10 +407,14 @@
 
 		@authz path /authz /authz/*
 		route @authz {
+			# The question goes without the request's query (the "?" ends the uri) and without
+			# X-Forwarded-Uri, which repeats it: the home app reads neither, and a query of more
+			# than 16 KB could end there as its 400 instead of the 414 below.
 			forward_auth bphome:8180 {
-				uri /auth/check
+				uri /auth/check?
 				header_up X-Bp-Client-Ip {remote_host}
 				header_up -Authorization
+				header_up -X-Forwarded-Uri
 			}
 			header {
 				-Set-Cookie
