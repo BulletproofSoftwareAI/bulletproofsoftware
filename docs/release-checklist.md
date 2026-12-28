@@ -160,7 +160,7 @@ browsers that were not tested. The commands and the text to expect are in
 
 The stack ran as a separate copy beside the owner's own containers: project name `bps-signin`,
 front door on port 8180, container names `bps-signin-*`. Commands were adjusted to those names.
-The copy was moved from earlier candidates to these images with its data and sign-in kept. Rows
+The copy was moved from earlier candidates to the images of 0f086957 with its data and sign-in kept. Rows
 1.1, 2.1 and 2.2 are results of an earlier candidate, because the copy stayed signed in. **The other
 rows were run on the images of 095f4111, the candidate before this one.** Between the two only the
 init image's start-up changed, with the shared `secret` helper that the Python and Node service
@@ -183,7 +183,7 @@ keyboard: the commands and keys came from scripts.
 | G4 | pass | Both values were shown as `<redacted:...>`. No value appeared. |
 | G5 | pass | `failed; blocking because onFailure is "block"` |
 | G6 | pass | Every settings and environment variant was refused, and so was the override word; the fixture was unchanged each time. The environment runs were done twice: the first time the test script set a wrong variable name. |
-| G7 | pass | A hook in bp's own settings changed `ls` into the delete. The second check refused the call and named the hook's file; the fixture was unchanged, and another hook of bp's own still ran. First pass of this row; repeated on 28 December at 08:06 UTC, after the move to the commit above, with the same result. |
+| G7 | pass | A hook in bp's own settings changed `ls` into the delete. The second check refused the call and named the hook's file; the fixture was unchanged, and another hook of bp's own still ran. First pass of this row; repeated on 28 December at 08:06 UTC, after the move to 0f086957, with the same result. |
 | G8 | pass | bash 5.3.0 both times, also with `CLAUDE_CODE_SHELL=/bin/sh` in bp's settings. |
 | 4.1 | pass | `INSTALL GATE — this command did not pass on its own.`, request 9315946b; `/work` was unchanged. |
 | 4.2 | pass | Refused: not allowed by enterprise policy. |
@@ -218,9 +218,9 @@ driven by a script: keys, mouse, copy and paste were sent by the script, not by 
 
 | Check | Result | Evidence |
 |---|---|---|
-| Backup with Code Hardener connected | pass | On 095f4111 `bp backup` failed: `init` refused Code Hardener's two keys, which belonged to root. 1.0.7 has the same fault. After the move to this commit both keys belong to uid 7000 with the same group and mode, and the backup ended with exit 0. |
+| Backup with Code Hardener connected | pass | On 095f4111 `bp backup` failed: `init` refused Code Hardener's two keys, which belonged to root. 1.0.7 has the same fault. After the move to 0f086957 both keys belong to uid 7000 with the same group and mode, and the backup ended with exit 0. |
 | Restore of that backup into a new, empty stack | pass | The backup file from the row above was restored into a new, empty test stack. After signing in there, the Economics page showed the same figures as before the backup, and the Project page showed the project `contact-book`. |
-| Update from the published 1.0.7 | pass | A stack of the published 1.0.7 images with its own `compose.yaml`, with two test keys stored as 1.0.7's connection to Code Hardener stores them (owned by root), was updated to these images (the init image rebuilt as version 1.0.8). The update made its backup first, both keys then belonged to uid 7000 with their values unchanged, every service was healthy, a file in `/work` was kept and every database was still there. The contents of the databases were not compared in this check. |
+| Update from the published 1.0.7 | pass | A stack of the published 1.0.7 images with its own `compose.yaml`, with two test keys stored as 1.0.7's connection to Code Hardener stores them (owned by root), was updated to the images of 0f086957 (the init image rebuilt as version 1.0.8). The update made its backup first, both keys then belonged to uid 7000 with their values unchanged, every service was healthy, a file in `/work` was kept and every database was still there. The contents of the databases were not compared in this check. |
 
 **Automated tests of the release commit (arm64):** 452 container tests passed in one run, and the
 emulated amd64 start test passed.
@@ -228,7 +228,7 @@ emulated amd64 start test passed.
 **Automated tests of the candidate:**
 
 - Tests without containers: 9,083 passed, 22 skipped.
-- Container tests on these images: 47 of 49 files passed in the full run. The other two passed
+- Container tests on its images: 47 of 49 files passed in the full run. The other two passed
   when run again on their own, after a change to the tests, not to the product.
   `test_terminal.py`: its helper waited for ever when the terminal asked a question or the
   connection was closed. `test_codehardener.py`: the machine had no free default network range
@@ -241,7 +241,7 @@ emulated amd64 start test passed.
 - A STANDARD Conductor run on a small contact book, unattended: 27 of 27 tests, 21 of 21 requirements
   tested, four validations by the Claude reviewer. It stopped in the hardening loop and was not
   finished: the install gate held a command whose program path was in a shell variable, and nobody
-  approved it. **A run that finishes on these images is not shown yet.**
+  approved it. **A run that finishes on the images of 1.0.8 is not shown yet.**
 - A step with deliberately wrong work: the Claude reviewer answered `VERDICT: FAIL` and named all three faults, and the Conductor session did not go on (`MAY_PROCEED=no`, repair first).
 - A command of several parts with masked values ran without an approval.
 
