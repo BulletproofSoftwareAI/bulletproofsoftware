@@ -633,8 +633,10 @@ STATE_ORDER = ("todo", "in_progress", "blocked", "failed", "skipped", "done")
 TASK_LISTS = (("task_queue", None), ("completed_tasks", "done"), ("failed_tasks", "failed"),
               ("blocked_tasks", "blocked"))
 TASK_NAMES = ("name", "description", "title", "task")
-# The words for a run that is over, and the conductor's last phase.
-ENDED = frozenset({"completed", "complete", "released", "failed", "cancelled", "stopped"})
+# The conductor's words for a run that is over, each with what it says about the work, and its
+# last phase. Together they are conductor-kernel's rule (scripts/token-budget.py, finished()).
+ENDED = {"completed": "finished", "complete": "finished", "released": "finished",
+         "failed": "stopped", "cancelled": "stopped", "stopped": "stopped"}
 LAST_PHASE = "7"
 TASK_FIELDS = ("id", "area", "estimate_hours", "started_at", "completed_at", "blocked_reason",
                "blocked_since", "waiting_for")
@@ -1093,16 +1095,19 @@ def progress_of(doc: dict) -> dict:
             "problems": problems + notes.lines()}
 
 
-def ended(doc: dict) -> bool:
-    """Whether the conductor says that the run is over: the rule of conductor-kernel's
-    scripts/token-budget.py, finished()."""
+def ended(doc: dict) -> str | None:
+    """How the conductor says that the run is over: "finished", "stopped" (it failed, was
+    cancelled or was stopped), or None while it does not say so."""
     phase, now = doc.get("current_phase"), doc.get("current_step")
     phase = phase.get("number") if isinstance(phase, dict) else phase
     word = doc.get("workflow_status") or doc.get("status")
-    return (doc.get("workflow_complete") is True
-            or isinstance(word, str) and word.lower() in ENDED
-            or type(phase) in (int, str) and str(phase) == LAST_PHASE
-            and isinstance(now, dict) and now.get("status") == "completed")
+    if isinstance(word, str) and word.lower() in ENDED:
+        return ENDED[word.lower()]
+    if doc.get("workflow_complete") is True \
+            or type(phase) in (int, str) and str(phase) == LAST_PHASE \
+            and isinstance(now, dict) and now.get("status") == "completed":
+        return "finished"
+    return None
 
 
 def plan_of(doc: dict) -> dict:

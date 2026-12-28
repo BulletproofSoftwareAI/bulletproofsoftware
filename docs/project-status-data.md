@@ -106,7 +106,7 @@ A plan file that cannot be used (not JSON, half written, another `schema`, a lin
  "decisions_total": 1,
  "releases": [{"version": "1.0"}], "releases_total": 1,
  "phases": [{"label": "1", "name": "Plan", "started_at": 1796115600}],
- "ended": false,
+ "ended": null,
  "plan": {"updated_at": 1796202000.0},
  "unread": [],
  "problems": []}
@@ -116,7 +116,7 @@ A plan file that cannot be used (not JSON, half written, another `schema`, a lin
 - Decisions: the open ones first, then the newest. Releases: the planned ones first, then the newest. Phases: the last ones, in the file's order.
 - `blocked_reason` and `blocked_since` are sent only for a blocked task, `completed_at` only for a finished one, `waiting_for` only for one that is neither finished nor skipped.
 - `unread` names `decisions` or `releases` when some of them could not be read: an entry that is missing is then not a gone one.
-- A reader must not call a run finished while `ended` is false and the last entry of `phases` has a `started_at` and no `completed_at`, or, for a run with phases, a gate is waiting (`pending`, `in_progress`). `ended` is true when the conductor says that the run is over: `workflow_complete`, a finished `workflow_status` or `status`, or a completed step in phase 7. The reason: the conductor lists the tasks of a phase only when it begins, so all listed tasks can be done with most of the work still ahead. The page then shows no percentage and no finish.
+- A reader must not call a run finished while `ended` is null and the last entry of `phases` has a `started_at` and no `completed_at`, or, for a run with phases, a gate is waiting (`pending`, `in_progress` or `ambiguous`). It must never call a run finished whose `ended` is `stopped`: the conductor says that the run failed, was cancelled or was stopped. `ended` is `finished` when the conductor says `workflow_complete`, a `workflow_status` or `status` of `completed`, `complete` or `released`, or a completed step in phase 7; that is its own rule, and the first completed step of phase 7 already counts. The reason: the conductor lists the tasks of a phase only when it begins, so all listed tasks can be done with most of the work still ahead. The page then shows no percentage and no finish.
 - `partial` is true when tasks are missing from the list or cannot be told apart: more than the limits allow, a task list out of form, a plan file that could not be used, or a match by name alone (above). A reader must not take a missing task for a removed one.
 - A value out of form (a wrong type, NaN, a number or time out of range) is left out alone, with one counted line per field in `problems`.
 

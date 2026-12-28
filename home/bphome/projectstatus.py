@@ -631,7 +631,7 @@ def waiting_gates(run: dict) -> int:
 def forecast(total: dict, per_day: list[tuple[int, int]], span: int, partial: bool,
              now: float, goes_on: bool = False) -> dict:
     """``per_day``: finished_per_day's; ``span``: days_of_work's; ``goes_on``: the run is in a
-    phase or has gates ahead."""
+    phase, has gates ahead, or stopped before its end."""
     out = {"state": "known", "likely": None, "earliest": None, "latest": None,
            "hours_left": None, "hours_per_day": None, "pace_days": span}
     if not total["tasks_total"]:
@@ -841,9 +841,10 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     per_day = finished_per_day(rows, now)
     span = days_of_work(rows, now)
     # What the conductor says about the end counts more than an entry it left open.
-    phase, gates = (None, 0) if progress["ended"] else \
+    ended = progress["ended"]
+    phase, gates = (None, 0) if ended else \
         (open_phase(progress["phases"]), waiting_gates(run))
-    goes_on = phase is not None or gates > 0
+    goes_on = phase is not None or gates > 0 or ended == "stopped"
     end = forecast(total, per_day, span, partial is not None, now, goes_on)
     areas = areas_of(rows, by_hours, end["state"] == "known", sum(h for h, _ in per_day), span,
                      partial is not None, now)
@@ -879,6 +880,7 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
         "forecast": end,
         "open_phase": phase,
         "gates_ahead": gates,
+        "ended": ended,
         "goes_on": goes_on,
         "recent": {"last_7_days": week(per_day[WEEK:]), "7_days_before": week(per_day[:WEEK]),
                    "undated": sum(r["state"] == "done" and r["done_at"] is None for r in rows)},

@@ -328,10 +328,13 @@ def no_tasks_text(live: dict) -> str:
 
 def goes_on_text(live: dict) -> str:
     phase, gates = live["open_phase"], live["gates_ahead"]
+    if live["ended"]:
+        return "The run failed or was stopped before its end."
+    more = "Later phases can add tasks."
     if not phase:
-        return f"The run still has {plural(gates, 'gate')} ahead."
+        return f"The run still has {plural(gates, 'gate')} ahead. {more}"
     name = phase["label"] or phase["name"]
-    return f"The run is still in phase {name}." if name else "The run is still in one of its phases."
+    return f"The run is still in {f'phase {name}' if name else 'one of its phases'}. {more}"
 
 
 def finish_of(live: dict, now: float) -> dict:
@@ -352,7 +355,7 @@ def finish_of(live: dict, now: float) -> dict:
     worked = any(recent[k]["hours"] for k in ("last_7_days", "7_days_before"))
     return {"value": "Finished" if end["state"] == "finished" else UNKNOWN, "note": {
         "finished": "Every task is done.",
-        "goes_on": f"{goes_on_text(live)} Later phases can add tasks.",
+        "goes_on": goes_on_text(live),
         "no_tasks": no_tasks_text(live),
         "partial": f"{unread_text(live)}, so a date would be wrong.",
         "no_estimates": "Needs an hour estimate on every task.",

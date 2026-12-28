@@ -24,7 +24,7 @@ from test_project_state import (CONTROLS, FIXTURES, STATE, bounded, load,  # noq
 PLAN = "project-plan.json"
 WIDE = "\U0001F600" * 400
 EMPTY = {"tasks": [], "tasks_total": 0, "partial": False, "decisions": [], "decisions_total": 0,
-         "releases": [], "releases_total": 0, "phases": [], "ended": False, "plan": None,
+         "releases": [], "releases_total": 0, "phases": [], "ended": None, "plan": None,
          "unread": [],
          "problems": []}
 
@@ -81,15 +81,16 @@ def test_the_rest_of_the_summary_is_what_it_was(ps, tmp_path):
 
 
 @pytest.mark.parametrize("doc, over", [
-    ({"workflow_complete": True}, True), ({"workflow_status": "Completed"}, True),
-    ({"status": "cancelled"}, True),
-    ({"current_phase": {"number": 7}, "current_step": {"status": "completed"}}, True),
-    ({"current_phase": "7", "current_step": {"status": "completed"}}, True),
-    ({"current_phase": {"number": 6}, "current_step": {"status": "completed"}}, False),
-    ({"current_phase": {"number": 7}, "current_step": "7.1-release"}, False),
-    ({"current_phase": True, "current_step": {"status": "completed"}}, False),
-    ({"workflow_complete": "yes", "workflow_status": ["completed"]}, False),
-    ({"workflow_status": "in_progress"}, False)])
+    ({"workflow_complete": True}, "finished"), ({"workflow_status": "Completed"}, "finished"),
+    ({"status": "cancelled"}, "stopped"), ({"workflow_status": "failed"}, "stopped"),
+    ({"workflow_status": "stopped", "workflow_complete": True}, "stopped"),
+    ({"current_phase": {"number": 7}, "current_step": {"status": "completed"}}, "finished"),
+    ({"current_phase": "7", "current_step": {"status": "completed"}}, "finished"),
+    ({"current_phase": {"number": 6}, "current_step": {"status": "completed"}}, None),
+    ({"current_phase": {"number": 7}, "current_step": "7.1-release"}, None),
+    ({"current_phase": True, "current_step": {"status": "completed"}}, None),
+    ({"workflow_complete": "yes", "workflow_status": ["completed"]}, None),
+    ({"workflow_status": "in_progress"}, None)])
 def test_the_conductor_s_own_word_says_that_a_run_is_over(ps, tmp_path, doc, over):
     assert progress(ps, tmp_path, doc)["ended"] is over
 

@@ -211,8 +211,15 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     # The conductor's own word that the run is over counts more than what it left open.
     for left in ({"phases": [first, second]},
                  {"phases": [first], "gates": {"post_deployment": "pending"}}):
-        over = page(summary(done, ended=True, **left))["live"]
+        over = page(summary(done, ended="finished", **left))["live"]
         assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
+    # A run that failed or was stopped is over, and never finished.
+    for left in ({}, {"phases": [first]}, {"phases": [first, second]}):
+        off = page(summary(done, ended="stopped", **left))["live"]
+        assert off["forecast"]["state"] == "goes_on" and off["complete"]["percent"] is None
+    # Only the exporter's two words count.
+    for odd in (True, 1, "Finished", ["finished"], {}):
+        assert page(summary(done, phases=[second], ended=odd))["live"]["ended"] is None
     # An earlier phase whose end was never written says nothing once a later one has ended.
     early = page(summary(done, phases=[{**first, "completed_at": None},
                                        {**second, "completed_at": NOW}]))["live"]

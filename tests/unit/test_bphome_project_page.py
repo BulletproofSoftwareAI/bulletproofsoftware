@@ -605,6 +605,10 @@ def test_a_run_in_a_phase_or_between_two_is_not_called_finished():
     said = plain(panel(text, "glance"))
     assert "The run still has 1 gate ahead. Later phases can add tasks." in said
     assert "Finished" not in said and "100%" not in said
+    text = drawn(summary([task("Set up", "done", completed_at=NOW - DAY)], ended="stopped"))
+    said = plain(panel(text, "glance"))
+    assert "The run failed or was stopped before its end." in said and "Later phases" not in said
+    assert "Finished" not in said and "Every task is done" not in said and "100%" not in said
 
 
 def test_a_time_in_the_future_is_not_the_start_of_a_wait():
