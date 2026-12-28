@@ -165,6 +165,9 @@ HEADER_LIMIT = 8192
 CONNECTIONS = 16
 OPEN_FLAGS = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | getattr(os, "O_CLOEXEC", 0)
 DIR_FLAGS = OPEN_FLAGS | os.O_DIRECTORY
+# Conductor lets other users pass through its cache folder but not list it (0711). O_PATH, which
+# only Linux has, opens a folder without asking to read it.
+PLACE_FLAGS = DIR_FLAGS | getattr(os, "O_PATH", 0)
 
 # The kernel schema's types for each field the summary reads (call 2), and for the
 # items of the task lists. tests/unit/test_project_state.py compares them with the
@@ -630,6 +633,11 @@ STATE_ORDER = ("todo", "in_progress", "blocked", "failed", "skipped", "done")
 TASK_LISTS = (("task_queue", None), ("completed_tasks", "done"), ("failed_tasks", "failed"),
               ("blocked_tasks", "blocked"))
 TASK_NAMES = ("name", "description", "title", "task")
+# The conductor's words for a run that is over, each with what it says about the work, and its
+# last phase. Together they are conductor-kernel's rule (scripts/token-budget.py, finished()).
+ENDED = {"completed": "finished", "complete": "finished", "released": "finished",
+         "failed": "stopped", "cancelled": "stopped", "stopped": "stopped"}
+LAST_PHASE = "7"
 TASK_FIELDS = ("id", "area", "estimate_hours", "started_at", "completed_at", "blocked_reason",
                "blocked_since", "waiting_for")
 TIME_SHAPE = re.compile(r"\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d{1,9})?)?"
@@ -1083,8 +1091,23 @@ def progress_of(doc: dict) -> dict:
             "partial": partial or tasks.unsure,
             "decisions": decided[:MAX_CHOICES], "decisions_total": len(decided),
             "releases": released[:MAX_RELEASES], "releases_total": len(released),
-            "phases": phases(doc), "plan": None, "unread": unread,
+            "phases": phases(doc), "ended": ended(doc), "plan": None, "unread": unread,
             "problems": problems + notes.lines()}
+
+
+def ended(doc: dict) -> str | None:
+    """How the conductor says that the run is over: "finished", "stopped" (it failed, was
+    cancelled or was stopped), or None while it does not say so."""
+    phase, now = doc.get("current_phase"), doc.get("current_step")
+    phase = phase.get("number") if isinstance(phase, dict) else phase
+    word = doc.get("workflow_status") or doc.get("status")
+    if isinstance(word, str) and word.lower() in ENDED:
+        return ENDED[word.lower()]
+    if doc.get("workflow_complete") is True \
+            or type(phase) in (int, str) and str(phase) == LAST_PHASE \
+            and isinstance(now, dict) and now.get("status") == "completed":
+        return "finished"
+    return None
 
 
 def plan_of(doc: dict) -> dict:
@@ -1301,7 +1324,7 @@ def pause_of(work: int, folder: str) -> tuple[dict | None, list[str]]:
         return None, []  # gone since it was read
     try:
         try:
-            cache_fd = os.open(CACHE_FOLDER, DIR_FLAGS, dir_fd=folder_fd)
+            cache_fd = os.open(CACHE_FOLDER, PLACE_FLAGS, dir_fd=folder_fd)
         except OSError as exc:
             reason = lstat_reason(folder_fd, CACHE_FOLDER, exc)
             return None, [] if reason == NO_FILE else [

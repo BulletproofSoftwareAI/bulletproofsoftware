@@ -3324,6 +3324,12 @@ does and what it does not cover.
   `command` of a Bash call, so a Bash call whose command is still the noted one is not judged
   again. `build/managed_guards.py` (`BASH_READS`) fails the image build when one of those guards
   uses its input in another way: change the mod first, then the list.
+- The governance plugin runs the same secret-output guard as one of the people's hooks, so it gets
+  the masked command. It masks a command of several parts once more, and the install gate would
+  refuse the mask inside the mask. The mod therefore takes exactly one other command as unchanged:
+  the noted one inside the plugin's own mask, to the letter, with the image's redactor, which only
+  root can change. When the guard's `WRAP_TEMPLATE` changes, change `maskedAgain` with it:
+  `test_the_plugins_second_mask_does_not_refuse_the_call` fails otherwise.
 - A name in the list of hooks is the program or the script it runs, never an argument, and holds
   only letters, digits and `. _ -`.
 - Seen on Claude Code 2.1.317 and to be checked again when the pin moves: the order of the events,

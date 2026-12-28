@@ -250,7 +250,7 @@
 {% endif %}
 
 <section class="panel" data-panel="areas" id="areas" aria-labelledby="areas-title">
-<header><h2 id="areas-title">By area</h2><span class="sub">percent of {{ live.unit }}s</span></header>
+<header><h2 id="areas-title">By area</h2><span class="sub">percent of {{ live.unit }}s{% if live.goes_on %} listed so far{% endif %}</span></header>
 {% if live.areas %}
 <ul class="areas">
 {% for a in live.areas %}
@@ -270,7 +270,7 @@
 <details class="tbl"><summary>Show as a table</summary>
 <div class="scroll" role="region" aria-label="Completion by area" tabindex="0"><table>
 <caption class="vh">Completion by area</caption>
-<thead><tr><th scope="col">Area</th><th scope="col" class="num">Complete</th>{% if live.unit == "hour" %}<th scope="col" class="num">Hours</th>{% endif %}<th scope="col" class="num">Tasks</th><th scope="col" class="num">Blocked</th></tr></thead>
+<thead><tr><th scope="col">Area</th><th scope="col" class="num">Complete{% if live.goes_on %}, of those listed so far{% endif %}</th>{% if live.unit == "hour" %}<th scope="col" class="num">Hours</th>{% endif %}<th scope="col" class="num">Tasks</th><th scope="col" class="num">Blocked</th></tr></thead>
 <tbody>
 {% for a in live.areas %}
 <tr><th scope="row">{{ a.name }}</th><td class="num">{% if a.percent is none %}Not known{% else %}{{ a.percent }}%{% endif %}</td>{% if live.unit == "hour" %}<td class="num">{{ a.hours }}</td>{% endif %}<td class="num">{{ a.tasks }}</td><td class="num">{{ a.blocked }}</td></tr>

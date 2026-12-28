@@ -326,6 +326,15 @@ def no_tasks_text(live: dict) -> str:
         f"All {plural(skipped, 'task')} of the run are skipped."
 
 
+def goes_on_text(live: dict) -> str:
+    phase, gates = live["open_phase"], live["gates_ahead"]
+    more = "Later phases can add tasks."
+    if not phase:
+        return f"The run still has {plural(gates, 'gate')} ahead. {more}"
+    name = phase["label"] or phase["name"]
+    return f"The run is still in {f'phase {name}' if name else 'one of its phases'}. {more}"
+
+
 def finish_of(live: dict, now: float) -> dict:
     """The "Likely finish" tile: a date, or why there is none."""
     end, recent = live["forecast"], live["recent"]
@@ -344,6 +353,8 @@ def finish_of(live: dict, now: float) -> dict:
     worked = any(recent[k]["hours"] for k in ("last_7_days", "7_days_before"))
     return {"value": "Finished" if end["state"] == "finished" else UNKNOWN, "note": {
         "finished": "Every task is done.",
+        "stopped": "The run failed or was stopped before its end.",
+        "goes_on": goes_on_text(live),
         "no_tasks": no_tasks_text(live),
         "partial": f"{unread_text(live)}, so a date would be wrong.",
         "no_estimates": "Needs an hour estimate on every task.",
@@ -365,8 +376,8 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
     else:
         note = f"{tasks}. Counted by tasks, because some have no hour estimate." \
             if live["estimated"] else tasks
-    if done["partial"] and done["tasks_total"]:
-        note = f"Of the listed tasks: {note}"
+    if (live["goes_on"] or done["partial"]) and done["tasks_total"]:
+        note = f"Of the {'tasks listed so far' if live['goes_on'] else 'listed tasks'}: {note}"
     mine = [w for w in live["waits"]["items"] if w["who"] == "you"]
     kinds = [w["kind"] for w in mine]
     opened = {w["id"].casefold() for w in mine if w["kind"] == "decision" and w["id"]}
@@ -552,6 +563,7 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
             " or told apart" if live["partial"] and live["partial"]["total"] is None else ""),
         "problems": [p for p in live["problems"] if p not in in_band],
         "changed": live["last_change"]["text"], "read_at": clock(now), "unit": unit,
+        "goes_on": live["goes_on"],
         "glance": glance_of(live, unit, now), "dated": live["forecast"]["state"] == "known",
         "waits": [{**w, "when": past_text(w["since"], now), "text": (line := wait_text(w, unit)),
                    "long": is_long(w["title"], f"Agents {line}")} for w in waits],

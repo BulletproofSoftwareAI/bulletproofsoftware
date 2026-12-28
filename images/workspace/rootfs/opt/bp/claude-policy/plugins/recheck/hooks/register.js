@@ -30,6 +30,23 @@ const FAILED = 'The second check of this call failed, so the call was refused.'
 
 const noted = new Map()
 
+// The governance plugin runs the same secret-output guard as the managed settings, and puts its
+// mask around the call once more. This is that mask, to the letter (secret_output_guard.py,
+// WRAP_TEMPLATE and Python's shlex.quote), with the redactor of the image, which only root can
+// change. It runs the same command with its output masked, so there is nothing new to judge.
+const PLUGIN_REDACTOR = '/opt/bp/claude-seed/marketplace/plugins/governance/guards/redact-secrets.py'
+
+function quoted(text) {
+  return /^[\w@%+=:,./-]+$/.test(text) ? text : `'${text.replaceAll("'", `'"'"'`)}'`
+}
+
+function maskedAgain(tool, before, input) {
+  if ((tool !== 'Bash' && tool !== 'Monitor') || typeof before?.command !== 'string') return false
+  const command = `{ eval ${quoted(before.command)}\n} 2>&1 | /usr/bin/python3 -I ${PLUGIN_REDACTOR} ; ` +
+    '(exit "${PIPESTATUS[0]:-${pipestatus[-2]}}")'
+  return same({ ...before, command }, input)
+}
+
 // Another order of the keys counts as a change: that only costs a second check.
 function same(a, b) {
   return JSON.stringify(a) === JSON.stringify(b)
@@ -134,7 +151,7 @@ export function register(on) {
 
   on('tool.check', async ($, e, next) => {
     const before = noted.get(e.tool_use_id)
-    if (before && same(before, e.input)) return next(e)
+    if (before && (same(before, e.input) || maskedAgain(e.tool, before, e.input))) return next(e)
     const reason = await refusal($, e.tool, e.input, before)
     return reason ? { decision: 'deny', reason } : next(e)
   }).catch(() => ({ decision: 'deny', reason: FAILED }))

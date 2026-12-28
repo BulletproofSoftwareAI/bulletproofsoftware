@@ -76,6 +76,29 @@ def test_the_kernels_own_note_cannot_be_read_and_still_says_paused(ps, tmp_path)
     assert run["problems"] == []
 
 
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+@pytest.mark.skipif(not hasattr(os, "O_PATH"), reason="only Linux opens a folder it cannot read")
+def test_a_cache_folder_that_can_only_be_passed_through_is_enough(ps, tmp_path):
+    """The kernel's folder is 0711 to the exporter: no list, but a known name can be asked for."""
+    cache = note(tmp_path, "shop", mode=0).parent
+    os.chmod(cache, 0o100)
+    run = current(ps, tmp_path)
+    os.chmod(cache, 0o700)
+    assert run["pause"] == {"since": SINCE, "text": None, "resume": None}
+    assert run["problems"] == []
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_a_closed_cache_folder_leaves_the_pause_unknown(ps, tmp_path):
+    cache = note(tmp_path, "shop").parent
+    os.chmod(cache, 0)
+    run = current(ps, tmp_path)
+    os.chmod(cache, 0o700)
+    assert run["pause"] is None
+    assert run["problems"] == [
+        ".conductor-cache: not readable; whether the run is paused is not known"]
+
+
 @pytest.mark.parametrize("command", [
     "some other command", COMMAND + "; another", COMMAND + "\nanother",
     "/conductor-dev:conduct resume --token-cap $(another)",
