@@ -143,7 +143,7 @@ Three more fields of `current`, outside `progress`:
  "usage": {"input_tokens": 1240000, "output_tokens": 86000, "cost_usd": 9.4}}
 ```
 
-- The exporter is another user than the conductor. It needs the folder `.conductor-cache` to let others pass through (0711, conductor-kernel 0.6.2 and later): it asks for the note by name and cannot list the folder. With a closed folder (0700, older versions) it cannot tell, and `problems` says so.
+- The exporter is another user than the conductor. It needs the folder `.conductor-cache` to let others pass through (0711): it asks for the note by name and cannot list the folder. The Conductor creates that folder closed (0700, conductor-kernel 0.6.1), so the exporter cannot tell whether a run is paused: `pause` stays `null`, and `problems` says so.
 - `pause` is there while `.conductor-cache/TOKEN-CAP-PAUSED.txt` exists in the run's folder, else `null`. The conductor writes that note, and nothing about the pause into the state file. The note belongs to the user who runs the conductor and others cannot read it, so `text` and `resume` are usually `null`: the page then shows the command with a place for the new cap. At most 8 KB of the note are read, and `resume` is sent only when it is the conductor's own resume command.
 - `must_fix` holds the entries of `review_budget.open_items` with the status `blocks_run`, the worst first and those without a known severity before them, at most 24, with `total` for all. It is `null` when the file has no `review_budget` or one that cannot be read; an empty list means that none is open. `stopped` is true when the review budget stopped the run.
 - `usage` holds the figures of `token_budget`, else of `cost_tracking`: what the run's agents wrote, not a count.

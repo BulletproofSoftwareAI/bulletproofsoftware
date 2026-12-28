@@ -85,30 +85,45 @@ def send_frame(sock, payload: bytes, op: int = 2) -> None:
     sock.sendall(head + mask + bytes(b ^ mask[i % 4] for i, b in enumerate(payload)))
 
 
-def read_frames(conn, until: bytes, timeout_s: float = 20) -> bytes:
-    """Server frames until the joined output frames ("0" type) hold UNTIL."""
+def read_frames(conn, until: bytes, timeout_s: float = 20, typed: bytes = b"") -> bytes:
+    """Server frames until the joined output frames ("0" type) hold UNTIL. TYPED is what the first
+    page of a new session sent at once: when its shell was faster than the page, the holder asks
+    its query first and drops what came before the answer. So answer, as a browser does, and type
+    it again."""
     sock, buf = conn
     out = b""
     deadline = time.monotonic() + timeout_s
+
+    def more() -> bytes:
+        """What comes next. A closed connection gives b"" for ever: that is a failure, not a wait."""
+        assert time.monotonic() < deadline, out[-500:]
+        data = sock.recv(65536)
+        assert data, ("the connection was closed", out[-500:])
+        return data
+
     while until not in out:
         assert time.monotonic() < deadline, out[-500:]
         while len(buf) < 2:
-            buf += sock.recv(65536)
+            buf += more()
         n = buf[1] & 0x7f
         off = 2
         if n == 126:
             while len(buf) < 4:
-                buf += sock.recv(65536)
+                buf += more()
             n, off = struct.unpack(">H", buf[2:4])[0], 4
         elif n == 127:
             while len(buf) < 10:
-                buf += sock.recv(65536)
+                buf += more()
             n, off = struct.unpack(">Q", buf[2:10])[0], 10
         while len(buf) < off + n:
-            buf += sock.recv(65536)
+            buf += more()
         payload, buf = buf[off:off + n], buf[off + n:]
         if payload[:1] == b"0":
             out += payload[1:]
+        if typed and b"\x1b[5n" in out:
+            send_frame(sock, b"0\x1b[0n")
+            send_frame(sock, typed)
+            typed = b""
     return out
 
 
@@ -172,8 +187,9 @@ def run_in_terminal(stack, command: str, marker: str) -> str:
     ended here, or the next caller would read this one's screen."""
     conn = open_terminal(stack)
     try:
-        send_frame(conn[0], b"0" + f"{command}; echo {marker}-$((40+2))\r".encode())
-        return read_frames(conn, f"{marker}-42".encode()).decode("utf-8", "replace")
+        typed = b"0" + f"{command}; echo {marker}-$((40+2))\r".encode()
+        send_frame(conn[0], typed)
+        return read_frames(conn, f"{marker}-42".encode(), typed=typed).decode("utf-8", "replace")
     finally:
         conn[0].close()
         end_session(stack)
@@ -187,9 +203,10 @@ def test_a_session_outlives_its_connection_and_ends_with_its_shell(stack):
     stack.wait_healthy()
     end_session(stack)
     first = open_terminal(stack)
-    send_frame(first[0], b"0" + b"KEPT=yes; seq 1 3000; echo PID=$$.; (sleep 4; echo job-$((40+2)) > /tmp/r46) & "
-                                b"echo up-$((40+2))\r")
-    pid = re.search(rb"PID=(\d+)\.", read_frames(first, b"up-42")).group(1)
+    typed = (b"0" + b"KEPT=yes; seq 1 3000; echo PID=$$.; (sleep 4; echo job-$((40+2)) > /tmp/r46) & "
+                    b"echo up-$((40+2))\r")
+    send_frame(first[0], typed)
+    pid = re.search(rb"PID=(\d+)\.", read_frames(first, b"up-42", typed=typed)).group(1)
     first[0].close()
     time.sleep(6)
     assert stack.exec(SERVICE, ["cat", "/tmp/r46"], user="7400").stdout.strip() == "job-42"

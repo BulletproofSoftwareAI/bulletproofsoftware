@@ -939,13 +939,22 @@ step_personal() {
 sbom_one() {
     _sbom=$work/sbom/sbom-$1-$2.spdx.json
     # Named after the image, with paths relative to the export: never the path it lies at here.
+    # For a folder, syft reads npm's lock files only, and finds none in the images: without the added
+    # cataloger the SBOMs up to v1.0.7 left out every npm package. sbom-check compares.
     (cd "$tmpdir/empty" && HOME=$tmpdir/scanner-home XDG_CONFIG_HOME=$tmpdir/scanner-home \
         SYFT_CHECK_FOR_APP_UPDATE=false syft scan "dir:$3" --base-path "$3" \
+        --select-catalogers +javascript-package-cataloger \
         --source-name "bulletproofsoftware-$1" --source-version "$version" \
         --output "spdx-json=$_sbom") ||
         die "The SBOM of $1 ($2) could not be made; nothing was published."
-    _summary=$(py sbom-check "$_sbom") ||
-        die "The SBOM of $1 ($2) lists no package; nothing was published."
+    _status=0
+    _summary=$(py sbom-check "$_sbom" "$3") || _status=$?
+    case $_status in
+        0) ;;
+        1) die "The SBOM of $1 ($2) lists no package; nothing was published." ;;
+        3) die "The SBOM of $1 ($2) leaves out packages of the image (listed above); nothing was published." ;;
+        *) die "The SBOM of $1 ($2) could not be checked; nothing was published." ;;
+    esac
     note "$1 ($2): $_summary"
 }
 

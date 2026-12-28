@@ -198,7 +198,8 @@ services:
   # pre-init (Task 8.1, review 1, finding 1): init's twin, `init early`, the same image,
   # user, groups and mounts, with no build and no other dependency. Postgres and Qdrant
   # wait for it, not for init: on a new install it makes their secrets first, as init
-  # does; on older data it runs no step at all, so the two stores start on the old secrets
+  # does; on older data it runs no step at all (it only takes over the owner of Code
+  # Hardener's two keys: lib/own-paired-keys), so the two stores start on the old secrets
   # and the backup before the upgrade (the profile upgrade) can read them while init still
   # waits for that backup. The every-start steps are idempotent, so init running them
   # again after it changes nothing on a new install.
@@ -2019,7 +2020,8 @@ services:
   # Opens the run: reads /state (init's uid owns the state volume; read-only here). The
   # whole chain runs before init, which waits for pre-upgrade, so no step of the new
   # release has touched the data when the exporters read it. Only the two stores they dump
-  # have started, after pre-init, which runs no step on older data. It also mounts the
+  # have started, after pre-init, which runs no step on older data (it only takes over the
+  # owner of Code Hardener's two keys, which the backup would refuse). It also mounts the
   # archive's file volumes read-only where init does, as init's user, to take the record's
   # fingerprint as init's gate sees it (Task 8.1, review 2, finding 2: lib/bpbackup/
   # upgrade.py); 7000 owns none of them, so it sees their roots and reads no file.

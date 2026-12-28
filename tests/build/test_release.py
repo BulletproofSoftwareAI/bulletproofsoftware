@@ -1568,6 +1568,59 @@ def test_a_lock_that_was_edited_after_the_checks_is_refused(checked):
 
 # --- the release files carry no local path and no personal data (finding 2) -----------------
 
+NPM_FILES = {
+    "opt/bp/tool/node_modules/zod/package.json": b'{"name": "zod", "version": "4.6.7"}',
+    "opt/bp/tool/node_modules/@scope/kit/package.json": b'{"name": "@scope/kit", "version": "1.2.3"}',
+    "opt/bp/tool/node_modules/zod/node_modules/deep/package.json": b'{"name": "deep", "version": "0.1.0"}',
+    # Not packages of their own: a folder inside a package, and one without a version.
+    "opt/bp/tool/node_modules/zod/lib/package.json": b'{"name": "inner", "version": "9.9.9"}',
+    "opt/bp/tool/node_modules/plain/package.json": b'{"type": "module"}',
+}
+
+
+def npm_sbom(*packages: tuple[str, str]) -> str:
+    doc = json.loads(sbom())
+    doc["packages"] += [{"SPDXID": f"SPDXRef-Package-npm-{i}", "name": n, "versionInfo": v,
+                         "licenseDeclared": "MIT"} for i, (n, v) in enumerate(packages)]
+    return json.dumps(doc)
+
+
+def test_pipeline_blocks_on_an_sbom_that_leaves_out_npm_packages(world):
+    """Up to v1.0.7 the SBOM of node-services listed none of its npm packages."""
+    replant(world, "node-services", NPM_FILES)
+    (world.stub / "sbom.json").write_text(npm_sbom(("zod", "4.6.6"), ("deep", "0.1.0")))
+    proc = publish_run(world)
+    assert_blocked(world, proc, "The SBOM of node-services (amd64) leaves out packages of the image")
+    assert "not in the SBOM: zod 4.6.7" in proc.stderr       # another version does not count
+    assert "not in the SBOM: @scope/kit 1.2.3" in proc.stderr
+    assert "2 npm package(s) in the image are not in its SBOM" in proc.stderr
+    assert "deep" not in proc.stderr and "inner" not in proc.stderr and "plain" not in proc.stderr
+    assert not (world.work / "passed" / "sbom").exists()
+
+
+def test_an_sbom_with_every_npm_package_passes(world):
+    replant(world, "node-services", NPM_FILES)
+    (world.stub / "sbom.json").write_text(
+        npm_sbom(("zod", "4.6.7"), ("@scope/kit", "1.2.3"), ("deep", "0.1.0")))
+    proc = run(world, "all")
+    assert proc.returncode == 0, proc.stderr
+    assert (world.work / "passed" / "sbom").exists()
+
+
+def test_the_npm_check_stops_on_what_it_cannot_read(tmp_path):
+    listed = tmp_path / "sbom.json"
+    listed.write_text(npm_sbom(("zod", "4.6.7")))
+    broken = tmp_path / "image" / "node_modules" / "zod" / "package.json"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("{not json")
+    proc = lib("sbom-check", str(listed), str(tmp_path / "image"))
+    assert proc.returncode not in (0, 1, 3)
+    assert "node_modules/zod/package.json cannot be read" in proc.stderr
+    proc = lib("sbom-check", str(listed), str(tmp_path / "missing"))
+    assert proc.returncode not in (0, 1, 3)
+    assert "a folder of the image cannot be read" in proc.stderr
+
+
 def test_the_sbom_is_named_after_the_image_not_the_path_it_was_scanned_at(world):
     assert run(world, "all").returncode == 0
     scans = [a for t, a in calls(world) if t == "syft" and a.startswith("scan")]
@@ -1576,7 +1629,9 @@ def test_the_sbom_is_named_after_the_image_not_the_path_it_was_scanned_at(world)
         for arch in ARCHES:
             rootfs = world.work / "rootfs" / role / arch
             out = world.work / "sbom" / f"sbom-{role}-{arch}.spdx.json"
-            assert (f"scan dir:{rootfs} --base-path {rootfs} --source-name bulletproofsoftware-{role} "
+            assert (f"scan dir:{rootfs} --base-path {rootfs} "
+                    "--select-catalogers +javascript-package-cataloger "
+                    f"--source-name bulletproofsoftware-{role} "
                     f"--source-version {VERSION} --output spdx-json={out}") in scans, scans
 
 
@@ -2146,7 +2201,7 @@ def test_the_helper_refuses_what_it_cannot_read(tmp_path):
     bad = tmp_path / "bad.json"
     bad.write_text("{not json")
     for args in (["digests", str(bad), "init=init"], ["trivy-verdict", str(bad)],
-                 ["sbom-check", str(bad)], ["junit-passed", str(bad), "t"],
+                 ["sbom-check", str(bad), str(bad.parent)], ["junit-passed", str(bad), "t"],
                  ["licences", str(tmp_path / "o.md"), str(bad)], ["nonsense"], []):
         assert lib(*args).returncode != 0, args
     assert lib("manifest-digest", stdin="{}").returncode != 0
