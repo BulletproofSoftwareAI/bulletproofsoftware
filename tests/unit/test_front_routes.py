@@ -127,9 +127,11 @@ AUTHZ_BIG = ('expression `!({http.request.uri.query.limit} == "" || '
 # Go's parser gives up on more than 10,000 parameters and Caddy then sees no limit at all, while
 # the broker still reads it; so a query longer than any the console sends is refused first.
 AUTHZ_LONG = "expression `size({http.request.uri.query}) > 2048`"
+# The sign-in question carries neither the query nor X-Forwarded-Uri: with both, and a query of
+# more than about 8 KB, the home app's server could answer 400 itself, before the 414 here.
 AUTHZ = [
-    "forward_auth bphome:8180 {", "uri /auth/check", "header_up X-Bp-Client-Ip {remote_host}",
-    "header_up -Authorization", "}",
+    "forward_auth bphome:8180 {", "uri /auth/check?", "header_up X-Bp-Client-Ip {remote_host}",
+    "header_up -Authorization", "header_up -X-Forwarded-Uri", "}",
     "header {", "-Set-Cookie", "Cache-Control no-store", "X-Content-Type-Options nosniff", "defer", "}",
     "@authz_write {", "not method GET", "not {", "method POST", f"path_regexp {AUTHZ_RECORDS}", "}", "}",
     "header @authz_write Content-Type application/json",
@@ -855,12 +857,14 @@ def test_the_authz_broker_console_is_read_only():
     # The reader can fail: each of these is another statement list.
     text = CADDYFILE.read_text()
     for gone, kept in (
-            ("\t\t\t\turi /auth/check\n\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n"
-             "\t\t\t\theader_up -Authorization\n\t\t\t}\n\t\t\theader {",
-             "\t\t\t\turi /auth/ready\n\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n"
-             "\t\t\t\theader_up -Authorization\n\t\t\t}\n\t\t\theader {"),
-            ("\t\t\t\theader_up -Authorization\n\t\t\t}\n\t\t\theader {",
-             "\t\t\t}\n\t\t\theader {"),
+            ("\t\t\t\turi /auth/check?\n\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n"
+             "\t\t\t\theader_up -Authorization\n\t\t\t\theader_up -X-Forwarded-Uri\n\t\t\t}\n\t\t\theader {",
+             "\t\t\t\turi /auth/ready?\n\t\t\t\theader_up X-Bp-Client-Ip {remote_host}\n"
+             "\t\t\t\theader_up -Authorization\n\t\t\t\theader_up -X-Forwarded-Uri\n\t\t\t}\n\t\t\theader {"),
+            ("\t\t\t\theader_up -Authorization\n\t\t\t\theader_up -X-Forwarded-Uri\n\t\t\t}\n\t\t\theader {",
+             "\t\t\t\theader_up -X-Forwarded-Uri\n\t\t\t}\n\t\t\theader {"),
+            ("\t\t\t\theader_up -X-Forwarded-Uri\n", ""),
+            ("uri /auth/check?\n", "uri /auth/check\n"),
             ("\t\t\t\t-Set-Cookie\n", ""),
             ("\t\t\t\tCache-Control no-store\n", ""),
             (f"\t\t\trespond @authz_foreign {AUTHZ_FOREIGN_HINT} 403\n", ""),
