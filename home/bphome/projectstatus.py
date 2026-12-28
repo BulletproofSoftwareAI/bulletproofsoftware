@@ -629,11 +629,13 @@ def waiting_gates(run: dict) -> int:
 
 
 def forecast(total: dict, per_day: list[tuple[int, int]], span: int, partial: bool,
-             now: float, goes_on: bool = False) -> dict:
+             now: float, goes_on: bool = False, stopped: bool = False) -> dict:
     """``per_day``: finished_per_day's; ``span``: days_of_work's; ``goes_on``: the run is in a
-    phase, has gates ahead, or stopped before its end."""
+    phase or has gates ahead; ``stopped``: it ended before its end, so no date can be right."""
     out = {"state": "known", "likely": None, "earliest": None, "latest": None,
            "hours_left": None, "hours_per_day": None, "pace_days": span}
+    if stopped:
+        return {**out, "state": "stopped"}
     if not total["tasks_total"]:
         return {**out, "state": "no_tasks"}
     if partial:
@@ -845,7 +847,10 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     phase, gates = (None, 0) if ended else \
         (open_phase(progress["phases"]), waiting_gates(run))
     goes_on = phase is not None or gates > 0 or ended == "stopped"
-    end = forecast(total, per_day, span, partial is not None, now, goes_on)
+    end = forecast(total, per_day, span, partial is not None, now, goes_on,
+                   ended == "stopped")
+    # No share of a whole that is not known, or that the run never reached.
+    no_share = partial is not None or end["state"] in ("goes_on", "stopped")
     areas = areas_of(rows, by_hours, end["state"] == "known", sum(h for h, _ in per_day), span,
                      partial is not None, now)
 
@@ -872,9 +877,8 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
         "problems": list(dict.fromkeys([*run["problems"], *progress["problems"]])),
         "basis": None if by_tasks is None else "hours" if by_hours else "tasks",
         # A share of the tasks that were read, or listed so far, is not one of the project.
-        "complete": {"percent": None if partial or end["state"] == "goes_on" else by_basis,
-                     "percent_by_tasks":
-                     None if partial or end["state"] == "goes_on" else by_tasks, **total,
+        "complete": {"percent": None if no_share else by_basis,
+                     "percent_by_tasks": None if no_share else by_tasks, **total,
                      "partial": partial is not None},
         "estimated": any(r["hours"] is not None for r in rows if r["state"] != "skipped"),
         "forecast": end,
@@ -888,8 +892,8 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
         "task_states": task_counts(rows),
         "waits": waits_of(rows, progress["decisions"], approvals, by_hours),
         "blockers": blockers_of(rows, now),
-        "timeline": timeline_of(areas, now) if end["state"] in
-        ("known", "finished", "goes_on") else None,
+        "timeline": timeline_of(areas, now) if end["state"] in ("known", "finished", "goes_on")
+        or end["state"] == "stopped" and complete and rows and not partial else None,
         "phases": progress["phases"],
         "decisions": shown([{**d, "who": asked(d)} for d in progress["decisions"]],
                            progress["decisions_total"]),

@@ -216,7 +216,8 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     # A run that failed or was stopped is over, and never finished.
     for left in ({}, {"phases": [first]}, {"phases": [first, second]}):
         off = page(summary(done, ended="stopped", **left))["live"]
-        assert off["forecast"]["state"] == "goes_on" and off["complete"]["percent"] is None
+        assert off["forecast"]["state"] == "stopped" and off["complete"]["percent"] is None
+        assert off["timeline"]
     # Only the exporter's two words count.
     for odd in (True, 1, "Finished", ["finished"], {}):
         assert page(summary(done, phases=[second], ended=odd))["live"]["ended"] is None

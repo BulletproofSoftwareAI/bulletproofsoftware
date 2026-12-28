@@ -611,6 +611,23 @@ def test_a_run_in_a_phase_or_between_two_is_not_called_finished():
     assert "Finished" not in said and "Every task is done" not in said and "100%" not in said
 
 
+@pytest.mark.parametrize("tasks, more", [
+    (mockup_tasks(), {}),
+    ([task("a", "done", completed_at=NOW - DAY), task("b", "pending")], {}),
+    ([], {}),
+    ([task("a", "skipped", 2)], {}),
+    (mockup_tasks(), {"partial": True}),
+], ids=["tasks left", "no estimates", "no tasks", "skipped", "partial"])
+def test_a_stopped_run_has_no_share_and_no_date(tasks, more):
+    going = drawn(summary(tasks, **more))
+    assert "failed or was stopped" not in plain(going)
+    text = drawn(summary(tasks, ended="stopped", **more))
+    said = plain(panel(text, "glance"))
+    assert "Complete Not known" in said
+    assert "Likely finish Not known The run failed or was stopped before its end." in said
+    assert "(forecast)" not in plain(text) and 'data-panel="timeline"' not in text
+
+
 def test_a_time_in_the_future_is_not_the_start_of_a_wait():
     late = NOW + 80 * DAY
     doc = summary([task("Pay", "blocked", 2, blocked_since=late, blocked_reason="No key"),
