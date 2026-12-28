@@ -614,16 +614,23 @@ def days_of_work(rows: list[dict], now: float) -> int:
 
 
 def open_phase(phases: list[dict]) -> dict | None:
-    """The phase the run is in: the last one of its history, when it has begun and not ended.
+    """The phase the run is in: the last one of its history that has begun and not ended.
     The tasks of the phases after it are often not listed yet."""
-    last = phases[-1] if phases else None
-    return last if last and last["started_at"] is not None and last["completed_at"] is None \
-        else None
+    return next((p for p in reversed(phases)
+                 if p["started_at"] is not None and p["completed_at"] is None), None)
+
+
+def pending_gates(run: dict) -> int:
+    """The gates a run with phases still has ahead. Between two phases none is open, and these
+    are what says that the run goes on."""
+    return sum(g["value"].strip().casefold() == "pending" for g in run["gates"] or []) \
+        if run["progress"]["phases"] else 0
 
 
 def forecast(total: dict, per_day: list[tuple[int, int]], span: int, partial: bool,
-             now: float, in_phase: bool = False) -> dict:
-    """``per_day``: finished_per_day's; ``span``: days_of_work's; ``in_phase``: open_phase's."""
+             now: float, goes_on: bool = False) -> dict:
+    """``per_day``: finished_per_day's; ``span``: days_of_work's; ``goes_on``: the run is in a
+    phase or has gates ahead."""
     out = {"state": "known", "likely": None, "earliest": None, "latest": None,
            "hours_left": None, "hours_per_day": None, "pace_days": span}
     if not total["tasks_total"]:
@@ -631,7 +638,7 @@ def forecast(total: dict, per_day: list[tuple[int, int]], span: int, partial: bo
     if partial:
         return {**out, "state": "partial"}
     if total["tasks_done"] == total["tasks_total"]:
-        return {**out, "state": "in_phase" if in_phase else "finished"}
+        return {**out, "state": "goes_on" if goes_on else "finished"}
     if total["hours_total"] is None:
         return {**out, "state": "no_estimates"}
     left = cents(total["hours_total"]) - cents(total["hours_done"])
@@ -832,8 +839,9 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     by_hours = total["hours_total"] is not None
     per_day = finished_per_day(rows, now)
     span = days_of_work(rows, now)
-    phase = open_phase(progress["phases"])
-    end = forecast(total, per_day, span, partial is not None, now, phase is not None)
+    phase, gates = open_phase(progress["phases"]), pending_gates(run)
+    goes_on = phase is not None or gates > 0
+    end = forecast(total, per_day, span, partial is not None, now, goes_on)
     areas = areas_of(rows, by_hours, end["state"] == "known", sum(h for h, _ in per_day), span,
                      partial is not None, now)
 
@@ -860,13 +868,15 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
         "problems": list(dict.fromkeys([*run["problems"], *progress["problems"]])),
         "basis": None if by_tasks is None else "hours" if by_hours else "tasks",
         # A share of the tasks that were read, or listed so far, is not one of the project.
-        "complete": {"percent": None if partial or end["state"] == "in_phase" else by_basis,
+        "complete": {"percent": None if partial or end["state"] == "goes_on" else by_basis,
                      "percent_by_tasks":
-                     None if partial or end["state"] == "in_phase" else by_tasks, **total,
+                     None if partial or end["state"] == "goes_on" else by_tasks, **total,
                      "partial": partial is not None},
         "estimated": any(r["hours"] is not None for r in rows if r["state"] != "skipped"),
         "forecast": end,
         "open_phase": phase,
+        "gates_ahead": gates,
+        "goes_on": goes_on,
         "recent": {"last_7_days": week(per_day[WEEK:]), "7_days_before": week(per_day[:WEEK]),
                    "undated": sum(r["state"] == "done" and r["done_at"] is None for r in rows)},
         "areas": areas,
@@ -874,7 +884,7 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
         "waits": waits_of(rows, progress["decisions"], approvals, by_hours),
         "blockers": blockers_of(rows, now),
         "timeline": timeline_of(areas, now) if end["state"] in
-        ("known", "finished", "in_phase") else None,
+        ("known", "finished", "goes_on") else None,
         "phases": progress["phases"],
         "decisions": shown([{**d, "who": asked(d)} for d in progress["decisions"]],
                            progress["decisions_total"]),

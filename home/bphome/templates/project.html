@@ -250,7 +250,7 @@
 {% endif %}
 
 <section class="panel" data-panel="areas" id="areas" aria-labelledby="areas-title">
-<header><h2 id="areas-title">By area</h2><span class="sub">percent of {{ live.unit }}s</span></header>
+<header><h2 id="areas-title">By area</h2><span class="sub">percent of {{ live.unit }}s{% if live.goes_on %} listed so far{% endif %}</span></header>
 {% if live.areas %}
 <ul class="areas">
 {% for a in live.areas %}

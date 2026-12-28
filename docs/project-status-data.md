@@ -115,7 +115,7 @@ A plan file that cannot be used (not JSON, half written, another `schema`, a lin
 - Decisions: the open ones first, then the newest. Releases: the planned ones first, then the newest. Phases: the last ones, in the file's order.
 - `blocked_reason` and `blocked_since` are sent only for a blocked task, `completed_at` only for a finished one, `waiting_for` only for one that is neither finished nor skipped.
 - `unread` names `decisions` or `releases` when some of them could not be read: an entry that is missing is then not a gone one.
-- A reader must not call a run finished while the last entry of `phases` has a `started_at` and no `completed_at`: the conductor lists the tasks of a phase only when it begins, so all listed tasks can be done with most of the work still ahead. The page then shows no percentage and no finish.
+- A reader must not call a run finished while an entry of `phases` has a `started_at` and no `completed_at`, or, for a run with phases, while a gate is `pending`: the conductor lists the tasks of a phase only when it begins, so all listed tasks can be done with most of the work still ahead. The page then shows no percentage and no finish.
 - `partial` is true when tasks are missing from the list or cannot be told apart: more than the limits allow, a task list out of form, a plan file that could not be used, or a match by name alone (above). A reader must not take a missing task for a removed one.
 - A value out of form (a wrong type, NaN, a number or time out of range) is left out alone, with one counted line per field in `problems`.
 

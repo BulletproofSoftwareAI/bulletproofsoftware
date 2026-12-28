@@ -326,9 +326,11 @@ def no_tasks_text(live: dict) -> str:
         f"All {plural(skipped, 'task')} of the run are skipped."
 
 
-def in_phase_text(live: dict) -> str:
-    phase = live["open_phase"]
-    name = phase and (phase["label"] or phase["name"])
+def goes_on_text(live: dict) -> str:
+    phase, gates = live["open_phase"], live["gates_ahead"]
+    if not phase:
+        return f"The run still has {plural(gates, 'gate')} ahead."
+    name = phase["label"] or phase["name"]
     return f"The run is still in phase {name}." if name else "The run is still in one of its phases."
 
 
@@ -350,7 +352,7 @@ def finish_of(live: dict, now: float) -> dict:
     worked = any(recent[k]["hours"] for k in ("last_7_days", "7_days_before"))
     return {"value": "Finished" if end["state"] == "finished" else UNKNOWN, "note": {
         "finished": "Every task is done.",
-        "in_phase": f"{in_phase_text(live)} Later phases can add tasks.",
+        "goes_on": f"{goes_on_text(live)} Later phases can add tasks.",
         "no_tasks": no_tasks_text(live),
         "partial": f"{unread_text(live)}, so a date would be wrong.",
         "no_estimates": "Needs an hour estimate on every task.",
@@ -372,7 +374,7 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
     else:
         note = f"{tasks}. Counted by tasks, because some have no hour estimate." \
             if live["estimated"] else tasks
-    if live["forecast"]["state"] == "in_phase":
+    if live["goes_on"] and done["tasks_total"]:
         note = f"Of the tasks listed so far: {note}"
     if done["partial"] and done["tasks_total"]:
         note = f"Of the listed tasks: {note}"
@@ -561,6 +563,7 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
             " or told apart" if live["partial"] and live["partial"]["total"] is None else ""),
         "problems": [p for p in live["problems"] if p not in in_band],
         "changed": live["last_change"]["text"], "read_at": clock(now), "unit": unit,
+        "goes_on": live["goes_on"],
         "glance": glance_of(live, unit, now), "dated": live["forecast"]["state"] == "known",
         "waits": [{**w, "when": past_text(w["since"], now), "text": (line := wait_text(w, unit)),
                    "long": is_long(w["title"], f"Agents {line}")} for w in waits],

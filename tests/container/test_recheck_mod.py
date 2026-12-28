@@ -47,7 +47,9 @@ GATE = "INSTALL GATE"
 # A command the real secret-output guard masks, and a fake bot-token-shaped value it hides.
 READS_A_SECRET = "cat /tmp/project/.env"
 FAKE = "1234567890:" + "A" * 35
-PLUGIN_GUARD = "/opt/bp/claude-seed/marketplace/plugins/governance/guards/secret_output_guard.py"
+PLUGIN = "/opt/bp/claude-seed/marketplace/plugins/governance"
+# The governance plugin's own hook, as its hooks.json starts it.
+PLUGIN_GUARD = ["/bin/bash", "-p", f"{PLUGIN}/hooks/guard_run.sh", "secret_output_guard"]
 MASKABLE = "can no longer be masked"
 CHANGED = "A hook changed this Bash call"
 PROXIES = ("HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy")
@@ -79,7 +81,7 @@ def claude(stack: Stack, tmp_path, call: str, *, hooks: dict | None = None,
            options: tuple = (), wait: float = 0, shipped: bool = False) -> tuple[str, str]:
     """One session as bp in a throwaway container of the workspace image, in which the model asks
     for the Bash command `call`. `hooks`: event -> what bp's own hook changes in the input, `wait`
-    seconds after it got it, or the path of a program that is the hook.
+    seconds after it got it, or the command line that is the hook.
     Returns what Claude is told of the call, and the debug log. `shipped`: with the managed file
     unchanged, so no session starts; returns what Claude Code printed instead."""
     managed = json.loads(MANAGED.read_text())
@@ -92,9 +94,9 @@ def claude(stack: Stack, tmp_path, call: str, *, hooks: dict | None = None,
     managed_file.chmod(0o644)
     user = {"permissions": permissions or {"allow": ["Bash"]}, "hooks": {}, **(settings or {})}
     for event, change in (hooks or {}).items():
-        args = ["-I", change] if isinstance(change, str) else \
-            ["-I", "-c", personal_hook(event, change, wait)]
-        hook = {"type": "command", "command": "/usr/bin/python3", "args": args}
+        command, *args = change if isinstance(change, list) else \
+            ["/usr/bin/python3", "-I", "-c", personal_hook(event, change, wait)]
+        hook = {"type": "command", "command": command, "args": args}
         user["hooks"][event] = [{"matcher": "Bash", "hooks": [hook]}]
     spec = {
         "command": ["claude", "--debug-file", "/tmp/debug.txt", *options],
@@ -172,7 +174,7 @@ def test_the_plugins_second_mask_does_not_refuse_the_call(installed, tmp_path): 
                            hooks={"PreToolUse": PLUGIN_GUARD})
     assert result.count("BOT=") == 2 and FAKE not in result, result
     assert CHANGED not in result and GATE not in result, result
-    assert "claude-seed/marketplace/plugins/governance/guards/redact-secrets.py" in debug
+    assert f"{PLUGIN}/guards/redact-secrets.py" in debug
 
 
 @pytest.mark.parametrize("wait", [0, 2], ids=["at once", "slow"])

@@ -193,14 +193,23 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     first = {"label": "1", "name": "Plan", "started_at": NOW - DAY, "completed_at": NOW - 60}
     second = {"label": "2", "name": "Design", "started_at": NOW - 60}
     live = page(summary(done, phases=[first, second]))["live"]
-    assert live["forecast"]["state"] == "in_phase"
+    assert live["forecast"]["state"] == "goes_on"
     assert live["complete"]["percent"] is None and live["complete"]["percent_by_tasks"] is None
     assert (live["complete"]["tasks_done"], live["complete"]["tasks_total"]) == (1, 1)
     # Work that is left keeps its share, and a closed last phase is the end.
     half = page(summary([*done, task("b", hours=5)], phases=[first, second]))["live"]
-    assert half["complete"]["percent"] == 50 and half["forecast"]["state"] != "in_phase"
+    assert half["complete"]["percent"] == 50 and half["forecast"]["state"] != "goes_on"
     ended = page(summary(done, phases=[first, {**second, "completed_at": NOW}]))["live"]
     assert ended["complete"]["percent"] == 100 and ended["forecast"]["state"] == "finished"
+    # Between two phases none is open, but the gates ahead say that the run goes on.
+    gap = page(summary(done, phases=[first], gates={"post_qa": "pending"}))["live"]
+    assert gap["forecast"]["state"] == "goes_on" and gap["complete"]["percent"] is None
+    past = page(summary(done, phases=[first], gates={"post_qa": "pass"}))["live"]
+    assert past["forecast"]["state"] == "finished"
+    # An earlier phase that never ended counts too.
+    early = page(summary(done, phases=[{**first, "completed_at": None},
+                                       {**second, "completed_at": NOW}]))["live"]
+    assert early["forecast"]["state"] == "goes_on"
     # A phase without a start says nothing.
     unknown = page(summary(done, phases=[{"name": "Design"}]))["live"]
     assert unknown["forecast"]["state"] == "finished"
