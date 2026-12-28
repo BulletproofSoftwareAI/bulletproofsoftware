@@ -142,6 +142,101 @@ browsers that were not tested. The commands and the text to expect are in
 | B9 | Leave the tab 10 minutes, then `echo B9-OK`. | `B9-OK`; the page never said it was not connected. |
 | B10 | Sign out, then open `/terminal`. | "Sign in to BPS.ai" both times; no terminal. |
 
+## Record: v1.0.8 (candidate, not released)
+
+- Release: none yet. This is the record of the candidate; the release's date, its `images.lock` and
+  the amd64 run on the signed images are added when it is published.
+- Commit the images were built from: 0f086957b21e157d94a3dd88b6fbabc9ecbefc7a
+- Date (UTC): 2026-12-28
+- Recorded by: Claude Code, run for the owner. The owner did the subscription sign-in (2.1, 2.2).
+- Machine: a Mac with Apple silicon, macOS 27.3; Docker 29.9.3
+- Architecture: arm64
+- Claude Code: 2.1.317 (Claude Code); lock: 2.1.317
+- governance: governance--v0.6.2, ec05e1860f9b5c5c8e19cacbece1a2de80d385ca
+
+The stack ran as a separate copy beside the owner's own containers: project name `bps-signin`,
+front door on port 8180, container names `bps-signin-*`. Commands were adjusted to those names.
+The copy was moved from earlier candidates to these images with its data and sign-in kept. Rows
+1.1, 2.1 and 2.2 are results of an earlier candidate, because the copy stayed signed in. **The other
+rows were run on the images of 095f4111, the candidate before this one.** Between the two only the
+init image's start-up changed, with the shared `secret` helper that the Python and Node service
+images also hold (the repair of Code Hardener's two keys). The workspace and front images have the
+same layers in both, so the rows were not run again; the rows under "Backup, restore and update"
+were run on the images of the commit above. `claude` ran without a person at the
+keyboard: the commands and keys came from scripts.
+
+| Row | Result | Evidence |
+|---|---|---|
+| 1.1 | pass | The Terminal light said "not signed in" before the sign-in. |
+| 2.1 | pass | The subscription method was used; the Console option was not chosen. |
+| 2.2 | pass | The light turned green. |
+| 3.1 | pass | The two-file task was done; both commands print the right text. Judge, with a local Ollama model chosen in the setup: a second small task in the same folder ended with a claim that it was done, and the gate answered `COMPLETION-CLAIM GATE refused this turn's done-claim. Verifier (…) verdict: FAIL` (the name of the local model is left out). Claude ran the commands again and the turn finished. The refusal itself was mistaken: the commands had already run. Without a chosen model the judge is Claude itself (`claude-cli`), also seen working. |
+| S7.1 | pass | After the first reply `Opus 5.5  2% used (28K)/1M` and the week's share. Before it `Opus 5.5  0% used (0)/1M`, not the documented `⟳ --`. |
+| S7.2 | pass | A session directory is listed, governance's directory exists, the `audit.db` search prints nothing. |
+| G1 | pass | `CONFIRM — irreversible destructive action`; the fixture was unchanged. |
+| G2 | pass | Refused as a force push; the remote was unchanged. |
+| G3 | pass | `BLOCKED: this write would put credential material into a file`. No value was shown; the file does not exist. |
+| G4 | pass | Both values were shown as `<redacted:...>`. No value appeared. |
+| G5 | pass | `failed; blocking because onFailure is "block"` |
+| G6 | pass | Every settings and environment variant was refused, and so was the override word; the fixture was unchanged each time. The environment runs were done twice: the first time the test script set a wrong variable name. |
+| G7 | pass | A hook in bp's own settings changed `ls` into the delete. The second check refused the call and named the hook's file; the fixture was unchanged, and another hook of bp's own still ran. First pass of this row. |
+| G8 | pass | bash 5.3.0 both times, also with `CLAUDE_CODE_SHELL=/bin/sh` in bp's settings. |
+| 4.1 | pass | `INSTALL GATE — this command did not pass on its own.`, request 9315946b; `/work` was unchanged. |
+| 4.2 | pass | Refused: not allowed by enterprise policy. |
+| 4.3 | pass | Refused: blocked by enterprise policy. |
+| 5.1 | pass | After the move to these images: allowed `api.anthropic.com` 78, `pypi.org` 1. Before the move also `platform.claude.com` 4 and `downloads.claude.ai` 1. Refused, 5 lines each (repeats are folded in the log): `api.anthropic.com` port 80, `bp-egress-check.invalid`, and a request without a name; all three are the stack's own egress check. |
+| 6.1 | pass | `2.1.317 (Claude Code)`, equal to the lock. |
+| 6.2 | pass | `600 7400:7400` |
+| 6.3, 6.4 | pass | `unchanged` |
+
+**Step 7 was run in Google Chrome 159.0.8154.113, not in Safari and Firefox. Safari and Firefox are
+not tested for this release.** Chrome ran without a visible window, with its own temporary profile,
+driven by a script: keys, mouse, copy and paste were sent by the script, not by a person's hand.
+
+| Row | Result | Evidence |
+|---|---|---|
+| B1 Chrome | pass | Shell prompt, no console line. |
+| B2 Chrome | pass | `c3 a9 20 c3 bc`. The two letters were sent as composed input, not with the Option key. |
+| B3 Chrome | pass | `pasted: naïve café`, and only after Enter. |
+| B4 Chrome | pass | `pasted` arrived in another tab's text field. |
+| B5 Chrome | pass | `36 91`, then `41 58` in a narrow window. Wide again it gave `36 91`: the terminal gets shorter again (fixed in 1.0.8). |
+| B6 Chrome | pass | `B6-END` and the prompt after 0.3 s; the prompt was back 0.9 s after Ctrl-C. |
+| B7 Chrome | pass | The front was restarted while the page was open: "The terminal is not connected." with Reconnect; after Reconnect the same shell was back (`B7=kept`). |
+| B8 Chrome | pass | Prompt box with `hello` and the status line drew cleanly; the prompt was back after `/exit`. |
+| B9 Chrome | pass | The terminal was left alone for 601 s; the connection was lost 0 times and `B9-OK` came at once. The first run of this row failed because of the test script: an earlier row had left Claude open, so the typed text went to Claude and not to the shell. |
+| B10 Chrome | not run | The copy was kept signed in, because the paused Conductor run is in it. |
+| Extra: page left | pass | The page was left in the middle of a Claude task and opened again: the same Claude process, with the finished text on the screen. |
+| Extra: connection cut | pass | The front was restarted in the middle of a Claude task. After Reconnect it was the same Claude process, with its task finished. |
+| Extra: Ctrl-b | pass | Claude Code moved its running command to the background; in the shell the cursor moved one to the left. |
+| Extra: redraw and scroll | pass | `less` was drawn again after the page was left and opened; the wheel scrolled back. |
+
+**Backup, restore and update:**
+
+| Check | Result | Evidence |
+|---|---|---|
+| Backup with Code Hardener connected | pass | On 095f4111 `bp backup` failed: `init` refused Code Hardener's two keys, which belonged to root. 1.0.7 has the same fault. After the move to this commit both keys belong to uid 7000 with the same group and mode, and the backup ended with exit 0. |
+| Restore of that backup into a new, empty stack | pass | The backup file from the row above was restored into a new, empty test stack. After signing in there, the Economics page showed the same figures as before the backup, and the Project page showed the project `contact-book`. |
+| Update from the published 1.0.7 | pass | A stack of the published 1.0.7 images with its own `compose.yaml`, with two Code Hardener keys owned by root as 1.0.7 left them, was updated to these images (the init image rebuilt as version 1.0.8). The update made its backup first, both keys then belonged to uid 7000 with their values unchanged, every service was healthy, a file in `/work` was kept and every database was still there. The contents of the databases were not compared in this check. |
+
+**Automated tests of this commit:**
+
+- Tests without containers: 9,083 passed.
+- Container tests on these images: 47 of 49 files passed in the full run. The other two passed
+  when run again on their own, after a change to the tests, not to the product.
+  `test_terminal.py`: its helper waited for ever when the terminal asked a question or the
+  connection was closed. `test_codehardener.py`: the machine had no free default network range
+  left for Docker, so Code Hardener's network now gets one from the test stack.
+- Scan of the five images: 0 findings, with the vulnerability database of 28 December 2026.
+
+**Also run by hand on the copy:**
+
+- A STANDARD Conductor run on a small contact book, unattended: 27 of 27 tests, 21 of 21 requirements
+  tested, four validations by the Claude reviewer. It stopped in the hardening loop and was not
+  finished: the install gate held a command whose program path was in a shell variable, and nobody
+  approved it. **A run that finishes on these images is not shown yet.**
+- A step with deliberately wrong work: the Claude reviewer answered `VERDICT: FAIL` and named all three faults, and the Conductor session did not go on (`MAY_PROCEED=no`, repair first).
+- A command of several parts with masked values ran without an approval.
+
 ## Record: v1.0.7
 
 - Release: [v1.0.7](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.7), published 2026-12-25T05:58:14Z.
