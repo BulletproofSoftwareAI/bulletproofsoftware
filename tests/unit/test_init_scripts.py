@@ -413,8 +413,8 @@ def test_runner_runs_the_real_steps(env, tmp_path):
         (env.root / "postgres" / "superuser").read_text()
     assert (env.root / "bphome" / "qdrant-token").is_file()
     # Task 2.3 added 15-prefixed-secrets.sh (an empty table here: nothing to store), and
-    # Task 4.5 12-secret-dirs.sh.
-    assert proc.stderr.splitlines()[-1] == "init: first start complete (6 steps)"
+    # Task 4.5 12-secret-dirs.sh; 25-paired-secrets.sh finds no key of Code Hardener's here.
+    assert proc.stderr.splitlines()[-1] == "init: first start complete (7 steps)"
     # Task 4.5: the terminal's secrets directory, made by 12-secret-dirs.sh, empty.
     assert (env.root / "workspace").is_dir() and list((env.root / "workspace").iterdir()) == []
     health = env.run(HEALTH)

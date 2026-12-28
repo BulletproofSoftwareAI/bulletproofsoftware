@@ -925,3 +925,77 @@ def test_directory_needs_an_existing_root(sec, tmp_path):
     assert proc.returncode == 2
     assert f"secrets root {tmp_path / 'absent'} does not exist" in proc.stderr
     assert not (tmp_path / "absent").exists()
+
+
+# --- the owner (the backup saves only files init's user owns) ------------------------
+#
+# A test user cannot be root or make another user's file, so `id`, `ls` and `chown` are
+# replaced on PATH: they say who runs and who owns, and record each chown.
+
+
+def shims(sec, tmp_path, uid: int, owners: dict[str, int]) -> Path:
+    """Put stand-ins first on PATH; ``owners`` maps the end of a path to its owner."""
+    folder, log = tmp_path / "shims", tmp_path / "chown.log"
+    folder.mkdir()
+    log.write_text("")
+    cases = "".join(f"    *{end}) o={owner} ;;\n" for end, owner in owners.items())
+    for name, body in (("id", f"echo {uid}\n"),
+                       ("ls", 'for p; do :; done\no=7000\ncase $p in\n' + cases +
+                        '  esac\nprintf -- "-r--r----- 1 %s 1 1 x\\n" "$o"\n'),
+                       ("chown", f'printf "%s\\n" "$*" >> "{log}"\n')):
+        (folder / name).write_text("#!/bin/sh\n" + body)
+        (folder / name).chmod(0o755)
+    sec.extra["PATH"] = f"{folder}:{os.environ['PATH']}"
+    return log
+
+
+def test_put_as_root_gives_the_root_directorys_owner(two_groups, tmp_path):
+    sec = two_groups
+    log = shims(sec, tmp_path, 0, {"/home/token": 0})
+    proc = sec.run("--put", "home", "token", input=TOKEN)
+    assert (proc.returncode, proc.stderr) == (0, "secret: stored home/token\n")
+    new_dir, new_file = log.read_text().splitlines()
+    assert new_dir == f"-- 7000 {sec.root / 'home'}"
+    assert new_file.startswith(f"-- 7000 {sec.root / 'home'}/.token.tmp.")
+    log.write_text("")   # kept: the file is repaired where it is
+    proc = sec.run("--put", "home", "token", input=TOKEN)
+    assert (proc.returncode, proc.stderr) == (0, "secret: kept home/token\n")
+    assert log.read_text().splitlines() == [f"-- 7000 {sec.path('home', 'token')}"]
+
+
+@pytest.mark.parametrize("owner, said, same_file", [(0, "replaced", False), (7000, "kept", True)])
+def test_put_writes_another_users_file_anew(two_groups, tmp_path, owner, said, same_file):
+    sec = two_groups
+    assert sec.run("--put", "home", "token", input=TOKEN).returncode == 0
+    f = sec.path("home", "token")
+    before, value = f.stat().st_ino, f.read_text()
+    log = shims(sec, tmp_path, 7000, {"/home/token": owner})
+    proc = sec.run("--put", "home", "token", input=TOKEN)
+    assert (proc.returncode, proc.stderr) == (0, f"secret: {said} home/token\n")
+    assert_secret_file(f, value, sec.home_gid)
+    assert (f.stat().st_ino == before) is same_file
+    assert log.read_text() == ""
+
+
+PAIRED = ROOTFS / "opt" / "bp" / "lib" / "firststart" / "25-paired-secrets.sh"
+
+
+def test_the_first_start_step_takes_over_a_paired_key(two_groups, tmp_path):
+    sec = two_groups
+    sec.groups.write_text(f"workspace {sec.gid}\nbphome {sec.home_gid}\n")
+    sec.extra["BP_SECRET"] = str(SCRIPT)
+
+    def step():
+        return subprocess.run([sec.shell, str(PAIRED)], capture_output=True, text=True,
+                              timeout=60, env=sec.environ())
+    none = step()
+    assert (none.returncode, none.stdout, none.stderr) == (0, "", "")
+    for service, name in (("workspace", "codehardener-api-key"), ("bphome", "codehardener-read-key")):
+        assert sec.run("--put", service, name, input=TOKEN).returncode == 0
+    value = sec.path("bphome", "codehardener-read-key").read_text()
+    shims(sec, tmp_path, 7000, {"/bphome/codehardener-read-key": 0})
+    proc = step()
+    assert (proc.returncode, proc.stdout) == (0, "")
+    assert proc.stderr == ("secret: kept workspace/codehardener-api-key\n"
+                           "secret: replaced bphome/codehardener-read-key\n")
+    assert_secret_file(sec.path("bphome", "codehardener-read-key"), value, sec.home_gid)
