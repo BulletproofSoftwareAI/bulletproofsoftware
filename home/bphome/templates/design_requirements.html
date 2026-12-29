@@ -15,7 +15,7 @@
 </div>
 {% if requirements.rows|length < requirements.total %}<p class="prd-note">The first {{ requirements.rows|length }} of {{ requirements.total }} requirements are shown.</p>{% endif %}
 {% if requirements.extra %}
-<p class="prd-note">The design names {{ requirements.extra|length }} that the PRD does not have: {% for r in requirements.extra %}<b>{{ r.id }}</b> ({{ place(r) }}){{ "" if loop.last else ", " }}{% endfor %}.</p>
+<p class="prd-note">The design names {{ requirements.extra_total }} that the PRD does not have: {% for r in requirements.extra %}<b>{{ r.id }}</b> ({{ place(r) }}){{ "" if loop.last else ", " }}{% endfor %}{% if requirements.extra_total > requirements.extra|length %} and {{ requirements.extra_total - requirements.extra|length }} more{% endif %}.</p>
 {% endif %}
 <p class="sub">Named means that the design's text has the id. Whether it answers the requirement is for you to read.</p>
 {% elif requirements.state == "empty" %}
@@ -28,6 +28,6 @@
 {% for place, other in requirements.uncounted.items() if other.words %}
 <p class="prd-note">Not counted in {{ place }}: {% for w in other.words %}<b>{{ w }}</b>{{ "" if loop.last else ", " }}{% endfor %}{% if other.more %} and {{ other.more }} more{% endif %}. {% if loop.last %}These look like ids but are not written like FR-001, NFR-S001, FR-1.1 or AC-1a, each in full.{% endif %}</p>
 {% endfor %}
-{% if requirements.state in ("none", "gone") and requirements.named %}
-<p>This design names {% for r in requirements.named %}<b>{{ r.id }}</b> ({{ place(r) }}){{ "" if loop.last else ", " }}{% endfor %}.</p>
+{% if requirements.state in ("none", "gone", "empty") and requirements.named %}
+<p>This design names {% for r in requirements.named %}<b>{{ r.id }}</b> ({{ place(r) }}){{ "" if loop.last else ", " }}{% endfor %}{% if requirements.named_total > requirements.named|length %} and {{ requirements.named_total - requirements.named|length }} more{% endif %}.</p>
 {% endif %}
