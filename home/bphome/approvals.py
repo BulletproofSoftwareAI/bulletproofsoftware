@@ -61,8 +61,7 @@ MAX_DECIDED = 10
 MAX_LAPSED = 5
 MAX_DECISION_BYTES = 4096
 DECIDED_CHARS = 200
-TEXT_CHANGED = "The request's text has changed since the decision"
-TEXT_GONE = "The request's text is no longer there"
+TEXT_GONE = "The request's text is no longer there or has changed since the decision"
 _MCP = re.compile(r"mcp__(.+?)__(.+)")
 _SENDS = re.compile(r"(?:^|_)send(?:_|$)")
 _ID = re.compile(r"[0-9a-f]{32}")
@@ -99,6 +98,7 @@ class Request:
     request_sha256: str   # of the request file's bytes as read, what a decision binds to
     raw: str = ""         # the request file's whole text (as_shown), what is decided
     altered: bool = False  # the summary above is not, character for character, the file's
+    marked: str = ""      # the summary with its line breaks as a visible mark (Decided)
 
     @property
     def plain(self) -> str:
@@ -154,6 +154,13 @@ def _text(value: object, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join("".join(c if c.isprintable() else " " for c in value).split())[:limit]
+
+
+def _marked(value: object) -> str:
+    """The same with a mark where a line ends: the Decided list has no complete request beside
+    the words, and two commands must not read as one."""
+    lines = value.splitlines() if isinstance(value, str) else []
+    return " \u21b5 ".join(filter(None, (_text(line, SUMMARY_CHARS) for line in lines)))
 
 
 def _read_regular(dir_fd: int, name: str, limit: int) -> bytes | None:
@@ -249,6 +256,7 @@ def _parse(rid: str, data: bytes, now: float | None) -> Request | None:
     return Request(id=rid, created=_text(doc.get("created"), 40),
                    expires=_text(doc.get("expires"), 40), tool=_text(doc.get("tool"), 200),
                    summary=summary, altered=summary != doc.get("summary"), raw=as_shown(text),
+                   marked=_marked(doc.get("summary")),
                    requester=_text(doc.get("requester"), 80),
                    request_sha256=hashlib.sha256(data).hexdigest())
 
@@ -334,11 +342,12 @@ class Approvals:
         return _parse(rid, data, self.clock()) if data is not None else None
 
     def decided(self) -> tuple[list[Outcome], bool]:
-        """The newest requests that no longer wait, newest first, and whether every stored file
-        was looked at. Read from the same two directories as pending(), within its limits. A
-        decision names the bytes it was made for: only a request file that still has them
-        lends its words to the line. The rest of what is said comes from the workspace's own
-        files, so it is a record, not evidence."""
+        """The newest requests that no longer wait, newest first, and whether the limits on
+        entries and bytes left room to look at every stored file (a full list needs no more).
+        Read from the same two directories as pending(), within its limits. A decision names
+        the bytes it was made for: only a request file that still has them lends its words to
+        the line. The rest of what is said comes from the workspace's own files, so it is a
+        record, not evidence."""
         rfd, dfd = _open_dir(self.requests_dir), _open_dir(self.decisions_dir)
         try:
             made, whole = self._made(dfd, rfd) if dfd is not None else ([], True)
@@ -366,13 +375,11 @@ class Approvals:
                 continue
             data = _read_regular(rfd, name, MAX_REQUEST_BYTES) if rfd is not None else None
             request = _parse(rid, data, None) if data is not None else None
-            if data is None:
+            if request is None or request.request_sha256 != doc.get("request_sha256"):
                 out.append(Outcome(rid, doc["decision"], at, TEXT_GONE))
-            elif request is None or request.request_sha256 != doc.get("request_sha256"):
-                out.append(Outcome(rid, doc["decision"], at, TEXT_CHANGED))
             else:
                 out.append(Outcome(rid, doc["decision"], at, request.plain,
-                                   shortened(request.summary)))
+                                   shortened(request.marked)))
         return out, whole
 
     def _ended(self, rfd: int) -> tuple[list[Outcome], bool]:
@@ -381,11 +388,14 @@ class Approvals:
         now, budget = self.clock(), MAX_LISTING_BYTES
         for name in names:
             rid = name[:-5] if name.endswith(".json") else ""
-            if len(out) >= MAX_LAPSED or budget <= 0:
+            if len(out) >= MAX_LAPSED:
                 break
             if not valid_id(rid) or self._decided(rid):
                 continue
-            data = _read_regular(rfd, name, min(MAX_REQUEST_BYTES, budget))
+            if budget < MAX_REQUEST_BYTES:   # the next file may not fit: not looked at
+                whole = False
+                break
+            data = _read_regular(rfd, name, MAX_REQUEST_BYTES)
             if data is None:
                 continue
             budget -= len(data)
@@ -400,7 +410,7 @@ class Approvals:
             elif at > now:
                 continue  # it waits
             out.append(Outcome(rid, outcome, min(at, now) if at is not None else None,
-                               request.plain, shortened(request.summary)))
+                               request.plain, shortened(request.marked)))
         return out, whole
 
     # -- deciding --------------------------------------------------------------------------

@@ -816,6 +816,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         session = access.session(request.scope)
         waiting = await asyncio.to_thread(approvals.pending)
         decided, whole = await asyncio.to_thread(approvals.decided)
+        # One that lapsed or was answered between the two reads stands in the first list only.
+        shown = {r.id for r in waiting}
+        decided = [d for d in decided if d.id not in shown]
         return page("approvals.html", APPROVALS_PATH, APPROVALS_TITLE, status=status,
                     request=request, nothing=APPROVALS_NONE, waiting=waiting, message=message,
                     decided=decided, decided_whole=whole,

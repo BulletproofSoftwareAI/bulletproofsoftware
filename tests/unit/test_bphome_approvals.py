@@ -679,3 +679,77 @@ def test_a_long_request_is_shortened_in_the_decided_list(box, dirs):
     a.decide(RID, False, ADMIN)
     [row], _ = a.decided()
     assert len(row.summary) <= approvals.DECIDED_CHARS and row.summary.endswith("\u2026")
+
+
+@pytest.mark.parametrize("decide", [True, False])
+def test_a_decided_request_of_several_lines_does_not_read_as_one_command(site, dirs, decide):
+    client, clock, _, _ = site
+    put_request(dirs[0], tool="Bash", summary="echo ONE\r\n\n  echo <b>TWO</b>\u2028echo 3\n")
+    if decide:
+        post_decision(client, RID, "approve")
+    else:
+        clock.t += 400
+    [(_, body)] = decided_of(client.get("/approvals").text)
+    assert ('<p class="asked">echo ONE \u21b5 echo &lt;b&gt;TWO&lt;/b&gt; \u21b5 echo 3</p>'
+            in body)
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda f: f.unlink(), lambda f: f.write_bytes(f.read_bytes() + b" "),
+    lambda f: f.write_bytes(f.read_bytes() + b" " * approvals.MAX_REQUEST_BYTES),
+    lambda f: f.write_bytes(b"not json")], ids=["gone", "changed", "too large", "unreadable"])
+def test_one_line_says_that_the_decided_text_cannot_be_shown(box, dirs, spoil):
+    a, _ = box
+    put_request(dirs[0])
+    a.decide(RID, True, ADMIN)
+    spoil(dirs[0] / f"{RID}.json")
+    [row], _ = a.decided()
+    assert (row.plain, row.summary) == (
+        "The request's text is no longer there or has changed since the decision", "")
+
+
+@pytest.mark.parametrize("left", [0, 100])
+def test_a_scan_that_runs_out_of_bytes_says_the_list_may_be_incomplete(
+        site, box, dirs, monkeypatch, left):
+    """Also when a few bytes are left, but not enough for the next file."""
+    a, _ = box
+    requests, _ = dirs
+    put_request(requests, expires=NOW - 1)
+    os.utime(requests / f"{RID}.json", (1, 1))   # the oldest file
+    newer = [len(put_request(requests, f"{i:032x}")) for i in range(3)]
+    monkeypatch.setattr(approvals, "MAX_REQUEST_BYTES", max(newer))
+    monkeypatch.setattr(approvals, "MAX_LISTING_BYTES", sum(newer) + left)
+    assert a.decided() == ([], False)
+    assert "some may be missing here" in site[0].get("/approvals").text
+    monkeypatch.setattr(approvals, "MAX_LISTING_BYTES", 10 * sum(newer))
+    rows, whole = a.decided()
+    assert [r.id for r in rows] == [RID] and whole
+
+
+def test_a_full_decided_list_is_not_an_incomplete_scan(box, dirs):
+    a, _ = box
+    for i in range(approvals.MAX_DECIDED + 2):
+        put_request(dirs[0], f"{i:032x}")
+        a.decide(f"{i:032x}", True, ADMIN)
+    for i in range(20, 20 + approvals.MAX_LAPSED + 2):
+        put_request(dirs[0], f"{i:032x}", expires=NOW - 1)
+    rows, whole = a.decided()
+    assert len(rows) == approvals.MAX_DECIDED + approvals.MAX_LAPSED and whole
+
+
+def test_a_request_that_lapses_while_the_page_is_made_stands_in_one_list(site, dirs, monkeypatch):
+    client, clock, _, _ = site
+    put_request(dirs[0])
+    pending = Approvals.pending
+
+    def then_it_lapses(self):
+        found = pending(self)
+        clock.t = NOW + 301
+        return found
+
+    monkeypatch.setattr(Approvals, "pending", then_it_lapses)
+    page = client.get("/approvals").text
+    assert f'<li data-id="{RID}">' in page and decided_of(page) == []
+    page = client.get("/approvals").text
+    assert f'<li data-id="{RID}">' not in page
+    assert [o for o, _ in decided_of(page)] == ["expired"]

@@ -428,3 +428,11 @@ def test_the_gates_leave_the_right_column_at_900_px():
     wide = wide[:wide.index("\n}")]
     assert re.search(r"\.panel\.band:not\(\[data-gates=\"many\"\]\)\{grid-template-columns:", wide)
     assert "border-left:1px solid var(--band-line)" in wide
+
+
+def test_a_long_word_of_a_request_wraps_inside_its_card():
+    """A tool's or an account's name can be one long word (approvals_list.html, approvals.html)."""
+    for part in (".approvals li > b", ".approvals li > .sub", ".decided li p"):
+        rules = [body for names, body in re.findall(r"([^{}]+)\{([^{}]*)\}", CSS)
+                 if part in [n.strip() for n in names.split(",")]]
+        assert any("overflow-wrap:anywhere" in body for body in rules), part

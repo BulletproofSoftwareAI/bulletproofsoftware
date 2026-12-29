@@ -452,6 +452,7 @@ h1,h2,h3,p{margin:0}
 .approvals li{border:1px solid var(--line);border-radius:10px;padding:12px 14px;display:flex;flex-wrap:wrap;align-items:baseline;gap:6px 10px}
 .approvals li p{flex-basis:100%;margin:0;color:var(--ink-2);overflow-wrap:anywhere}
 .approvals li > b{flex-basis:100%;font-size:16px}
+.approvals li > b,.approvals li > .sub{min-width:0;overflow-wrap:anywhere}
 .raw > summary{cursor:pointer;font-size:12.5px;font-weight:600;color:var(--blue-deep)}
 .approvals .raw{flex-basis:100%;min-width:0}
 .raw pre{margin:8px 0 0;padding:12px;border-radius:8px;background:var(--wash);font-size:12.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -462,7 +463,7 @@ h1,h2,h3,p{margin:0}
 .decided li p{flex-basis:100%;margin:0;overflow-wrap:anywhere}
 .decided .what{font-weight:600}
 .decided .asked{font-size:13px;color:var(--ink-2)}
-.decided .age,.decided + .cap{font-size:12.5px;color:var(--ink-3)}
+.decided .age,[data-panel="decided"] > .cap{font-size:12.5px;color:var(--ink-3)}
 .decide{flex-basis:100%;display:flex;gap:10px;margin-top:4px}
 .panel > header .push{margin-left:auto}
 .chip{font-size:12px;font-weight:600;border-radius:6px;padding:2px 8px;background:var(--pass-wash);color:var(--pass);white-space:nowrap}

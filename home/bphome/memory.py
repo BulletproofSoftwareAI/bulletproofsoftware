@@ -343,7 +343,9 @@ def panel_view(cache: MemoryCache, now: float, when) -> dict:
         return UNREAD if n is None else f"{n:,}"
 
     def aged(rows: list[dict]) -> list[dict]:
-        return [{**row, "age": row["day"] if row["at"] is None else age(now - row["at"])}
+        # A time more than a minute ahead (clock skew) has no age: its date is shown.
+        return [{**row, "age": row["day"] if row["at"] is None or row["at"] - now > 60
+                 else age(now - row["at"])}
                 for row in rows]
     return {**base, "state": "live", "word": "Live", "dot": "green",
             "total": said(s["total"]), "total_unread": s["total"] is None,

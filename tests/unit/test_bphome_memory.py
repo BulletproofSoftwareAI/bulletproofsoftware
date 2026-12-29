@@ -22,6 +22,7 @@ import re
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -227,6 +228,23 @@ def test_a_decision_shows_its_title_and_age(panel):
     panel.ask()
     assert ('<li class="decision"><span class="txt">Decision 6</span> '
             '<span class="age">1 day ago</span></li>') in panel.html()
+
+
+def test_a_time_in_the_future_is_a_date_not_just_now(panel, dashboard):
+    """A minute of clock skew is still "just now"."""
+    _, answers = dashboard
+
+    def at(seconds: int) -> str:
+        return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(panel.clock() + seconds))
+
+    answers["/api/recent"] = (200, {"memories": [
+        {"type": "fact", "project": "bps", "created_at": at(s)} for s in (86400, 61, 60)]})
+    answers["/api/decisions"] = (200, {"total": 1, "decisions": [
+        {"id": 1, "title": "Later", "decided_at": at(86400)}]})
+    panel.ask()
+    html = panel.html()
+    assert [age for _, _, age in recents_of(html)] == [at(86400)[:10], at(61)[:10], "just now"]
+    assert f'<span class="txt">Later</span> <span class="age">{at(86400)[:10]}</span>' in html
 
 
 def test_the_two_notes_are_under_a_closed_more(panel):
