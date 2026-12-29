@@ -73,8 +73,23 @@ if [ ! -f "$CH_DIR.tar.gz" ] || [ "$(sha256_of "$CH_DIR.tar.gz")" != "$CH_SHA256
   fi
   mv "$CH_DIR.tar.gz.part" "$CH_DIR.tar.gz"
 fi
-mkdir -p "$CH_DIR"
-tar xzf "$CH_DIR.tar.gz" -C "$CH_DIR" --strip-components 1 || die "extracting $CH_DIR.tar.gz failed"
+# Under umask 022, whatever the caller's is: the containers read this tree through bind mounts as
+# their own users. Under a caller's 077 or 027, on Linux, Postgres could not read its schema and
+# left an empty database, so every migration failed (Docker Desktop hides the modes).
+(umask 022 && mkdir -p "$CH_DIR" && tar xzf "$CH_DIR.tar.gz" -C "$CH_DIR" --strip-components 1) ||
+  die "extracting $CH_DIR.tar.gz failed"
+# Some tars leave a folder that is already there as it is, so the release's own folders are opened
+# after it: the names the archive lists, not what a user put beside them, and none reached through
+# a link (cd -P then ends elsewhere). The install folder itself may be a link: the folder it
+# names is then the release's own, and its containers must be able to read it.
+ch_names=$(tar tzf "$CH_DIR.tar.gz") || die "listing $CH_DIR.tar.gz failed"
+ch_top=$(cd -P "./$CH_DIR" && pwd) || die "$CH_DIR cannot be entered"
+printf '%s\n' "$ch_names" | while IFS= read -r name; do
+  case "$name" in */) name=${name%/} ;; *) continue ;; esac
+  case "$name" in */*) dir="$ch_top/${name#*/}" ;; *) dir=$ch_top ;; esac
+  [ "$(cd -P "$dir" 2>/dev/null && pwd)" = "$dir" ] || continue
+  chmod go+rx "$dir" || exit 1
+done || die "opening the folders of $CH_DIR to its containers failed"
 say "source release checked (sha256 $CH_SHA256)"
 
 if [ ! -f "$CH_DIR/.env" ]; then
@@ -96,7 +111,12 @@ say "pulling Code Hardener's images; the first pull of its scanner image is abou
 say "starting its database"
 "$@" up -d postgres redis || die "Code Hardener's database did not start"
 say "applying its database migrations"
-"$@" run --rm --no-deps init || die "the migrations failed (the line above names the one)"
+rc=0
+"$@" run --rm --no-deps init || rc=$?
+if [ "$rc" -eq 3 ]; then
+  die "Code Hardener's database has none of its basic tables: its first start, in an earlier run of this script, failed before it made them, and it makes them on a first start only. Nothing was deleted. Its volume ${PROJECT}-codehardener_postgres_data is the whole Postgres: other databases in it, such as n8n and defectdojo, go with it if you delete it. If anything in it was ever used, save it first. What to do: docs/install.md, step 4, 'If the setup says the database has none of its basic tables'"
+fi
+[ "$rc" -eq 0 ] || die "the migrations failed (the line above names the one)"
 say "starting Code Hardener (backend, scanner)"
 "$@" up -d backend scanner || die "Code Hardener did not start"
 say "connecting it to the BPS stack"

@@ -12,6 +12,7 @@ import importlib.machinery
 import importlib.util
 import os
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -27,6 +28,52 @@ SECRETS = {"postgres-superuser": "EXAMPLEsuperuser" + "s" * 27,
            "economics-setup-pg-password": "EXAMPLEowner" + "o" * 31,
            "agent-economics-pg-password": "EXAMPLEapi" + "a" * 33}
 CLAUSE_ROW = [True, False, False, False, False, False, False, -1]
+
+
+TABLES, SEQUENCES = "r", "S"
+ALL = {TABLES: ["SELECT", "INSERT", "UPDATE", "DELETE", "TRUNCATE", "REFERENCES", "TRIGGER"],
+       SEQUENCES: ["USAGE", "SELECT", "UPDATE"]}
+API, PUBLIC, OWNER = 11, 0, 10  # role ids; 0 is PUBLIC in an ACL
+ROLES = {OWNER: "economics_owner", API: "economics", 12: "someone_else"}
+EVERYWHERE, IN_PUBLIC = 0, 2200  # schema ids; 0 is a default for every schema
+
+
+def rows(schema, kind, grantee, *rights, maker=OWNER):
+    return {(maker, schema, kind, grantee, right) for right in rights}
+
+
+RIGHT = (rows(IN_PUBLIC, TABLES, API, "SELECT", "INSERT", "UPDATE")
+         | rows(IN_PUBLIC, SEQUENCES, API, "USAGE", "SELECT"))
+
+
+def ask_defaults(sql, defaults):
+    """Run the query itself on the rows of pg_default_acl, in sqlite. Only Postgres' own
+    spellings are changed: the casts, and the join that takes an ACL apart."""
+    db = sqlite3.connect(":memory:")
+    db.create_function("pg_get_userbyid", 1, lambda i: ROLES.get(i, f"unknown (OID={i})"))
+    db.execute("CREATE TABLE pg_default_acl "
+               "(defaclrole, defaclnamespace, defaclobjtype, defaclacl)")
+    db.execute("CREATE TABLE exploded (acl, grantee, privilege_type)")
+    for acl, (maker, schema, kind, grantee, right) in enumerate(sorted(defaults)):
+        db.execute("INSERT INTO pg_default_acl VALUES (?, ?, ?, ?)", (maker, schema, kind, acl))
+        db.execute("INSERT INTO exploded VALUES (?, ?, ?)", (acl, grantee, right))
+    sql = sql.replace("'public'::regnamespace", str(IN_PUBLIC)).replace("::text", "")
+    sql = sql.replace("CROSS JOIN LATERAL aclexplode(d.defaclacl) a WHERE",
+                      "JOIN exploded a ON a.acl = d.defaclacl WHERE")
+    return [list(row) for row in db.execute(sql)]
+
+
+def change_defaults(sql, defaults):
+    """ALTER DEFAULT PRIVILEGES, on the same rows."""
+    m = re.fullmatch(r"ALTER DEFAULT PRIVILEGES FOR ROLE economics_owner (IN SCHEMA public )?"
+                     r"(GRANT|REVOKE) ([A-Z, ]+) ON (TABLES|SEQUENCES) (?:TO|FROM) ([A-Za-z, ]+)",
+                     sql)
+    kind = TABLES if m[4] == "TABLES" else SEQUENCES
+    rights = ALL[kind] if m[3] == "ALL" else m[3].split(", ")
+    for name in m[5].split(", "):
+        changed = rows(IN_PUBLIC if m[1] else EVERYWHERE, kind,
+                       {"PUBLIC": PUBLIC, "economics": API}[name], *rights)
+        (defaults.update if m[2] == "GRANT" else defaults.difference_update)(changed)
 
 
 class Fake:
@@ -46,6 +93,10 @@ class Fake:
             return None
         if m := re.fullmatch(r"SHOW ([a-z_.]+)", sql):
             return [[self.settings.get(m.group(1), "on")]]
+        if "pg_default_acl" in sql:
+            return ask_defaults(sql, Fake.state["defaults"])
+        if sql.startswith("ALTER DEFAULT PRIVILEGES"):
+            return change_defaults(sql, Fake.state["defaults"])
         for prefix, answer in Fake.state["answers"].items():
             if sql.startswith(prefix):
                 return answer
@@ -72,13 +123,12 @@ def step(tmp_path, monkeypatch):
     loader.exec_module(module)
     monkeypatch.setattr(module.base, "Connection", Fake)
     Fake.made = []
-    Fake.state = {"answers": {
+    Fake.state = {"defaults": set(RIGHT), "answers": {
         "SELECT rolcanlogin": [CLAUSE_ROW],
         "SELECT pg_get_userbyid(datdba)": [["economics_owner"]],
         "SELECT count(*) FROM aclexplode": [[0]],
         "SELECT has_database_privilege": [[False]],
-        "SELECT NOT has_schema_privilege": [[False]],
-        "SELECT count(DISTINCT d.defaclobjtype)": [[2]]}}
+        "SELECT NOT has_schema_privilege": [[False]]}}
     return module
 
 
@@ -109,6 +159,54 @@ def test_the_api_s_rights_are_read_add_and_update_only(step):
     assert not re.search(r"\b(DELETE|TRUNCATE|ALL PRIVILEGES|CREATE|TRIGGER|REFERENCES)\b", text)
     assert sum("FOR ROLE economics_owner" in s for s in grants) == 2
     assert not [s for c in Fake.made for s in c.statements if s.startswith("DROP")]
+
+
+def test_the_step_takes_back_every_right_its_check_refuses(step):
+    """--check fails while economics may create, delete or truncate, also through PUBLIC. A step
+    that left such a right in place would run again at every start and never pass."""
+    assert step.main([]) == 0
+    inside = Fake.made[1].statements
+    assert "REVOKE CREATE ON SCHEMA public FROM PUBLIC, economics" in inside
+    # A table made under an old "all rights" default keeps them when the default is reset.
+    assert ("REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public "
+            "FROM PUBLIC, economics" in inside)
+    assert "'DELETE, TRUNCATE, REFERENCES, TRIGGER'" in step.TOO_MUCH_SQL
+    # With UPDATE, setval() sets a sequence back.
+    assert "REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, economics" in inside
+
+
+@pytest.mark.parametrize("defaults", [
+    set(),
+    rows(IN_PUBLIC, TABLES, API, "SELECT") | rows(IN_PUBLIC, SEQUENCES, API, "SELECT"),
+    RIGHT - rows(IN_PUBLIC, SEQUENCES, API, "USAGE"),
+    RIGHT | rows(IN_PUBLIC, TABLES, API, *ALL[TABLES]),
+    RIGHT | rows(IN_PUBLIC, SEQUENCES, API, *ALL[SEQUENCES]),
+    RIGHT | rows(EVERYWHERE, TABLES, API, "DELETE"),
+    RIGHT | rows(EVERYWHERE, SEQUENCES, API, "UPDATE"),
+    RIGHT | rows(IN_PUBLIC, TABLES, PUBLIC, "TRUNCATE"),
+    RIGHT | rows(EVERYWHERE, SEQUENCES, PUBLIC, "UPDATE"),
+], ids=["none", "only SELECT", "no USAGE", "ALL on tables", "ALL on sequences", "tables, global",
+        "sequences, global", "tables, PUBLIC", "sequences, PUBLIC and global"])
+def test_wrong_rights_on_what_is_still_to_be_made_fail_the_check_and_the_step_mends_them(
+        step, capsys, defaults):
+    """Without the first the marker stays good, and the step never puts them right."""
+    Fake.state["defaults"] = set(defaults)
+    assert step.main(["--check"]) == 1
+    assert "on a new table or sequence" in capsys.readouterr().err
+    assert step.main([]) == 0
+    assert Fake.state["defaults"] == RIGHT
+    assert step.main(["--check"]) == 0
+
+
+@pytest.mark.parametrize("defaults", [
+    {(maker, EVERYWHERE, *rest) for maker, _, *rest in RIGHT},
+    RIGHT | rows(EVERYWHERE, TABLES, OWNER, *ALL[TABLES]),
+    RIGHT | rows(IN_PUBLIC, TABLES, API, "DELETE", maker=12),
+    RIGHT | rows(2201, TABLES, API, "DELETE"),
+], ids=["all global", "the owner's own", "another role's tables", "another schema"])
+def test_the_check_passes_defaults_that_give_the_api_exactly_its_rights(step, defaults):
+    Fake.state["defaults"] = set(defaults)
+    assert step.main(["--check"]) == 0
 
 
 def test_a_second_run_alters_and_keeps(step):
@@ -146,8 +244,7 @@ def test_the_check_logs_in_as_each_role_and_never_as_the_superuser(step, capsys)
     ("SELECT pg_get_userbyid(datdba)", [["postgres"]], "not owned by economics_owner"),
     ("SELECT count(*) FROM aclexplode", [[1]], "PUBLIC has rights"),
     ("SELECT has_database_privilege", [[True]], "more than read, add and update"),
-    ("SELECT NOT has_schema_privilege", [[True]], "may not read, add and update"),
-    ("SELECT count(DISTINCT d.defaclobjtype)", [[1]], "no rights on a new table")])
+    ("SELECT NOT has_schema_privilege", [[True]], "may not read, add and update")])
 def test_the_check_fails_on_any_drift(step, capsys, query, answer, reason):
     Fake.state["answers"][query] = answer
     assert step.main(["--check"]) == 1

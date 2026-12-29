@@ -591,6 +591,20 @@ def test_all_tasks_skipped_is_not_a_run_without_tasks():
     assert "All 2 tasks of the run are skipped" in plain(panel(text, "glance"))
 
 
+@pytest.mark.parametrize("tasks, more", [
+    ([], {}), ([], {"tasks_total": 3}), ([task("a", "skipped", 2)], {})],
+    ids=["none listed", "none of three listed", "one skipped"])
+def test_tasks_that_could_not_be_read_are_not_a_run_without_tasks(tasks, more):
+    text = drawn(summary(tasks, partial=True, **more))
+    said = plain(panel(text, "glance"))
+    assert "Some tasks could not be read" in said and "so a date would be wrong" in said
+    assert "lists no tasks yet" not in said and "only task of the run" not in said
+    for name, rest in (("progress", "no progress to draw"), ("areas", "no area has work to count")):
+        said = plain(panel(text, name))
+        assert "Not everything could be read" in said and rest in said, said
+        assert "Every task is skipped" not in said and "first tasks of the run" not in said
+
+
 def test_a_run_in_a_phase_or_between_two_is_not_called_finished():
     text = drawn(summary([task("Set up", "done", completed_at=NOW - DAY)],
                          phases=[{"label": "2", "name": "Design", "started_at": NOW - DAY}]))

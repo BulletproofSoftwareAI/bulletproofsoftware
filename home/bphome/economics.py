@@ -35,7 +35,8 @@ from dataclasses import dataclass
 
 from .collector import ProbeError, Result, Source
 from .lights import LIGHTS
-from .outcomes import FIX, HOST, PORT, STALE_AFTER_S, TOKEN_FIX, TOKEN_REFUSED
+from .outcomes import (DEGRADED_PREFIX, FIX, HOST, PORT, STALE_AFTER_S, TOKEN_FIX,
+                       TOKEN_REFUSED)
 from .project import MAX_FIGURE, Redactions, iso_seconds
 from .project import text as clean_text
 
@@ -295,11 +296,25 @@ def not_arriving(router, now: float) -> dict | None:
     return {"line": router.reason, "fix": router.fix or ROUTER_FIX, "lead": NOT_ARRIVING}
 
 
+def not_counted(engine, now: float) -> dict | None:
+    """Why metrics-engine, which this page asks, takes in no new events now, from its light;
+    None while it does or was not asked yet. It still answers then, with what it has."""
+    if engine is None:
+        return None
+    if now - engine.checked_at > STALE_AFTER_S:
+        return {"line": f"{HOST}: no answer for {int(now - engine.checked_at)} s",
+                "fix": STALE_FIX, "lead": NOT_ARRIVING}
+    if engine.state == "green" and not engine.reason.startswith(DEGRADED_PREFIX):
+        return None
+    return {"line": engine.reason, "fix": engine.fix or FIX, "lead": NOT_ARRIVING}
+
+
 def cost_view(entry, cache: CostCache, now: float, when, service=None, reporter=None,
-              router=None) -> dict:
+              router=None, engine=None) -> dict:
     """The recorded cost events as the pages show them now. SERVICE is the light of the
-    service that records them, REPORTER that of the terminal, whose reporter sends them, and
-    ROUTER that of event-router, which passes them on: without any one, no new event arrives."""
+    service that records them, REPORTER that of the terminal, whose reporter sends them,
+    ROUTER that of event-router, which passes them on, and ENGINE that of metrics-engine, which
+    counts them: without any one, no new event arrives."""
     if entry is None:
         return {"state": "checking", "word": "Checking"}
     if now - entry.checked_at > STALE_AFTER_S:
@@ -331,15 +346,15 @@ def cost_view(entry, cache: CostCache, now: float, when, service=None, reporter=
         left_out = (f"{left_out} " if left_out else "") + (
             f"{never_taken[1]} token counts were skipped: {SERVICE} cannot take or price them.")
     broken = (not_recording(service, now) or not_reported(reporter, now)
-              or not_arriving(router, now))
+              or not_arriving(router, now) or not_counted(engine, now))
     lead = broken and broken.get("lead", NOT_RECORDING)
     if not events and broken is not None:
         return {"state": "empty", "word": "Not connected", "left_out": left_out,
                 "line": f"{lead}: {broken['line']}.", "fix": f"Fix: {broken['fix']}",
                 "checked": checked}
     if not events:
-        # Connected only when all three were asked and work.
-        asked = None not in (service, reporter, router)
+        # Connected only when all four were asked and work.
+        asked = None not in (service, reporter, router, engine)
         return {"state": "empty", "word": "Connected" if asked else "Checking",
                 "line": EMPTY, "fix": EMPTY_FIX, "left_out": left_out, "checked": checked}
     first, last = day_of(events[-1]["at"]), day_of(events[0]["at"])

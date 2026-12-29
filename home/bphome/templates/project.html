@@ -270,7 +270,7 @@
 {% elif not view.chart %}
 <section class="panel" data-panel="progress" id="progress" aria-labelledby="progress-title">
 <header><h2 id="progress-title">Progress</h2></header>
-<p class="none">{{ "Every task is skipped, so there is no progress to draw." if live.skipped else "The progress line starts with the first tasks of the run." }}</p>
+<p class="none">{{ live.partial_title ~ ", so there is no progress to draw." if live.partial else "Every task is skipped, so there is no progress to draw." if live.skipped else "The progress line starts with the first tasks of the run." }}</p>
 </section>
 {% endif %}
 
@@ -303,7 +303,7 @@
 </tbody>
 </table></div></details>
 {% else %}
-<div class="empty"><p>{{ "Every task is skipped, so no area has work to count." if live.skipped else "The areas appear with the first tasks of the run." }}</p></div>
+<div class="empty"><p>{{ live.partial_title ~ ", so no area has work to count." if live.partial else "Every task is skipped, so no area has work to count." if live.skipped else "The areas appear with the first tasks of the run." }}</p></div>
 {% endif %}
 </section>
 

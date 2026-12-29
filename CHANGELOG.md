@@ -17,6 +17,16 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 ### Fixed
 
 - The Project page no longer says that a run is finished while its milestones or gates are still ahead, also for a run that records no phases.
+- Economics no longer says "Connected" while the metrics engine answers but cannot get new events from event-router. It says so, with the fix, also beside figures that were recorded before. An engine that answers but cannot store events, for example because its volume is full, still shows as connected.
+- A Code Hardener scan whose tools all failed shows the findings it has and "not measured" for the rest, not 0.
+- The Project page no longer says that a run lists no tasks when its tasks could not be read.
+- When you save a PRD or a design with a form from before your last sign-in and the data directory cannot be read, the page shows your text again. It was a plain error page without the text.
+- The Project page no longer marks a run as stopped by an open finding when the `stopped` field in `conductor-state.json` is `false` or empty.
+- A decision that is open in one list of `conductor-state.json` and decided in the other no longer keeps the open entry's status and date.
+- The start step for agent-economics' database takes back rights to create, delete, truncate or reset a counter that its service must not have, and gives it exactly its own rights on tables that later versions add. Until now its check refused them at every start and nothing removed them.
+- `codehardener-setup.sh` no longer says that the dashboard's key still works when Code Hardener could not tell whether it may start scans. It keeps the key and asks you to run the setup again.
+- **Code Hardener's setup works on Linux whatever your umask is.** With a umask such as 077, its database could not read its files and stayed empty, and every migration failed. The setup now makes the release's own folders readable for its containers. Folders you added yourself keep their permissions.
+- The setup recognizes a database that such a failed first start left without Code Hardener's basic tables. It stops, deletes nothing, and says which volume it is, what else is in it, and where `docs/install.md` tells what to do.
 
 ## 1.0.8 - 2026-12-28
 

@@ -25,6 +25,7 @@ from test_bphome_pictures import jpeg, png, webp  # noqa: E402
 from test_bphome_prd_page import ADMIN, NOW, ORIGIN, Site  # noqa: E402
 
 from bphome import csrf, designpage  # noqa: E402
+from bphome.design import Designs  # noqa: E402
 from bphome.prd import clean as prd_clean  # noqa: E402
 from bphome.prdsections import TEMPLATE as PRD_TEMPLATE  # noqa: E402
 
@@ -727,6 +728,26 @@ def test_a_form_of_an_earlier_sign_in_keeps_the_typed_text(desk):
                        ({**old, "more": "1"}, ORIGIN)):
         bad = desk.client.post("/design/save", data=data, headers={"origin": sent})
         assert bad.status_code == 403 and "<textarea" not in bad.text
+    assert desk.client.post("/design/save", data=again,
+                            headers={"origin": ORIGIN}).status_code == 303
+
+
+def test_an_old_form_keeps_the_typed_text_when_the_data_cannot_be_read(desk, monkeypatch):
+    from bphome.store import StoreError
+    rid = desk.design()
+    mine = TEXT + "Mine.\n"
+    old = {"csrf": desk.token(), "step": "save", "id": rid, "base": "1 shop - Shop design",
+           "title": "Shop design", "folder": "shop", "prd": "", "note": "Mine", "text": mine}
+    desk.client.cookies.set("bp_session", desk.app.state.sessions.issue(ADMIN, NOW))
+
+    def fail(*_args, **_kwargs):
+        raise StoreError("unreadable")
+    monkeypatch.setattr(Designs, "get", fail)
+    got = desk.client.post("/design/save", data=old, headers={"origin": ORIGIN})
+    assert got.status_code == 503 and "Nothing was changed" in words(got.text)
+    assert field(got.text, "note") == "Mine" and "Mine.\n</textarea>" in got.text
+    monkeypatch.undo()
+    again = {**old, "csrf": field(got.text, "csrf")}
     assert desk.client.post("/design/save", data=again,
                             headers={"origin": ORIGIN}).status_code == 303
 
