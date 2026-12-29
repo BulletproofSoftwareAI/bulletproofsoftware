@@ -96,7 +96,7 @@ ticked, and installs what you tick. That needs a terminal; scripts use --tools o
 
 Environment: BP_HOME (default ~/.bulletproof), BP_CATALOG (default catalog.json beside this
 script), BP_STACK_DIR and BP_STACK_ENV_FILE (the dashboard stack: default this script's
-folder and images.lock). For the core entries (picked by name, never part of all): CODEX_HOME
+folder and images.lock). For the core entries (off by default, never part of all): CODEX_HOME
 (default ~/.codex), and BP_CORE_PYTHON, the Python that runs your LangGraph or Agents SDK program.
 EOF
 }
@@ -2415,10 +2415,11 @@ install_tools() {
 
 # ---------------------------------------------------------------------------------------------
 # bulletproof-core in another tool (kind "core"): one release wheel, checked against the
-# catalog's sha256. Each entry changes another program's setup, so it is picked by name only:
-# never in the recommended set or in "all", and the dashboard is not told about it.
+# catalog's sha256. Each entry changes another program's setup, so it is picked one by one (by name,
+# or ticked in the checklist): never in the recommended set or in "all", and the dashboard is not told about it.
 #   core_for codex: the wheel is unpacked into the tool's folder, and one PreToolUse group is
-#     appended to Codex's hooks.json. $dir/target records that file, and whether it was made here.
+#     appended to Codex's hooks.json. $dir/target records that file, whether it was made here, and
+#     the Python in the hooks.
 #   core_for langgraph | openai-agents: the wheel is installed with pip into the Python that
 #     BP_CORE_PYTHON names. $dir/target records that Python, the version, and whether the
 #     package was added here or found there.
@@ -2427,6 +2428,7 @@ CORE_POLICIES='destructive_action_guard self_kill_guard credential_write_guard'
 
 # The edit of hooks.json: check | add | remove, FILE, our hook script, the Python to run it with,
 # and the policies. "check" and a file already as wanted write nothing. It prints what it did.
+# Ours are the hooks whose command is exactly one this writes; any other is the user's.
 # Our group goes last and nothing else moves, since Codex keys the trust of a hook by its place.
 # shellcheck disable=SC2016
 CORE_HOOKS_PY='
@@ -2439,33 +2441,36 @@ def once(pairs):
         raise ValueError("a key is given twice in one object")
     return dict(pairs)
 real = os.path.realpath(path)
-doc = {}
+def read():
+    if not os.path.lexists(path):
+        return None
+    with open(real, "rb") as f:
+        return f.read()
+doc, seen = {}, None
 if os.path.lexists(path):
     try:
-        with open(real, encoding="utf-8") as f:
-            doc = json.load(f, object_pairs_hook=once)
+        seen = read()
+        doc = json.loads(seen.decode("utf-8"), object_pairs_hook=once)
     except (OSError, ValueError) as e:
         stop("cannot be read as JSON (%s)" % e)
 hooks = doc.get("hooks", {}) if isinstance(doc, dict) else None
 groups = hooks.get("PreToolUse", []) if isinstance(hooks, dict) else None
 if not isinstance(groups, list) or not all(isinstance(g, dict) and isinstance(g.get("hooks", []), list) for g in groups):
     stop("does not have the form of a Codex hooks file")
+wanted = [" ".join(shlex.quote(a) for a in (python, "-I", script, p, "--hook-event", "PreToolUse")) for p in sys.argv[5:]]
 def ours(h):
-    try:
-        return isinstance(h, dict) and script in shlex.split(str(h.get("command", "")))
-    except ValueError:
-        return False
+    return isinstance(h, dict) and h.get("command") in wanted
 have = [i for i, g in enumerate(groups) if any(ours(h) for h in g.get("hooks", []))]
 if action == "check":
     sys.exit(0)
-if (action == "add") == bool(have):
+there = [h["command"] for g in groups for h in g.get("hooks", []) if ours(h)]
+missing = [c for c in wanted if c not in there]
+if not (missing if action == "add" else have):
     print("unchanged")
     sys.exit(0)
 if action == "add":
     groups.append({"matcher": "*", "hooks": [
-        {"type": "command", "timeout": 60,
-         "command": " ".join(shlex.quote(a) for a in (python, "-I", script, p, "--hook-event", "PreToolUse"))}
-        for p in sys.argv[5:]]})
+        {"type": "command", "timeout": 60, "command": c} for c in missing]})
     hooks["PreToolUse"] = groups
     doc["hooks"] = hooks
     print("added")
@@ -2488,23 +2493,71 @@ try:
         f.write(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
     if os.path.exists(real):
         shutil.copymode(real, new)
+    # A save by another program between this read and the replace below would still be lost.
+    # Codex has no lock to take for this file, so that small gap stays.
+    if read() != seen:
+        sys.exit("%s was changed by another program just now, and is left as that program wrote it; run the same command again" % path)
     os.replace(new, real)
 except BaseException:
     os.unlink(new)
     raise
 '
 
-# codex_hooks ACTION FILE PYTHON: run that edit for our hook script.
+# codex_hooks ACTION FILE PYTHON [HOOK_PYTHON]: run that edit with PYTHON for our hook script, as
+# HOOK_PYTHON (else PYTHON) runs it.
 codex_hooks() {
     # shellcheck disable=SC2086
-    "$3" -I -c "$CORE_HOOKS_PY" "$1" "$2" "$(tool_dir core-codex)/lib/bulletproof_core/adapters/codex_hook.py" "$3" $CORE_POLICIES
+    "$3" -I -c "$CORE_HOOKS_PY" "$1" "$2" "$(tool_dir core-codex)/lib/bulletproof_core/adapters/codex_hook.py" "${4:-$3}" $CORE_POLICIES
 }
 
-# core_found PYTHON: the version of bulletproof-core that Python has ("" when none).
+# Takes the files of the wheels in FOLDER out of FOLDER/lib, with the bytecode Python made of
+# them, and each of their folders that is empty then. Any other file stays.
+# shellcheck disable=SC2016
+CORE_UNPACK_PY='
+import glob, os, sys, zipfile
+top = sys.argv[1]
+lib = os.path.join(top, "lib")
+dirs = {lib}
+for whl in glob.glob(os.path.join(glob.escape(top), "bulletproof_core-*.whl")):
+    for name in zipfile.ZipFile(whl).namelist():
+        path = os.path.join(lib, name)
+        folder, base = os.path.split(path)
+        cache = os.path.join(folder, "__pycache__")
+        found = [path] if os.path.isfile(path) else []
+        if base.endswith(".py"):
+            found += glob.glob(os.path.join(glob.escape(cache), glob.escape(base[:-2]) + "*.pyc"))
+        for f in found:
+            os.unlink(f)
+        dirs.add(cache)
+        while folder != lib:
+            dirs.add(folder)
+            folder = os.path.dirname(folder)
+for d in sorted(dirs, key=len, reverse=True):
+    if os.path.isdir(d) and not os.listdir(d):
+        os.rmdir(d)
+'
+
+# core_found PYTHON: the version of bulletproof-core a program run with that Python finds first (""
+# when none). Without -I, which hides the packages of pip install --user; from /, so that no
+# file of the current folder counts.
 core_found() {
-    "$1" -I -c 'from importlib import metadata as m
+    (cd / && "$1" -c 'from importlib import metadata as m
 try: print(m.version("bulletproof-core"))
-except m.PackageNotFoundError: pass'
+except m.PackageNotFoundError: pass')
+}
+
+# core_env PYTHON: the folder that Python's pip installs into, which tells one environment from
+# another however its Python is named (bin/python, bin/python3); the name when it does not run.
+core_env() {
+    "$1" -I -c 'import os, sysconfig; print(os.path.realpath(sysconfig.get_path("purelib")))' 2>/dev/null || printf '%s\n' "$1"
+}
+
+# core_foreign ID: something in ID's folder when no install of this script is recorded there. A
+# run that stopped early leaves at most the wheel.
+core_foreign() {
+    case $(core_target "$1" 2) in made | found | added) return 0 ;; esac
+    # shellcheck disable=SC2010
+    ls -A "$(tool_dir "$1")" 2>/dev/null | grep -v '^bulletproof_core-.*\.whl\(\.part\)\{0,1\}$' | head -n 1
 }
 
 # core_target ID N: line N of what the install of ID recorded ("" when nothing).
@@ -2524,6 +2577,8 @@ core_checks() {
     for cc_id in $1; do
         [ "$(tf "$cc_id" kind)" = core ] || continue
         check_command curl "the core's wheel is downloaded from its release with curl"
+        [ -z "$(core_foreign "$cc_id")" ] ||
+            core_stop "$cc_id: $(tool_dir "$cc_id") holds files this script did not put there ($(core_foreign "$cc_id")): move that folder away and run this again"
         if [ "$(tf "$cc_id" core_for)" = codex ]; then
             check_command python3 "Codex runs the core's hook with python3"
             cc_py=$(command -v python3) || continue
@@ -2562,14 +2617,19 @@ install_core() {
             return 0
         fi
         ic_py=$(command -v python3)
-        rm -rf "${ic_dir:?}/lib"
-        "$ic_py" -I -m zipfile -e "$ic_whl" "$ic_dir/lib" || die "$1: unpacking $ic_whl failed"
-        if [ "$(core_target "$1" 1)" != "$ic_file" ]; then
-            ic_made=made
-            [ ! -e "$ic_file" ] || ic_made=found
-            printf '%s\n' "$ic_file" "$ic_made" >"$ic_dir/target"
-        fi
         codex_backup "$1" "$ic_file"
+        ic_made=made
+        [ ! -e "$ic_file" ] || ic_made=found
+        if [ "$(core_target "$1" 1)" = "$ic_file" ]; then
+            # A run before this one stopped here, maybe with another python3 in its hooks.
+            ic_made=$(core_target "$1" 2)
+            ic_old=$(core_target "$1" 3)
+            [ "$ic_old" = "$ic_py" ] || [ ! -e "$ic_file" ] || codex_hooks remove "$ic_file" "$ic_py" "$ic_old" >/dev/null ||
+                die "$1: taking the hooks of an earlier run out of $ic_file failed"
+        fi
+        # Recorded before the first file is unpacked, so the folder is known as this script's.
+        printf '%s\n' "$ic_file" "$ic_made" "$ic_py" >"$ic_dir/target"
+        "$ic_py" -I -m zipfile -e "$ic_whl" "$ic_dir/lib" || die "$1: unpacking $ic_whl failed"
         ic_did=$(codex_hooks add "$ic_file" "$ic_py") || die "$1: adding the hook to $ic_file failed"
         say "  $1: hook $ic_did in $ic_file ($CORE_POLICIES)"
         say "  $1: Codex does not run the hook yet. Three steps are yours:"
@@ -2587,15 +2647,17 @@ install_core() {
     fi
     ic_ver=$(tf "$1" version)
     if [ -n "$(core_found "$ic_py")" ]; then
-        # A run that stopped after pip has its record; a package without one is the user's.
+        # A package without a record of ours counts as the user's, and is kept on removal.
         [ "$(core_target "$1" 1)" = "$ic_py" ] || printf '%s\n' "$ic_py" found "$ic_ver" >"$ic_dir/target"
         say "  $1: $ic_py already has bulletproof-core $ic_ver"
     else
-        printf '%s\n' "$ic_py" added "$ic_ver" >"$ic_dir/target"
+        rm -f "$ic_dir/target"
         run_in "$ic_dir" "$ic_py" -I -m pip install --disable-pip-version-check --quiet --no-index --no-deps "$ic_whl" ||
             die "$1: installing the package into $ic_py failed"
         [ "$(core_found "$ic_py")" = "$ic_ver" ] ||
             die "$1: pip reported success, but $ic_py does not find bulletproof-core $ic_ver"
+        # Only now: after a pip that failed, a package found later is the user's own.
+        printf '%s\n' "$ic_py" added "$ic_ver" >"$ic_dir/target"
     fi
     say "  $1: the package is there, and your program does not use it yet. This script does not change your program. Add, with your own tools' names:"
     if [ "$(tf "$1" core_for)" = langgraph ]; then
@@ -2624,7 +2686,7 @@ remove_core() {
     rc_dir=$(tool_dir "$1")
     rc_target=$(core_target "$1" 1)
     rc_how=$(core_target "$1" 2)
-    rc_ver=$(core_target "$1" 3)
+    rc_ver=$(core_target "$1" 3) # for Codex: the Python in the hooks
     [ -n "$rc_target" ] || die "$1: $rc_dir/target, which records what its install changed, is missing or empty; nothing was changed"
     rc_codex=0
     [ "$(tf "$1" core_for)" != codex ] || rc_codex=1
@@ -2644,23 +2706,27 @@ remove_core() {
     fi
     if [ "$rc_codex" = 1 ] && [ -e "$rc_target" ]; then
         codex_backup "$1" "$rc_target"
-        rc_did=$(codex_hooks remove "$rc_target" "$rc_py") || die "$1: taking the hooks out of $rc_target failed"
+        rc_did=$(codex_hooks remove "$rc_target" "$rc_py" "$rc_ver") || die "$1: taking the hooks out of $rc_target failed"
         say "  $1: hooks $rc_did in $rc_target"
         case $rc_did in *shifted) say "  $1: hooks of yours after them moved up. Codex keys trust by a hook's place: open /hooks in codex and trust them again, or it skips them." ;; esac
+        ! grep -qF "$rc_dir/lib/" "$rc_target" ||
+            warn "$1: a hook of yours in $rc_target still runs a script in $rc_dir/lib, which goes now. Take that hook out: Codex lets a command through when its hook fails"
         if [ "$rc_how" = made ] && [ "$(tr -d ' \n' <"$rc_target")" = '{}' ]; then
             rm -f "$rc_target"
             say "  $1: deleted $rc_target, which this script made and which is empty now"
         fi
     elif [ "$rc_codex" = 0 ] && [ "$rc_how" = added ]; then
         rc_other=
+        rc_env=$(core_env "$rc_target")
         for rc_o in $ALL_IDS; do
-            [ "$(tf "$rc_o" kind)" = core ] || continue
-            if [ "$rc_o" != "$1" ] && is_installed "$rc_o" && [ "$(core_target "$rc_o" 1)" = "$rc_target" ]; then
+            [ "$(tf "$rc_o" kind)" = core ] && [ "$(tf "$rc_o" core_for)" != codex ] || continue
+            if [ "$rc_o" != "$1" ] && is_installed "$rc_o" && [ "$(core_env "$(core_target "$rc_o" 1)")" = "$rc_env" ]; then
                 rc_other=$rc_o
             fi
         done
         if [ -n "$rc_other" ]; then
-            printf '%s\n' "$rc_target" added "$rc_ver" >"$(tool_dir "$rc_other")/target"
+            rc_o=$(core_target "$rc_other" 1)
+            printf '%s\n' "$rc_o" added "$rc_ver" >"$(tool_dir "$rc_other")/target"
             say "  $1: kept the package in $rc_target: $rc_other uses it"
         elif [ ! -x "$rc_target" ]; then
             say "  $1: $rc_target is gone, and the package with it"
@@ -2674,7 +2740,11 @@ remove_core() {
         say "  $1: kept the package in $rc_target: it was there before"
     fi
     state_del "$1"
-    rm -rf "$rc_dir"
+    # Only what this script put there, then the folder when nothing else is in it.
+    [ "$rc_codex" = 0 ] || "$rc_py" -I -c "$CORE_UNPACK_PY" "$rc_dir" || warn "$1: not every file in $rc_dir/lib could be removed"
+    rm -f "$rc_dir"/bulletproof_core-*.whl "$rc_dir"/bulletproof_core-*.whl.part "$rc_dir/target"
+    rmdir "$rc_dir" 2>/dev/null ||
+        say "  $1: kept $rc_dir: it holds files this script did not put there. Move it away before you add $1 again."
     say "Removed $1."
 }
 

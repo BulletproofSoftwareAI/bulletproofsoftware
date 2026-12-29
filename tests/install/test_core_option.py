@@ -240,6 +240,92 @@ def test_removal_keeps_a_hook_added_later_and_says_to_trust_it_again(world):
     assert "trust them again" in proc.stdout
 
 
+def test_a_users_own_hook_on_the_same_script_is_not_the_installers(world):
+    """Only the exact commands the installer writes are its own: another policy on the same script
+    neither stops the standard hooks from being added nor goes with them."""
+    script = world.tool_dir("core-codex") / "lib/bulletproof_core/adapters/codex_hook.py"
+    own = {"matcher": "Bash", "hooks": [
+        {"type": "command", "command": f"python3 -I {script} my_policy --hook-event PreToolUse"}]}
+    before = {"hooks": {"PreToolUse": [own]}}
+    hooks_file(world).write_text(json.dumps(before))
+    ok(world.run("--add", "core-codex", "--yes"))
+    assert json.loads(hooks_file(world).read_text())["hooks"]["PreToolUse"][0] == own
+    assert [c[3] for c in commands(world)] == POLICIES
+    proc = ok(world.run("--remove", "core-codex", "--yes"))
+    assert json.loads(hooks_file(world).read_text()) == before
+    assert "a hook of yours" in proc.stdout + proc.stderr
+
+
+def test_a_stopped_install_gone_on_with_another_python_leaves_one_set_of_hooks(world):
+    ok(world.run("--add", "core-codex", "--yes"))
+    (world.bp / "installed").write_text("")
+    (world.bin / "python3").symlink_to(sys.executable)
+    ok(world.run("--add", "core-codex", "--yes"))
+    groups = json.loads(hooks_file(world).read_text())["hooks"]["PreToolUse"]
+    assert len(groups) == 1 and [c[0] for c in commands(world)] == [str(world.bin / "python3")] * 3
+    # Removal goes by the recorded Python, whatever python3 is by then.
+    (world.bin / "python3").unlink()
+    ok(world.run("--remove", "core-codex", "--yes"))
+    assert not hooks_file(world).exists()
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+def test_a_save_by_another_program_during_the_edit_is_kept(world, action):
+    """A python3 that saves hooks.json once the edit has read it, as another program would."""
+    if action == "remove":
+        ok(world.run("--add", "core-codex", "--yes"))
+    else:
+        hooks_file(world).write_text(json.dumps({"hooks": {}}))
+    theirs = json.dumps({"hooks": {"Stop": [MINE]}})
+    stub = world.bin / "python3"
+    stub.write_text(f"""#!{sys.executable}
+import os, sys, tempfile
+a = sys.argv[1:]
+if a[:2] != ["-I", "-c"] or a[3:4] != [{action!r}]:
+    os.execv({sys.executable!r}, [{sys.executable!r}, *a])
+real = tempfile.mkstemp
+def mkstemp(*args, **kw):
+    open(a[4], "w").write({theirs!r})
+    return real(*args, **kw)
+tempfile.mkstemp = mkstemp
+sys.argv = ["-c", *a[3:]]
+exec(a[2], {{"__name__": "__main__"}})
+""")
+    stub.chmod(0o755)
+    proc = world.run(f"--{action}", "core-codex", "--yes")
+    assert hooks_file(world).read_text() == theirs
+    assert proc.returncode == 1 and "changed by another program" in proc.stderr
+    assert [p.name for p in hooks_file(world).parent.iterdir()] == ["hooks.json"]  # no temp file left
+
+
+@pytest.mark.parametrize("tool", CORE)
+def test_a_folder_it_did_not_make_stops_it(world, program, tool):
+    mine = world.tool_dir(tool) / "lib" / "local-policy.py"
+    mine.parent.mkdir(parents=True)
+    mine.write_text("mine")
+    seen = tree(world.home, world.bp)
+    proc = world.run("--add", tool, "--yes", BP_CORE_PYTHON=program)
+    assert mine.exists() and proc.returncode == 1
+    assert "files this script did not put there" in proc.stderr
+    assert tree(world.home, world.bp) == seen and world.calls() == []
+
+
+def test_removal_takes_only_its_own_files_out_of_the_folder(world):
+    ok(world.run("--add", "core-codex", "--yes"))
+    folder = world.tool_dir("core-codex")
+    # The bytecode Python makes of the installer's files goes with them.
+    for name in ("__pycache__/__init__.cpython-39.pyc", "adapters/__pycache__/codex_hook.cpython-39.pyc"):
+        pyc = folder / "lib/bulletproof_core" / name
+        pyc.parent.mkdir()
+        pyc.write_bytes(b"")
+    mine = [folder / "notes.txt", folder / "lib/bulletproof_core/local-policy.py"]
+    for f in mine:
+        f.write_text("mine")
+    proc = ok(world.run("--remove", "core-codex", "--yes"))
+    assert sorted(p for p in folder.rglob("*") if p.is_file()) == sorted(mine)
+    assert "did not put there" in proc.stdout and world.installed() == []
+
+
 @pytest.mark.parametrize("text", ["{not json", "[]", '{"hooks": []}', '{"hooks": {"PreToolUse": {}}}',
                                   '{"hooks": {}, "hooks": {}}'])
 def test_a_hooks_file_it_cannot_read_stops_it_before_any_change(world, text):
@@ -303,6 +389,48 @@ def test_two_library_entries_in_one_python_share_the_package(world, program):
     assert version_in(program) == "9.9.9"
     ok(world.run("--remove", LIBRARY[1], "--yes"))
     assert version_in(program) == ""
+
+
+def test_two_names_of_one_python_are_one_environment(world, program):
+    other = str(Path(program).with_name("python3"))
+    assert other != program and Path(other).exists()
+    ok(world.run("--add", LIBRARY[0], "--yes", BP_CORE_PYTHON=program))
+    ok(world.run("--add", LIBRARY[1], "--yes", BP_CORE_PYTHON=other))
+    ok(world.run("--remove", LIBRARY[0], "--yes"))
+    assert version_in(program) == "9.9.9"
+    ok(world.run("--remove", LIBRARY[1], "--yes"))
+    assert version_in(program) == ""
+
+
+@pytest.mark.skipif(os.getuid() == 0, reason="root writes to a read-only folder")
+def test_a_package_the_user_adds_after_a_failed_pip_is_kept(world, program, tmp_path):
+    site, = Path(program).parents[1].glob("lib/python*/site-packages")
+    site.chmod(0o555)
+    try:
+        failed = world.run("--add", LIBRARY[0], "--yes", BP_CORE_PYTHON=program)
+    finally:
+        site.chmod(0o755)
+    assert failed.returncode == 1 and "installing the package" in failed.stderr
+    assert version_in(program) == "" and world.installed() == []
+    subprocess.run([program, "-m", "pip", "install", "-q", "--no-index", str(stand_in(tmp_path))], check=True)
+    ok(world.run("--add", LIBRARY[0], "--yes", BP_CORE_PYTHON=program))
+    ok(world.run("--remove", LIBRARY[0], "--yes"))
+    assert version_in(program) == "9.9.9"
+
+
+def test_an_older_version_from_pip_install_user_stops_it(world, tmp_path):
+    venv = tmp_path / "venv"
+    subprocess.run([sys.executable, "-m", "venv", "--system-site-packages", str(venv)], check=True)
+    python = str(venv / "bin" / "python")
+    base_dir = {"PYTHONUSERBASE": str(tmp_path / "user")}
+    site = subprocess.run([python, "-c", "import site; print(site.getusersitepackages())"], check=True,
+                          capture_output=True, text=True, env={**os.environ, **base_dir}).stdout.strip()
+    info = Path(site) / "bulletproof_core-1.0.0.dist-info"
+    info.mkdir(parents=True)
+    (info / "METADATA").write_text("Metadata-Version: 2.1\nName: bulletproof-core\nVersion: 1.0.0\n")
+    proc = world.run("--add", LIBRARY[0], "--yes", BP_CORE_PYTHON=python, **base_dir)
+    assert proc.returncode == 1 and "already has bulletproof-core 1.0.0" in proc.stderr
+    assert version_in(python) == "" and world.calls() == []
 
 
 def test_a_package_that_was_there_before_is_kept(world, program, tmp_path):
