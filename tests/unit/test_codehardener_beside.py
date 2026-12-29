@@ -13,8 +13,10 @@ tests/container/test_codehardener.py runs both stacks.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
+import re
 import subprocess
 import textwrap
 from pathlib import Path
@@ -178,6 +180,45 @@ def test_the_setup_script_refuses_before_touching_anything(tmp_path):
     proc = run_setup(tmp_path)
     assert proc.returncode == 1 and "names no BP_INIT_IMAGE" in proc.stderr
     assert sorted(p.name for p in tmp_path.iterdir()) == ["codehardener.bps.yaml", "images.lock"]
+
+
+@pytest.mark.parametrize("umask", [0o022, 0o027, 0o077])
+def test_the_source_tree_is_readable_by_its_containers_whatever_the_umask(tmp_path, umask):
+    """Code Hardener's containers read the tree through bind mounts as their own users. Under
+    release.sh's umask 077, on Linux, Postgres could not read its schema and every migration
+    failed. A tree an earlier run left closed is opened again."""
+    source = tmp_path / "src/ch/postgres"
+    source.mkdir(parents=True)
+    (source / "init.sql").write_text("select 1;\n")
+    folder = tmp_path / "install"
+    closed = folder / "codehardener-0.2.2/postgres"
+    closed.mkdir(parents=True)
+    (closed / "init.sql").write_text("old\n")
+    for path, mode in ((source / "init.sql", 0o664), (source, 0o775), (source.parent, 0o775),
+                       (closed / "init.sql", 0o600), (closed, 0o700), (closed.parent, 0o700)):
+        path.chmod(mode)
+    archive = folder / "codehardener-0.2.2.tar.gz"
+    subprocess.run(["tar", "czf", str(archive), "-C", str(tmp_path / "src"), "ch"], check=True)
+    (folder / "images.lock").write_text("BP_INIT_IMAGE=example.invalid/init:1\n")
+    (folder / "codehardener.bps.yaml").write_text("services: {}\n")
+    # The script as it is, but for the pinned checksum: this archive stands in for the release.
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    text, count = re.subn(r"(?m)^CH_SHA256=[0-9a-f]{64}$", f"CH_SHA256={digest}",
+                          SETUP.read_text())
+    assert count == 1
+    script = tmp_path / "setup.sh"
+    script.write_text(text)
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "docker").write_text("#!/bin/sh\nexit 0\n")
+    (stub / "docker").chmod(0o755)
+    proc = subprocess.run(["sh", str(script)], cwd=folder, capture_output=True, text=True,
+                          timeout=60, umask=umask,
+                          env={"PATH": f"{stub}:{os.environ['PATH']}", "HOME": str(tmp_path)})
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert (closed / "init.sql").read_text() == "select 1;\n"
+    assert [oct(p.stat().st_mode & 0o777) for p in (closed.parent, closed, closed / "init.sql")] \
+        == ["0o755", "0o755", "0o644"]
 
 
 def test_the_setup_script_is_posix_sh():

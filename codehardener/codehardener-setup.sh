@@ -73,8 +73,13 @@ if [ ! -f "$CH_DIR.tar.gz" ] || [ "$(sha256_of "$CH_DIR.tar.gz")" != "$CH_SHA256
   fi
   mv "$CH_DIR.tar.gz.part" "$CH_DIR.tar.gz"
 fi
-mkdir -p "$CH_DIR"
-tar xzf "$CH_DIR.tar.gz" -C "$CH_DIR" --strip-components 1 || die "extracting $CH_DIR.tar.gz failed"
+# Under umask 022, whatever the caller's is: the containers read this tree through bind mounts as
+# their own users. Under a caller's 077 or 027, on Linux, Postgres could not read its schema and
+# left an empty database, so every migration failed (Docker Desktop hides the modes). Some tars
+# leave a folder that is already there as it is, so the folders are opened after it.
+(umask 022 && mkdir -p "$CH_DIR" && tar xzf "$CH_DIR.tar.gz" -C "$CH_DIR" --strip-components 1 &&
+  find "$CH_DIR" -type d -exec chmod go+rx {} +) ||
+  die "extracting $CH_DIR.tar.gz failed"
 say "source release checked (sha256 $CH_SHA256)"
 
 if [ ! -f "$CH_DIR/.env" ]; then
