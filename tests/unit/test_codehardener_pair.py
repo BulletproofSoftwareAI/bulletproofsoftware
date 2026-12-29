@@ -310,18 +310,23 @@ def test_only_the_missing_permission_replaces_a_key_that_reads(run, api, answer)
 
 
 NO_WORD = {"success": False}
-OTHER_REASON = {"success": False, "error": {"code": "FORBIDDEN", "message": "scan limit reached"}}
-LIMIT = {"error": "Monthly scan limit reached", "message": "200 of 200 scans used"}
+OTHER_REASON = {"success": False, "error": {"code": "FORBIDDEN", "message": "Forbidden"}}
+# As its middleware/tierEnforcement words it (0.2.2).
+LIMIT = {"error": "Monthly scan limit reached",
+         "message": "Your free plan allows 20 scans/month. You've used 20. Upgrade for unlimited "
+                    "scans."}
 
 
 @pytest.mark.parametrize("status, doc, unsure", [
-    (400, NO_WORD, False), (422, NO_WORD, False), (403, OTHER_REASON, False), (403, LIMIT, False),
-    (403, NO_WORD, True), (403, {"error": {"message": " "}}, True), (200, NO_WORD, True),
-    (401, NO_WORD, True), (404, NO_WORD, True), (405, OTHER_REASON, True), (429, NO_WORD, True),
+    (400, NO_WORD, False), (422, NO_WORD, False), (403, LIMIT, False), (403, OTHER_REASON, True),
+    (403, {"message": "Forbidden"}, True), (403, NO_WORD, True),
+    (403, {"error": {"message": " "}}, True), (200, NO_WORD, True), (401, NO_WORD, True),
+    (404, NO_WORD, True), (405, OTHER_REASON, True), (429, NO_WORD, True),
     (500, NO_WORD, True), (503, NO_WORD, True)])
 def test_a_kept_key_is_said_to_work_only_when_the_answer_shows_its_right(run, api, status, doc,
                                                                          unsure):
-    """Past the permission: the missing fields (400, 422), or a 403 that names another reason."""
+    """Past the permission: the missing fields (400, 422), or a 403 that names the monthly
+    limit. A 403 with any other reason shows nothing."""
     assert run().returncode == 0
     api.scan_answer = (status, doc)
     proc = run()

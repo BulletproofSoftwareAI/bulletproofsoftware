@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import textwrap
 from pathlib import Path
@@ -269,20 +270,21 @@ NO_BASE = 3  # init's exit status for a database with none of its basic tables
 
 
 @pytest.mark.parametrize("tables, code, applied", [("0", NO_BASE, 0), ("1", 0, 1), ("4", 0, 1),
-                                                   ("elsewhere", 0, 1), ("unreadable", 1, 0)])
+                                                   ("elsewhere", NO_BASE, 0), ("unreadable", 1, 0)])
 def test_init_stops_before_the_migrations_on_a_database_without_its_basic_tables(
         cfg, tmp_path, tables, code, applied):
     """What a failed first start leaves: Postgres does not read init.sql a second time. Tables
-    in another schema than public ("elsewhere") are there too."""
+    of those names in a schema the migrations do not look in ("elsewhere") do not count."""
     migrations = tmp_path / "migrations"
     migrations.mkdir()
     (migrations / "002_x.sql").write_text("select 1;\n")
     log = tmp_path / "psql.log"
     (tmp_path / "psql").write_text(
         f'#!/bin/sh\necho "$*" >> "{log}"\ncase "$*" in\n'
-        f'  *pg_tables*schemaname*) [ {tables} != elsewhere ] || {{ echo 0; exit; }} ;;\nesac\n'
-        f'case "$*" in *pg_tables*) [ {tables} != unreadable ] || exit 2\n'
-        f'  [ {tables} = elsewhere ] && echo 4 || echo {tables} ;;\nesac\n')
+        f'  *findings*) [ {tables} != unreadable ] || exit 2 ;;\n  *) exit ;;\nesac\n'
+        # to_regclass looks through the search path; pg_tables lists every schema.
+        f'[ {tables} != elsewhere ] || case "$*" in *to_regclass*) echo 0; exit ;; '
+        f'*) echo 4; exit ;; esac\necho {tables}\n')
     (tmp_path / "psql").chmod(0o755)
     entry = cfg["services"]["init"]["entrypoint"]
     script = entry[2].replace("$$", "$").replace("/app/migrations", str(migrations))
@@ -316,6 +318,26 @@ def test_the_setup_says_what_to_do_about_a_database_without_its_basic_tables(tmp
     for text in (proc.stderr, step):
         assert "working install" not in text and "save it first" in text
         assert "n8n" in text and "defectdojo" in text
+
+
+@pytest.mark.parametrize("project, works", [(None, True), ("lab", True), ("lab", False)])
+def test_the_docs_command_saves_the_right_database_in_a_private_file(tmp_path, project, works):
+    step = (REPO_ROOT / "docs/install.md").read_text().split(
+        "**If the setup says the database has none of its basic tables:**")[1].split("\n")[0]
+    command = re.search(r"`([^`]*pg_dumpall[^`]*)`", step).group(1)
+    (tmp_path / "docker").write_text(
+        f'#!/bin/sh\necho "$*" >> "{tmp_path}/calls"\necho dump\nexit {0 if works else 1}\n')
+    (tmp_path / "docker").chmod(0o755)
+    env = {"PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    if project:
+        env["BP_PROJECT"] = project
+    proc = subprocess.run(["sh", "-c", f"umask 022; {command}"], cwd=tmp_path, env=env,
+                          capture_output=True, text=True, timeout=30)
+    name = f"{project or 'bulletproofsoftware'}-codehardener-postgres-1"
+    assert (tmp_path / "calls").read_text() == f"exec {name} pg_dumpall -U codehardener\n"
+    assert stat.S_IMODE((tmp_path / "codehardener-postgres.sql").stat().st_mode) == 0o600
+    assert (proc.stdout == "saved\n") is works
+    assert "only if it prints `saved`" in step and "password hashes" in step
 
 
 def test_the_setup_script_is_posix_sh():
