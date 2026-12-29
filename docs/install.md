@@ -324,7 +324,7 @@ Turn it on:
    docker compose --env-file images.lock logs memory | grep -o 'did:key:[A-Za-z0-9]*' | tail -1
    ```
 
-   You see one line that begins `did:key:`. If you see nothing, look for a line `memory starts without delegation to other agents` in the same log; it says what is wrong.
+   You see one line that begins `did:key:`. If you see nothing, look for a line `memory starts without delegation to other agents` in the same log; it names the file that is not usable.
 4. Allow that key at authz-broker, with the line you just saw in place of `did:key:...`:
 
    ```sh

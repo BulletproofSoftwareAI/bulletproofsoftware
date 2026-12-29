@@ -629,15 +629,18 @@ def stays_off(world: World, script: Path) -> str:
     return line.removeprefix(prefix)
 
 
-@pytest.mark.parametrize("value, mode, reason", [
-    (None, 0o440, "memory-delegation agent-seed"),
-    (AGENT_SEED, 0o444, "mode 0444"),
-    (AGENT_SEED, 0o000, "memory-delegation agent-seed"),
-    ("changeme", 0o440, "placeholder"),
-    ("not one key", 0o440, "not one base64url key"),
-    ("A" * 44, 0o440, "not 32 bytes"),
+UNUSABLE = "is missing, damaged or has the wrong mode or group"
+
+
+@pytest.mark.parametrize("value, mode", [
+    (None, 0o440),
+    (AGENT_SEED, 0o444),
+    (AGENT_SEED, 0o000),
+    ("changeme", 0o440),
+    ("not one key", 0o440),
+    ("A" * 44, 0o440),
 ])
-def test_without_a_usable_seed_memory_starts_and_delegation_stays_off(world, value, mode, reason):
+def test_without_a_usable_seed_memory_starts_and_delegation_stays_off(world, value, mode):
     """memory's own work does not depend on the agent key. The key file of an earlier start is
     gone, so a refused seed is not used that way either."""
     if mode == 0 and os.geteuid() == 0:
@@ -649,23 +652,20 @@ def test_without_a_usable_seed_memory_starts_and_delegation_stays_off(world, val
         seed.write_text(value + "\n")
         seed.chmod(mode)
     world.agent_key.write_text("an earlier start's key")
-    said = stays_off(world, script)
-    assert said.startswith("the memory-delegation agent-seed secret is not usable: "), said
-    assert reason in said
+    assert stays_off(world, script) == f"/secrets/memory-delegation/agent-seed {UNUSABLE}"
     assert not world.agent_key.exists()
 
 
 def test_a_signing_key_that_cannot_be_written_stops_only_delegation(world):
     script = serve_world(world, delegation=True)
     world.agent_key.mkdir()  # can be neither removed as a file nor replaced
-    assert stays_off(world, script).startswith("cannot write the signing key: ")
+    assert stays_off(world, script) == "cannot write the signing key"
 
 
 def test_without_the_gateway_s_key_memory_starts_and_delegation_stays_off(world):
     script = serve_world(world, delegation=True)
     (world.root / "memory-delegation" / "a2a-gateway-api-key").unlink()
-    assert stays_off(world, script).startswith(
-        "the memory-delegation a2a-gateway-api-key secret is not usable: ")
+    assert stays_off(world, script) == f"/secrets/memory-delegation/a2a-gateway-api-key {UNUSABLE}"
 
 
 def test_with_neither_delegation_secret_one_line_names_both(world):

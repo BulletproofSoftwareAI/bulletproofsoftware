@@ -114,6 +114,12 @@ DELEGATION_ENV = {
     "AAB_AGENT_CLASS": "memory",
     "BPM_A2A_OVER_HTTP": "true",
 }
+# What the log says when delegation stays off: fixed text that names the file, so nothing that
+# comes from reading a secret can reach the log.
+UNUSABLE = "is missing, damaged or has the wrong mode or group"
+SEED_UNUSABLE = f"/secrets/memory-delegation/agent-seed {UNUSABLE}"
+GATEWAY_KEY_UNUSABLE = f"/secrets/memory-delegation/a2a-gateway-api-key {UNUSABLE}"
+NOT_WRITTEN = "cannot write the signing key"
 # RFC 8410: an Ed25519 private key as PKCS#8 is this prefix and the 32 raw bytes.
 PKCS8_ED25519 = bytes.fromhex("302e020100300506032b657004220420")
 
@@ -144,19 +150,19 @@ def write_agent_key() -> str:
     try:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(AGENT_KEY_FILE)
-        value, reason = read_secret(AGENT_SEED, DELEGATION_SERVICE)
+        value, _ = read_secret(AGENT_SEED, DELEGATION_SERVICE)
         if value is None:
-            return reason
+            return SEED_UNUSABLE
         seed = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)) if len(value) == 43 else b""
         if len(seed) != 32:
-            return f"the {DELEGATION_SERVICE} {AGENT_SEED} secret is not usable: not 32 bytes"
+            return SEED_UNUSABLE
         body = base64.b64encode(PKCS8_ED25519 + seed).decode()
         label = "PRIVATE KEY-----"
         fd = os.open(AGENT_KEY_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
             f.write(f"-----BEGIN {label}\n{body}\n-----END {label}\n")
-    except OSError as exc:
-        return f"cannot write the signing key: {exc.__class__.__name__}"
+    except OSError:
+        return NOT_WRITTEN
     return ""
 
 
@@ -165,7 +171,10 @@ def delegation_env() -> dict[str, str]:
     owner's switch is the directory's mount; one log line when it is on and something is wrong."""
     if not os.path.isdir(DELEGATION):
         return {}
-    reasons = [r for r in (write_agent_key(), read_secret(GATEWAY_KEY, DELEGATION_SERVICE)[1]) if r]
+    reasons = [r for r in (write_agent_key(),) if r]
+    value, _ = read_secret(GATEWAY_KEY, DELEGATION_SERVICE)
+    if value is None:
+        reasons.append(GATEWAY_KEY_UNUSABLE)
     if reasons:
         fail(f"memory starts without delegation to other agents: {'; '.join(reasons)}")
         return {}
