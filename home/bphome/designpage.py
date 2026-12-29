@@ -376,8 +376,9 @@ def requirements(prds: Prds, linked: dict | None, text: str, headings) -> dict:
     _, where, other = _mentions(text)
     places = {h.text: h.id for h in reversed(headings)}
     named = [{"id": rid, "section": where[rid], "at": places.get(where[rid])}
-             for rid in sorted(where)][:MAX_REQUIREMENTS]
-    out = {"state": "none", "named": named, "rows": [], "extra": [], "met": 0,
+             for rid in sorted(where)]
+    out = {"state": "none", "named": named[:MAX_REQUIREMENTS], "rows": [], "extra": [], "met": 0,
+           "named_total": len(named), "extra_total": 0,
            "uncounted": {"this design": _uncounted(other)}}
     if linked is None:
         return out
@@ -391,11 +392,12 @@ def requirements(prds: Prds, linked: dict | None, text: str, headings) -> dict:
         return {**out, "state": "gone", "line": refused.line}
     rows = [{"id": rid, "said": said[rid], "met": rid in where, "section": where.get(rid, ""),
              "at": places.get(where.get(rid, ""))} for rid in sorted(said)]
+    extra = [m for m in named if m["id"] not in said]
     return {**out, "state": "read" if rows else "empty", "version": n,
             "approved": prd.approved is not None, "total": len(rows),
             "uncounted": {"the PRD": _uncounted(others), **out["uncounted"]},
             "met": sum(r["met"] for r in rows), "rows": rows[:MAX_REQUIREMENTS],
-            "extra": [m for m in named if m["id"] not in said]}
+            "extra": extra[:MAX_REQUIREMENTS], "extra_total": len(extra)}
 
 
 # --- the running project -------------------------------------------------------------------

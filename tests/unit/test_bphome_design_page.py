@@ -270,6 +270,18 @@ def test_the_requirements_of_the_prd_are_compared_with_the_text(desk):
     assert re.search(r'<a href="#(s\d+)">Security</a>', page)
 
 
+def test_more_ids_than_the_page_lists_are_counted(desk):
+    known = "".join(f"FR-{n}: a\n\n" for n in range(1000, 1500))
+    more = "".join(f"FR-{n}: b\n\n" for n in range(2000, 2503))
+    page = desk.page(f"?id={desk.design('# D' + chr(10) * 2 + known + more, prd=desk.made('# P' + chr(10) * 2 + known))}")
+    assert len(table(page)) == 500
+    text = words(page)
+    assert "The design names 503 that the PRD does not have: FR-2000" in text
+    assert "FR-2499 ( D ) and 3 more." in text and "FR-2500" not in text.split("The design names 503")[1].split(" more.")[0]
+    text = words(desk.page(f"?id={desk.design('# D' + chr(10) * 2 + known + more)}"))
+    assert "This design names FR-1000 ( D )" in text and "FR-1499 ( D ) and 503 more." in text
+
+
 def test_the_approved_version_of_the_prd_counts(desk):
     prd = desk.made(PRD)
     sha = re.search(r'name="sha" value="([0-9a-f]{64})"', desk.get(f"?id={prd}"))[1]

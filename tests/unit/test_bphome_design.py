@@ -229,6 +229,17 @@ def test_a_deleted_design_takes_only_the_images_no_other_one_uses(place):
     assert [d.id for d in designs.list()[0]] == [other.id]
 
 
+def test_an_image_that_is_gone_keeps_no_other_one(place):
+    designs, root, _ = place
+    for gone in range(4):   # each in turn, because the order they are removed in is not fixed
+        doc = designs.create("Shop", "shop", TEXT, "", BY)
+        doc = designs.attach(doc.id, 1, [(f"{n}.png", png(width=n)) for n in range(1, 5)], BY)
+        images = [i.sha256 for i in doc.latest.images]
+        (root / images[gone]).unlink()
+        designs.delete(doc.id, 2, doc.latest.sha256, lambda: None)
+        assert len(images) == 4 and not [sha for sha in images if (root / sha).exists()]
+
+
 def test_what_was_approved_once_is_never_deleted(place):
     designs, root, handover = place
     doc = approve(designs, made(designs))

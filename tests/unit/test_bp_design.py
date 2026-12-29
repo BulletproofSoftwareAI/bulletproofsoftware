@@ -159,6 +159,28 @@ def test_a_design_without_images_makes_no_folder(desk, capsys):
     assert desk.check(doc) == 0
 
 
+@pytest.mark.parametrize("before", [(), ("docs",), ("docs", "docs/design")])
+def test_a_refused_place_makes_no_folder(desk, capsys, before):
+    doc = desk.approved(LOGIN)
+    for folder in before:
+        Path(folder).mkdir()
+    if len(before) == 2:
+        Path(PLACED).write_text("mine\n")
+    else:
+        desk.program.prd.foreign = lambda *_: True   # the one refusal that needs no file there
+    assert desk.place(doc) == 1 and "nothing was placed" in capsys.readouterr().err
+    assert [p.as_posix() for p in sorted(Path().rglob("*")) if p.is_dir()] == list(before)
+
+
+def test_a_folder_s_name_is_printed_without_its_control_characters(desk, monkeypatch, capsys):
+    folder = desk.work / "a\x1b]0;title\x07b"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    assert desk.place(desk.approved(), "--here") == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out and "a\\x1b]0;title\\x07b/docs/design/" in out
+
+
 def test_a_newer_approval_replaces_and_removes_what_it_placed(desk, capsys):
     doc = desk.approved(LOGIN)
     desk.place(doc)

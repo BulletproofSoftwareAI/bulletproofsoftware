@@ -51,6 +51,16 @@ def test_the_three_kinds_are_told_by_their_bytes(data, want):
     assert pictures.TYPES[found.kind] in ("image/png", "image/jpeg", "image/webp")
 
 
+@pytest.mark.parametrize("marker", [b"\xff\xd0", b"\xff\xff\xd0", b"\xff\xff\xff\xd7"])
+def test_a_restart_marker_may_have_fill_bytes(marker):
+    data = jpeg().replace(b"\x12\x34", b"\x12" + marker + b"\x34")
+    assert (pictures.look(data).width, pictures.look(data).height) == (5, 6)
+    for broken in (data[:-2], data[:-1], data + b"x", data.replace(marker, marker[:-1] + b"\x01"),
+                   data.replace(marker, marker[:-1] + b"\xd8")):
+        with pytest.raises(pictures.NotAPicture):
+            pictures.look(broken)
+
+
 SVG = b'<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'
 HTML = b"<!doctype html><script>alert(1)</script>"
 

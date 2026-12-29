@@ -858,6 +858,19 @@ def test_a_second_section_of_the_version_is_refused_in_every_form(tmp_path, seco
     assert proc.returncode == 1 and f"2 section(s) of {VERSION}" in proc.stderr, proc.stdout
 
 
+@pytest.mark.parametrize("spaces", [1, 3])
+def test_a_heading_with_spaces_before_it_counts(tmp_path, spaces):
+    path, indent = tmp_path / "CHANGELOG.md", " " * spaces
+    path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n{indent}## {VERSION}\n\n- y\n")
+    proc = lib("changelog", str(path), VERSION)
+    assert proc.returncode == 1 and f"2 section(s) of {VERSION}" in proc.stderr, proc.stdout
+    path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n{indent}## 1.2.2 - 2026-12-01\n\n- old\n")
+    proc = lib("changelog", str(path), VERSION)
+    assert (proc.returncode, proc.stdout) == (0, "Released 2026-12-25.\n\n- x\n"), proc.stderr
+    path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n    ## {VERSION}\n")   # four: code
+    assert lib("changelog", str(path), VERSION).returncode == 0
+
+
 @pytest.mark.parametrize("inner", [
     f"<!--\n## {VERSION} - 2026-12-24\n\n## 1.2.2\n-->",         # a commented-out draft
     f"<!-- a draft\n```\n## {VERSION}\n-->",                     # a fence in a comment is text
