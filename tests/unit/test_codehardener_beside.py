@@ -338,6 +338,8 @@ def test_the_docs_command_saves_the_right_database_in_a_private_file(tmp_path, p
     assert stat.S_IMODE((tmp_path / "codehardener-postgres.sql").stat().st_mode) == 0o600
     assert (proc.stdout == "saved\n") is works
     assert "only if it prints `saved`" in step and "password hashes" in step
+    # The same stack is taken down as was saved, not the default one.
+    assert 'docker compose -p "${BP_PROJECT:-bulletproofsoftware}-codehardener" down' in step
 
 
 def test_the_setup_script_is_posix_sh():

@@ -66,7 +66,8 @@ SEQUENCE_RIGHTS = "USAGE, SELECT"
 # In database economics, as the superuser.
 GRANTS = (
     f"REVOKE CREATE ON SCHEMA public FROM PUBLIC, {API}",
-    f"REVOKE DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM PUBLIC, {API}",
+    f"REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public "
+    f"FROM PUBLIC, {API}",
     f"REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, {API}",
     *(f"ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER} {where}REVOKE ALL ON {kind} FROM PUBLIC, {API}"
       for where in ("", "IN SCHEMA public ") for kind in ("TABLES", "SEQUENCES")),
@@ -85,7 +86,7 @@ TOO_MUCH_SQL = (
     "OR has_schema_privilege('public', 'CREATE') "
     "OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace "
     "AND c.relkind IN ('r', 'p', 'v', 'm') "
-    "AND has_table_privilege(c.oid, 'DELETE, TRUNCATE'))")
+    "AND has_table_privilege(c.oid, 'DELETE, TRUNCATE, REFERENCES, TRIGGER'))")
 TOO_LITTLE_SQL = (
     "SELECT NOT has_schema_privilege('public', 'USAGE') "
     "OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace "

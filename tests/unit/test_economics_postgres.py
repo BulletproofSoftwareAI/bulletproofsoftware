@@ -167,8 +167,10 @@ def test_the_step_takes_back_every_right_its_check_refuses(step):
     assert step.main([]) == 0
     inside = Fake.made[1].statements
     assert "REVOKE CREATE ON SCHEMA public FROM PUBLIC, economics" in inside
-    assert ("REVOKE DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM PUBLIC, economics"
-            in inside)
+    # A table made under an old "all rights" default keeps them when the default is reset.
+    assert ("REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public "
+            "FROM PUBLIC, economics" in inside)
+    assert "'DELETE, TRUNCATE, REFERENCES, TRIGGER'" in step.TOO_MUCH_SQL
     # With UPDATE, setval() sets a sequence back.
     assert "REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, economics" in inside
 
