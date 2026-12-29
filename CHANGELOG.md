@@ -26,7 +26,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Fixed
 
-- The Project page no longer says that a run is finished between two phases, while a gate still waits, while later phases are planned, or before a run that lists its phases has recorded its end.
+- The Project page no longer says that a run is finished between two phases, while a gate still waits, while later phases are planned, or before a run that lists its phases has recorded its end. It reads the first 24 gates of a run.
 - Economics no longer says "Connected" while the metrics engine answers but cannot get new events from event-router. It says so, with the fix, also beside figures that were recorded before. An engine that answers but cannot store events, for example because its volume is full, still shows as connected.
 - A Code Hardener scan whose tools all failed shows the findings it has and "not measured" for the rest, not 0.
 - The Project page no longer says that a run lists no tasks when its tasks could not be read.

@@ -855,7 +855,8 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     # counts more than "finished", which the first completed step of phase 7 already gives.
     ended = progress["ended"]
     phase = None if ended else open_phase(progress["phases"])
-    gates = 0 if ended == "stopped" else waiting_gates(run)
+    # Without phases a recorded end is all there is, so it stands.
+    gates = 0 if ended == "stopped" or ended and not progress["phases"] else waiting_gates(run)
     planned = plan_open(run)
     if ended == "stopped" or ended and planned == "no_end":
         planned = None  # but an end with planned phases still ahead is not the end of the plan

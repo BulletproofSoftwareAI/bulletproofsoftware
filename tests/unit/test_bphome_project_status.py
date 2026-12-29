@@ -228,6 +228,14 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     assert unknown["forecast"]["state"] == "finished"
 
 
+def test_a_waiting_gate_without_phases_counts_until_the_run_has_ended():
+    done = [task("a", "done", 5, completed_at=NOW - DAY)]
+    going = page(summary(done, gates={"qa": "pending"}))["live"]
+    assert going["gates_ahead"] == 1 and going["forecast"]["state"] == "goes_on"
+    ended = page(summary(done, ended="finished", gates={"qa": "pending"}))["live"]
+    assert ended["gates_ahead"] == 0 and ended["forecast"]["state"] == "finished"
+
+
 def test_a_run_that_says_finished_is_not_while_a_gate_waits():
     """The first completed step of phase 7 already gives "finished"."""
     done = [task("a", "done", 5, completed_at=NOW - DAY)]
