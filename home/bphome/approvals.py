@@ -162,7 +162,7 @@ def _marked(value: object) -> str:
     in a file's name as one space."""
     if not isinstance(value, str) or not value.strip():
         return ""
-    return as_shown(value.strip("\n")).replace("\n", " \u21b5 ")
+    return as_shown(value.strip()).replace("\n", " \u21b5 ")
 
 
 def _read_regular(dir_fd: int, name: str, limit: int) -> bytes | None:
@@ -202,10 +202,9 @@ def _absent(path: str) -> bool:
     return False
 
 
-# Drawn as nothing or as a blank, though isprintable() accepts them: the joiner, the fillers,
-# the variation selectors and the empty Braille cell.
-_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
-                    "\U000e0100-\U000e01ef]")
+# Drawn as nothing or as a blank, though isprintable() accepts them. Variation selectors and the
+# empty Braille cell stay as they are: Japanese names, emoji and Braille text need them.
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0]")
 
 
 def as_shown(data: str) -> str:

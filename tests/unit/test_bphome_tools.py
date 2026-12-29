@@ -183,12 +183,15 @@ def test_a_request_whose_words_were_changed_for_the_page_is_open(site, dirs):  #
 def test_nothing_in_a_request_file_can_hide_or_reorder_the_text():
     assert approvals.as_shown('{"a": "x\u202ey\u200b"}\n') == '{"a": "x\\u202ey\\u200b"}\n'
     # isprintable() accepts these, and a browser draws nothing or a blank for them.
-    assert approvals.as_shown("a\u034fb\u3164\u2800\ufe0f") == "a\\u034fb\\u3164\\u2800\\ufe0f"
+    assert approvals.as_shown("a\u034fb\u3164") == "a\\u034fb\\u3164"
+    for text in ("\u8fbb\U000e0101.txt", "\u2764\ufe0f", "\u2815\u2800\u283a"):
+        assert approvals.as_shown(text) == text
 
 
 def test_every_line_break_of_a_decided_text_has_its_mark():
     assert approvals._marked('cat "a\n \nb"\n') == 'cat "a \u21b5   \u21b5 b"'
     assert approvals._marked('cat "a\x1cb"') == 'cat "a\\u001cb"'
+    assert approvals._marked(" " * 199 + "\npwd") == "pwd"
     assert approvals._marked(" \n ") == approvals._marked(None) == ""
 
 
