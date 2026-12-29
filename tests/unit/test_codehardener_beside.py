@@ -182,43 +182,131 @@ def test_the_setup_script_refuses_before_touching_anything(tmp_path):
     assert sorted(p.name for p in tmp_path.iterdir()) == ["codehardener.bps.yaml", "images.lock"]
 
 
+ODD = "odd $(x) *"  # a folder name a shell could trip over
+
+
+def stand_in(tmp_path: Path, docker: str = "exit 0") -> tuple[Path, dict]:
+    """An install folder whose release archive is a small stand-in, the setup script with its
+    pinned checksum set to that archive (nothing else changed), and a `docker` that runs DOCKER."""
+    source = tmp_path / "src/ch/postgres"
+    (source / ODD).mkdir(parents=True)
+    (source / "init.sql").write_text("select 1;\n")
+    # The release's modes, whatever umask the test run has.
+    (source / "init.sql").chmod(0o664)
+    for path in (source / ODD, source, source.parent):
+        path.chmod(0o775)
+    folder = tmp_path / "install"
+    folder.mkdir()
+    archive = folder / "codehardener-0.2.2.tar.gz"
+    subprocess.run(["tar", "czf", str(archive), "-C", str(tmp_path / "src"), "ch"], check=True)
+    (folder / "images.lock").write_text("BP_INIT_IMAGE=example.invalid/init:1\n")
+    (folder / "codehardener.bps.yaml").write_text("services: {}\n")
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    text, count = re.subn(r"(?m)^CH_SHA256=[0-9a-f]{64}$", f"CH_SHA256={digest}",
+                          SETUP.read_text())
+    assert count == 1
+    (tmp_path / "setup.sh").write_text(text)
+    stub = tmp_path / "bin"
+    stub.mkdir()
+    (stub / "docker").write_text(f"#!/bin/sh\n{docker}\n")
+    (stub / "docker").chmod(0o755)
+    return folder, {"PATH": f"{stub}:{os.environ['PATH']}", "HOME": str(tmp_path)}
+
+
+def run_stand_in(folder: Path, env: dict, umask: int = 0o022) -> subprocess.CompletedProcess:
+    return subprocess.run(["sh", str(folder.parent / "setup.sh")], cwd=folder, env=env,
+                          capture_output=True, text=True, timeout=60, umask=umask)
+
+
+def others_can_read(path: Path) -> bool:
+    """And enter, for a folder. Not the exact mode: root's GNU tar keeps the archive's."""
+    need = 0o055 if path.is_dir() else 0o044
+    return path.stat().st_mode & need == need
+
+
 @pytest.mark.parametrize("umask", [0o022, 0o027, 0o077])
 def test_the_source_tree_is_readable_by_its_containers_whatever_the_umask(tmp_path, umask):
     """Code Hardener's containers read the tree through bind mounts as their own users. Under
     release.sh's umask 077, on Linux, Postgres could not read its schema and every migration
     failed. A tree an earlier run left closed is opened again."""
-    source = tmp_path / "src/ch/postgres"
-    source.mkdir(parents=True)
-    (source / "init.sql").write_text("select 1;\n")
-    folder = tmp_path / "install"
-    closed = folder / "codehardener-0.2.2/postgres"
-    closed.mkdir(parents=True)
-    (closed / "init.sql").write_text("old\n")
-    for path, mode in ((source / "init.sql", 0o664), (source, 0o775), (source.parent, 0o775),
-                       (closed / "init.sql", 0o600), (closed, 0o700), (closed.parent, 0o700)):
-        path.chmod(mode)
-    archive = folder / "codehardener-0.2.2.tar.gz"
-    subprocess.run(["tar", "czf", str(archive), "-C", str(tmp_path / "src"), "ch"], check=True)
-    (folder / "images.lock").write_text("BP_INIT_IMAGE=example.invalid/init:1\n")
-    (folder / "codehardener.bps.yaml").write_text("services: {}\n")
-    # The script as it is, but for the pinned checksum: this archive stands in for the release.
-    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
-    text, count = re.subn(r"(?m)^CH_SHA256=[0-9a-f]{64}$", f"CH_SHA256={digest}",
-                          SETUP.read_text())
-    assert count == 1
-    script = tmp_path / "setup.sh"
-    script.write_text(text)
-    stub = tmp_path / "bin"
-    stub.mkdir()
-    (stub / "docker").write_text("#!/bin/sh\nexit 0\n")
-    (stub / "docker").chmod(0o755)
-    proc = subprocess.run(["sh", str(script)], cwd=folder, capture_output=True, text=True,
-                          timeout=60, umask=umask,
-                          env={"PATH": f"{stub}:{os.environ['PATH']}", "HOME": str(tmp_path)})
+    folder, env = stand_in(tmp_path)
+    tree = folder / "codehardener-0.2.2"
+    schema = tree / "postgres/init.sql"
+    (tree / "postgres" / ODD).mkdir(parents=True)
+    schema.write_text("old\n")
+    schema.chmod(0o600)
+    for path in (tree / "postgres" / ODD, tree / "postgres", tree):
+        path.chmod(0o700)
+    proc = run_stand_in(folder, env, umask)
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert (closed / "init.sql").read_text() == "select 1;\n"
-    assert [oct(p.stat().st_mode & 0o777) for p in (closed.parent, closed, closed / "init.sql")] \
-        == ["0o755", "0o755", "0o644"]
+    assert schema.read_text() == "select 1;\n"
+    assert [str(p) for p in (tree, tree / "postgres", schema, tree / "postgres" / ODD)
+            if not others_can_read(p)] == []
+
+
+def test_a_rerun_opens_only_the_release_s_own_folders(tmp_path):
+    """What a user keeps in the tree keeps its mode, and a link in the place of one of the
+    release's folders does not open the folder it points to."""
+    folder, env = stand_in(tmp_path)
+    tree = folder / "codehardener-0.2.2"
+    own = tree / "postgres/backups"
+    elsewhere = tmp_path / "elsewhere"
+    own.mkdir(parents=True)
+    elsewhere.mkdir()
+    (own / "dump.sql").write_text("private\n")
+    for path in (own, elsewhere, tree / "postgres"):
+        path.chmod(0o700)
+    (tree / "postgres" / ODD).symlink_to(elsewhere)
+    proc = run_stand_in(folder, env, 0o077)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    assert others_can_read(tree / "postgres")
+    assert [oct(p.stat().st_mode & 0o777) for p in (own, elsewhere)] == ["0o700", "0o700"]
+
+
+NO_BASE = 3  # init's exit status for a database with none of its basic tables
+
+
+@pytest.mark.parametrize("tables, code, applied", [("0", NO_BASE, 0), ("1", 0, 1), ("4", 0, 1),
+                                                   ("unreadable", 1, 0)])
+def test_init_stops_before_the_migrations_on_a_database_without_its_basic_tables(
+        cfg, tmp_path, tables, code, applied):
+    """What a failed first start leaves: Postgres does not read init.sql a second time."""
+    migrations = tmp_path / "migrations"
+    migrations.mkdir()
+    (migrations / "002_x.sql").write_text("select 1;\n")
+    log = tmp_path / "psql.log"
+    (tmp_path / "psql").write_text(
+        f'#!/bin/sh\necho "$*" >> "{log}"\ncase "$*" in\n'
+        f'  *pg_tables*) [ {tables} != unreadable ] || exit 2; echo {tables} ;;\nesac\n')
+    (tmp_path / "psql").chmod(0o755)
+    entry = cfg["services"]["init"]["entrypoint"]
+    script = entry[2].replace("$$", "$").replace("/app/migrations", str(migrations))
+    proc = subprocess.run([*entry[:2], script], capture_output=True, text=True, timeout=60,
+                          env={"PATH": f"{tmp_path}:{os.environ['PATH']}", "DB_PASSWORD": "x"})
+    assert proc.returncode == code, proc.stdout + proc.stderr
+    assert log.read_text().count("002_x.sql") == applied
+
+
+@pytest.mark.parametrize("code", [NO_BASE, 1])
+def test_the_setup_says_what_to_do_about_a_database_without_its_basic_tables(tmp_path, code):
+    log = tmp_path / "docker.log"
+    folder, env = stand_in(tmp_path, f'echo "$*" >> "{log}"\n'
+                           f'case "$*" in *" --no-deps init") exit {code} ;; esac')
+    proc = run_stand_in(folder, env)
+    assert proc.returncode == 1
+    # It stops there, and it deletes nothing.
+    calls = log.read_text().splitlines()
+    assert calls[-1].endswith(" run --rm --no-deps init")
+    assert not [c for c in calls if " down" in c or c.startswith(("volume rm", "rm "))]
+    if code != NO_BASE:
+        assert "the migrations failed" in proc.stderr and "basic tables" not in proc.stderr
+        return
+    volume = "bulletproofsoftware-codehardener_postgres_data"
+    assert "has none of its basic tables" in proc.stderr and "first start" in proc.stderr
+    assert f"{volume} holds no data from a working install" in proc.stderr
+    title = re.search(r"docs/install\.md, step 4, '([^']+)'", proc.stderr).group(1)
+    step = (REPO_ROOT / "docs/install.md").read_text().split(f"**{title}:**")[1].split("\n")[0]
+    assert volume in step and "sh codehardener-setup.sh" in step
 
 
 def test_the_setup_script_is_posix_sh():

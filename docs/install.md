@@ -161,6 +161,8 @@ On a later run, the two `made` lines read `kept ... (it still works)`. If the da
 - **Your code is not sent to an AI model.** The conductor creates its projects with Code Hardener's LLM consent set to `denied`. Code Hardener's own scanners still run.
 - **It has no way out.** Code Hardener's own network has no route to the internet, so nothing in the Terminal can use it to reach a site the stack's egress list does not allow. It scans the projects in `/work` only: not a remote repository or an outside web address. Its scanners use the vulnerability data in its images, which is as new as the images you pulled.
 
+**If the setup says the database has none of its basic tables:** an earlier run failed while Code Hardener's database started for the first time, for example because it could not read its files. The database makes these tables on its first start only, so running the setup again does not help. The setup deletes nothing and stops. The volume it names, `bulletproofsoftware-codehardener_postgres_data` (with your own `BP_PROJECT` in place of `bulletproofsoftware` if you set one), holds no data from a working install. Take Code Hardener down with the `down` command below, delete that one volume in Docker, and run `sh codehardener-setup.sh` again. Do this only after that message: on a working Code Hardener the same volume holds your projects, scans and findings.
+
 Code Hardener keeps running with the stack: its containers restart with Docker. To stop it: `cd codehardener-0.2.2 && docker compose -p bulletproofsoftware-codehardener stop`.
 
 A `down` of the stack without `-v` (a restart, an upgrade) needs nothing: Code Hardener stays connected. **Before a `down -v`** (Restore, or starting over), take Code Hardener down first, keeping its own data:

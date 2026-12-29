@@ -15,6 +15,8 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - A decision that is open in one list of `conductor-state.json` and decided in the other no longer keeps the open entry's status and date.
 - The start step for agent-economics' database takes back rights to create, delete or truncate that its service must not have. Until now its check refused them at every start and nothing removed them.
 - `codehardener-setup.sh` no longer says that the dashboard's key still works when Code Hardener could not tell whether it may start scans. It keeps the key and asks you to run the setup again.
+- **Code Hardener's setup works on Linux whatever your umask is.** With a umask such as 077, its database could not read its files and stayed empty, and every migration failed. The setup now makes the release's own folders readable for its containers. Folders you added yourself keep their permissions.
+- The setup recognizes a database that such a failed first start left empty. It stops, deletes nothing, and says which volume it is and where `docs/install.md` tells what to do.
 
 ## 1.0.8 - 2026-12-28
 

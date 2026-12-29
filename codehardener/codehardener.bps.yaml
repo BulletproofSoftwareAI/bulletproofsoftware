@@ -59,6 +59,9 @@ services:
     # (003, 007, 010, 010b on a rerun, 013, 018), 015's `column "risk_level" does not exist`
     # and 017's `operator does not exist: uuid !~ unknown`. Only those are passed over; any
     # other error (no connection, a refused password, a broken statement) fails the run, exit 1.
+    # First, though: a database with none of init.sql's main tables is what a failed first start
+    # leaves (Postgres reads init.sql only into an empty volume). That is exit 3, and
+    # codehardener-setup.sh says what to do.
     entrypoint:
       - /bin/sh
       - -c
@@ -74,6 +77,15 @@ services:
           fi
           sleep 2
         done
+        base=$$(PGPASSWORD="$$DB_PASSWORD" psql -qAt -h postgres -U codehardener -d codehardener \
+                -c "select count(*) from pg_tables where schemaname = 'public' and tablename in ('users', 'projects', 'scans', 'findings')") || {
+          echo "migrations: the database's tables could not be read"
+          exit 1
+        }
+        if [ "$$base" = 0 ]; then
+          echo "migrations: the database has none of its basic tables; no migration was applied"
+          exit 3
+        fi
         failed=0
         for m in /app/migrations/*.sql; do
           n=$${m##*/}
