@@ -148,7 +148,7 @@ def test_a_dollar_figure_is_an_equivalent_and_never_a_bill(home):
             assert word not in text.lower(), word
     text = words(home.main())
     assert "API-equivalent value" in text and "On a subscription you do not pay per token" in text
-    assert "Dollar figures are estimates" in text
+    assert "An estimate, not a bill." in text
     assert "includes cache reads, which the token figures leave out" in text
     assert "times the price list of the tool that sent it" in text
 

@@ -117,7 +117,7 @@ h1,h2,h3,p{margin:0}
 .tabs[data-more~="end"]{-webkit-mask-image:linear-gradient(to right,#000 calc(100% - var(--nav-fade)),transparent);mask-image:linear-gradient(to right,#000 calc(100% - var(--nav-fade)),transparent)}
 .tabs[data-more~="start"]{-webkit-mask-image:linear-gradient(to left,#000 calc(100% - var(--nav-fade)),transparent);mask-image:linear-gradient(to left,#000 calc(100% - var(--nav-fade)),transparent)}
 .tabs[data-more~="start"][data-more~="end"]{-webkit-mask-image:linear-gradient(to right,transparent,#000 var(--nav-fade),#000 calc(100% - var(--nav-fade)),transparent);mask-image:linear-gradient(to right,transparent,#000 var(--nav-fade),#000 calc(100% - var(--nav-fade)),transparent)}
-.page > h1{font-size:24px;line-height:1.25;font-weight:700;letter-spacing:-.02em;margin:0 0 6px}
+.page > h1{overflow-wrap:anywhere;font-size:24px;line-height:1.25;font-weight:700;letter-spacing:-.02em;margin:0 0 6px}
 .page > .job{font-size:15px;color:var(--ink-3);max-width:72ch;margin:0 0 28px}
 .page > h1:not(:has(+ .job)){margin-bottom:20px}
 
@@ -328,7 +328,7 @@ h1,h2,h3,p{margin:0}
 .outcomes .word[data-state="live"]{background:var(--pass-wash);color:var(--pass)}
 .outcomes .word[data-state="down"]{background:var(--fail-wash);color:var(--fail)}
 .figures+.live{margin-top:10px}
-.figures{display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px;margin:0}
+.figures{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px;margin:0}
 .figures div{border:1px solid var(--line-2);border-radius:9px;padding:10px 12px;min-width:0}
 .figures dt{font-size:12.5px;color:var(--ink-3)}
 .figures dd{margin:2px 0 0;font-family:var(--fig);font-variant-numeric:tabular-nums;color:var(--ink-2);font-size:13px;overflow-wrap:anywhere}
@@ -346,14 +346,30 @@ h1,h2,h3,p{margin:0}
 
 /* the Terminal page (Task 4.4): ghostty-web's canvas fills the content area; its own colours,
    set by ghostty-web, are the same in both themes */
-.panel.terminal{min-height:calc(100vh - 210px)}
+/* a window: its bar holds the shell's title, the screen fills it to the edge */
+.panel.terminal{min-height:calc(100vh - 210px);padding:0;overflow:hidden}
+.terminal > header{margin:0;padding:11px 16px;border-bottom:1px solid var(--line);background:var(--wash);min-height:42px}
+.lights3{flex:none;width:44px;height:10px;background:radial-gradient(circle at 5px 5px,var(--line) 4.5px,transparent 5px) 0 0/17px 10px repeat-x}
 .terminal > header .sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--ink-3);font-size:13px}
-.terminal .screen{flex:1 1 0px;min-height:320px;border-radius:10px;overflow:hidden;background:#000000;padding:6px}
-.terminal .closed{margin:14px 0 0;display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:14.5px;color:var(--ink-2)}
+.terminal .screen{flex:1 1 0px;min-height:320px;overflow:hidden;background:#000000;padding:10px}
+.terminal .screen:focus-visible,.terminal .screen :focus-visible{outline-offset:-3px}
+.terminal .closed{margin:0;padding:14px 16px;display:flex;align-items:center;gap:14px;flex-wrap:wrap;font-size:14.5px;color:var(--ink-2)}
 .terminal .closed[hidden]{display:none}
 
 /* forms: sign-in, setup and the sign-out control in the rail */
-.entry{max-width:520px}
+.entry{max-width:460px}
+.shell:has(> .rail.bare){grid-template-columns:minmax(0,1fr);align-content:start;background:var(--rail)}
+.rail.bare{position:static;height:auto;width:100%;max-width:508px;margin:0 auto;padding:clamp(20px,9vh,88px) 24px 0;flex-direction:row;align-items:center;justify-content:space-between;border:0}
+.rail.bare .rail-foot{margin:0;padding:0;border:0}
+.page.door{max-width:508px;padding:28px 24px 72px}
+.page.door .panel{box-shadow:var(--lift)}
+.page.door .panel > p{font-size:15px;color:var(--ink-2);margin:0 0 16px;overflow-wrap:anywhere}
+.page.door .panel > p.alert{color:var(--fail)}
+.page.door .panel > p.sub{font-size:13px;margin-bottom:12px}
+.page.door .panel > p.hint{font-size:13px}
+.page.door .panel > p:last-child{margin-bottom:0}
+.page.door .lights + p,.page.door .lights + .empty{margin-top:16px}
+.page.door .form .action{width:100%;justify-content:center;text-align:center}
 .entry > p{font-size:15px;color:var(--ink-2);margin:0 0 16px;overflow-wrap:anywhere}
 .form{display:flex;flex-direction:column;gap:16px;align-items:flex-start}
 .field{display:flex;flex-direction:column;gap:6px;width:100%}
@@ -525,7 +541,7 @@ h1,h2,h3,p{margin:0}
    are attributes of the SVG, in percent across and in pixels down; the colours are here. */
 .status [id]{scroll-margin-top:72px}
 .status .cap{font-size:12.5px;color:var(--ink-3);overflow-wrap:anywhere}
-.status > .panel > .cap{margin-top:10px}
+.status .panel > .cap{margin-top:10px;font-size:12.5px;color:var(--ink-3)}
 .status h3{margin:20px 0 8px;font-size:13px;font-weight:650;color:var(--ink-2)}
 .status .none{font-size:14px;color:var(--ink-2)}
 /* the panels keep their own height, and short ones share a column */
@@ -577,6 +593,9 @@ h1,h2,h3,p{margin:0}
 details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 .long .all,.more > summary{color:var(--blue-deep);font-size:13px;font-weight:600}
 .long[open] .shut,.long:not([open]) .opened,.long[data-fits] .all{display:none}
+.about{margin-top:20px;font-size:14px;color:var(--ink-2)}
+.about ul{margin:4px 0 0;padding-left:18px;max-width:80ch}
+.about li{margin:4px 0}
 .more > summary{cursor:pointer;padding:9px 0;border-top:1px solid var(--line-2)}
 .status .areas{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:minmax(0,auto) minmax(60px,1fr) auto;gap:11px 14px;align-items:center;font-size:14px}
 .status .areas li{display:contents}
@@ -628,11 +647,12 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .ahead{fill:var(--c-prog)}
 .mark path,.diamond{fill:var(--ink)}
 .gantt ul{list-style:none;margin:0;padding:0}
-.line-row{display:grid;grid-template-columns:150px minmax(0,1fr) 184px;gap:0 16px;align-items:center}
+.line-row{display:grid;grid-template-columns:150px minmax(0,1fr) 236px;gap:0 16px;align-items:center}
 .line-row .n{font-size:13.5px;overflow-wrap:anywhere;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
-.line-row .f{font-size:12.5px;color:var(--ink-2);text-align:right}
+.line-row .f{font-size:12.5px;color:var(--ink-2);text-align:right;white-space:nowrap}
 .line-row svg{align-self:stretch}
 .tbl{margin-top:10px;font-size:13px}
+.tbl > p,.tbl > pre{margin:6px 0 0;color:var(--ink-2);overflow-wrap:anywhere}
 .tbl summary{cursor:pointer;color:var(--blue-deep);font-weight:600;padding:4px 0}
 .scroll{overflow:auto;max-height:420px;position:relative}
 .scroll table{border-collapse:collapse;width:100%}
@@ -689,13 +709,13 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 }
 
 /* the PRD page (docs/design/prd-tool.md): the list, a document, the editor and a comparison */
-.prd-lead,.prd-bar{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap}
-.prd-lead .lead{margin:0}
+.prd-bar{display:flex;align-items:center;gap:12px 16px;flex-wrap:wrap}
+.picks.start{justify-content:flex-end;margin:0 0 14px}
 .picks a.action{background:var(--blue-deep);border-color:var(--blue-deep);color:var(--paper)}
-.prd-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 20px;align-items:end;margin-bottom:18px}
+.prd-head{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 20px;align-items:center;margin-bottom:18px}
 .prd-head p{grid-column:1;font-size:13.5px;overflow-wrap:anywhere}
 .prd-head h2{grid-column:1;font-size:26px;line-height:1.2;font-weight:700;letter-spacing:-.02em;overflow-wrap:anywhere}
-.prd-head .picks{grid-column:2;grid-row:1 / span 3}
+.prd-head .crumb{margin:0}
 /* below this width the approval is under the text, a long way down */
 .prd-jump{display:none}
 #approval{scroll-margin-top:170px}
@@ -818,7 +838,8 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 }
 @media (max-width:640px){
   .prd-head,.prd-list li,.prd-fields{grid-template-columns:minmax(0,1fr)}
-  .prd-head .picks{grid-column:1;grid-row:auto;margin-top:12px}
+  .prd-head .picks{margin-top:10px}
+  .picks.start{justify-content:flex-start}
   .prd-list .chip{justify-self:start}
   .prd-diff td{padding:0 6px}
   /* a requirement is a block: its id with its place in the design, then what the PRD asks */

@@ -1,5 +1,7 @@
 {# The exact text of one version, as the Conductor reads it, with invisible characters drawn. #}
 {% extends "base.html" %}
+{% set heading = doc.title %}
+{% block job %}Project folder /work/{{ doc.folder }}{% endblock %}
 {% block main %}
 {% set at = "source" %}
 {% include "prd_head.html" %}

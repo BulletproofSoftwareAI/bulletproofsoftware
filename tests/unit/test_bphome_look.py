@@ -401,3 +401,15 @@ def test_the_memory_panel_word_has_a_colour_for_each_of_its_states():
     assert "var(--pass-wash)" in live and "var(--pass)" in live
     down = block(r'\[data-panel="memory"\] \.mem-state \.word\[data-state="down"\]')
     assert "var(--fail-wash)" in down and "var(--fail)" in down
+
+
+def test_the_pages_before_sign_in_carry_no_health_count_and_no_menu():
+    base = (TEMPLATES / "base.html").read_text()
+    bar = base.index('<header class="bar">')
+    assert base.rindex("{% if nav %}", 0, bar) > base.rindex("</aside>", 0, bar)
+    assert ".page.door" in CSS and ".shell:has(> .rail.bare)" in CSS
+
+
+def test_every_step_of_first_start_has_a_plain_name():
+    from bphome import app, probes
+    assert set(app.SETUP_STEP_LABELS) == set(probes.FIRSTSTART_STEPS)

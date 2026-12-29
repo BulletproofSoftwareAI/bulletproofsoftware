@@ -5,14 +5,14 @@
 {% endif %}
 {% endblock %}
 {% block main %}
-<section class="panel view" data-view="/setup" data-setup="{{ state }}">
-<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>First start</h2><span class="sub">{{ done }} of {{ steps|length }} steps done</span></header>
+<section class="panel" data-view="/setup" data-setup="{{ state }}">
+<header><h2>First start</h2><span class="sub push">{{ done }} of {{ steps|length }} steps done</span></header>
 {% if state == "first-start" %}
 <p>First start is preparing the databases. This page refreshes every 5 seconds.</p>
 {% endif %}
 <ul class="lights wide">
 {% for name, marked in steps %}
-<li class="light step" data-step="{{ name }}" data-state="{{ 'green' if marked else 'checking' }}"><span class="dot" aria-hidden="true"></span> <span class="name">{{ name }}</span> <span class="word">{{ 'Done' if marked else 'Waiting' }}</span></li>
+<li class="light step" data-step="{{ name }}" data-state="{{ 'green' if marked else 'checking' }}"><span class="dot" aria-hidden="true"></span> <span class="name">{{ step_labels.get(name, name) }}</span> <span class="word">{{ 'Done' if marked else 'Waiting' }}</span></li>
 {% endfor %}
 {% if state == "first-start" %}
 {% for light in lights if light.name in store_lights %}

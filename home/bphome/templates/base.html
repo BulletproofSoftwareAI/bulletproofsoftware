@@ -39,10 +39,12 @@
 </div>
 </aside>
 <div class="main">
+{% if nav %}
 <header class="bar">
-<p class="health" data-state="{{ overall }}">{% if nav %}<a href="/system">{% endif %}<i aria-hidden="true"></i><span class="count">{{ healthy }} of {{ total }} healthy</span>{% if nav %}</a>{% endif %}</p>
+<p class="health" data-state="{{ overall }}"><a href="/system"><i aria-hidden="true"></i><span class="count">{{ healthy }} of {{ total }} healthy</span></a></p>
 </header>
-<main id="main" class="page{% if current in wide and nav %} wide{% endif %}">
+{% endif %}
+<main id="main" class="page{% if current in wide and nav %} wide{% endif %}{% if not nav %} door{% endif %}">
 {% if tool and current != "/" %}
 <div class="where">
 <a class="back" href="/"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M10 3.5 5.5 8l4.5 4.5"/></svg>All tools</a>
@@ -59,7 +61,7 @@
 </div>
 {% endif %}
 <h1>{{ heading|default(title) }}</h1>
-{% if tool %}<p class="job">{{ line_at(current) }}</p>{% endif %}
+{% if tool %}<p class="job">{% block job %}{{ line_at(current) }}{% endblock %}</p>{% endif %}
 {% block main %}{% endblock %}
 </main>
 </div>

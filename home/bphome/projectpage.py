@@ -29,6 +29,7 @@ MAX_DIAMONDS = 12
 UNKNOWN = "Not known"
 MAX_LINE = 70  # characters that fit in two lines on a phone; a longer text can be opened
 MAX_DECIDED = 5  # the decided ones that are listed before "Show more"
+MAX_LISTED = 5  # what waits and what is blocked, before "Show more"
 MAX_PILL = 24  # characters of a name beside a title; the line below has all of it
 INCOMPLETE = "Listed tasks only, may be incomplete"
 
@@ -436,7 +437,8 @@ def wait_text(wait: dict, unit: str) -> str:
             out.append(f"Holds up {plural(wait['tasks'], 'task')}{size}")
     elif wait["kind"] == "approval":
         out.append("Approval asked for by an agent")
-        if wait["detail"]:
+        # A tool's internal name says nothing here; Approvals has the whole request.
+        if wait["detail"] and not wait["detail"].startswith("mcp__"):
             out.append(wait["detail"])
     elif wait["who"] == "agent":
         out.append("In progress")
@@ -528,7 +530,7 @@ def page_view(status: dict, band: dict, choice: dict[str, str], now: float) -> d
            "approvals": f"{plural(waiting, 'approval')} {'waits' if waiting == 1 else 'wait'} "
                         "for you" if waiting else "none waits for you",
            "unread": live["unread"] if live else [], "decisions": None, "decision_links": None,
-           "decided_more": [], "decisions_more": 0}
+           "decided_more": [], "decisions_more": 0, "listed": MAX_LISTED}
     found = live["decisions"]["items"] if live else []
     if found:
         out["decisions_more"] = live["decisions"]["total"] - len(found)

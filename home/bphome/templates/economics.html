@@ -12,7 +12,6 @@
 </tbody></table></div>
 {% endmacro %}
 {% block main %}
-<p class="lead">{{ basis }}</p>
 <div class="grid status">
 {% if cost.state == "live" %}
 <section class="panel tiles three" data-panel="econ-total" data-state="live" aria-label="Recorded token use">
@@ -20,7 +19,7 @@
 <div class="tile"><h2 class="lab">{{ label }}</h2><p class="val">{{ figure }}</p><p class="note">{{ note }}</p></div>
 {% endfor %}
 {% if cost.uncounted %}<p class="asof"><b>{{ cost.uncounted }}</b></p>{% endif %}
-<p class="asof">{{ cost.span }} {{ cost.newest }}{% if cost.left_out %} {{ cost.left_out }}{% endif %} Checked: {{ cost.checked }}</p>
+<p class="asof">{{ counted }} {{ cost.span }} {{ cost.newest }}{% if cost.left_out %} {{ cost.left_out }}{% endif %} Checked: {{ cost.checked }}</p>
 {% if cost.broken %}<p class="asof"><b>{{ cost.broken }}</b></p>{% endif %}
 </section>
 <section class="panel c6" data-panel="econ-days" aria-labelledby="econ-days-title">
@@ -35,6 +34,7 @@
 <section class="panel c12" data-panel="econ-total" data-state="{{ cost.state }}" aria-labelledby="econ-total-title">
 <header><h2 id="econ-total-title">Recorded token use</h2></header>
 {% include "economics_state.html" %}
+<p class="cap">{{ counted }}</p>
 </section>
 {% endif %}
 <section class="panel c6" data-panel="econ-run" aria-labelledby="econ-run-title">
@@ -59,4 +59,6 @@
 </div>
 </section>
 </div>
+<details class="more about" data-panel="econ-basis"><summary>How this is counted</summary>
+<ul>{% for text in basis %}<li>{{ text }}</li>{% endfor %}</ul></details>
 {% endblock %}

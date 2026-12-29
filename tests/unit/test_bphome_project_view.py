@@ -48,7 +48,7 @@ def test_the_project_view_is_the_band_plus_the_open_decisions(home, tmp_path):
     assert 'data-panel="project" data-state="run"' in text
     assert all(f'<span class="gname">g{i}</span>' in text for i in range(10))
     panel = html.unescape(decisions_of(text))
-    assert "Pick a database" in panel and "Which region?" in panel and "(D1)" in panel
+    assert "Pick a database" in panel and "Which region?" in panel and "D1 · Status: open." in panel
     assert "Status: open." in panel and "Owner: Marc." in panel and "Blocks the run." in panel
     assert 'data-blocking="true"' in decisions_of(text)
 

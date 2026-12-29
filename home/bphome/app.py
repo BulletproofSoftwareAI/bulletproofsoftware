@@ -298,6 +298,11 @@ ROUTES: tuple[str, ...] = (*FRONT_ROUTES, HEALTH_ROUTE)
 # other page names it). The sentences are the spec's, word for word.
 SETUP_PROGRESS_TITLE = "Setting up BPS.ai"
 SETUP_TITLE = "Set up BPS.ai"
+# What each step of first start prepares, in plain words (probes.FIRSTSTART_STEPS).
+SETUP_STEP_LABELS = {"postgres-health-role": "Database access",
+                     "qdrant-health-collection": "Vector store access",
+                     "memory-postgres": "Memory", "economics-postgres": "Economics",
+                     "process-knowledge-collection": "Process knowledge"}
 SETUP_CODE_TITLE = "Scan this code with your authenticator app"
 SETUP_STORE_LIGHTS = ("postgres", "qdrant")
 CORRUPT_ADMIN = "The admin record cannot be read. Run the reset command in the README."
@@ -925,6 +930,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def economics_page(request: Request) -> HTMLResponse:
         return page("economics.html", ECONOMICS_PATH, dict(NAV)[ECONOMICS_PATH], request=request,
                     cost=cost_now(), run=economics.run_view(band_now()), basis=economics.BASIS,
+                    counted=economics.COUNTED,
                     command=economics.COUNT_COMMAND)
 
     def frame_view(path: str, label: str):
@@ -1404,7 +1410,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                     SETUP_PROGRESS_TITLE if state == gates.FIRST_START else SETUP_TITLE,
                     nav=(), status=503 if state == gates.CORRUPT else 200, state=state,
                     steps=steps, done=sum(1 for _, marked in steps if marked),
-                    store_lights=SETUP_STORE_LIGHTS, corrupt_line=CORRUPT_ADMIN)
+                    store_lights=SETUP_STORE_LIGHTS, corrupt_line=CORRUPT_ADMIN,
+                    step_labels=SETUP_STEP_LABELS)
 
     def setup_over(request: Request) -> Response:
         """The answer on /setup once setup is complete: the sign-in page, or the overview

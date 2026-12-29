@@ -59,7 +59,8 @@ TOOLS = (
     Tool("Code hardener", "Findings across every project, with a quality score.",
          (Page("/codehardener", "Code hardener"),)),
     Tool("Economics", "The tokens used, and what they would have cost.",
-         (Page("/economics", "Economics"),)),
+         (Page("/economics", "Economics", "The tokens used and their API-equivalent value. An "
+                                          "estimate, not a bill."),)),
 )
 STACK = Tool("Stack", "Services, a terminal with Claude Code, and one activity feed.", (
     Page("/system", "Services", "Every service the tools run on, from a live check every few "

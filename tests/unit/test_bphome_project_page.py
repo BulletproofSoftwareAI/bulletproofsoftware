@@ -700,9 +700,29 @@ def test_open_decisions_come_first_and_only_five_decided_ones_are_shown():
     assert "<summary>Show 3 more</summary>" in rest
     assert all(f"Decided {i}?" in rest for i in (5, 6, 7))
     doc = summary(mockup_tasks(), decisions=decided(5), decisions_total=5)
-    assert 'class="more"' not in drawn(doc)
+    assert 'class="more"' not in panel(drawn(doc), "decisions")
     many = [{"id": f"O-{i}", "text": f"Open {i}?", "open": True} for i in range(8)]
-    assert 'class="more"' not in drawn(summary(decisions=many, decisions_total=8)), "all open"
+    page = drawn(summary(decisions=many, decisions_total=8))
+    assert 'class="more"' not in panel(page, "decisions"), "all open"
+
+
+def test_a_long_list_of_what_waits_folds_and_loses_nothing():
+    many = [{"id": f"O-{i}", "text": f"Open {i}?", "open": True} for i in range(8)]
+    part = panel(drawn(summary(decisions=many, decisions_total=8)), "waits")
+    shown, rest = part.split('<details class="more">')
+    assert "<summary>Show 3 more</summary>" in rest
+    found = [[i for i in range(8) if f"Open {i}?" in text] for text in (shown, rest)]
+    assert [len(f) for f in found] == [5, 3] and sorted(sum(found, [])) == list(range(8))
+
+
+def test_what_waits_names_no_internal_tool():
+    wait = {"kind": "approval", "id": "a", "title": "An agent wants to send an email with Gmail",
+            "who": "you", "tasks": 0, "hours": None, "blocking": False, "area": None}
+    text = projectpage.wait_text({**wait, "detail": "mcp__mail__send_message — outbound send"},
+                                 "task")
+    assert text == "Approval asked for by an agent"
+    assert projectpage.wait_text({**wait, "detail": "git push origin"}, "task") == \
+        "Approval asked for by an agent. git push origin"
 
 
 def test_a_long_title_takes_two_lines_and_opens_without_a_script():

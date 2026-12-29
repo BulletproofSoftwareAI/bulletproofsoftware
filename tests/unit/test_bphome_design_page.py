@@ -854,3 +854,11 @@ def test_a_refused_upload_leads_back_to_its_design(desk):
     assert f'href="/design?id={rid}"' in again.text
     absent = desk.send("0" * 32, ("a.png", png()))
     assert absent.status_code == 404 and "?id=" not in absent.text
+
+
+def test_a_design_s_own_title_is_the_page_s_heading(desk):
+    rid = desk.design()
+    for query in ("", "&view=source", "&view=remove"):
+        got = desk.page(f"?id={rid}{query}")
+        assert re.findall(r"<h1>(.*?)</h1>", got) == ["Shop design"], query
+        assert '<a href="/design">All designs</a>' in got, query
