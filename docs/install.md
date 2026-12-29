@@ -117,7 +117,7 @@ Limits:
 
 ### Remove it
 
-`--remove core-codex` backs up `hooks.json` again and takes out only the hooks the script added; a hook of your own that runs the same script with another policy stays in the file, but the script it runs is removed, so take that hook out too. If you added hooks after them, trust those again in `/hooks`: Codex ties trust to a hook's place in the file. Your `config.toml` stays as it is, with the setting from step 1. `--remove core-langgraph` and `--remove core-openai-agents` uninstall the package, unless it was there before or the other entry uses it. Take the lines out of your program first, because the import fails afterwards. Files of your own in the tool's folder under `~/.bulletproof/tools` stay, and so does that folder then.
+`--remove core-codex` backs up `hooks.json` again and takes out the group of hooks the script added, if it is still exactly as the script wrote it. A group you wrote or changed stays in the file, but the script it runs is removed, so take that one out yourself; the script names this when it sees it. The file itself stays, with `{}` in it when nothing else is left. If you added hooks after them, trust those again in `/hooks`: Codex ties trust to a hook's place in the file. Your `config.toml` stays as it is, with the setting from step 1. `--remove core-langgraph` and `--remove core-openai-agents` uninstall the package, unless it was there before or the other entry uses it. Take the lines out of your program first, because the import fails afterwards. Files of your own in the tool's folder under `~/.bulletproof/tools` stay, and so does that folder then.
 
 ## What you need
 
