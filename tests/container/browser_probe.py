@@ -36,6 +36,8 @@ WORDS = ("els => els.map(e => { const w = e.querySelector('.word');"
          " return [e.dataset.light, e.dataset.state, w.textContent,"
          " r.width > 0 && r.height > 0 && cs.visibility !== 'hidden' && cs.display !== 'none'"
          " && parseFloat(cs.opacity) > 0]; })")
+# The Services page folds what is healthy and what is not installed.
+UNFOLD = "document.querySelectorAll('details.fold').forEach(d => { d.open = true; })"
 BACKGROUND = "getComputedStyle(document.body).backgroundColor"
 # The band's state and, for the band, its heading and its main column: [scrollWidth,
 # clientWidth] each, and the band's right edge against the viewport.
@@ -45,23 +47,23 @@ BAND = ("(() => { const b = document.querySelector('[data-panel=project]');"
         " main: [m.scrollWidth, m.clientWidth], title: [h.scrollWidth, h.clientWidth],"
         " right: b.getBoundingClientRect().right, inner: innerWidth,"
         " stamps: b.querySelectorAll('.stamp').length}; })()")
-# The navigation bar (owner's ruling 2026-11-15): which side is marked as hiding entries,
-# the computed mask, the fade's width, whether entries overflow, its box and its entries.
+# The menu, and a tool's tabs: whether it is drawn, which side is marked as hiding entries,
+# whether entries overflow, its box and its entries.
 NAV = ("(() => { const n = document.querySelector('nav.nav'); const cs = getComputedStyle(n);"
        " const r = n.getBoundingClientRect();"
-       " return {more: n.dataset.more || '', mask: cs.maskImage || cs.webkitMaskImage || '',"
-       " fade: parseFloat(cs.getPropertyValue('--nav-fade')) || 0,"
+       " return {more: n.dataset.more || '', shown: cs.display !== 'none',"
        " hidden: n.scrollWidth > n.clientWidth + 1, box: [r.left, r.right, r.top, r.bottom],"
        " labels: [...n.querySelectorAll('a')].map(a => a.textContent.trim())}; })()")
+TABS = NAV.replace("nav.nav", "nav.tabs")
 # The focused element, its box (the outline included) and its outline.
 FOCUSED = ("(() => { const e = document.activeElement; const cs = getComputedStyle(e);"
            " const r = e.getBoundingClientRect();"
            " const ring = parseFloat(cs.outlineWidth) + parseFloat(cs.outlineOffset);"
-           " return {text: e.textContent.trim(), in_nav: !!e.closest('nav.nav'),"
+           " return {text: e.textContent.trim(), in_nav: !!e.closest('nav.tabs'),"
            " box: [r.left - ring, r.right + ring, r.top - ring, r.bottom + ring],"
            " outline: [cs.outlineStyle, cs.outlineWidth]}; })()")
-# The current page's entry in the navigation and its box.
-CURRENT = ("(() => { const e = document.querySelector('nav.nav [aria-current=page]');"
+# The current page's tab and its box.
+CURRENT = ("(() => { const e = document.querySelector('nav.tabs [aria-current=page]');"
            " const r = e.getBoundingClientRect();"
            " return {text: e.textContent.trim(), box: [r.left, r.right, r.top, r.bottom]}; })()")
 SIDEWAYS = "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth, scrollX]"
@@ -145,28 +147,24 @@ def context(browser, base: str, **how):
 
 
 def nav_walk(browser, base: str, scheme: str, out: dict) -> dict:
-    """At 400 px: the bar before any key, then Tab through every entry of the navigation,
-    recording each focused entry and the bar's state at that moment."""
+    """At 400 px on /system: the menu, the way back and the tabs before any key, then Tab to
+    the tabs and through them, recording each focused one."""
     ctx = context(browser, base, viewport={"width": 400, "height": 860}, color_scheme=scheme)
     page = ctx.new_page()
     watch(page, out)
-    page.goto(base + "/", wait_until="networkidle")
-    page.evaluate("document.fonts.ready.then(() => true)")
-    walk = {"before": page.evaluate(NAV), "steps": []}
-    page.keyboard.press("Tab")  # the skip link
-    for _ in range(len(walk["before"]["labels"])):
-        page.keyboard.press("Tab")
-        step = page.evaluate(FOCUSED)
-        if not step["in_nav"]:
-            break
-        step["nav"] = page.evaluate(NAV)
-        walk["steps"].append(step)
-    walk["sideways"] = page.evaluate(SIDEWAYS)
-    # A page whose own entry is the last one: on load it is in view, clear of the fade.
     page.goto(base + "/system", wait_until="networkidle")
     page.evaluate("document.fonts.ready.then(() => true)")
-    walk["current"] = page.evaluate(CURRENT)
-    walk["current"]["nav"] = page.evaluate(NAV)
+    walk = {"menu": page.evaluate(NAV), "before": page.evaluate(TABS), "steps": [],
+            "current": page.evaluate(CURRENT),
+            "back": page.get_attribute("a.back", "href")}
+    for _ in range(12):  # the skip link, the brand, sign out, the theme, the way back, the tabs
+        page.keyboard.press("Tab")
+        step = page.evaluate(FOCUSED)
+        if step["in_nav"]:
+            walk["steps"].append(step)
+        elif walk["steps"]:
+            break
+    walk["sideways"] = page.evaluate(SIDEWAYS)
     ctx.close()
     return walk
 
@@ -288,6 +286,7 @@ def check(base: str, paths: list[str]) -> dict:
                     out["paste"] = terminal_paste(page, received)
                     out["use"] = terminal_use(page)
             out["violations"] += page.evaluate("window.__bpViolations")
+            page.evaluate(UNFOLD)
             out["words"][path] = page.eval_on_selector_all("li.light", WORDS)
         page.goto(base + "/", wait_until="networkidle")
         page.evaluate("document.fonts.ready.then(() => true)")
@@ -346,9 +345,10 @@ def check(base: str, paths: list[str]) -> dict:
             page.evaluate("document.fonts.ready.then(() => true)")
             out["scroll"][path] = page.evaluate(
                 "[document.documentElement.scrollWidth, document.body.scrollWidth, innerWidth]")
+            page.evaluate(UNFOLD)
             words = page.eval_on_selector_all("li.light", WORDS)
             out["words"][f"{path} at 400"] = words
-            if path == "/":
+            if path == "/project":
                 # The band itself (Task 1.8): its box, its heading and its main column never
                 # overflow sideways; only the milestone track may scroll inside itself.
                 out["band"] = page.evaluate(BAND)

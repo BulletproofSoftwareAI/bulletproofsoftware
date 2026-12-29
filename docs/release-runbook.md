@@ -85,7 +85,7 @@ How long it takes is not measured yet. The first run sets the number.
 **Row 1.1.** Click "Terminal" in the left-hand navigation. Then click "System".
 
 - **You will see:** on the Terminal page, the heading "Terminal" with a black terminal under it
-  and a shell prompt in it. On the System page, the "Terminal" light reads "Degraded",
+  and a shell prompt in it. On the Services page (menu entry Stack), the "Terminal" light reads "Degraded",
   with the line "Claude Code is not signed in: open the terminal and run /login"
   (`images/workspace/rootfs/opt/bp/services/workspace/data/check`, `NOT_SIGNED_IN`).
 - **Pass:** that light and that line. **Fail:** "Healthy" (something is already signed in) or
@@ -131,7 +131,7 @@ one yet. Otherwise type `/login` and press Enter.
   checked here).
 - If Claude Code asks whether you trust the files in `/work/smoke`, choose yes. Row S7.1
   depends on it.
-- **Pass:** within about 10 seconds, the System page's "Terminal" light reads "Healthy".
+- **Pass:** within about 10 seconds, the Services page's "Terminal" light reads "Healthy".
   **Record:** the light's word and the time.
 
 ### Step 3: the conductor, the status line and the judge

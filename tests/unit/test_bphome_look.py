@@ -147,20 +147,19 @@ def test_focus_is_visible_and_reduced_motion_is_respected():
     assert not re.search(r"@keyframes", CSS) or "animation:none" in m.group(1)
 
 
-def test_the_navigation_marks_hidden_entries_below_820_px():
-    """Below 820 px the navigation scrolls sideways inside its bar (owner's ruling,
-    2026-11-15). theme.js names the side or sides where entries are hidden in data-more;
+def test_a_tool_s_tabs_mark_what_is_hidden():
+    """A tool's tabs scroll sideways inside their bar where they have no room (owner's ruling,
+    2026-11-15). theme.js names the side or sides where tabs are hidden in data-more;
     the stylesheet fades that edge with a mask, which follows either theme. A focused
     entry is scrolled clear of the fade with its outline (scroll-padding), instantly, and
     the bar leaves room for the outline above and below. tests/container/test_browser.py
     checks the same in Chromium at 400 px."""
-    narrow = re.search(r"@media \(max-width:820px\)\{(.*?)\n\}", CSS, re.S).group(1)
-    fade = int(re.search(r"--nav-fade:(\d+)px", narrow).group(1))
+    fade = int(re.search(r"--nav-fade:(\d+)px", CSS).group(1))
     masks = {}
     for side in ("end", "start", "both"):
-        selector = {"end": '.nav[data-more~="end"]', "start": '.nav[data-more~="start"]',
-                    "both": '.nav[data-more~="start"][data-more~="end"]'}[side]
-        rule = re.search(re.escape(selector) + r"\{([^}]*)\}", narrow)
+        selector = {"end": '.tabs[data-more~="end"]', "start": '.tabs[data-more~="start"]',
+                    "both": '.tabs[data-more~="start"][data-more~="end"]'}[side]
+        rule = re.search(re.escape(selector) + r"\{([^}]*)\}", CSS)
         assert rule, selector
         masks[side] = rule.group(1)
         assert "-webkit-mask-image:linear-gradient(" in rule.group(1), selector
@@ -169,22 +168,22 @@ def test_the_navigation_marks_hidden_entries_below_820_px():
     assert "to right,#000 calc(100% - var(--nav-fade)),transparent" in masks["end"]
     assert "to left,#000 calc(100% - var(--nav-fade)),transparent" in masks["start"]
     # The rule for both sides comes last, so it wins over the two single-side rules.
-    assert narrow.index('[data-more~="start"][data-more~="end"]') > narrow.index(
-        '.nav[data-more~="start"]{')
-    nav = re.search(r"  \.nav\{([^}]*)\}", narrow).group(1)
+    assert CSS.index('[data-more~="start"][data-more~="end"]') > CSS.index(
+        '.tabs[data-more~="start"]{')
+    nav = re.search(r"(?m)^\.tabs\{([^}]*)\}", CSS).group(1)
     pad = int(re.search(r"scroll-padding-inline:(\d+)px", nav).group(1))
     # The outline is 2px wide and 2px off the entry (:focus-visible above).
     assert pad >= fade + 4 and "overflow-x:auto" in nav
     # The room for the outline is the list's own padding, and the list is as wide as its
     # entries, so the scroll reaches past the last entry's outline.
-    row = re.search(r"  \.nav ul\{([^}]*)\}", narrow).group(1)
+    row = re.search(r"(?m)^\.tabs ul\{([^}]*)\}", CSS).group(1)
     assert "width:max-content" in row and int(re.search(r"padding:(\d+)px", row).group(1)) >= 4
     # With entries hidden on both sides, both edges fade.
     assert ("to right,transparent,#000 var(--nav-fade),#000 calc(100% - var(--nav-fade)),"
             "transparent") in masks["both"]
     assert "aria-current" in JS
     # At 360 px and less nothing fades while the keyboard is in the bar.
-    assert ("@media (max-width:360px){nav.nav[data-more]:focus-within{-webkit-mask-image:none;"
+    assert ("@media (max-width:360px){nav.tabs[data-more]:focus-within{-webkit-mask-image:none;"
             "mask-image:none}}") in CSS
     code = re.sub(r"/\*.*?\*/|//[^\n]*", "", JS, flags=re.S)
     assert 'nav.setAttribute("data-more", hidden.join(" "))' in code
@@ -199,13 +198,11 @@ def test_the_navigation_marks_hidden_entries_below_820_px():
 
 
 def test_the_header_is_compact_below_820_px_with_or_without_the_navigation():
-    """Below 820 px the rail is a bar across the top. The shell is as tall as the window at
-    least, and its two rows (the bar, the page) are a grid: the bar's row takes its own
-    height and the page's row takes the rest, so a short page (sign-in, setup) does not
-    stretch the bar into an empty block. A page without the navigation list marks its rail
-    "bare" and shows the brand name there, which a page with the list has no room for; the
-    name may shorten with an ellipsis, never widen the page. The wide layout has no rule for
-    the bare rail: it is the same with and without the list."""
+    """Below 820 px the rail is one row across the top with the brand, the theme and sign-out:
+    the overview is the menu there, and every page has its way back to it. The shell is as tall
+    as the window at least, and its two rows (the rail, the page) are a grid, so a short page
+    (sign-in, setup) does not stretch the rail into an empty block. The brand's name may
+    shorten with an ellipsis, never widen the page."""
     def split(css: str) -> tuple[str, str]:
         """(the rules inside the 820 px block, the stylesheet without that block)."""
         found = re.search(r"@media \(max-width:820px\)\{(.*?)\n\}", css, re.S)
@@ -222,20 +219,21 @@ def test_the_header_is_compact_below_820_px_with_or_without_the_navigation():
     assert narrow == CSS[start + len(opening):end - len("\n}")]
     assert wide == CSS[:start] + CSS[end:]
     assert "max-width:820px" not in wide and narrow not in wide
-    assert ".bare" not in wide and "grid-template-rows" not in wide
+    assert "grid-template-rows" not in wide
     # The reader can fail: either rule at the top level, before or after the block, is seen.
-    for rule in (".rail.bare .brand div{display:block}\n", ".shell{grid-template-rows:auto 1fr}\n"):
+    for rule in (".nav{display:none}\n", ".shell{grid-template-rows:auto 1fr}\n"):
         for spoiled in (rule + CSS, CSS + rule):
             assert split(spoiled)[0] == narrow and rule in split(spoiled)[1], rule
     assert "min-height:100vh" in block(r"(?m)^\.shell")
     shell = re.search(r"  \.shell\{([^}]*)\}", narrow).group(1)
     assert "grid-template-columns:1fr" in shell and "grid-template-rows:auto 1fr" in shell
-    hidden, shown = "  .brand div{display:none}", "  .rail.bare .brand div{display:block;min-width:0}"
-    assert hidden in narrow and shown in narrow and narrow.index(shown) > narrow.index(hidden)
-    assert "  .rail.bare .brand{flex:1;min-width:0}" in narrow
-    assert "  .rail.bare .brand b{overflow:hidden;text-overflow:ellipsis}" in narrow
+    assert "  .nav,.bar,.brand span{display:none}" in narrow
+    assert "  .brand{flex:1;min-width:0;padding:0}" in narrow
+    name = block(r"(?m)^\.brand b")
+    assert "overflow:hidden" in name and "text-overflow:ellipsis" in name
+    assert "min-width:0" in block(r"(?m)^\.brand div")
     # The name's colours are tokens that both themes set (the contrast test has the pairs).
-    assert "color" not in block(r"(?m)^\.brand b") and "var(--ink-3)" in block(r"(?m)^\.brand span")
+    assert "color" not in name and "var(--ink-3)" in block(r"(?m)^\.brand span")
     base = (TEMPLATES / "base.html").read_text()
     assert base.count("<aside") == 1
     assert '<aside class="rail{% if not nav %} bare{% endif %}">' in base

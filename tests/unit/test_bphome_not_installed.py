@@ -60,10 +60,9 @@ for _spec in LIGHTS:
         TOOLS.setdefault(_spec.tool, []).append(_spec.name)
 TOOL_LIGHTS = [name for names in TOOLS.values() for name in names]
 CORE_STACK = [spec.name for spec in LIGHTS if spec.stack and spec.tool is None]
-# The panels that read a tool's container: the overview's (by data-panel) and the System
-# view's task outcomes.
-OVERVIEW_PANELS = {"memory": "memory", "docs": "docs-portal", "compliance": "compliance",
-                   "codehardener": "codehardener", "agentxdr": "agentxdr"}
+# The pages that read a tool's container, with its light.
+TOOL_PAGES = {"/memory": "memory", "/docs": "docs-portal", "/compliance": "compliance",
+              "/codehardener": "codehardener", "/agentxdr": "agentxdr"}
 
 
 def add_line(tool: str) -> str:
@@ -97,13 +96,6 @@ def bp_status(collector, clock) -> tuple[int, list[str]]:
                        run_round=False)
     assert err.getvalue() == ""
     return code, out.getvalue().splitlines()
-
-
-def panel(page: str, key: str) -> str:
-    m = re.search(rf'<section class="panel [a-z0-9 ]*" data-panel="{key}".*?</section>', page,
-                  re.S)
-    assert m, key
-    return m.group(0)
 
 
 def faults(html: str) -> list[str]:
@@ -142,7 +134,7 @@ def test_each_tool_not_installed_is_grey_uncounted_and_shows_how_to_add_it(app_h
     set_absent(fakes, names)
     run_round(collector)
     overview, system = client.get("/").text, client.get("/system").text
-    for page in (overview, system):
+    for page in (system,):
         shown = lights_of(page)
         for name in names:
             light = shown[name]
@@ -173,16 +165,16 @@ def test_all_tools_not_installed_leaves_the_dashboard_green(app_home):
     fakes["codehardener"].answer = {"codehardener": Result(ABSENT, codehardener.NOT_INSTALLED)}
     run_round(collector)
     overview, system = client.get("/").text, client.get("/system").text
-    assert {v["state"] for n, v in lights_of(overview).items() if n in TOOL_LIGHTS} == {"absent"}
+    assert {v["state"] for n, v in lights_of(system).items() if n in TOOL_LIGHTS} == {"absent"}
     r = client.get("/healthz")
     assert (r.status_code, r.text) == (
         200, f"healthz: ok: {len(CORE_STACK)} of {len(CORE_STACK)} services healthy\n")
     assert f"{len(CORE_STACK)} of {len(CORE_STACK)} healthy" in overview
     # No light and no panel anywhere is amber or red.
     assert faults(overview) == [] and faults(system) == []
-    # Every panel that reads a tool's container says it is not installed, with its line.
-    for key, light in OVERVIEW_PANELS.items():
-        body = panel(overview, key)
+    # Every page that reads a tool's container says it is not installed, with its line.
+    for key, light in TOOL_PAGES.items():
+        body = main_section(client.get(key).text)
         tool = lights_module.BY_NAME[light].tool
         assert 'data-state="absent"' in body, key
         assert add_line(tool) in htmllib.unescape(re.sub(r"<[^>]+>", "", body)), key
@@ -470,7 +462,7 @@ FRAME_TOOLS = {"/memory": "memory", "/compliance": "compliance", "/docs": "docs-
 
 
 def main_section(page: str) -> str:
-    m = re.search(r'<section class="panel view[^"]*" data-view=.*?</section>', page, re.S)
+    m = re.search(r"<main.*?</main>", page, re.S)
     assert m
     return m.group(0)
 

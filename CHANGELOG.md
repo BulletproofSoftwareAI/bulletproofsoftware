@@ -3,6 +3,16 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
+## Unreleased
+
+### Changed
+
+- **The dashboard is calmer.** The Overview is one row for each tool: what it is for, a light and one figure, with a link to its page. The menu is grouped and has one entry for each tool; PRD and Design are tabs of Conductor, and Services, Terminal and Activity are tabs of Stack. Every earlier address still works. On a phone the Overview is the menu.
+- Healthy services take one line. A service with a problem stands open above it with what to do.
+- An approval begins with a plain sentence, such as "An agent wants to send an email with Gmail". The request's own words stand below it, and "The complete request" shows the request file as it was written, which until now was not shown.
+- Memory shows the dashboard's own summary first; the full memory browser, which has its own menu, opens beneath it.
+- AgentXDR, Agent authorization and Activity have a page of their own.
+
 ## 1.0.8 - 2026-12-28
 
 ### Added

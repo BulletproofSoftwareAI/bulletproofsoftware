@@ -54,6 +54,8 @@ MAX_SCANNED = 2000
 # make each listing (every page load, every STREAM_POLL_S per open stream) read much.
 MAX_LISTING_BYTES = 4 * 1024 * 1024
 SUMMARY_CHARS = 2000
+_MCP = re.compile(r"mcp__(.+?)__(.+)")
+_SENDS = re.compile(r"(?:^|_)send(?:_|$)")
 _ID = re.compile(r"[0-9a-f]{32}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _BY = re.compile(r"[A-Za-z0-9_-]{22}")  # an admin id (store.py)
@@ -86,6 +88,17 @@ class Request:
     summary: str
     requester: str
     request_sha256: str   # of the request file's bytes as read, what a decision binds to
+    raw: str = ""         # the request file's whole text (as_shown), what is decided
+    altered: bool = False  # the summary above is not, character for character, the file's
+
+    @property
+    def plain(self) -> str:
+        return in_words(self.tool)
+
+    @property
+    def until(self) -> str:
+        """When it lapses, as the page writes times (pending reads only _ISO)."""
+        return f"{self.expires[:10]} {self.expires[11:19]} UTC"
 
 
 def valid_id(text: object) -> bool:
@@ -135,9 +148,34 @@ def _open_dir(path: str) -> int | None:
     return fd
 
 
+def as_shown(data: str) -> str:
+    """The file's text, complete. A character that draws nothing or turns the reading
+    direction is written as its JSON escape, so nothing in a request can hide or reorder what
+    the page shows."""
+    return "".join(c if c.isprintable() or c in "\n\t" else
+                   json.dumps(c)[1:-1] if ord(c) != 0x7f else "\\u007f" for c in data)
+
+
+def in_words(tool: str) -> str:
+    """What the agent wants to do, as one sentence made from the tool's name alone. It never
+    names a recipient or quotes the content: the summary is flat text in which a message's body
+    can hold a false "to=", so those are read in the request itself, shown beside it."""
+    if tool == "Bash":
+        return "An agent wants to run a command"
+    found = _MCP.fullmatch(tool)
+    if not found:
+        return f"An agent wants to use {tool}" if tool else "An agent asks for an approval"
+    service = found[1].removeprefix("claude_ai_").replace("_", " ").strip()
+    action = found[2].casefold()
+    if _SENDS.search(action) and ("mail" in action or "mail" in service.casefold()):
+        return f"An agent wants to send an email with {service}"
+    return f"An agent wants to use {service}: {found[2].replace('_', ' ').strip()}"
+
+
 def _parse(rid: str, data: bytes, now: float) -> Request | None:
     try:
-        doc = json.loads(data.decode("utf-8"))
+        text = data.decode("utf-8")
+        doc = json.loads(text)
     except (UnicodeDecodeError, ValueError, RecursionError):
         # RecursionError: 64 KiB of "[" is deeper than the parser goes. The file is the
         # workspace's, so nothing it holds may escape as an error (every page lists it).
@@ -147,9 +185,10 @@ def _parse(rid: str, data: bytes, now: float) -> Request | None:
     expires = _when(doc.get("expires"))
     if expires is None or expires <= now:
         return None
+    summary = _text(doc.get("summary"), SUMMARY_CHARS)
     return Request(id=rid, created=_text(doc.get("created"), 40),
                    expires=_text(doc.get("expires"), 40), tool=_text(doc.get("tool"), 200),
-                   summary=_text(doc.get("summary"), SUMMARY_CHARS),
+                   summary=summary, altered=summary != doc.get("summary"), raw=as_shown(text),
                    requester=_text(doc.get("requester"), 80),
                    request_sha256=hashlib.sha256(data).hexdigest())
 
@@ -323,7 +362,8 @@ class Approvals:
 
 def as_event(requests: list[Request]) -> str:
     """The list as one server-sent event: what the page's script renders, as text only."""
-    rows = [{"id": r.id, "created": r.created, "expires": r.expires, "tool": r.tool,
-             "summary": r.summary, "requester": r.requester, "sha": r.request_sha256}
+    rows = [{"id": r.id, "created": r.created, "until": r.until, "tool": r.tool,
+             "plain": r.plain, "summary": r.summary, "raw": r.raw, "altered": r.altered,
+             "requester": r.requester, "sha": r.request_sha256}
             for r in requests]
     return "event: pending\ndata: " + json.dumps(rows, separators=(",", ":")) + "\n\n"

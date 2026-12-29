@@ -1,0 +1,12 @@
+{# A service's light from the cache, in full, then its line of help when it has one (app.py,
+   SERVICE_PANELS). Not installed: the word and the one line that adds it, nothing to fix. #}
+{% set key, name, gap = service %}
+{% set light = lights|selectattr("name", "equalto", name)|first %}
+<section class="panel" data-panel="{{ key }}" aria-labelledby="service-title">
+<header><span class="dot" data-state="{{ light.state }}" aria-hidden="true"></span><h2 id="service-title">Its service</h2></header>
+{% if light.add %}
+<div class="live" data-state="{{ light.state }}"><p><span class="word" data-state="{{ light.state }}">{{ light.word }}</span></p><p><span class="add">{{ light.add.lead }} <code>{{ light.add.command }}</code></span></p></div>
+{% else %}
+<div class="live" data-state="{{ light.state }}"><p><span class="word" data-state="{{ light.state }}">{{ light.word }}</span>{% if light.state != "green" %} <span class="reason">{{ light.reason }}</span>{% endif %}</p>{% if light.state == "green" %}<details class="raw"><summary>What the check said</summary><p class="cap">{{ light.reason }}</p></details>{% endif %}{% if light.checked %}<p class="checked">Checked: {{ light.checked }}</p>{% endif %}{% if light.last_good %}<p class="last-good">Last good: {{ light.last_good }}</p>{% endif %}{% if light.fix %}<p class="fix">Fix: {{ light.fix }}</p>{% endif %}{% if gap %}<p class="gap">{{ gap }}</p>{% endif %}</div>
+{% endif %}
+</section>

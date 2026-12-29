@@ -36,7 +36,7 @@ def test_home_shows_a2a_gateway(home):
     client, collector, _, fakes = home
     fakes["a2a-gateway"].answer = a2a(Result("green", OK))
     run_round(collector)
-    for path in ("/", "/system"):
+    for path in ("/system",):
         page = client.get(path).text
         light = lights_of(page)["a2a-gateway"]
         assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", OK), path
@@ -55,7 +55,7 @@ def test_home_shows_a2a_gateway(home):
 def test_a2a_gateway_light_red_with_its_reason_and_fix_and_the_rest_unchanged(home):
     client, collector, _, fakes = home
     run_round(collector)
-    before = lights_of(client.get("/").text)
+    before = lights_of(client.get("/system").text)
     reason = "a2a-gateway: the API key gate is off: GET /api/v1/agents without a key answered 200"
     fakes["a2a-gateway"].answer = a2a(Result("red", reason))
     run_round(collector)
@@ -89,5 +89,5 @@ def test_a2a_gateway_amber_reads_degraded(home):
     client, collector, _, fakes = home
     fakes["a2a-gateway"].answer = a2a(Result("amber", "a2a-gateway: slow"))
     run_round(collector)
-    light = lights_of(client.get("/").text)["a2a-gateway"]
+    light = lights_of(client.get("/system").text)["a2a-gateway"]
     assert (light["state"], light["word"]) == ("amber", "Degraded")

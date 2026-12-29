@@ -311,7 +311,7 @@ def test_what_waits_for_whom():
     assert [(w["who"], w["kind"], w["title"], w["since"], w["tasks"], w["hours"])
             for w in live["waits"]["items"]] == [
         ("you", "decision", "Which provider?", NOW - 3 * DAY, 2, 19),
-        ("you", "approval", "Bash", at("2026-03-12T10:00"), 0, 0),
+        ("you", "approval", "An agent wants to run a command", at("2026-03-12T10:00"), 0, 0),
         ("you", "task", "Colours", None, 1, 1),
         ("agent", "task", "Build", NOW - 3600, 1, 6),
         ("other", "task", "Texts", NOW - DAY, 1, 3)]

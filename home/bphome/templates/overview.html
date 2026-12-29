@@ -1,48 +1,25 @@
+{# The overview: one row for each tool, what it is for, its light and one key figure (tools.py).
+   Everything else is on the tool's own page. approvals.js keeps the count of the approvals that
+   wait live. A word or a figure from a source is untrusted text: autoescaped, never a link,
+   class or request. #}
 {% extends "base.html" %}
 {% block head %}<script src="/static/approvals.js" defer></script>{% endblock %}
+{% macro row(r) %}
+<li><a class="tool" href="{{ r.path }}" data-tool="{{ r.path }}" data-led="{{ r.led }}"{% if r.path == "/approvals" %} data-approvals-row data-ok="{{ leds.ok }}" data-hold="{{ leds.hold }}"{% endif %}><i class="led" aria-hidden="true"></i><span class="what"><strong>{{ r.label }}</strong><span class="does">{{ r.job }}</span><span class="vh says">{{ r.says }}.</span></span><span class="fact"><b{% if not r.unit %} class="said"{% endif %}>{{ r.value }}</b>{% if r.unit %}<span>{{ r.unit }}</span>{% endif %}</span><svg class="chev" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M6 3.5 10.5 8 6 12.5"/></svg></a></li>
+{% endmacro %}
 {% block main %}
-{% include "band.html" %}
-<div class="grid">
-{% for key, heading, word, line, span in panels %}
-{% if key == "memory" and mem %}
-{% include "memory.html" %}
-{% elif key == "codehardener" %}
-{% include "codehardener_panel.html" %}
-{% elif key == "agentxdr" %}
-{% include "agentxdr_panel.html" %}
-{% elif key == "activity" %}
-{% include "activity_panel.html" %}
-{% elif key == "economics" %}
-{% include "economics_panel.html" %}
-{% elif key in live %}
-{# A live panel: its service's light from the cache, in full, then what is still to come. #}
-{% set light = lights|selectattr("name", "equalto", live[key])|first %}
-<section class="panel {{ span }}" data-panel="{{ key }}">
-<header><span class="dot" data-state="{{ light.state }}" aria-hidden="true"></span><h2>{{ heading }}</h2>{% if key in opens %}<a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a>{% endif %}</header>
-{% if light.add %}
-{# Its tool is not installed: the word and the one line that adds it, nothing to fix. #}
-<div class="live" data-state="{{ light.state }}"><p><span class="word" data-state="{{ light.state }}">{{ light.word }}</span></p><p><span class="add">{{ light.add.lead }} <code>{{ light.add.command }}</code></span></p></div>
-{% else %}
-<div class="live" data-state="{{ light.state }}"><p><span class="word" data-state="{{ light.state }}">{{ light.word }}</span> <span class="reason">{{ light.reason }}</span></p>{% if light.checked %}<p class="checked">Checked: {{ light.checked }}</p>{% endif %}{% if light.last_good %}<p class="last-good">Last good: {{ light.last_good }}</p>{% endif %}{% if light.fix %}<p class="fix">Fix: {{ light.fix }}</p>{% endif %}<p class="gap">{{ line }}</p></div>
-{% endif %}
-</section>
-{% else %}
-<section class="panel {{ span }}" data-panel="{{ key }}">
-<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ heading }}</h2>{% if key in opens %}<a class="open" href="{{ opens[key] }}" aria-label="Open {{ heading }}">Open</a>{% endif %}</header>
-{% if key == "needs-you" %}
-{% set none_word = word %}
-{% set none_line = line %}
-{% include "approvals_list.html" %}
-{% else %}
-<div class="empty"><span class="word" data-state="none">{{ word }}</span><p>{{ line }}</p></div>
-{% endif %}
-</section>
-{% endif %}
+<ul class="tools" aria-label="Tools">
+{% for r in rows %}
+{{ row(r) }}
 {% endfor %}
-<section class="panel c12" data-panel="system">
-<header><span class="dot" data-state="{{ overall }}" aria-hidden="true"></span><h2>System</h2><span class="sub">{{ healthy }} of {{ total }} healthy</span><a class="open" href="{{ opens['system'] }}" aria-label="Open System">Open</a></header>
-{% set compact = true %}
-{% include "lights.html" %}
-</section>
-</div>
+</ul>
+<h2 class="beneath">The stack they run on</h2>
+<ul class="tools" aria-label="The stack">
+{{ row(stack_row(healthy, total, overall)) }}
+</ul>
+<ul class="key-to" aria-label="What the lights mean">
+{% for led, says in leds.items() %}
+<li data-led="{{ led }}"><i class="led" aria-hidden="true"></i>{{ says }}</li>
+{% endfor %}
+</ul>
 {% endblock %}

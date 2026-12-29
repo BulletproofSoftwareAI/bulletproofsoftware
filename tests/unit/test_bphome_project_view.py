@@ -66,7 +66,7 @@ def test_without_a_run_the_view_says_where_decisions_come_from(home):
     client, collector, _, _ = home
     run_round(collector)
     panel = decisions_of(client.get("/project").text)
-    assert ">No run</span>" in panel and "appear here with the run" in panel
+    assert ">No run</span>" in panel and "Start a project in the Terminal" in panel
 
 
 def test_more_decisions_than_shown_are_counted(home, tmp_path):
@@ -131,17 +131,3 @@ def test_decisions_out_of_form_are_not_said_to_be_none(home, tmp_path, decisions
     panel = decisions_of(page)
     assert ">Not readable</span>" in panel and "None recorded" not in panel
     assert "open_decisions: not in the kernel schema" in html.unescape(page)
-
-
-def test_the_overview_band_opens_the_project_view(home, tmp_path):
-    """Review w12a r1, LOW 6: the band opens /project as each panel opens its own view; the
-    Project view itself does not link to itself."""
-    client, collector, clock, _ = home
-    run_round(collector)
-    link = '<a class="open" href="/project" aria-label="Open Project">Open</a>'
-    assert link in client.get("/").text
-    run_with(tmp_path, clock)
-    seed(home, scan(tmp_path))
-    run_round(collector)
-    assert link in client.get("/").text
-    assert link not in client.get("/project").text

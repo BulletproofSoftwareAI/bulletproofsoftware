@@ -1,4 +1,4 @@
-"""The Code hardener view, its overview panel and its light (the owner's ruling, 2026-11-30:
+"""The Code hardener view and its light (the owner's ruling, 2026-11-30:
 "Own stack, auto-joined").
 
 Code Hardener runs as its own compose project beside BPS.ai. Its API answers on the agent

@@ -1,4 +1,4 @@
-"""The AgentXDR light and its overview panel (C5.3).
+"""The AgentXDR light and its panel (C5.3).
 
 AgentXDR (BulletproofSoftwareAI/bulletproof-agentxdr) is a standalone tool: the installer's
 picker installs it as its own compose project, from the compose.yaml its release's install.sh

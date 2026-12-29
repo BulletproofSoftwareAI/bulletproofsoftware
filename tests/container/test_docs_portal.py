@@ -541,7 +541,7 @@ def test_gateway_refuses_a_container_not_in_its_allow_list(stack):
 
 LIGHT = re.compile(r'<li class="light" data-light="docs-portal" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
-PANEL = re.compile(r'<section class="panel [a-z0-9 -]+" data-panel="docs"[^>]*>(.*?)</section>',
+PANEL = re.compile(r'<section class="panel" data-panel="docs"[^>]*>(.*?)</section>',
                    re.S)
 
 
@@ -554,10 +554,10 @@ def docs_light(stack) -> tuple[str, str]:
 
 
 def docs_panel(stack) -> str:
-    status, html = stack.http("/")
-    assert status == 200, f"GET / answered {status}"
+    status, html = stack.http("/docs")
+    assert status == 200, f"GET /docs answered {status}"
     m = PANEL.search(html)
-    assert m, "no Documentation panel on the page"
+    assert m, "no light on the Documentation page"
     return m.group(1)
 
 
@@ -573,8 +573,8 @@ def panel_reading(stack, word: str) -> str | None:
 
 def test_home_shows_docs_portal(stack):
     """Plan Revision 4/5 for Milestone 2, Revision 8 call 6: the System panel shows the
-    Documentation portal light, green from its own container's gateway, and the overview's
-    Documentation panel shows the same check live. Frozen inside its container (SIGSTOP: it
+    Documentation portal light, green from its own container's gateway, and the
+    Documentation page shows the same check live. Frozen inside its container (SIGSTOP: it
     accepts and never answers, so its check times out) the light turns red with that check's
     reason and a fix line naming its container, the panel reads Down with the last good time,
     and event-router stays green; both recover once docs-portal runs again. /docs stays the

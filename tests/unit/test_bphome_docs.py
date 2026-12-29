@@ -56,7 +56,7 @@ def test_home_shows_docs_portal(home):
     client, collector, _, fakes = home
     fakes["docs-portal"].answer = answer(Result("green", OK))
     run_round(collector)
-    for path in ("/", "/system"):
+    for path in ("/system",):
         page = client.get(path).text
         light = lights_of(page)["docs-portal"]
         assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", OK), path
@@ -77,7 +77,7 @@ def test_home_shows_docs_portal(home):
 def test_docs_portal_light_red_with_its_reason_and_fix_and_the_rest_unchanged(home):
     client, collector, _, fakes = home
     run_round(collector)
-    before = lights_of(client.get("/").text)
+    before = lights_of(client.get("/system").text)
     fakes["docs-portal"].answer = answer(Result("red", DOWN))
     run_round(collector)
     lights = lights_of(client.get("/system").text)
@@ -97,13 +97,12 @@ def test_docs_panel_shows_the_portal_live(home):
     client, collector, clock, fakes = home
     fakes["docs-portal"].answer = answer(Result("green", OK))
     run_round(collector)
-    panel = panels(client.get("/").text)["docs"]
+    panel = panels(client.get("/docs").text)["docs"]
     assert '<span class="dot" data-state="green" aria-hidden="true"></span>' in panel
     assert '<span class="word" data-state="green">Healthy</span>' in panel
-    assert f'<span class="reason">{OK}</span>' in panel
+    assert f'<summary>What the check said</summary><p class="cap">{OK}</p>' in panel
     assert f"Checked: {home_app.when(clock.t)}" in panel
-    assert home_app.DOCS_GAP in panel
-    assert 'href="/docs"' in panel
+    assert 'class="gap"' not in panel
     assert "Not installed in this build" not in panel
     assert "Last good" not in panel and "Fix:" not in panel
 
@@ -116,17 +115,16 @@ def test_docs_panel_isolated_when_source_down(home):
     fakes["docs-portal"].answer = answer(Result("green", OK))
     run_round(collector)
     good_at = clock.t
-    before = panels(client.get("/").text)
+    before = panels(client.get("/docs").text)
     clock.t += 10
     fakes["docs-portal"].answer = answer(Result("red", DOWN))
     run_round(collector)
-    after = panels(client.get("/").text)
+    after = panels(client.get("/docs").text)
     panel = after["docs"]
     assert '<span class="word" data-state="red">Down</span>' in panel
     assert f'<span class="reason">{DOWN}</span>' in panel
     assert f"Last good: {home_app.when(good_at)}" in panel
     assert re.search(r'<p class="fix">Fix: \S', panel)
-    assert home_app.DOCS_GAP in panel
     # Another live panel (Compliance, Task 2.3) shows its own light's check time, which
     # every round moves on; the rest of it must not change.
     checked = re.compile(r"Checked: [^<]*")
@@ -140,7 +138,7 @@ def test_docs_panel_never_shows_stale_as_live(home):
     run_round(collector)
     good_at = clock.t
     clock.t += 31
-    panel = panels(client.get("/").text)["docs"]
+    panel = panels(client.get("/docs").text)["docs"]
     assert '<span class="word" data-state="stale">Stale</span>' in panel
     assert "Healthy" not in panel and OK not in panel
     assert f"Last good: {home_app.when(good_at)}" in panel
@@ -148,9 +146,8 @@ def test_docs_panel_never_shows_stale_as_live(home):
 
 def test_docs_panel_reads_checking_before_the_first_result(home):
     client, _, _, _ = home
-    panel = panels(client.get("/").text)["docs"]
+    panel = panels(client.get("/docs").text)["docs"]
     assert '<span class="word" data-state="checking">Checking</span>' in panel
-    assert home_app.DOCS_GAP in panel
 
 
 def test_docs_panel_escapes_the_reason(home):
@@ -158,7 +155,7 @@ def test_docs_panel_escapes_the_reason(home):
     fakes["docs-portal"].answer = answer(
         Result("red", 'docs-portal: <img src=x onerror="y"> & co'))
     run_round(collector)
-    panel = panels(client.get("/").text)["docs"]
+    panel = panels(client.get("/docs").text)["docs"]
     assert "<img" not in panel
     assert "docs-portal: &lt;img src=x onerror=&#34;y&#34;&gt; &amp; co" in panel
 

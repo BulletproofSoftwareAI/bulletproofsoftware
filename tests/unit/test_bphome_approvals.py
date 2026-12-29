@@ -117,13 +117,12 @@ def test_pending_request_listed(box, dirs, site):
     assert [r.id for r in listed] == [RID]
     assert listed[0].request_sha256 == hashlib.sha256(data).hexdigest()
     assert listed[0].summary == "Gmail send to a@example.com: Quarterly report"
-    # On the overview's "Needs you" panel and on the approvals view, with Approve and Deny
-    # only on the view.
+    # The overview counts it; the approvals view lists it, with Approve and Deny.
     client = site[0]
     overview = client.get("/").text
-    panel = re.search(r'data-panel="needs-you">(.*?)</section>', overview, re.S).group(1)
-    assert f'<li data-id="{RID}">' in panel and "Quarterly report" in panel
-    assert "<form" not in panel and '<div class="empty" data-approvals-none hidden>' in panel
+    row = re.search(r'<a class="tool" href="/approvals".*?</a>', overview, re.S).group(0)
+    assert 'data-led="hold"' in row and "<b>1</b><span>waiting on you</span>" in row
+    assert "Quarterly report" not in overview and "decide" not in overview
     view = client.get("/approvals").text
     assert f'<li data-id="{RID}">' in view
     assert f'<input type="hidden" name="id" value="{RID}">' in view

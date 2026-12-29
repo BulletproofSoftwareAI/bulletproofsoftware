@@ -1,8 +1,8 @@
 {# The Memory panel (Task 2.2, M11): counts, kinds and titles from memory's dashboard, or
    truthfully why none are shown. Titles and labels are untrusted text: autoescaped, never a
    link, class or request. #}
-<section class="panel {{ span }}" data-panel="memory" data-state="{{ mem.state }}">
-<header><span class="dot" data-state="{{ mem.dot }}" aria-hidden="true"></span><h2>{{ heading }}</h2><a class="open" href="{{ opens['memory'] }}" aria-label="Open {{ heading }}">Open</a></header>
+<section class="panel" data-panel="memory" data-state="{{ mem.state }}">
+<header><span class="dot" data-state="{{ mem.dot }}" aria-hidden="true"></span><h2>In short</h2></header>
 <p class="mem-state"><span class="word" data-state="{{ mem.state }}">{{ mem.word }}</span></p>
 {% if mem.state == "live" %}
 <p class="counts">{{ mem.totals|join(" · ") }}</p>
@@ -34,6 +34,7 @@
 {% endif %}
 {% elif mem.state == "absent" %}
 <p><span class="add">{{ mem.add.lead }} <code>{{ mem.add.command }}</code></span></p>
+{% elif mem.state == "none" %}
 {% elif mem.state in ("down", "stale") %}
 <p>{{ mem.line }}</p>
 <p class="cap">Last good answer: {{ mem.last_good }}</p>

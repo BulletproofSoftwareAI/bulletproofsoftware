@@ -135,8 +135,8 @@ class Panel:
         assert asyncio.run(self.source.fn()) == {}
 
     def html(self) -> str:
-        page = self.client.get("/").text
-        m = re.search(r'<section class="panel [a-z0-9]+" data-panel="memory".*?</section>', page, re.S)
+        page = self.client.get("/memory").text
+        m = re.search(r'<section class="panel" data-panel="memory".*?</section>', page, re.S)
         assert m, page
         return m.group(0)
 
@@ -181,7 +181,7 @@ def test_live_counts_tiers_recent_kinds_and_decision_titles(panel):
                      "decision · bps · 2026-11-13", "fact · bps · 2026-11-12",
                      "decision · bps · 2026-11-11"]
     for never in ("MEMORY-CONTENT", "DECISION-TEXT", "TOP-ACCESSED-CONTENT", TOKEN):
-        assert never not in panel.client.get("/").text, never
+        assert never not in panel.client.get("/memory").text, never
     # Exactly the three GETs, each with the read token as a Bearer header.
     assert sorted(FakeDashboard.seen) == sorted(
         ("GET", p, f"Bearer {TOKEN}") for p in memory.PATHS)
@@ -320,7 +320,7 @@ def test_an_answer_that_holds_the_home_app_s_credential_is_refused_whole(panel, 
     leaky["decisions"][6]["title"] = f"see {TOKEN}"
     answers["/api/decisions"] = (200, leaky)
     panel.ask()
-    page = panel.client.get("/").text
+    page = panel.client.get("/memory").text
     html = panel.html()
     assert state_of(html) == "down"
     assert said("The memory dashboard's answer to GET /api/decisions held a credential; it was "
@@ -396,8 +396,8 @@ def test_without_a_cache_the_panel_says_not_read(secrets_dir, tmp_path):
     app = home_app.create_app(Collector([], store, clock=clock), clock=clock,
                               start_collector=False, gate=open_gate(tmp_path),
                               hasher=cheap_hasher())
-    page = signed_in(app, clock).get("/").text
-    assert 'data-panel="memory"' in page, "not the overview"
+    page = signed_in(app, clock).get("/memory").text
+    assert 'data-panel="memory"' in page, "not the memory page"
     m = re.search(r'data-panel="memory".*?</section>', page, re.S)
     # Memory is part of this build (W12, 2026-11-23): an app without its reader says that
     # it does not read it, never that it is not installed.

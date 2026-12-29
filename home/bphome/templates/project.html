@@ -133,7 +133,7 @@
 {% elif band.state == "run" %}
 <div class="empty"><span class="word" data-state="empty">Nothing open</span><p>The run lists no open decisions.</p></div>
 {% else %}
-<div class="empty"><span class="word" data-state="none">{{ "No run" if band.state == "empty" else "Not known" }}</span><p>The open decisions of the current run appear here with the run.</p></div>
+<div class="empty"><span class="word" data-state="none">{{ "No run" if band.state == "empty" else "Not known" }}</span><p>{{ "Start a project in the Terminal: the decisions it asks you for are listed here." if band.state == "empty" else "The run could not be read, so its decisions are not known." }}</p></div>
 {% endif %}
 {% if view.decisions and "decisions" in view.unread %}<p class="cap">Some decisions could not be read, so this list is not complete.</p>{% endif %}
 {% if view.decisions_more %}<p class="cap">The state file records {{ view.decisions_more }} more decisions than shown.</p>{% endif %}

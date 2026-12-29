@@ -298,7 +298,7 @@ def memory_source(store, cache: MemoryCache, clock=time.time, host: str = HOST,
 
 
 def plural(n: int, one: str, many: str) -> str:
-    return f"{n} {one if n == 1 else many}"
+    return f"{n:,} {one if n == 1 else many}"
 
 
 def panel_view(cache: MemoryCache, now: float, when) -> dict:
@@ -318,7 +318,7 @@ def panel_view(cache: MemoryCache, now: float, when) -> dict:
                 "last_good": when(cache.fetched_at), "fix": cache.fix or DOWN_FIX}
     s, r, d = cache.view["stats"], cache.view["recent"], cache.view["decisions"]
     totals = [f"Total {UNREAD}" if s["total"] is None else plural(s["total"], "memory", "memories"),
-              f"Added today {UNREAD}" if s["today"] is None else f"{s['today']} added today",
+              f"Added today {UNREAD}" if s["today"] is None else f"{s['today']:,} added today",
               f"Conflicts {UNREAD}" if s["conflicts"] is None
               else plural(s["conflicts"], "conflict", "conflicts")]
     return {**base, "state": "live", "word": "Live", "dot": "green",

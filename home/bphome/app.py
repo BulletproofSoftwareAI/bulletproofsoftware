@@ -1,4 +1,4 @@
-"""The home app: the overview at /, the System view, the navigation views, /healthz
+"""The home app: the overview at /, each tool's pages, the stack's pages, /healthz
 and /healthz/home (plan Revision 6, calls 6, 9, 11, 18 and 22; Milestone 3, slice S1), the
 setup-only gate of Task 3.1 (/setup, /auth/check and /auth/ready; gate.py), since Task 3.2
 sign-in (/login and /logout, and a session for every page) and since Task 3.3 the setup
@@ -10,19 +10,20 @@ off after 3 s (codehardener_scans.py). A
 light with no result yet reads "Checking"; a result older than 30 s reads "Stale"
 with its last-good time, never its old word. The current-project band (Task 1.8)
 renders the project-state exporter's summary from the same cache, under the same
-30 s rule (project.py), and so does the System view's task-outcomes panel from
-metrics-engine (outcomes.py, Task 2.5). The Documentation panel (Task 2.10) shows
-docs-portal's light from the same cache. The Code hardener view and panel show Code
+30 s rule (project.py), and so does the task-outcomes panel on /system from
+metrics-engine (outcomes.py, Task 2.5). The Code hardener view shows Code
 Hardener's own summary, or that it is not installed or not reachable, from the same cache
-(codehardener.py; the owner's ruling, 2026-11-30). The AgentXDR panel shows AgentXDR's own
+(codehardener.py; the owner's ruling, 2026-11-30). /agentxdr shows AgentXDR's own
 health document, or that it is not installed or not reachable, from the same cache
 (agentxdr.py, C5.3). The /memory, /compliance and /docs views frame
-each component's own pages (W12, FRAMES and templates/frame.html), or, when the component's
+each component's own pages (W12, FRAMES and templates/frame.html), with what this app itself
+knows of the component above them, or, when the component's
 tool is not installed (FRAME_LIGHTS), say so with the one command that adds it and frame
-nothing. The Economics view and panel show the cost events metrics-engine recorded and the
-current run's own figures (economics.py), and the activity feed, on the overview and the
-System view, the records this app reads (activity.py); what is not measured or not connected
-says so. No page shows sample data. Every route answers GET and HEAD
+nothing. /authorization shows the broker's light and leads to its console. The Economics view
+shows the cost events metrics-engine recorded and the current run's own figures
+(economics.py), and /activity the records this app reads (activity.py); what is not measured
+or not connected says so. The overview is one row for each tool, made from those same views
+(tools.py, which also holds the menu and the tabs). No page shows sample data. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly the paths of
 gate.FORM_PATHS take a form post. Pages carry no inline script and no style of their own, and
 every value from a source is escaped by Jinja2's autoescape.
@@ -39,7 +40,7 @@ requirements of the PRD it is linked to. /design/image gives one stored image, n
 user's Ollama is outside it and is not counted: health.py, Task 3.5). It is open
 (Caddy relays it without asking, and the gate lets it through before setup), so it is one
 line: how many lights are healthy and the names of those that are not. The reasons are on
-the System page, behind the gate (Milestone 3 spec, open call 10).
+/system, behind the gate (Milestone 3 spec, open call 10).
 /healthz/home is this container's own health: the home app answers and its collector
 started a round within the last 30 s. Since Milestone 3 (slice S1) the app runs in its
 own container, bphome, behind stack-gateway; that container's check (data/check) and
@@ -144,6 +145,7 @@ from .projectstatus import ProjectHistory, approval_log, status_page
 from .ratelimit import RateLimit
 from .sessions import Sessions
 from .store import AlreadySetUp, Store, StoreError
+from .tools import LEDS, MENU, NAV, WIDE, line_at, overview_rows, stack_row, tool_at
 
 STALE_AFTER_S = 30
 # The lights whose version is the program's own, not the release of the suite's image.
@@ -200,14 +202,6 @@ DESIGN_IMAGE_PATH = "/design/image"
 IMAGE_CSP = "default-src 'none'; frame-ancestors 'none'; sandbox"
 PAGE_CSP = {TERMINAL_PATH: TERMINAL_CSP, DESIGN_IMAGE_PATH: IMAGE_CSP}
 
-NAV: tuple[tuple[str, str], ...] = (
-    ("/", "Overview"), ("/project", "Project"), ("/memory", "Memory"),
-    ("/codehardener", "Code hardener"), ("/compliance", "Compliance"), ("/docs", "Documentation"),
-    ("/prd", "PRD"), ("/design", "Design"), ("/economics", "Economics"),
-    ("/approvals", "Approvals"), ("/terminal", "Terminal"),
-    ("/system", "System"),
-)
-
 # The full views inside this frame (the owner's ruling W12, 2026-11-23): each component's
 # own pages from its front-door route (the Caddyfile's step 7), on this origin. The exact
 # paths stay this app's; the frame loads the prefix with its trailing slash (memory's
@@ -220,65 +214,40 @@ FRAME_LIGHTS = {"/memory": MEMORY_LIGHT, "/compliance": "compliance", "/docs": "
 # The Economics view: recorded token use and its API-equivalent value (economics.py).
 ECONOMICS_PATH = "/economics"
 # The Code hardener view (the owner's ruling, 2026-11-30): Code Hardener's own summary, read by
-# codehardener.py; its overview panel is templates/codehardener_panel.html.
+# codehardener.py.
 CODEHARDENER_PATH = "/codehardener"
+# AgentXDR's own health (agentxdr.py, C5.3): its alerts need a reader token this app does not
+# hold.
+AGENTXDR_PATH = "/agentxdr"
+AUTHORIZATION_PATH = "/authorization"
+ACTIVITY_PATH = "/activity"
 
-# The overview's panels other than System: (key, heading, word, what appears here, grid
-# span). The spans are the mockup's 12-column layout; since C5.3 the third and fourth rows
-# are three c4 panels each, AgentXDR beside Code hardener.
-# The Memory panel of an app made without memory's reader (tests; serve() always passes one).
+# The Memory page of an app made without memory's reader (tests; serve() always passes one).
 MEMORY_UNREAD = "Not read by this page"
-# A live panel (Task 2.10) shows its service's light from the same cache, in full, with
-# no word of its own: the Documentation panel shows docs-portal's own check (its token
-# gate and its listing of /work). The portal offers no list of documents or search
-# to this page, so the panel says where those will appear and shows no sample data.
-# The Compliance panel (Task 2.3) shows bpcd's own check (the ledger, the summary gate,
-# timestamping off); the controls and gates come from bpcd's read-only summary, which this
-# app holds no token for in this build, so it says where they will appear.
-# The Agent authorization panel (the owner's decision DEC-17, option (a), 2026-12-17) shows the
-# broker's own check (its node id, its token gate, the ledger verified); its Open link is the
-# broker's console behind the front door (the Caddyfile's /authz/console/), read-only, signed
-# into with the broker's own token, so this app holds no broker token and reads no feed.
-LIVE_PANELS = {"docs": "docs-portal", "compliance": "compliance", "authz": "authz-broker"}
-AUTHZ_GAP = ("Open shows the broker's console, read-only: sign in there with the broker's "
+# A service panel shows its service's light from the same cache, in full, then a line
+# of help when the service needs one: above the framed pages of Documentation (docs-portal's own check: its token
+# gate and its listing of /work) and of Compliance (bpcd's own check: the ledger, the summary
+# gate, timestamping off), and on Agent authorization (the owner's decision DEC-17, option (a),
+# 2026-12-17: the broker's own check, its node id, its token gate, the ledger verified).
+AUTHZ_GAP = ("The console is the broker's own, read-only: sign in there with the broker's "
              "read-only console token (auditor), printed by docker compose exec -T "
              "authz-broker /opt/bp/lib/secret authz-broker console-token. Every change stays "
              "on authz-broker-admin in the broker's container.")
-DOCS_GAP = ("Recently changed documents and search appear here once the documentation "
-            "portal can hand them to this page.")
-COMPLIANCE_GAP = ("Controls with current evidence and open gates appear here once the front "
-                  "door can read compliance's summary.")
-PANELS = (
-    # Task 5.2: the governance approvals that wait, listed live (approvals_list.html).
-    ("needs-you", "Needs you", "Nothing waits on you",
-     "A governance approval appears here as soon as the workspace asks for one, and stays "
-     "until it is answered or expires.", "c5"),
-    ("activity", "Activity", None, "What the parts of BPS.ai did, newest first.", "c7"),
-    ("memory", "Memory", MEMORY_UNREAD,
-     "Totals, today's additions and recent decisions appear here once this page can read "
-     "memory's dashboard.", "c4"),
-    ("codehardener", "Code hardener", None,
-     "The quality score and the open findings by severity, from Code hardener.", "c4"),
-    # C5.3: AgentXDR's own health, beside Code hardener (agentxdr_panel.html). It has no view
-    # of its own: its alerts need a reader token this app does not hold.
-    ("agentxdr", "AgentXDR", None,
-     "AgentXDR's version, mode and the state of each of its checks, from AgentXDR.", "c4"),
-    ("compliance", "Compliance", None, COMPLIANCE_GAP, "c4"),
-    ("docs", "Documentation", None, DOCS_GAP, "c4"),
-    ("authz", "Agent authorization", None, AUTHZ_GAP, "c4"),
-    ("economics", "Economics", None,
-     "Recorded token use and its API-equivalent value, from metrics-engine.", "c4"),
-)
+SERVICE_PANELS = {"/docs": ("docs", "docs-portal", None),
+                  "/compliance": ("compliance", "compliance", None),
+                  AUTHORIZATION_PATH: ("authz", "authz-broker", AUTHZ_GAP)}
+# The broker's console behind the front door (the Caddyfile's /authz/console/), signed into with
+# the broker's own token, so this app holds no broker token and reads no feed. It is not this
+# app's page and refuses to be framed (frame-ancestors 'none'), so it opens on its own.
+AUTHZ_CONSOLE = "/authz/console/"
+# Task 5.2: the governance approvals that wait, listed live (approvals_list.html).
+APPROVALS_NONE = ("Nothing waits on you",
+                  "A governance approval appears here as soon as the workspace asks for one, and "
+                  "stays until it is answered or expires.")
 # The band without a run (Task 1.8): what makes one appear. The line names the file the
 # conductor writes, which a run started in the Terminal creates.
 BAND_EMPTY = ("No project yet. A conductor run appears here as soon as a project folder in "
               "the workspace holds its conductor-state.json.")
-# Where each overview panel's full view opens (a link, not an action). The broker's console
-# is the one that is not this app's page: it is served by the broker through the front door
-# and refuses to be framed (frame-ancestors 'none'), so it opens on its own.
-OPENS = {"needs-you": "/approvals", "memory": "/memory", "codehardener": "/codehardener",
-         "compliance": "/compliance", "docs": "/docs", "economics": "/economics",
-         "system": "/system", "activity": "/system#activity", "authz": "/authz/console/"}
 
 # This container's own health, asked on loopback by data/check and through the relay by
 # the gateway's probe; never sent here by Caddy.
@@ -292,7 +261,7 @@ PRD_OLD_FORM = ("You signed in again after this form was opened, so nothing was 
                 "text through and save it again: your text is still here.")
 PRD_NOT_SAVED = ("The home app cannot write its data directory. Nothing was changed. Run docker "
                  "compose logs bphome.")
-# Task 5.2: the approvals view, and the list it and the overview keep live: server-sent
+# Task 5.2: the approvals view's list and the overview's count are kept live: server-sent
 # events. A browser's EventSource asks with "Accept: text/event-stream" and gets the list,
 # then each change, for at most STREAM_SECONDS (the gateway's relay drops a connection
 # that sends nothing for 300 s one way; EventSource opens a new one after RETRY_MS); any
@@ -394,6 +363,9 @@ IDENTITY_KEY_UNAVAILABLE = "compliance's identity key cannot be read\n"
 _TEMPLATES = jinja2.Environment(
     loader=jinja2.FileSystemLoader(Path(__file__).with_name("templates")),
     autoescape=True, undefined=jinja2.StrictUndefined, trim_blocks=True, lstrip_blocks=True)
+# The menu, and a page's tool with its tabs: the same on every page (tools.py).
+_TEMPLATES.globals.update(menu=MENU, tool_at=tool_at, line_at=line_at, wide=WIDE,
+                          stack_row=stack_row)
 
 
 def when(t: float | None) -> str:
@@ -802,6 +774,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return codehardener_view(collector.entries.get(CODEHARDENER_LIGHT), codehardener, clock(),
                                  when)
 
+    def agentxdr_now() -> dict:
+        return agentxdr_view(collector.entries.get(AGENTXDR_LIGHT), agentxdr, clock(), when)
+
     async def feed_now(waiting) -> dict:
         """The activity feed, from files and caches only (activity.py)."""
         mem = memory_now() or {"state": "down", "word": MEMORY_UNREAD, "line": "It has no reader.",
@@ -817,14 +792,16 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route("/")
     async def overview(request: Request) -> HTMLResponse:
-        # A tool that is not installed: its panel says so and how to add it, never red.
-        ax = agentxdr_view(collector.entries.get(AGENTXDR_LIGHT), agentxdr, clock(), when)
+        # A tool that is not installed: its row says so and its page how to add it, never red.
         waiting = await asyncio.to_thread(approvals.pending)
-        return page("overview.html", "/", "Overview", request=request, panels=PANELS,
-                    opens=OPENS, band=band_now(), band_empty=BAND_EMPTY, live=LIVE_PANELS,
-                    mem=memory_now(), ch=codehardener_now(), ax=ax, waiting=waiting,
-                    decide_token=None, cost=cost_now(), feed=await feed_now(waiting),
-                    feed_short=activity.MAX_SHORT)
+        mem, shown = memory_now(), view(collector, clock())
+        rows = overview_rows(
+            band=band_now(), mem=mem, unread=MEMORY_UNREAD, ax=agentxdr_now(),
+            memories=memory.view["stats"]["total"] if mem and mem["state"] == "live" else None,
+            lights={light["name"]: light for light in shown}, ch=codehardener_now(),
+            cost=cost_now(), waiting=len(waiting))
+        return page("overview.html", "/", "Overview", request=request, heading="Tools",
+                    rows=rows, leds=LEDS)
 
     async def approvals_page(request: Request, message: str | None = None,
                              status: int = 200) -> HTMLResponse:
@@ -833,7 +810,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         session = access.session(request.scope)
         waiting = await asyncio.to_thread(approvals.pending)
         return page("approvals.html", APPROVALS_PATH, APPROVALS_TITLE, status=status,
-                    request=request, panels=PANELS, waiting=waiting, message=message,
+                    request=request, nothing=APPROVALS_NONE, waiting=waiting, message=message,
                     decide_token=csrf.token(key, session[0]) if session else None)
 
     @route(APPROVALS_PATH)
@@ -924,9 +901,25 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         panel = (absent_panel(collector, OUTCOMES_LIGHT, clock(), note=None, checked=None)
                  or panel_view(collector.entries.get(OUTCOMES_KEY),
                                collector.entries.get(OUTCOMES_LIGHT), outcomes, clock(), when))
+        return page("system.html", "/system", dict(NAV)["/system"], request=request,
+                    outcomes=panel)
+
+    @route(ACTIVITY_PATH)
+    async def activity_page(request: Request) -> HTMLResponse:
         waiting = await asyncio.to_thread(approvals.pending)
-        return page("system.html", "/system", "System", request=request, outcomes=panel,
+        return page("activity.html", ACTIVITY_PATH, dict(NAV)[ACTIVITY_PATH], request=request,
                     feed=await feed_now(waiting))
+
+    @route(AGENTXDR_PATH)
+    async def agentxdr_page(request: Request) -> HTMLResponse:
+        return page("agentxdr.html", AGENTXDR_PATH, dict(NAV)[AGENTXDR_PATH], request=request,
+                    ax=agentxdr_now())
+
+    @route(AUTHORIZATION_PATH)
+    async def authorization_page(request: Request) -> HTMLResponse:
+        return page("authorization.html", AUTHORIZATION_PATH, dict(NAV)[AUTHORIZATION_PATH],
+                    request=request, service=SERVICE_PANELS[AUTHORIZATION_PATH],
+                    console=AUTHZ_CONSOLE)
 
     @route(ECONOMICS_PATH)
     async def economics_page(request: Request) -> HTMLResponse:
@@ -938,7 +931,10 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         async def framed(request: Request) -> HTMLResponse:
             absent = absent_panel(collector, FRAME_LIGHTS[path], clock())
             return page("frame.html", path, label, request=request, src=FRAMES[path],
-                        absent=absent)
+                        absent=absent, service=SERVICE_PANELS.get(path),
+                        mem=(memory_now() or {"state": "none", "dot": "none",
+                                              "word": MEMORY_UNREAD, "notes": ()})
+                        if path == "/memory" else None)
         framed.__name__ = f"frame_{label.lower().replace(' ', '_')}"
         return framed
 
@@ -1021,7 +1017,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return Response(status_code=303, headers={"location": ch_scans.address(made)})
 
     # The Project view (the owner's ruling W12, 2026-11-23): the current run in full, from
-    # the same cache as the overview's band (the exporter's summary, never /work): the band
+    # the same cache as the overview's row (the exporter's summary, never /work): the band
     # itself, then the project's status (projectstatus.status_page has the data,
     # projectpage.page_view what is drawn of it). Untrusted text throughout. The query only
     # chooses among the lists' known filters.

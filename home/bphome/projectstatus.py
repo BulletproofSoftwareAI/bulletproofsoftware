@@ -758,7 +758,7 @@ def waits_of(rows: list[dict], decisions: list[dict], approvals: list, by_hours:
                       blocking=d["blocking"]) for d in opened]
     for request in approvals:
         at = approval_time(request.created)
-        questions.append(item("you", "approval", request.tool, None if at is None else int(at),
+        questions.append(item("you", "approval", request.plain, None if at is None else int(at),
                               request.summary, id=request.id))
     you = [q for q in questions if q["who"] == "you"] + you
     other = [q for q in questions if q["who"] == "other"] + other

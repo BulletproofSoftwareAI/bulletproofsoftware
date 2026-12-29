@@ -154,7 +154,7 @@ def seed_long_run(stack) -> None:
 
 def wait_band_run(stack, timeout_s: float = 60) -> None:
     deadline = time.monotonic() + timeout_s
-    while 'data-panel="project" data-state="run"' not in stack.http("/")[1]:
+    while 'data-panel="project" data-state="run"' not in stack.http("/project")[1]:
         if time.monotonic() >= deadline:
             raise HarnessError(f"the band shows no run within {timeout_s}s")
         time.sleep(2)
@@ -199,12 +199,13 @@ def test_the_page_in_a_browser(stack):
     check_use(out["use"])
 
     for key, lights in out["words"].items():
-        if not (key.startswith("/system") or key.startswith("/ ") or key == "/"):
+        if not key.startswith("/system"):
             assert lights == [], key
             continue
-        # Every light the home app defines, in its order (plan Revision 8: one per
-        # long-running container, plus first-start), so a new light needs no edit here.
-        assert [light[0] for light in lights] == LIGHT_NAMES, (key, lights)
+        # Every light the home app defines (plan Revision 8: one per long-running container,
+        # plus first-start), so a new light needs no edit here. Problems stand first, so the
+        # order is the state's; the probe opened the two folds.
+        assert sorted(light[0] for light in lights) == sorted(LIGHT_NAMES), (key, lights)
         for name, state, word, visible in lights:
             assert word == WORDS[state] and visible, (key, name, state, word, visible)
 
@@ -219,7 +220,7 @@ def test_the_page_in_a_browser(stack):
     assert band["right"] <= band["inner"] == 400, band
     assert band["stamps"] == 24, band
 
-    check_nav_cue(out["nav"])
+    check_nav(out["nav"])
 
     assert {"IBM Plex Sans 400", "IBM Plex Sans 600", "IBM Plex Sans Condensed 600"} <= \
         set(out["fonts"]), out["fonts"]
@@ -292,37 +293,28 @@ def inside(box, bar, start: float, end: float) -> bool:
             and box[2] >= bar[2] - 0.5 and box[3] <= bar[3] + 0.5)
 
 
-def check_nav_cue(nav: dict) -> None:
-    """The navigation's cue (owner's ruling 2026-11-15, with Task 1.8). At 1440 px nothing
-    is hidden and nothing is marked. At 400 px, in both themes: the edge where entries are
-    hidden fades; Tab reaches every entry in order, each fully visible with its outline,
-    clear of any fade; the last one (System) ends the scroll, so only the start fades; the
-    page itself never scrolls sideways; and a page whose own entry is hidden at first
-    (/system) loads with it in view."""
+def check_nav(nav: dict) -> None:
+    """At 1440 px the menu is a column with nothing hidden. At 400 px, in both themes, there is
+    no menu: the overview is the way to each tool and every tool leads back to it. A tool's
+    tabs are all reached by Tab, in order, each fully visible with its outline; the page's own
+    tab is marked and in view; the page itself never scrolls sideways."""
     desktop = nav["desktop"]
-    assert not desktop["hidden"] and desktop["more"] == "" and desktop["mask"] == "none", desktop
+    assert desktop["shown"] and not desktop["hidden"] and desktop["more"] == "", desktop
     for scheme in ("light", "dark"):
         walk = nav[scheme]
+        assert not walk["menu"]["shown"], (scheme, walk["menu"])
+        assert walk["back"] == "/", (scheme, walk)
         before = walk["before"]
-        assert before["hidden"] and before["more"] == "end", (scheme, before)
-        assert before["mask"].startswith("linear-gradient(to right") and before["fade"] >= 16, \
-            (scheme, before)
+        assert not before["hidden"] and before["more"] == "", (scheme, before)
         steps = walk["steps"]
-        assert [s["text"] for s in steps] == before["labels"], (scheme, steps)
-        assert before["labels"][-1] == "System", before["labels"]
+        assert [s["text"] for s in steps] == before["labels"] == ["Services", "Terminal",
+                                                                  "Activity"], (scheme, steps)
         for step in steps:
-            bar = step["nav"]
-            start = bar["fade"] if "start" in bar["more"].split() else 0
-            end = bar["fade"] if "end" in bar["more"].split() else 0
             assert step["outline"] == ["solid", "2px"], (scheme, step)
-            assert inside(step["box"], bar["box"], start, end), (scheme, step)
-        last = steps[-1]["nav"]
-        assert last["more"] == "start" and last["mask"].startswith("linear-gradient(to left"), \
-            (scheme, last)
+            assert inside(step["box"], [0, 400, 0, 860], 0, 0), (scheme, step)
         here = walk["current"]
-        bar = here["nav"]
-        assert here["text"] == "System" and bar["more"] == "start", (scheme, here)
-        assert inside(here["box"], bar["box"], bar["fade"], 0), (scheme, here)
+        assert here["text"] == "Services" and inside(here["box"], before["box"], 0, 0), \
+            (scheme, here)
         doc_width, body_width, inner, scroll_x = walk["sideways"]
         assert inner == 400 and doc_width <= 400 and body_width <= 400 and scroll_x == 0, \
             (scheme, walk["sideways"])

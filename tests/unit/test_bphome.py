@@ -320,8 +320,6 @@ def test_every_service_has_a_light(home):
         assert spec.source == spec.name, spec
     client, collector, _, _ = home
     run_round(collector)
-    page = client.get("/")
-    assert set(lights_of(page.text)) == set(NAMES)
     assert set(lights_of(client.get("/system").text)) == set(NAMES)
 
 
@@ -330,7 +328,7 @@ def test_every_service_has_a_light(home):
 
 def test_checking_before_the_first_result(home):
     client, _, _, _ = home
-    lights = lights_of(client.get("/").text)
+    lights = lights_of(client.get("/system").text)
     assert {v["state"] for v in lights.values()} == {"checking"}
     assert {v["word"] for v in lights.values()} == {"Checking"}
     page = client.get("/").text
@@ -342,10 +340,10 @@ def test_no_stale_as_live(home):
     client, collector, clock, _ = home
     run_round(collector)
     good_at = clock.t
-    lights = lights_of(client.get("/").text)
+    lights = lights_of(client.get("/system").text)
     assert {v["word"] for v in lights.values()} == {"Healthy"}
     clock.t += 30
-    assert lights_of(client.get("/").text)["valkey"]["word"] == "Healthy"
+    assert lights_of(client.get("/system").text)["valkey"]["word"] == "Healthy"
     clock.t += 1
     page = client.get("/").text
     lights = lights_of(page)
@@ -365,13 +363,13 @@ def test_last_good_time_survives_a_failure_then_goes_stale(home):
     clock.t += 10
     fakes["valkey"].answer = ConnectionRefusedError(111, "Connection refused")
     run_round(collector)
-    light = lights_of(client.get("/").text)["valkey"]
+    light = lights_of(client.get("/system").text)["valkey"]
     assert (light["state"], light["word"]) == ("red", "Down")
     assert light["reason"] == "valkey: not reachable: connection refused"
     assert f"Last good: {home_app.when(good_at)}" in light["body"]
     assert "Fix: " in light["body"]
     clock.t += 31
-    light = lights_of(client.get("/").text)["valkey"]
+    light = lights_of(client.get("/system").text)["valkey"]
     assert light["word"] == "Stale" and f"Last good: {home_app.when(good_at)}" in light["body"]
 
 
@@ -380,7 +378,7 @@ def test_panel_isolated_when_source_down(home):
     line; the others are unchanged; the page answers in under 2 s while a source hangs."""
     client, collector, clock, fakes = home
     run_round(collector)
-    before = lights_of(client.get("/").text)
+    before = lights_of(client.get("/system").text)
     good_at = clock.t
     for key, fake in fakes.items():
         clock.t += 10
@@ -389,7 +387,7 @@ def test_panel_isolated_when_source_down(home):
         if key == "event-router":
             fake.answer = socket.gaierror(-2, "Name does not resolve")
         run_round(collector)
-        lights = lights_of(client.get("/").text)
+        lights = lights_of(client.get("/system").text)
         for name in fake.lights:
             if name == BAND_ENTRY:
                 # The band's own source (M4 slice S8) is no light: with it down the band
@@ -421,14 +419,14 @@ def test_panel_isolated_when_source_down(home):
     worker.start()
     try:
         began = time.monotonic()
-        page = client.get("/")
-        assert page.status_code == 200
+        assert client.get("/").status_code == 200
+        page = client.get("/system")
         assert time.monotonic() - began < 2
         assert lights_of(page.text)["valkey"]["word"] == "Healthy"
     finally:
         worker.join(timeout=10)
     assert not worker.is_alive()
-    light = lights_of(client.get("/").text)["qdrant"]
+    light = lights_of(client.get("/system").text)["qdrant"]
     assert (light["word"], light["reason"]) == ("Down", "qdrant: no answer within 4 s")
 
 
@@ -436,12 +434,12 @@ def test_a_source_that_omits_a_light_marks_it_red(home):
     client, collector, _, fakes = home
     fakes["event-router"].answer = {}
     run_round(collector)
-    light = lights_of(client.get("/").text)["event-router"]
+    light = lights_of(client.get("/system").text)["event-router"]
     assert light["word"] == "Down"
     assert light["reason"] == "event-router: the source event-router reported nothing for it"
     fakes["event-router"].answer = {"event-router": Result("purple", "event-router: ok")}
     run_round(collector)
-    lights = lights_of(client.get("/").text)
+    lights = lights_of(client.get("/system").text)
     assert (lights["event-router"]["word"], lights["event-router"]["reason"]) == (
         "Down", "event-router: the source event-router reported an unknown state")
     assert lights["valkey"]["word"] == "Healthy"
@@ -464,7 +462,7 @@ def test_lights_outside_the_stack_do_not_set_the_bar(home):
         page = client.get("/").text
         assert f"{len(STACK)} of {len(STACK)} healthy" in page, state
         assert '<p class="health" data-state="green">' in page, state
-        assert lights_of(page)["codehardener"]["state"] == state
+        assert lights_of(client.get("/system").text)["codehardener"]["state"] == state
 
 
 def test_amber_reads_degraded(home):
@@ -472,7 +470,7 @@ def test_amber_reads_degraded(home):
     fakes["valkey"].answer = {"valkey": Result("amber", "valkey: degraded: slow")}
     run_round(collector)
     page = client.get("/").text
-    assert lights_of(page)["valkey"]["word"] == "Degraded"
+    assert lights_of(client.get("/system").text)["valkey"]["word"] == "Degraded"
     assert f"{len(STACK) - 1} of {len(STACK)} healthy" in page   # valkey amber
 
 
@@ -735,87 +733,65 @@ def test_pages_have_no_inline_script_style_form_or_action(home):
                 "referrerpolicy=\"same-origin\">"], path
         # The PRD and the Design page speak of a document's versions, and System of the services'.
         assert "version" not in lower or path in ("/system", home_app.PRD_PATH,
-                                                  home_app.DESIGN_PATH), path
+                                                  home_app.DESIGN_PATH, home_app.AGENTXDR_PATH), path
         assert "<!doctype html>" in lower and '<html lang="en">' in lower
-        # Every navigation entry is a link to its own path on this origin.
-        for nav_path, label in home_app.NAV:
-            assert f'<a href="{nav_path}"' in html, (path, nav_path)
-            assert f">{label}</a>" in html
+        # The menu has one link for each tool; a tool's own pages are its tabs, on them only.
+        menu = re.search(r'<nav class="nav" aria-label="Main">.*?</nav>', html, re.S).group(0)
+        assert re.findall(r'<a href="([^"]+)"[^>]*>([^<]+)</a>', menu) == [
+            (tool.path, tool.label) for group in home_app.MENU for tool in group], path
+        tabs = re.search(r'<nav class="tabs".*?</nav>', html, re.S)
+        pages = home_app.tool_at(path).pages
+        assert (tabs is not None) == (len(pages) > 1), path
+        if tabs:
+            assert re.findall(r'<a href="([^"]+)"[^>]*>([^<]+)</a>', tabs.group(0)) == [
+                (page.path, page.label) for page in pages], path
+            assert tabs.group(0).count('aria-current="page"') == 1
 
 
-def test_every_other_panel_tells_the_truth(home):
-    """Revision 6, call 18: no view says "not installed"; the band (Task 1.8) says no run is
-    in /work; no panel holds sample data. Code hardener is live (the owner's ruling,
-    2026-11-30; tests/unit/test_bphome_codehardener.py): before its summary is read it says
-    so."""
+def test_every_page_tells_the_truth(home):
+    """Revision 6, call 18: no view says "not installed"; with nothing read or recorded yet
+    each page says so, and no page holds sample data (each tool's own test file has the
+    rest)."""
     client, collector, _, _ = home
     run_round(collector)
-    page = client.get("/").text
-    panels = dict(re.findall(r'<section class="panel(?: [a-z0-9 -]+)?" data-panel="([a-z-]+)"'
-                             r'[^>]*>(.*?)</section>', page, re.S))
-    assert set(panels) == {"project", "needs-you", "activity", "memory", "codehardener",
-                           "agentxdr", "compliance", "docs", "authz", "economics", "system"}
-    # DEC-17, option (a): Agent authorization is live, the broker's own light in full (like
-    # Documentation and Compliance), and Open is the broker's read-only console through the
-    # front door, the one Open link that is not this app's page.
-    assert home_app.LIVE_PANELS["authz"] == "authz-broker"
-    assert [p for p in home_app.PANELS if p[0] == "authz"] == [
-        ("authz", "Agent authorization", None, home_app.AUTHZ_GAP, "c4")]
-    assert '<a class="open" href="/authz/console/" aria-label="Open Agent authorization">' \
-        in panels["authz"]
-    assert home_app.AUTHZ_GAP in htmllib.unescape(panels["authz"])
+    # DEC-17, option (a): Agent authorization shows the broker's own light in full and opens
+    # the broker's read-only console through the front door.
+    authz = client.get(home_app.AUTHORIZATION_PATH).text
+    assert home_app.SERVICE_PANELS[home_app.AUTHORIZATION_PATH] == (
+        "authz", "authz-broker", home_app.AUTHZ_GAP)
+    assert '<a class="action" href="/authz/console/">' in authz
+    assert home_app.AUTHZ_GAP in htmllib.unescape(authz)
     assert "authz-broker-admin" in home_app.AUTHZ_GAP
     # The security review (G4): the browser gets the auditor-only console token, never the
     # owner's operator token.
     assert "docker compose exec -T authz-broker /opt/bp/lib/secret authz-broker console-token" \
         in home_app.AUTHZ_GAP
     assert "console token" in home_app.AUTHZ_GAP and "operator" not in home_app.AUTHZ_GAP
-    assert re.search(r'<span class="dot" data-state="[a-z]+" aria-hidden="true"></span>'
-                     r'<h2>Agent authorization</h2>', panels["authz"])
-    assert "sample data" not in panels["authz"]
-    assert '<span class="word" data-state="empty">No run yet</span>' in panels["project"]
-    assert home_app.BAND_EMPTY in panels["project"]
-    # The Documentation and Compliance panels and views are live (test_bphome_docs.py,
-    # test_bphome_compliance.py); Needs you is live since Task 5.2. Memory is part of this
-    # build: this app has no reader for it, and its panel says that, never "not installed"
-    # (test_bphome_memory.py). Activity and Economics show what is recorded
-    # (test_bphome_activity.py, test_bphome_economics.py): here, nothing yet.
-    assert '<span class="word" data-state="none">Not read by this page</span>' \
-        in panels["memory"]
-    assert '<span class="word" data-state="checking">Checking</span>' in panels["codehardener"]
-    assert "sample data" not in panels["codehardener"]
-    # AgentXDR's panel (tests/unit/test_bphome_agentxdr.py) is live the same way.
-    assert '<span class="word" data-state="checking">Checking</span>' in panels["agentxdr"]
-    assert "sample data" not in panels["agentxdr"]
-    assert '<span class="word" data-state="none">Nothing yet</span>' in panels["activity"]
-    assert '<span class="word" data-state="checking">Checking</span>' in panels["economics"]
-    assert "Not installed in this build" not in page
-    # Task 5.2: governance approvals are part of this build. With none waiting the panel
-    # says so; tests/unit/test_bphome_approvals.py has the list itself.
-    assert '<span class="word" data-state="empty">Nothing waits on you</span>' \
-        in panels["needs-you"]
-    # Every navigation entry opens a page: built (the Terminal, M4 slice S9:
-    # tests/unit/test_workspace_terminal.py; Approvals, Task 5.2:
-    # tests/unit/test_bphome_approvals.py), a component's own pages in the frame (W12), or Code hardener's own summary
-    # (tests/unit/test_bphome_codehardener.py), or the PRD tool
-    # (tests/unit/test_bphome_prd_page.py), or the Design tool
-    # (tests/unit/test_bphome_design_page.py). None is a placeholder; none says "not installed".
+    for path, said in (
+            ("/project", '<span class="word" data-state="empty">No run yet</span>'),
+            ("/project", home_app.BAND_EMPTY),
+            ("/memory", '<span class="word" data-state="none">Not read by this page</span>'),
+            ("/codehardener", '<span class="word" data-state="checking">Checking</span>'),
+            ("/agentxdr", '<span class="word" data-state="checking">Checking</span>'),
+            ("/activity", '<span class="word" data-state="none">Nothing yet</span>'),
+            ("/economics", '<span class="word" data-state="checking">Checking</span>'),
+            ("/approvals", '<span class="word" data-state="empty">Nothing waits on you</span>')):
+        assert said in htmllib.unescape(client.get(path).text), (path, said)
     assert {path for path, _ in home_app.NAV} == {
         "/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project", *home_app.FRAMES,
         home_app.CODEHARDENER_PATH, home_app.ECONOMICS_PATH, home_app.PRD_PATH,
-        home_app.DESIGN_PATH}
+        home_app.DESIGN_PATH, home_app.AGENTXDR_PATH, home_app.AUTHORIZATION_PATH,
+        home_app.ACTIVITY_PATH}
     for path, label in home_app.NAV:
         view = client.get(path)
         assert view.status_code == 200, path
         assert "Not installed in this build" not in view.text, path
-        assert f"<h1>{label}</h1>" in view.text, path
-    # No number on the page but the health count and the lights' own times.
-    assert "sample data" not in page
-    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", page))
-    numbers = set(re.findall(r"\b\d+\b", text))
-    allowed = {str(len(STACK))} | set(re.findall(r"\d+", " ".join(
-        home_app.when(collector.entries[n].checked_at) for n in NAMES)))
-    assert numbers <= allowed | {"0"}, numbers - allowed
+        assert "sample data" not in view.text, path
+        assert view.text.count("<h1>") == 1, path
+        assert f"<h1>{'Tools' if path == '/' else label}</h1>" in view.text, path
+    # No number on the overview but the health count and the approvals that wait.
+    text = htmllib.unescape(re.sub(r"<[^>]+>", " ", client.get("/").text))
+    assert set(re.findall(r"\b\d+\b", text)) <= {str(len(STACK)), "0"}
 
 
 # form-action is 'self' since Task 3.2 (spec D14): the sign-in, setup and sign-out forms post
@@ -873,7 +849,9 @@ def test_the_page_speaks_to_an_owner_not_to_the_plan(home):
     lines = [spec.fix for spec in LIGHTS] + [probes.POSTGRES_ROLE_FIX, probes.QDRANT_FIX,
                                              home_app.STALE_FIX]
     lines += [spec.label for spec in LIGHTS]
-    lines += [line for _, _, _, line, _ in home_app.PANELS]
+    lines += [text for group in home_app.MENU for tool in group
+              for text in (tool.job, *(page.line for page in tool.pages if page.line))]
+    lines += [home_app.AUTHZ_GAP, home_app.BAND_EMPTY, *home_app.APPROVALS_NONE]
     for line in lines:
         assert not plan.search(line), line
         assert line[0].isupper(), line
@@ -895,7 +873,7 @@ def test_reasons_are_escaped(home):
     client, collector, _, fakes = home
     fakes["valkey"].answer = {"valkey": Result("red", 'valkey: <script>alert("x")</script> & co')}
     run_round(collector)
-    page = client.get("/").text
+    page = client.get("/system").text
     assert "<script>" not in page
     assert "valkey: &lt;script&gt;alert(&#34;x&#34;)&lt;/script&gt; &amp; co" in page
 
@@ -915,7 +893,7 @@ def test_reason_has_no_secret(home, secrets_dir):
     fakes["qdrant"].answer = OSError(f"api-key {qd_value[:30]}{qd_value[30:]} rejected; "
                                      f"Bearer {urllib.parse.quote_plus(qd_value)}")
     run_round(collector)
-    page = client.get("/").text
+    page = client.get("/system").text + client.get("/").text
     health = client.get("/healthz").text
     for value in (pg_value, vk_value, qd_value):
         for form in (value, urllib.parse.quote(value), urllib.parse.quote_plus(value),
@@ -1250,7 +1228,7 @@ def test_home_shows_bphome(home):
     ok = "bphome: ok: the home app answers; the collector started a round 2 s ago"
     fakes["bphome"].answer = {"bphome": Result("green", ok)}
     run_round(collector)
-    for path in ("/", "/system"):
+    for path in ("/system",):
         page = client.get(path).text
         light = lights_of(page)["bphome"]
         assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", ok), path
@@ -1628,7 +1606,7 @@ def test_home_shows_runtime_security(home):
     fakes["runtime-security"].answer = {"runtime-security": Result("green", figures)}
     run_round(collector)
     good_at = clock.t
-    for path in ("/", "/system"):
+    for path in ("/system",):
         light = lights_of(client.get(path).text)["runtime-security"]
         assert (light["state"], light["word"]) == ("green", "Healthy"), path
         assert light["reason"] == htmllib.escape(figures, quote=True), path
@@ -1674,12 +1652,11 @@ def test_runtime_security_figures_never_carry_a_secret(home, secrets_dir):
 
 def test_prd_and_design_are_staged_in_the_navigation():
     """The owner's ruling W12b (2026-11-23), "Stage links now, build next": PRD and Design are
-    navigation entries now, after Documentation, with honest pages; the tools come after the
-    four real pages. Both are real tools now: tests/unit/test_bphome_prd_page.py and
+    navigation entries now, tabs of Conductor after the project itself. Both are real tools now: tests/unit/test_bphome_prd_page.py and
     test_bphome_design_page.py. Code hardener shows its own summary (the owner's
     ruling, 2026-11-30): tests/unit/test_bphome_codehardener.py."""
     paths = [path for path, _ in home_app.NAV]
-    assert paths.index("/prd") == paths.index("/docs") + 1
+    assert paths.index("/prd") == paths.index("/project") + 1
     assert paths.index("/design") == paths.index("/prd") + 1
     assert dict(home_app.NAV)["/prd"] == "PRD" and dict(home_app.NAV)["/design"] == "Design"
     assert (home_app.PRD_PATH, home_app.DESIGN_PATH) == ("/prd", "/design")
@@ -1700,17 +1677,13 @@ def test_no_page_shows_sample_data(home):
 
 
 def test_the_real_lights_on_system_stand_before_the_rest(home):
-    """The System panel is the lights alone, every one from the collector, as the overview
-    shows them; the task outcomes and the activity feed come after it and draw no light."""
+    """The System panel is the lights alone, every one from the collector, and
+    the task outcomes and the link to the activity feed come after it and draw no light."""
     client, collector, _, _ = home
     run_round(collector)
     page = client.get("/system").text
     lights = lights_of(page)
     assert set(lights) == set(NAMES) and page.count('<li class="light" ') == len(NAMES)
-    compact = lights_of(client.get("/").text)
-    for name in NAMES:
-        for field in ("state", "word", "reason"):
-            assert lights[name][field] == compact[name][field], (name, field)
     system = re.search(r'<section class="panel" data-panel="system">(.*?)</section>', page,
                        re.S).group(1)
     assert "preview" not in system and "sample" not in system
