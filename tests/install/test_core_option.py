@@ -220,6 +220,16 @@ def test_codex_without_a_hooks_file_gets_one_and_removal_deletes_it(world):
     assert list((world.home / ".codex").iterdir()) == []
 
 
+def test_an_install_that_stopped_before_it_was_recorded_goes_on_without_a_second_group(world):
+    ok(world.run("--add", "core-codex", "--yes"))
+    seen = hooks_file(world).read_bytes()
+    (world.bp / "installed").write_text("")
+    ok(world.run("--add", "core-codex", "--yes"))
+    assert hooks_file(world).read_bytes() == seen and world.installed() == ["core-codex"]
+    ok(world.run("--remove", "core-codex", "--yes"))
+    assert not hooks_file(world).exists()  # still known as made by this script
+
+
 def test_removal_keeps_a_hook_added_later_and_says_to_trust_it_again(world):
     ok(world.run("--add", "core-codex", "--yes"))
     doc = json.loads(hooks_file(world).read_text())
