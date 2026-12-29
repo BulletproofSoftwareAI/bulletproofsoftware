@@ -690,7 +690,7 @@ def test_a_decided_request_of_several_lines_does_not_read_as_one_command(site, d
     else:
         clock.t += 400
     [(_, body)] = decided_of(client.get("/approvals").text)
-    assert ('<p class="asked">echo ONE \u21b5   echo &lt;b&gt;TWO&lt;/b&gt; \u21b5 echo 3</p>'
+    assert ('<p class="asked">echo ONE\\r \u21b5  \u21b5   echo &lt;b&gt;TWO&lt;/b&gt;\\u2028echo 3</p>'
             in body)
 
 

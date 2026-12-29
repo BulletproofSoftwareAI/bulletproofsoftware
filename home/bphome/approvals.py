@@ -157,11 +157,12 @@ def _text(value: object, limit: int) -> str:
 
 
 def _marked(value: object) -> str:
-    """The text as it is, with a mark where a line ends (empty lines are left out): the Decided
-    list has no complete request beside the words, so two commands must not read as one, nor
-    two spaces in a file's name as one space."""
-    lines = value.splitlines() if isinstance(value, str) else []
-    return " \u21b5 ".join(as_shown(line) for line in lines if line.strip())
+    """The text as it is, with a mark for each line break in it: the Decided list has no
+    complete request beside the words, so two commands must not read as one, nor two spaces
+    in a file's name as one space."""
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    return as_shown(value.strip("\n")).replace("\n", " \u21b5 ")
 
 
 def _read_regular(dir_fd: int, name: str, limit: int) -> bytes | None:
@@ -201,11 +202,17 @@ def _absent(path: str) -> bool:
     return False
 
 
+# Drawn as nothing or as a blank, though isprintable() accepts them: the joiner, the fillers,
+# the variation selectors and the empty Braille cell.
+_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u2800\u3164\ufe00-\ufe0f\uffa0"
+                    "\U000e0100-\U000e01ef]")
+
+
 def as_shown(data: str) -> str:
     """The file's text, complete. A character that draws nothing or turns the reading
     direction is written as its JSON escape, so nothing in a request can hide or reorder what
     the page shows."""
-    return "".join(c if c.isprintable() or c in "\n\t" else
+    return "".join(c if (c.isprintable() and not _BLANK.match(c)) or c in "\n\t" else
                    json.dumps(c)[1:-1] if ord(c) != 0x7f else "\\u007f" for c in data)
 
 
