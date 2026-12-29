@@ -11,9 +11,11 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Changed
 
-- **The Conductor writes down more of what the Project page shows** (conductor-kernel 0.7.0, conductor-dev 1.13.0): the names of a run's phases, each task's area, estimated hours and start, answered decisions and releases. A run that began with an older version has only what was written then.
-- **The Project page shows that a run is paused at its token cap**, since when, and the tokens used. It needs conductor-kernel 0.7.1 or later. When the page cannot tell, a line on it says so.
-- The Project page no longer says "Finished" between two phases. While the run plans later phases or has not recorded its end, the finish is "Not known". A run whose state file lists no planned phases is read as before.
+- **The Conductor writes down more of what the Project page shows** (conductor-kernel 0.7.1, conductor-dev 1.13.0): the names of a run's phases, each task's area, estimated hours and start, answered decisions and releases. A run that began with an older version has only what was written then.
+- **The Project page shows that a run is paused at its token cap**, since when, and the tokens used. It needs conductor-kernel 0.7.1 or later, which this version has. When the page cannot tell, a line on it says so.
+- **governance 0.8.0 and compliance 0.4.2.** The guards that the managed settings start decide as before. The build now stops when one of them needs a part of governance that the image's guard folder does not have. In Compliance, evidence that arrives late counts from the time its sender gave, so a control can turn stale after the update.
+- The tool picker installs memory 3.5.1, agentxdr 0.5.2 and agent-economics 1.2.0. The versions inside the suite's own images stay.
+- The Project page no longer says "Finished" between two phases, or while a gate is still waiting. While the run plans later phases or has not recorded its end, the finish is "Not known". A run whose state file lists no planned phases is read as before.
 - Economics no longer says "Connected" while the metrics engine answers but cannot get new events from event-router. It says so, with the fix, also beside figures that were recorded before. An engine that answers but cannot store events, for example because its volume is full, still shows as connected.
 - A Code Hardener scan whose tools all failed shows the findings it has and "not measured" for the rest, not 0.
 - The Project page no longer says that a run lists no tasks when its tasks could not be read.

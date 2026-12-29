@@ -140,9 +140,11 @@ build = "build/components/authz-broker.sh"
 # files, /readyz, the read-only summary credential). Read with git ls-remote on 2026-11-23:
 # refs/tags/v0.1.0.dev14^{} is this commit (74d6417; dev13 was 2e5ef70).
 # bpcd runs in python-services; bpc runs in workspace, for the terminal, the conductor and the plugin.
+# 2026-12-29: v0.4.2 (evidence that arrives late counts from the time its sender gave; a delivery counts as
+# stored only when the server confirms it). pyproject.toml changes only the version.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.4.1"
-commit = "2c275150644d1932fcac4142cbd5f6fd53276ddf"
+tag = "v0.4.2"
+commit = "4ef38fb3a87edbcc92e971b02648f94e069ef4da"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
@@ -168,6 +170,8 @@ commit = "45104c21fbb8c1606e24b6912c9b67a22cd676da"
 containers = ["workspace"]
 
 [components.conductor-kernel]
+# 2026-12-29: conductor-kernel--v0.7.1 (writes .conductor/runs/token-cap-status.out, so the Project page shows a
+# pause at the token cap); schemas/ unchanged.
 # 2026-12-29: conductor-kernel--v0.7.0 (schemas/workflow-state.schema.json: the task fields, decision
 # objects and releases the project-state exporter already reads; skipped_gates, which it does not read).
 # As in 0.6.1 its hook creates .conductor-cache closed (0700), so the exporter cannot see the pause note. It reads the
@@ -187,8 +191,8 @@ containers = ["workspace"]
 # 2026-11-29: conductor-kernel--v0.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.7.0"
-commit = "02a64a1f9bfbfd0abc9b2bb36a922c993a12b10a"
+tag = "conductor-kernel--v0.7.1"
+commit = "0373c29d1863f327643669f830dde71bc0da14a2"
 containers = ["workspace"]
 
 [components.context-guard]
@@ -231,6 +235,9 @@ containers = ["python-services"]
 build = "build/components/event-router.sh"
 
 [components.governance]
+# 2026-12-29: governance--v0.8.0 (more of its guards and hooks decide with the bulletproof-core copy it bundles).
+# Of the files the stack copies only install_gate_guard.py changed: it uses that copy only when it is started as a
+# script. bp-guard-run calls its main(), which decides by itself as before. requirements.txt is unchanged.
 # 2026-12-27, for v1.0.8: governance--v0.6.2 (a refusal holds when its record cannot be written). Of the guard
 # code only suppression_guard.py changed, which the stack does not call. requirements.txt moves httpx 0.28.1 -> 0.29.0.
 # 2026-12-22, for v1.0.7: governance--v0.6.1 (four guards armed by the plugin itself since v0.5.0; the credential and
@@ -247,8 +254,8 @@ build = "build/components/event-router.sh"
 # accept mcp__bulletproof-memory__* as well as mcp__claude-memory__*; requirements.txt
 # unchanged).
 repo = "BulletproofSoftwareAI/bulletproof-governance-plugin"
-tag = "governance--v0.6.2"
-commit = "ec05e1860f9b5c5c8e19cacbece1a2de80d385ca"
+tag = "governance--v0.8.0"
+commit = "2b7c623b02ebed549b5714ede9b80f2d494647dd"
 containers = ["workspace"]
 build = "build/components/governance.sh"
 
@@ -271,6 +278,8 @@ commit = "384e4abdaed714610d282f28a46157e91a2b6112"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-29: main after the catalog pin merge (marketplace #81, ccd383f: conductor-kernel--v0.7.1,
+# conductor-dev--v1.13.0, governance--v0.8.0, compliance v0.4.2); still no release tag.
 # 2026-12-27, for v1.0.8: main at the catalogue that lists the releases of 2026-12-26 and 2026-12-27.
 # 2026-12-26, for v1.0.8: main at the catalogue that lists the two conductor releases and the compliance
 # release above.
@@ -291,7 +300,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "38b5e12eb1f5c680a98c759877954313ff75a3b8"
+commit = "ccd383f1aececb9d6efd6b09e7439a7325a42b80"
 containers = ["workspace"]
 
 [components.memory]

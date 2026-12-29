@@ -250,7 +250,7 @@ component pin moves or an override goes stale.
 
 **governance's venv** (in `-workspace`, Task 4.2) is built the same way, in the workspace image's
 builder stage `plugins`, by `build/components/governance.sh` from governance's `requirements.txt` at
-its `components.lock` commit (`ec05e1860f9b5c5c8e19cacbece1a2de80d385ca`, tag governance--v0.6.2; its
+its `components.lock` commit (`2b7c623b02ebed549b5714ede9b80f2d494647dd`, tag governance--v0.8.0; its
 requirements.txt differs from governance--v0.3.6's, from which the lock was made, in httpx, 0.29.0 since v0.6.2,
 and in portalocker, 4.4.2 since v0.3.13, which the stack does not take).
 `build/components/governance.requirements.txt` pins the component's own 21 packages (PyYAML,

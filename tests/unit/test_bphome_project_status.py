@@ -208,11 +208,9 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     assert past["forecast"]["state"] == "finished"
     started = page(summary(done, phases=[first], gates={"post_qa": "in_progress"}))["live"]
     assert started["forecast"]["state"] == "goes_on"
-    # The conductor's own word that the run is over counts more than what it left open.
-    for left in ({"phases": [first, second]},
-                 {"phases": [first], "gates": {"post_deployment": "pending"}}):
-        over = page(summary(done, ended="finished", **left))["live"]
-        assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
+    # The conductor's own word that the run is over counts more than a phase it left open.
+    over = page(summary(done, ended="finished", phases=[first, second]))["live"]
+    assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
     # A run that failed or was stopped is over, and never finished.
     for left in ({}, {"phases": [first]}, {"phases": [first, second]}):
         off = page(summary(done, ended="stopped", **left))["live"]
@@ -228,6 +226,24 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     # A phase without a start says nothing.
     unknown = page(summary(done, phases=[{"name": "Design"}]))["live"]
     assert unknown["forecast"]["state"] == "finished"
+
+
+def test_a_run_that_says_finished_is_not_while_a_gate_waits():
+    """The first completed step of phase 7 already gives "finished"."""
+    done = [task("a", "done", 5, completed_at=NOW - DAY)]
+    phases = [{"label": "7", "name": "Final Validation", "started_at": NOW - DAY}]
+    for value in ("pending", "in_progress", "ambiguous"):
+        live = page(summary(done, ended="finished", phases=phases,
+                            gates={"post_deployment": value}))["live"]
+        assert live["ended"] == "finished" and live["open_phase"] is None, value
+        assert live["gates_ahead"] == 1 and live["forecast"]["state"] == "goes_on", value
+        assert live["complete"]["percent"] is None, value
+    over = page(summary(done, ended="finished", phases=phases,
+                        gates={"post_deployment": "pass"}))["live"]
+    assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
+    off = page(summary(done, ended="stopped", phases=phases,
+                       gates={"post_deployment": "pending"}))["live"]
+    assert off["forecast"]["state"] == "stopped" and off["gates_ahead"] == 0
 
 
 def between_phases(ps, root: Path, **fields) -> dict:

@@ -32,6 +32,7 @@
 # (uploaded 2026-11-26). The other 20 pins are unchanged. Re-run with
 #   python3 build/lock_pypi.py pins.txt --cutoff 2026-11-26 \
 #     --record build/components/governance.wheels.json --locked-on 2026-12-27
+# governance--v0.8.0 (2b7c623b02eb, 2026-12-29) has the same requirements.txt.
 
 # annotated-types: aarch64 annotated_types-0.8.0-py3-none-any.whl; x86_64 annotated_types-0.8.0-py3-none-any.whl
 annotated-types==0.8.0 \

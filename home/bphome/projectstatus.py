@@ -852,10 +852,11 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     by_hours = total["hours_total"] is not None
     per_day = finished_per_day(rows, now)
     span = days_of_work(rows, now)
-    # What the conductor says about the end counts more than an entry it left open.
+    # What the conductor says about the end counts more than a phase it left open. A waiting gate
+    # counts more than "finished", which the first completed step of phase 7 already gives.
     ended = progress["ended"]
-    phase, gates = (None, 0) if ended else \
-        (open_phase(progress["phases"]), waiting_gates(run))
+    phase = None if ended else open_phase(progress["phases"])
+    gates = 0 if ended == "stopped" else waiting_gates(run)
     planned = plan_open(run)
     if ended == "stopped" or ended and planned == "no_end":
         planned = None  # but an end with planned phases still ahead is not the end of the plan

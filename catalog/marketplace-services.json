@@ -7,13 +7,13 @@
       "title": "AgentXDR",
       "description": "Detection and response for agents: signed telemetry, tiered detection (rules, session, local LLM judge), alerts.",
       "repo": "BulletproofSoftwareAI/bulletproof-agentxdr",
-      "ref": "v0.5.1",
-      "commit": "3cc58209d8dd218c117daf8ceae6a3f3b621c4a3",
-      "version": "0.5.1",
+      "ref": "v0.5.2",
+      "commit": "b620f45be5159115bbd7014c58dede43dc4d3996",
+      "version": "0.5.2",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agentxdr:0.5.1",
-          "digest": "sha256:24ebe5657d8b5b3b50bef6b3f0f46e8efde40c90d39bd978574586669bc4e716"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agentxdr:0.5.2",
+          "digest": "sha256:e17d3e1dff6ad7093090d3dc6dd908dcb7a5699c373774df6ee34734e5936892"
         }
       ],
       "signer": {
@@ -22,8 +22,8 @@
         "github_workflow_repository": "BulletproofSoftwareAI/bulletproof-agentxdr"
       },
       "install": {
-        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.5.1/install.sh",
-        "sha256": "35086060ca13cf364920581ff1b0554dedf61b97da34095bded6125a7bda6f1b",
+        "script": "https://github.com/BulletproofSoftwareAI/bulletproof-agentxdr/releases/download/v0.5.2/install.sh",
+        "sha256": "a1d38f77f0780e95d61b6665d2e0bceb17ebaff74e4ba07f534d3f64b39bc11b",
         "command": "sh install.sh"
       },
       "ports": [
@@ -125,17 +125,17 @@
       "title": "Memory",
       "description": "Tiered agent memory over MCP, with its own dashboard.",
       "repo": "BulletproofSoftwareAI/bulletproof-memory",
-      "ref": "v3.4.2",
-      "commit": "8580245cb3ab0468c27b70e4c2d6d3b91a1e4d55",
-      "version": "3.4.2",
+      "ref": "v3.5.1",
+      "commit": "9c9705f314d628541be58276fd7d0a7f123fc9f4",
+      "version": "3.5.1",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.4.2",
-          "digest": "sha256:ee08731eb65ff1b91dee4ea562573a8219a45f9cb482c7a684e91e44fba3ee89"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.5.1",
+          "digest": "sha256:6fb1ffba8e976baa973b6fceb84205300b32317ee8f2b7209e7d4a820c034489"
         },
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.4.2",
-          "digest": "sha256:02396c3bd6750a3da72d10e703d5226345b57c233c14a88725f83c54ed70b3ee"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.5.1",
+          "digest": "sha256:a36b15a6730b4ceb217cefa5cea64393dc012b1f0b2e48160aae2cdcff311efc"
         }
       ],
       "signer": {
@@ -408,21 +408,21 @@
       "title": "Agent economics",
       "description": "Cost metering, budgets and model routing.",
       "repo": "BulletproofSoftwareAI/bulletproof-agent-economics",
-      "ref": "v1.1.8",
-      "commit": "2d5baff0e1653c5e3cef4c899932ba9a529b05ea",
-      "version": "1.1.8",
+      "ref": "v1.2.0",
+      "commit": "95a11575e3fdac2f845ac296b8907f670148732a",
+      "version": "1.2.0",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-api:1.1.8",
-          "digest": "sha256:fb365d6d7d81b785033902979330ad8aaf6dcd1446de0806abbc4304cc55b6b0"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-api:1.2.0",
+          "digest": "sha256:362d3953b9b11cc135197886143a38df52f0115284333450dde41a19583ccc82"
         },
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-dashboard:1.1.8",
-          "digest": "sha256:b3bb43cd32dfa7e43298a092fe5fefe992a3e113fefe0ddfa4df76b50fc1466f"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-dashboard:1.2.0",
+          "digest": "sha256:e553aaa6b2b6c2b80a2b6af3246bf1dd1407550db939018b46a3f1cacd05d401"
         },
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-migrations:1.1.8",
-          "digest": "sha256:ebc3f2af6a2fe589802698bedd1abdb248bb70534d88f536f5c86e8c99b3dca4"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-agent-economics-migrations:1.2.0",
+          "digest": "sha256:11c66f7d1a0f4b45fe2933651534e17936f829e1fb1d973bb6a32824d55cc2e0"
         }
       ],
       "signer": {
@@ -502,13 +502,13 @@
       "title": "Compliance server",
       "description": "bpcd, the compliance evidence server that the bulletproof-compliance plugin records to.",
       "repo": "BulletproofSoftwareAI/bulletproof-compliance",
-      "ref": "v0.4.1",
-      "commit": "2c275150644d1932fcac4142cbd5f6fd53276ddf",
-      "version": "0.4.1",
+      "ref": "v0.4.2",
+      "commit": "4ef38fb3a87edbcc92e971b02648f94e069ef4da",
+      "version": "0.4.2",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-compliance:0.4.1",
-          "digest": "sha256:a26cb546a6a5048b2cf56d0371956112bea68cb2eb62772f947c9a8385971c9d"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-compliance:0.4.2",
+          "digest": "sha256:83666b9495735bdb9eb66a87603551afd33ff2581caada66d1e19f46834155b7"
         }
       ],
       "signer": {
