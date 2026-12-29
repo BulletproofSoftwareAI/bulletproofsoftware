@@ -160,9 +160,9 @@ def _marked(value: object) -> str:
     """The text as it is, with a mark for each line break in it: the Decided list has no
     complete request beside the words, so two commands must not read as one, nor two spaces
     in a file's name as one space."""
-    if not isinstance(value, str) or not value.strip():
+    if not isinstance(value, str):
         return ""
-    return as_shown(value.strip()).replace("\n", " \u21b5 ")
+    return as_shown(value.strip(" \t\n")).replace("\n", " \u21b5 ")
 
 
 def _read_regular(dir_fd: int, name: str, limit: int) -> bytes | None:
@@ -202,16 +202,24 @@ def _absent(path: str) -> bool:
     return False
 
 
-# Drawn as nothing or as a blank, though isprintable() accepts them. Variation selectors and the
-# empty Braille cell stay as they are: Japanese names, emoji and Braille text need them.
-_BLANK = re.compile("[\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0]")
+# Drawn as nothing or as a blank, though isprintable() accepts them. Names in Japanese, emoji,
+# Mongolian and Braille text need some of them, so one variation selector may follow a character
+# that takes it, and an empty Braille cell may stand beside a Braille letter.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0]"
+    "|(?<![\u1820-\u18aa])[\u180b-\u180f]"
+    "|(?<![\xa9\xae\u203c\u2049\u2122\u2139\u2190-\u27ff\u2900-\u2bff\u3030\u303d\u3297\u3299"
+    "\u3400-\u9fff\uf900-\ufaff\U0001f000-\U0001faff\U00020000-\U0003ffff])[\ufe00-\ufe0f](?!\u20e3)"
+    "|(?<![\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff])[\U000e0100-\U000e01ef]"
+    "|(?<![\u2801-\u28ff])\u2800(?![\u2801-\u28ff])")
 
 
 def as_shown(data: str) -> str:
     """The file's text, complete. A character that draws nothing or turns the reading
     direction is written as its JSON escape, so nothing in a request can hide or reorder what
     the page shows."""
-    return "".join(c if (c.isprintable() and not _BLANK.match(c)) or c in "\n\t" else
+    data = _BLANK.sub(lambda m: json.dumps(m[0])[1:-1], data)
+    return "".join(c if c.isprintable() or c in "\n\t" else
                    json.dumps(c)[1:-1] if ord(c) != 0x7f else "\\u007f" for c in data)
 
 

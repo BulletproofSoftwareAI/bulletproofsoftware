@@ -184,14 +184,20 @@ def test_nothing_in_a_request_file_can_hide_or_reorder_the_text():
     assert approvals.as_shown('{"a": "x\u202ey\u200b"}\n') == '{"a": "x\\u202ey\\u200b"}\n'
     # isprintable() accepts these, and a browser draws nothing or a blank for them.
     assert approvals.as_shown("a\u034fb\u3164") == "a\\u034fb\\u3164"
-    for text in ("\u8fbb\U000e0101.txt", "\u2764\ufe0f", "\u2815\u2800\u283a"):
+    for text in ("\u8fbb\U000e0101.txt", "\u2764\ufe0f", "1\ufe0f\u20e3", "\u2815\u2800\u283a"):
         assert approvals.as_shown(text) == text
+    # The same characters where no script needs them: nothing would tell the two names apart.
+    for text, shown in (("a\ufe0fb", "a\\ufe0fb"), ("a\U000e0101b", "a\\udb40\\udd01b"),
+                        ("\u2764\ufe0f\ufe0e", "\u2764\ufe0f\\ufe0e"), ("a\u180bb", "a\\u180bb"),
+                        ("a\u2800b", "a\\u2800b")):
+        assert approvals.as_shown(text) == shown
 
 
 def test_every_line_break_of_a_decided_text_has_its_mark():
     assert approvals._marked('cat "a\n \nb"\n') == 'cat "a \u21b5   \u21b5 b"'
     assert approvals._marked('cat "a\x1cb"') == 'cat "a\\u001cb"'
     assert approvals._marked(" " * 199 + "\npwd") == "pwd"
+    assert approvals._marked("cat report\x1f\n") == "cat report\\u001f"
     assert approvals._marked(" \n ") == approvals._marked(None) == ""
 
 
