@@ -6,7 +6,10 @@ One stack, in the owner's order: the default install, the override file, the enr
 override file gone again. The calls are what a real caller sends: POST /tools/call with memory's
 governance key, from inside memory's container, the one place that has both the key and the port.
 
-It needs memory 3.4.0 in the node-services image.
+It needs memory 3.4.0 or later in the node-services image (components.lock).
+
+What the gateway answered is read from its own access log: 202 to memory's signed call, 401 to
+the same call from a memory whose signing key was taken away.
 
 A release has no agent to hand a task to: the gateway's registry is a file of its image that lists
 none, and its launcher sets no command that would run one. So from AGENT_STEP on, this test, and
@@ -58,10 +61,10 @@ with open("/secrets/memory/governance-key") as fh:
 """
 AS_OPERATOR = CALL + "print(json.dumps(call(5681, operator, json.loads(sys.argv[1]))))\n"
 
-# The stack gives nobody a key without the admin grant. So: a second memory process beside the
-# running one, with its environment and an access policy that names such a caller, on a port of
-# its own. Prints the answers to that caller, to an unknown key and (the control) to the operator.
-WITHOUT_ADMIN = CALL + r"""
+# A second memory process beside the running one, with its environment (``env``, which the code
+# that follows changes), on a port and in a state directory of its own. ``ask_second(calls)``
+# starts it, makes the calls {name: (key, args)}, stops it and prints {name: [status, body]}.
+SECOND = CALL + r"""
 import os, secrets, subprocess, time
 INDEX = "/opt/bp/memory/dist/index.js"
 def running():
@@ -75,38 +78,53 @@ def running():
         except OSError:
             continue
     sys.exit("memory's server is not running")
-env, writer = running(), secrets.token_urlsafe(48)
-state = "/tmp/bp-test-writer"
+state = "/tmp/bp-test-" + secrets.token_hex(4)
 os.mkdir(state, 0o700)
+env, args = running(), json.loads(sys.argv[1])
+env.update(GOVERNANCE_HTTP_PORT="5682", PROOF_STATE_DIR=state)
+def ask_second(calls):
+    with open(state + "/log", "wb") as log:
+        proc = subprocess.Popen(["/usr/bin/node", INDEX], stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=log, env=env, cwd="/")
+    out, deadline = {}, time.monotonic() + 180
+    try:
+        for name, (key, args) in calls.items():
+            while name not in out:
+                try:
+                    out[name] = call(5682, key, args)
+                except ConnectionRefusedError:
+                    if proc.poll() is not None or time.monotonic() > deadline:
+                        with open(state + "/log", errors="replace") as fh:
+                            sys.exit("the second memory did not answer: " + fh.read()[-2000:])
+                    time.sleep(1)
+    finally:
+        proc.terminate()
+        try:
+            proc.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+    print(json.dumps(out))
+"""
+
+# The stack gives nobody a key without the admin grant, so here an access policy names such a
+# caller. The answers to that caller, to an unknown key and (the control) to the operator.
+WITHOUT_ADMIN = SECOND + r"""
+writer = secrets.token_urlsafe(48)
 with open(state + "/policy.json", "x") as fh:
     os.fchmod(fh.fileno(), 0o600)
     json.dump({"version": 1, "principals": {"writer": {
         "grants": ["read", "write", "all_projects"], "key_env": "WRITER_KEY"}}}, fh)
-env.update(GOVERNANCE_HTTP_PORT="5682", PROOF_STATE_DIR=state, WRITER_KEY=writer,
-           BPM_ACCESS_POLICY=state + "/policy.json")
-with open(state + "/log", "wb") as log:
-    proc = subprocess.Popen(["/usr/bin/node", INDEX], stdin=subprocess.DEVNULL, stdout=log,
-                            stderr=log, env=env, cwd="/")
-args, out, deadline = json.loads(sys.argv[1]), {}, time.monotonic() + 180
-try:
-    while True:
-        try:
-            out["writer"] = call(5682, writer, args)
-            break
-        except ConnectionRefusedError:
-            if proc.poll() is not None or time.monotonic() > deadline:
-                with open(state + "/log", errors="replace") as fh:
-                    sys.exit("the second memory did not start: " + fh.read()[-2000:])
-            time.sleep(1)
-    out["unknown"] = call(5682, secrets.token_urlsafe(48), args)
-    out["operator"] = call(5682, operator, args)
-finally:
-    proc.terminate()
-    try:
-        proc.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        proc.kill()
-print(json.dumps(out))
+env.update(WRITER_KEY=writer, BPM_ACCESS_POLICY=state + "/policy.json")
+ask_second({"writer": (writer, args), "unknown": (secrets.token_urlsafe(48), args),
+            "operator": (operator, args)})
+"""
+
+# The same memory with its signing key taken away and all else left: it still has the gateway's
+# address and API key, so it calls, unsigned. (memory-serve itself starts memory with all of
+# delegation or none, tests/unit/test_memory_runtime.py: without the seed no call is made.)
+WITHOUT_AGENT_KEY = SECOND + r"""
+del env["AAB_AGENT_KEY_FILE"], env["AAB_AGENT_CLASS"]
+ask_second({"operator": (operator, args)})
 """
 
 # From any container with a python: does a2a-gateway's relay answer this container?
@@ -142,6 +160,12 @@ def ask(stack, args: dict) -> dict:
     return json.loads(json.loads(body)["content"][0]["text"])
 
 
+def invokes(stack) -> list[str]:
+    """a2a-gateway's access log lines of the invoke calls it answered, oldest first."""
+    return [line.strip() for line in stack.logs("a2a-gateway").splitlines()
+            if '"POST /api/v1/agents/' in line and "/invoke HTTP/" in line]
+
+
 def task(task_type: str, agent: str = AGENT) -> dict:
     """``task_type`` differs per call: memory refuses a second one like it while the first is
     still open."""
@@ -170,7 +194,7 @@ def assert_off(stack) -> None:
         "('/secrets/memory-delegation', '/tmp/memory-agent.pem')]))")]))
     assert seen == [False, False], seen
     assert "A2A gateway calls signed" not in stack.logs(SERVICE)
-    refused_by_the_relay(stack, last_json(stack.exec(SERVICE, PROBE)), "front, bphome)")
+    refused_by_the_relay(stack, last_json(stack.exec(SERVICE, PROBE)), "front, bphome and loopback)")
 
 
 def with_an_agent(tmp_path: Path) -> Path:
@@ -217,7 +241,7 @@ def test_a_task_goes_to_an_agent_and_back_only_when_the_owner_switched_it_on(
     others = [last_json(stack.exec(s, PROBE)) for s in ("memory-mcp", "memory-dashboard")]
     others.append(last_json(stack.run(SERVICE, PROBE[1:], entrypoint=PROBE[0])))
     for peer in others:
-        refused_by_the_relay(stack, peer, "front, bphome, memory)")
+        refused_by_the_relay(stack, peer, "front, bphome, memory and loopback)")
 
     # AGENT_STEP: with an agent, but memory not enrolled: the broker denies.
     agent = with_an_agent(tmp_path)
@@ -231,9 +255,31 @@ def test_a_task_goes_to_an_agent_and_back_only_when_the_owner_switched_it_on(
     assert enrolled.returncode == 0 and '"enrolled": "memory"' in enrolled.stdout, enrolled
     reloaded = stack.exec("authz-broker", [ADMIN, "reload"])
     assert reloaded.returncode == 0, reloaded
+    before = len(invokes(stack))
     done = ask(stack, task("enrolled"))
     assert (done["success"], done["status"]) == (True, "completed"), done
     assert done["result"]["output"].strip() == ANSWER, done
+    signed_calls = invokes(stack)[before:]
+    print("signed:", signed_calls)
+    assert len(signed_calls) == 1 and '" 202' in signed_calls[0], signed_calls
+
+    # The signing key taken away, the rest as it was, the enrollment too: the gateway refuses the
+    # call before it asks the broker, and no agent runs. With the key the next call passes again.
+    before = len(invokes(stack))
+    status, body = in_memory(stack, WITHOUT_AGENT_KEY, task("key-removed"))["operator"]
+    unsigned_calls = invokes(stack)[before:]
+    print("without the key:", unsigned_calls, status, body)
+    assert len(unsigned_calls) == 1 and '" 401' in unsigned_calls[0], unsigned_calls
+    assert status == 200, (status, body[:1000])
+    unsigned = json.loads(json.loads(body)["content"][0]["text"])
+    assert unsigned["success"] is False and "A2A_AUTH_REJECTED" in json.dumps(unsigned), unsigned
+    # The gateway still took its API key (memory read the agent list with it), so the 401 is about
+    # the missing signature. memory does not pass on the gateway's own words.
+    assert "target resolved from the gateway registry" in json.dumps(unsigned), unsigned
+    assert ANSWER not in body, body[:1000]
+    again = ask(stack, task("key-back"))
+    assert (again["success"], again["status"]) == (True, "completed"), again
+
     poll = {"operation": "poll", "task_id": done["task_id"]}
     polled = ask(stack, poll)
     assert polled["status"] == "completed", polled

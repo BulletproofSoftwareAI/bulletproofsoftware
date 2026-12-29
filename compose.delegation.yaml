@@ -14,7 +14,7 @@
 # - The setting is not here: memory's launcher (/opt/bp/libexec/memory-serve) builds memory's
 #   environment from constants. With /secrets/memory-delegation mounted it adds the gateway's
 #   address and key, memory's agent key and BPM_A2A_OVER_HTTP=true. Without it, nothing changes.
-# - It needs memory 3.4.0. An older memory ignores the setting.
+# - It needs memory 3.4.0 or later, which components.lock pins. An older memory ignores the setting.
 
 services:
   memory:

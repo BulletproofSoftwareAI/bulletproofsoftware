@@ -305,7 +305,7 @@ Compose recreates `memory-mcp` without the mount, and the tools are gone. Every 
 
 Off by default. Memory can send a task to another agent through a2a-gateway, and authz-broker decides each time whether it may. The override file `compose.delegation.yaml`, in this repository, switches it on.
 
-**Two things to know first.** It needs memory 3.4.0; an older memory ignores the setting. And no agent can be registered in this release, so there is nothing to hand a task to yet: with all the steps done, memory answers that it does not know the agent.
+**One thing to know first.** No agent can be registered in this release, so there is nothing to hand a task to yet: with all the steps done, memory answers that it does not know the agent.
 
 What the switch gives memory: a signing key of its own, a copy of a2a-gateway's API key, and a way to a2a-gateway. [trust.md](trust.md) says what each is for. Only a program with memory's governance key can ask memory to hand on a task. That key is in memory's own container and nowhere else, so the Terminal's Claude Code cannot.
 
