@@ -270,11 +270,17 @@ def check(base: str, paths: list[str]) -> dict:
         watch(page, out)
         received = []
         page.on("websocket", lambda ws: ws.on("framereceived", lambda f: received.append(len(f))))
+        # The fonts of all the pages: a browser fetches one only where a page has text in it, and
+        # the condensed one is for figures, which the overview does not set in it.
+        fonts = set()
         for path in paths:
             resp = page.goto(base + path, wait_until="networkidle")
             out["status"][path] = resp.status
             out["csp"][path] = resp.headers.get("content-security-policy")
             page.evaluate("document.fonts.ready.then(() => true)")
+            fonts.update(page.evaluate(
+                "[...document.fonts].filter(f => f.status === 'loaded')"
+                ".map(f => f.family.replace(/\"/g, '') + ' ' + f.weight)"))
             if path == "/terminal":
                 # Recorded whether or not the screen drew: the test decides.
                 try:
@@ -290,9 +296,7 @@ def check(base: str, paths: list[str]) -> dict:
             out["words"][path] = page.eval_on_selector_all("li.light", WORDS)
         page.goto(base + "/", wait_until="networkidle")
         page.evaluate("document.fonts.ready.then(() => true)")
-        out["fonts"] = page.evaluate(
-            "[...document.fonts].filter(f => f.status === 'loaded')"
-            ".map(f => f.family.replace(/\"/g, '') + ' ' + f.weight).sort()")
+        out["fonts"] = sorted(fonts)
         # At 1440 px the navigation is a column with nothing hidden: no cue.
         out["nav"]["desktop"] = page.evaluate(NAV)
         # The flag of launch() took: the front door's origin is a secure context.

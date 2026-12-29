@@ -554,7 +554,7 @@ def status_and_page(stack, attempts: int = 10) -> tuple[int, list[tuple[str, str
 
 
 def test_status_matches_home_lights(stack):
-    """bp status prints the home page's lights: the same names in the same order, each
+    """bp status prints the System page's lights: the same names, in the table's order, each
     with the page's state and the page's reason (its "N s ago" ages aside, AGO), read when
     the page reads the same before and after. It follows the page through a change: a store
     that is stopped turns its light red on the page and in bp status alike, with the same
@@ -565,8 +565,11 @@ def test_status_matches_home_lights(stack):
 
     def check(expect_red: set[str]) -> None:
         code, lines, page = status_and_page(stack)
-        # The page's lights are the table's, in the table's order.
-        assert [name for name, _s, _r in page] == [spec.name for spec in home_lights.LIGHTS]
+        # bp status prints the table's lights, in the table's order.
+        assert [name for name, _s, _r in lines] == [spec.name for spec in home_lights.LIGHTS]
+        # The page puts what needs a look first, then the healthy, then what is not installed,
+        # each group in the table's order.
+        lines = sorted(lines, key=lambda light: {"green": 1, "absent": 2}.get(light[1], 0))
         # F2 (2026-11-30, "Own stack, auto-joined"): Code hardener's light, grey "Not installed";
         # AgentXDR's too (C5.3): neither runs beside a test stack.
         assert sorted(name for name, _s, _r in page) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT,

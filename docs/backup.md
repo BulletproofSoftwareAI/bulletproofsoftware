@@ -392,7 +392,7 @@ Do not remove the `state` volume on its own. The version check relies on it (`SE
 docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status
 ```
 
-It prints the home page's lights, one per line, in the page's order, as `<name>: <colour> (<reason>)`:
+It prints the lights of the Services page, one per line, always in the same order (the page puts what needs a look first), as `<name>: <colour> (<reason>)`:
 
 ```
 first-start: green (complete: 2 of 2 store steps done)

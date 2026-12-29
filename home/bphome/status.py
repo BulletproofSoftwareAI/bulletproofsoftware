@@ -10,7 +10,7 @@ prints what ``health.collect`` returns: so a light that is added, renamed or cha
 page is added, renamed or changed here without a line of this file changing
 (tests/unit/test_bp_status.py, tests/container/test_backup.py::test_status_matches_home_lights).
 
-One line per light, in the page's order:
+One line per light, in the table's order (the page puts what needs a look first):
 
     <name>: <colour> (<reason>)
 
