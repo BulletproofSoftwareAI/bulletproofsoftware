@@ -5,6 +5,10 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ## Unreleased
 
+### Added
+
+- **Memory can be allowed to hand tasks to other agents**, through a2a-gateway and with a decision by authz-broker each time. Off by default; `docs/install.md` has the steps. No agent can be registered in this release yet, so there is nothing to hand a task to. An update makes two new key files. While it is off no running service has them; a backup holds them, as it does every other secret.
+
 ### Changed
 
 - Economics no longer says "Connected" while the metrics engine answers but cannot get new events from event-router. It says so, with the fix, also beside figures that were recorded before. An engine that answers but cannot store events, for example because its volume is full, still shows as connected.

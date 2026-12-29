@@ -516,6 +516,97 @@ def test_healthcheck_checks_every_copy_and_derived_secret(env):
         1, "healthcheck: bphome/qdrant-token is not usable: secret bphome/qdrant-token is absent\n")
 
 
+def test_an_existing_install_gets_memorys_delegation_secrets_and_an_older_release_ignores_them(env):
+    """Plan task G5, with the shipped rows of memory and a2a-gateway. Upgrade: the next init
+    makes the two new files, keeps every value there was, and the health check, red before it,
+    passes. Downgrade: the older tables pass with the two files left as they are. Upgrading
+    again keeps them."""
+    seed, copy = ["memory-delegation", "agent-seed"], ["a2a-gateway", "api-key", "memory-delegation"]
+    secrets = [r for r in shipped_rows("secrets") if r[0] in ("memory-delegation", "memory", "a2a-gateway")]
+    shared = [r for r in shipped_rows("shared-secrets") if r == copy]
+    assert seed in secrets and shared == [copy]
+    env.groups.write_text(f"memory {env.gid}\nmemory-delegation {env.gid}\na2a-gateway {env.gid}\n")
+
+    def release(new: bool) -> None:
+        env.list.write_text("".join(" ".join(r) + "\n" for r in secrets if new or r != seed))
+        env.shared.write_text("".join(" ".join(r) + "\n" for r in shared if new))
+
+    def values() -> dict[str, str]:
+        return {str(p.relative_to(env.root)): p.read_text()
+                for p in sorted(env.root.rglob("*")) if p.is_file()}
+
+    def start() -> dict[str, str]:
+        for step in (STEP, SHARED_STEP):
+            proc = env.run(step)
+            assert proc.returncode == 0, proc.stderr
+        health = env.run(HEALTH)
+        assert health.returncode == 0, health.stdout + health.stderr
+        return values()
+
+    release(new=False)
+    old = start()
+    release(new=True)
+    assert env.run(HEALTH).returncode == 1
+    upgraded = start()
+    assert {k: upgraded[k] for k in old} == old
+    assert set(upgraded) - set(old) == {"memory-delegation/agent-seed", "memory-delegation/a2a-gateway-api-key"}
+    assert upgraded["memory-delegation/a2a-gateway-api-key"] == old["a2a-gateway/api-key"]
+    assert len({v.strip() for v in upgraded.values()}) == len(upgraded) - 1, "a seed of its own"
+    release(new=False)
+    assert start() == upgraded
+    release(new=True)
+    assert start() == upgraded
+
+
+@pytest.mark.parametrize("value, reason", [
+    ("", "placeholder secret refused: {} is empty"),
+    ("one line\nand another\n", "malformed secret refused: {} spans more than one line"),
+])
+@pytest.mark.parametrize("label, step, failed", [
+    ("memory-delegation/agent-seed", STEP, "could not generate memory-delegation/agent-seed (secret exited 3)"),
+    ("memory-delegation/a2a-gateway-api-key", SHARED_STEP,
+     "could not copy a2a-gateway/api-key to memory-delegation (secret exited 3)"),
+])
+def test_a_damaged_delegation_secret_stops_init_until_it_is_removed(env, label, step, failed,
+                                                                   value, reason):
+    """docs/trust.md, Memory's agent-to-agent calls: like every other secret, a damaged one is
+    reported by name and never replaced, so `up` stops; with the file removed, the next init
+    makes the seed anew, or copies the gateway's key again."""
+    env.groups.write_text(f"memory {env.gid}\nmemory-delegation {env.gid}\na2a-gateway {env.gid}\n")
+    env.list.write_text("a2a-gateway api-key\nmemory-delegation agent-seed\n")
+    env.shared.write_text("a2a-gateway api-key memory-delegation\n")
+    for each in (STEP, SHARED_STEP):
+        assert env.run(each).returncode == 0
+    secret = env.root / label
+    before = secret.read_text()
+    secret.chmod(0o640)
+    secret.write_text(value)
+    proc = env.run(step)
+    assert proc.returncode == 3, proc.stderr
+    assert reason.format(label) in proc.stderr and failed in proc.stderr
+    assert secret.read_text() == value
+    secret.unlink()
+    for each in (STEP, SHARED_STEP):
+        proc = env.run(each)
+        assert proc.returncode == 0, proc.stderr
+    assert (secret.read_text() == before) is (step is SHARED_STEP)
+
+
+def test_init_keeps_a_seed_of_the_wrong_length(env):
+    """init knows no secret's own form, so a cut-off seed passes it: memory-serve reports that
+    one (test_without_a_usable_seed_memory_starts_and_delegation_stays_off)."""
+    env.groups.write_text(f"memory-delegation {env.gid}\n")
+    env.list.write_text("memory-delegation agent-seed\n")
+    assert env.run(STEP).returncode == 0
+    seed = env.root / "memory-delegation" / "agent-seed"
+    cut = seed.read_text()[:20]
+    seed.chmod(0o640)
+    seed.write_text(cut)
+    proc = env.run(STEP)
+    assert proc.returncode == 0, proc.stderr
+    assert "secret: kept memory-delegation/agent-seed" in proc.stderr and seed.read_text() == cut
+
+
 @pytest.mark.parametrize("which", ["shared", "derived", "dirs"])
 def test_healthcheck_fails_on_a_missing_or_malformed_table(env, which):
     assert env.run(STEP).returncode == 0
@@ -775,6 +866,8 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       # Task 2.2, M4 and M6: memory's copy of Qdrant's key,
                                       # and the setup's two copies.
                                       ["qdrant", "api-key", "memory"],
+                                      # Plan task G5: memory's calls through a2a-gateway.
+                                      ["a2a-gateway", "api-key", "memory-delegation"],
                                       ["memory", "pg-password", "memory-setup"],
                                       ["qdrant", "api-key", "memory-setup"],
                                       # Task 2.2, M8, M9 and M11: the dashboard's two pools,

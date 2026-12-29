@@ -904,7 +904,9 @@ def test_secret_groups_file():
     assert all(len(r) == 2 and r[1].isdigit() for r in rows), rows
     groups = {svc: gid for svc, gid in rows}
     assert len(groups) == len(rows)
-    assert set(groups) == set(SECRET_DIRS.values())
+    # memory-delegation's directory is mounted by no container of a default install: the owner's
+    # compose.delegation.yaml does (plan task G5, test_delegation_switch.py).
+    assert set(groups) == set(SECRET_DIRS.values()) | {"memory-delegation"}
     assert len(set(groups.values())) == len(groups)
 
 
@@ -1105,13 +1107,15 @@ def test_the_exporter_token_is_generated_once_and_copied_to_bphome():
     assert [v["target"] for v in secret_mounts(spec)] == ["/secrets/project-state"]
 
 
-def test_the_a2a_gateway_key_is_generated_in_its_own_directory_only():
+def test_the_a2a_gateway_key_is_generated_in_its_own_directory_and_copied_for_delegation_alone():
     """Task 2.7: init generates the gateway's API key in a2a-gateway's own directory, with its
     own group; a2a-gateway's container (plan Revision 8) mounts only that directory and adds
-    only that group; no other container gets a copy of the key (the home app's light reads
-    the gateway's check through its own stack-gateway, never the key)."""
+    only that group. Its one copy is in memory-delegation (plan task G5), which no container
+    mounts by default (test_delegation_switch.py); the home app's light reads the gateway's check
+    through its own stack-gateway, never the key."""
     assert [r for r in read_table("secrets") if r[0] == "a2a-gateway"] == [["a2a-gateway", "api-key"]]
-    assert [r for r in read_table("shared-secrets") if r[0] == "a2a-gateway"] == []
+    assert [r for r in read_table("shared-secrets") if r[0] == "a2a-gateway"] == [
+        ["a2a-gateway", "api-key", "memory-delegation"]]
     assert dict(read_table("secret-groups"))["a2a-gateway"] == "7008"
     spec = services(base())["a2a-gateway"]
     assert spec["group_add"] == ["7008"] and spec["user"] == "7101:7101"
@@ -1514,6 +1518,8 @@ LOOPBACK_PORTS = {"event-router": 8085, "a2a-gateway": 8100, "runtime-security":
 # Since the owner's decision DEC-17, option (a) (2026-12-17), front too: Caddy's read-only
 # console route (/authz/console/ and the console's own reads); the operator still changes the
 # policy with authz-broker-admin inside the container (docs/trust.md).
+# a2a-gateway: memory only with the owner's compose.delegation.yaml (plan task G5,
+# test_delegation_switch.py).
 REACH = {"event-router": ["front", "bphome", "a2a-gateway", "metrics-engine",
                           "agent-economics"],
          "authz-broker": ["front", "bphome", "a2a-gateway"],

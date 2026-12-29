@@ -136,7 +136,8 @@ x-init-base: &init-base
   # chgrp each secret to its service.
   user: "7000:7000"
   group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-              "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024"]
+              "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024",
+              "7025"]
   # init touches no service over the network: it generates the secrets the
   # stores read, so it ends before they start. The steps that talk to a store
   # run in firststart, below.
@@ -695,7 +696,9 @@ services:
   # Its launcher (/opt/bp/libexec/memory-serve) holds every setting memory reads as a
   # constant: its credentials only as *_FILE from its own directory (its Postgres password,
   # its governance key, its audit key, init's copy of Qdrant's key), Rekor off, Ollama only through
-  # ollama-relay:8180. The proof engine's database and key pair are on memory-data. It holds
+  # ollama-relay:8180. compose.delegation.yaml (opt-in, plan task G5) adds a second directory
+  # and a way to a2a-gateway, so that memory may hand tasks to other agents.
+  # The proof engine's database and key pair are on memory-data. It holds
   # the role's one build: key, and waits for memory-setup, so its check (the
   # initialiser's --check of both stores) is red until the setup has completed.
   memory:
@@ -1642,7 +1645,8 @@ services:
     user: "7000:7000"
     # Every secret group init has (secret-groups), and the tools' group.
     group_add: ["7001", "7002", "7003", "7004", "7005", "7006", "7007", "7008", "7009", "7010",
-                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024", "7020"]
+                "7011", "7012", "7013", "7014", "7015", "7016", "7017", "7022", "7023", "7024",
+                "7025", "7020"]
     command: ["import", "init"]
     volumes:
       - {type: volume, source: backups, target: /backups}
