@@ -12,8 +12,8 @@
       "source": {
         "source": "github",
         "repo": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
-        "ref": "conductor-kernel--v0.6.1",
-        "sha": "29aaaff7842c08fe082554a6e70a11799a8c02a9"
+        "ref": "conductor-kernel--v0.7.1",
+        "sha": "0373c29d1863f327643669f830dde71bc0da14a2"
       }
     },
     {
@@ -22,8 +22,8 @@
       "source": {
         "source": "github",
         "repo": "BulletproofSoftwareAI/bulletproof-conductor-dev",
-        "ref": "conductor-dev--v1.11.1",
-        "sha": "996a48edf95e310c56003c02a40a9ba69c0b2997"
+        "ref": "conductor-dev--v1.13.0",
+        "sha": "45104c21fbb8c1606e24b6912c9b67a22cd676da"
       }
     },
     {
@@ -42,8 +42,8 @@
       "source": {
         "source": "github",
         "repo": "BulletproofSoftwareAI/bulletproof-governance-plugin",
-        "ref": "governance--v0.6.2",
-        "sha": "ec05e1860f9b5c5c8e19cacbece1a2de80d385ca"
+        "ref": "governance--v0.8.0",
+        "sha": "2b7c623b02ebed549b5714ede9b80f2d494647dd"
       }
     },
     {
@@ -73,8 +73,8 @@
         "source": "git-subdir",
         "url": "https://github.com/BulletproofSoftwareAI/bulletproof-compliance.git",
         "path": "plugin",
-        "ref": "v0.4.1",
-        "sha": "2c275150644d1932fcac4142cbd5f6fd53276ddf"
+        "ref": "v0.4.2",
+        "sha": "4ef38fb3a87edbcc92e971b02648f94e069ef4da"
       }
     }
   ]

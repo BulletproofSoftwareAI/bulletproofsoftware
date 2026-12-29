@@ -208,11 +208,9 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     assert past["forecast"]["state"] == "finished"
     started = page(summary(done, phases=[first], gates={"post_qa": "in_progress"}))["live"]
     assert started["forecast"]["state"] == "goes_on"
-    # The conductor's own word that the run is over counts more than what it left open.
-    for left in ({"phases": [first, second]},
-                 {"phases": [first], "gates": {"post_deployment": "pending"}}):
-        over = page(summary(done, ended="finished", **left))["live"]
-        assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
+    # The conductor's own word that the run is over counts more than a phase it left open.
+    over = page(summary(done, ended="finished", phases=[first, second]))["live"]
+    assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
     # A run that failed or was stopped is over, and never finished.
     for left in ({}, {"phases": [first]}, {"phases": [first, second]}):
         off = page(summary(done, ended="stopped", **left))["live"]
@@ -228,6 +226,78 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     # A phase without a start says nothing.
     unknown = page(summary(done, phases=[{"name": "Design"}]))["live"]
     assert unknown["forecast"]["state"] == "finished"
+
+
+def test_a_run_that_says_finished_is_not_while_a_gate_waits():
+    """The first completed step of phase 7 already gives "finished"."""
+    done = [task("a", "done", 5, completed_at=NOW - DAY)]
+    phases = [{"label": "7", "name": "Final Validation", "started_at": NOW - DAY}]
+    for value in ("pending", "in_progress", "ambiguous"):
+        live = page(summary(done, ended="finished", phases=phases,
+                            gates={"post_deployment": value}))["live"]
+        assert live["ended"] == "finished" and live["open_phase"] is None, value
+        assert live["gates_ahead"] == 1 and live["forecast"]["state"] == "goes_on", value
+        assert live["complete"]["percent"] is None, value
+    over = page(summary(done, ended="finished", phases=phases,
+                        gates={"post_deployment": "pass"}))["live"]
+    assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
+    off = page(summary(done, ended="stopped", phases=phases,
+                       gates={"post_deployment": "pending"}))["live"]
+    assert off["forecast"]["state"] == "stopped" and off["gates_ahead"] == 0
+
+
+def between_phases(ps, root: Path, **fields) -> dict:
+    """The live part of a run as the exporter sends it: phase 1 has closed, phase 2 has not begun,
+    and every task that is listed is done."""
+    doc = {"project_name": "Shop", "current_phase": {"number": 1, "name": "Plan"},
+           "current_step": {"number": 3, "name": "Requirements", "status": "completed"},
+           "phase_history": [{"phase": 1, "name": "Plan", "started_at": "2026-03-10T08:00:00Z",
+                              "completed_at": "2026-03-11T08:00:00Z"}],
+           "verification_status": {"post_architect": None},
+           "completed_tasks": [{"step": 1, "name": "Write the requirements",
+                                "completed_at": "2026-03-11T07:00:00Z"}],
+           "phases_planned": {"1": "Plan", "2": "Design", "3": "Build"}, **fields}
+    put(root, "shop", {k: v for k, v in doc.items() if v is not None}, mtime=NOW - 60)
+    return page(normalize(ps.scan(root), []))["live"]
+
+
+def test_a_run_with_planned_phases_is_finished_only_when_it_says_so(tmp_path):
+    ps = load()
+    live = between_phases(ps, tmp_path)
+    assert live["forecast"]["state"] == "goes_on" and live["plan_open"] == "later_phases"
+    assert live["complete"]["percent"] is None
+    listed = between_phases(ps, tmp_path, phases_planned=[
+        {"number": n, "name": w} for n, w in ((1, "Plan"), (2, "Design"))])
+    assert listed["plan_open"] == "later_phases" and listed["forecast"]["state"] == "goes_on"
+    # In its last planned phase, or with a plan that cannot be used, it has not recorded its end.
+    for plan in ({"1": "Plan"}, {"8": "Other"}, {}, "Plan, then build"):
+        got = between_phases(ps, tmp_path, phases_planned=plan)
+        assert got["plan_open"] == "no_end" and got["forecast"]["state"] == "goes_on", plan
+    # A recorded end is the end when no later phase is planned, or when the plan cannot be used.
+    for plan in ({"1": "Plan"}, {"8": "Other"}, {}, "Plan, then build"):
+        over = between_phases(ps, tmp_path, workflow_complete=True, phases_planned=plan)
+        assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100, plan
+        assert over["plan_open"] is None, plan
+    # A stopped run stays stopped, whatever its plan says.
+    off = between_phases(ps, tmp_path, workflow_status="failed")
+    assert off["forecast"]["state"] == "stopped" and off["plan_open"] is None
+    # An older state file, without the plan, is read as before.
+    old = between_phases(ps, tmp_path, phases_planned=None)
+    assert old["forecast"]["state"] == "finished" and old["complete"]["percent"] == 100
+
+
+def test_a_finished_phase_7_is_not_the_end_while_phase_8_is_planned(tmp_path):
+    ps = load()
+    plan = {"5": "Documentation", "7": "Final Validation", "8": "Release"}
+    last = {"current_phase": {"number": 7, "name": "Final Validation"}}
+    for end in ({}, {"workflow_complete": True}, {"workflow_status": "completed"}):
+        live = between_phases(ps, tmp_path, phases_planned=plan, **last, **end)
+        assert live["ended"] == "finished" and live["plan_open"] == "later_phases", end
+        assert live["forecast"]["state"] == "goes_on" and live["complete"]["percent"] is None, end
+    # Without phase 8, or without a plan, it is.
+    for planned in ({"5": "Documentation", "7": "Final Validation"}, None):
+        live = between_phases(ps, tmp_path, phases_planned=planned, **last)
+        assert live["forecast"]["state"] == "finished" and live["complete"]["percent"] == 100
 
 
 def test_100_percent_only_when_every_task_is_done():

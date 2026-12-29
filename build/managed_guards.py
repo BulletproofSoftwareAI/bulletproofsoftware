@@ -47,6 +47,9 @@ Usage:
       - each guard that judges Bash calls uses its input exactly as BASH_READS lists. The mod does
         not judge a Bash call again while its command is the same, so a guard that starts to read
         another field must fail here: change the mod first, then the list.
+      - no launched guard's main() (nor what it calls in its file, nor the file's top level) names
+        governance's bundled bulletproof-core, which is not among FILES: a guard whose decision
+        needs it must fail here, not in the terminal.
       So none of the image's users (7300, 7400, 7401) can change a guard, the launcher, the
       recheck mod or the directories they are in, a guard copy is byte for byte governance's at the locked commit,
       and the managed file starts exactly the launcher on exactly the shipped guards.
@@ -68,8 +71,9 @@ import stat
 import sys
 from pathlib import Path
 
-# governance--v0.6.2 guards/ (these files are v0.6.1's; the four guards decide by themselves here; the core bundled under
-# guards/_vendor is used only by the plugin's own launcher, plugin_guard.py; v0.4.1's were v0.4.0's, unchanged; v0.3.16's but destructive_action_guard.py, whose `git add`
+# governance--v0.8.0 guards/ (these files are v0.6.1's but install_gate_guard.py; the four guards decide by themselves
+# here: the core bundled under guards/_vendor is used by the plugin's own launcher, plugin_guard.py, and, since v0.8.0, by
+# install_gate_guard.py when it is started as a script, while bp-guard-run calls its main(); check_core holds that; v0.4.1's were v0.4.0's, unchanged; v0.3.16's but destructive_action_guard.py, whose `git add`
 # staging pattern no longer backtracks exponentially and matches the same strings,
 # install_gate_guard.py, whose log file mode is written with stat constants, the same 0640,
 # and telegram_approval.py, not among FILES): the
@@ -164,6 +168,8 @@ BASH_READS = {
         "{**tool_input, 'command': wrapped}",
     ),
 }
+# How a guard's code names governance's bundled core or its loader.
+CORE_NAMES = ("bulletproof_core", "plugin_guard", "_vendor", "load_core")
 MAX_JSON_BYTES = 1024 * 1024
 COMMIT_RE = re.compile(r"^[0-9a-f]{40}$")
 
@@ -476,6 +482,58 @@ def check_reads(guard_dir: Path, managed: dict, guards: dict) -> list:
     return bad
 
 
+def as_imported(node: ast.stmt) -> list:
+    """What runs of a top-level statement when the launcher imports the file: of exactly
+    `if __name__ == "__main__":` only the else branch, of any other statement all of it."""
+    if isinstance(node, ast.If) and ast.unparse(node.test) == "__name__ == '__main__'":
+        return node.orelse
+    return [node]
+
+
+def core_uses(source: str) -> list:
+    """Where the code that runs when the launcher calls main() names the bundled core: the file's
+    top level (without the body of its `if __name__ == "__main__":`), main() and every function of the
+    file that these name. Docstrings and comments do not count."""
+    tree = ast.parse(source)
+    functions = {n.name: n for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    top = [part for n in tree.body if n not in functions.values() for part in as_imported(n)]
+    todo, seen, out = [("the top level", top)], set(), set()
+    if "main" in functions:
+        seen.add("main")
+        todo.append(("main", [functions["main"]]))
+    while todo:
+        where, nodes = todo.pop()
+        for node in (n for root in nodes for n in ast.walk(root)):
+            if isinstance(node, ast.Expr) and isinstance(node.value, ast.Constant):
+                node.value.value = None  # a docstring; ast.walk meets it after this node
+            text = [node.value] if isinstance(node, ast.Constant) else \
+                [node.id] if isinstance(node, ast.Name) else \
+                [node.attr] if isinstance(node, ast.Attribute) else \
+                [node.module, *(a.name for a in node.names)] if isinstance(node, ast.ImportFrom) else \
+                [a.name for a in node.names] if isinstance(node, ast.Import) else []
+            if any(isinstance(t, str) and name in t for t in text for name in CORE_NAMES):
+                out.add(where)
+            if isinstance(node, ast.Name) and node.id in functions and node.id not in seen:
+                seen.add(node.id)
+                todo.append((node.id, [functions[node.id]]))
+    return sorted(out)
+
+
+def check_core(guard_dir: Path, guards: dict) -> list:
+    """FILES has no bulletproof-core, so no launched guard's decision may need it."""
+    bad = []
+    for name in sorted(guards.values()):
+        try:
+            uses = core_uses((guard_dir / name).read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, SyntaxError) as exc:
+            bad.append(f"cannot read guards/{name}: {exc}")
+            continue
+        if uses:
+            bad.append(f"guards/{name} needs governance's bundled core, which is not shipped here: "
+                       f"{', '.join(uses)}")
+    return bad
+
+
 def positive(value: object) -> bool:
     """A finite int or float above 0 (not a bool, not a string)."""
     return isinstance(value, (int, float)) and not isinstance(value, bool) \
@@ -532,6 +590,7 @@ def verify(staged: Path, root: Path, plan: Path, owner: int = 0) -> list:
                 if not wrong:  # it reads the registrations just checked
                     bad += check_recheck(root, managed, limit, owner)
                     bad += check_reads(guard_dir, managed, guards)
+                    bad += check_core(guard_dir, guards)
     libraries = documented_libraries(staged / "guards" / "README.md")
     for name in LIBRARIES:
         if name not in libraries:

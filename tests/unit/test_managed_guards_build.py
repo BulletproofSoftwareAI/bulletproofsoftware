@@ -233,6 +233,62 @@ def test_a_new_bash_guard_needs_its_reads_listed(staged, image, monkeypatch):
     assert refused(verify(staged, image), "BASH_READS")
 
 
+CORE_LOADER = """
+def _load_core():
+    return "plugin_guard.py"
+
+
+def run_hook():
+    \"\"\"Uses guards/_vendor.\"\"\"
+    return _load_core()
+
+
+def decide():
+    \"\"\"The same decision as bulletproof_core's.\"\"\"
+    return {decide}
+
+
+def main():
+    decide()
+
+
+if __name__ == "__main__":
+    run_hook()
+"""
+
+
+@pytest.mark.parametrize("decide, ok", [("None", True), ("_load_core()", False)])
+def test_a_guard_whose_main_needs_the_bundled_core_fails_the_build(tmp_path, decide, ok):
+    """governance 0.8.0's install gate loads the core only when it is started as a script, which
+    the launcher does not do. The core is not among FILES."""
+    staged = make_staged(tmp_path / "staged")
+    guard = staged / "guards" / "install_gate_guard.py"
+    guard.write_text(guard.read_text() + CORE_LOADER.replace("{decide}", decide))
+    bad = verify(staged, make_image(tmp_path, staged))
+    if ok:
+        assert bad == []
+    else:
+        assert refused(bad, "needs governance's bundled core, which is not shipped here: _load_core")
+
+
+@pytest.mark.parametrize("part, ok", [
+    ('if __name__ == "__main__":\n    import bulletproof_core\n', True),
+    ('if __name__ != "__main__":\n    import bulletproof_core\n', False),
+    ('if __name__ == "__main__":\n    pass\nelse:\n    import bulletproof_core\n', False),
+    ('if __name__ == "__main__":\n    pass\nelif True:\n    import bulletproof_core\n', False),
+    ('if __name__ == "__main__" or True:\n    import bulletproof_core\n', False)])
+def test_a_guard_that_loads_the_bundled_core_when_imported_fails_the_build(tmp_path, part, ok):
+    """The launcher imports the guard, so only the body of `if __name__ == "__main__":` never runs."""
+    staged = make_staged(tmp_path / "staged")
+    guard = staged / "guards" / "install_gate_guard.py"
+    guard.write_text(guard.read_text() + "\n\n" + part)
+    bad = verify(staged, make_image(tmp_path, staged))
+    if ok:
+        assert bad == []
+    else:
+        assert refused(bad, "needs governance's bundled core, which is not shipped here: the top level")
+
+
 def test_a_copy_that_differs_from_the_staged_file_fails_the_build(staged, image):
     copy = guards_dir(image) / "destructive_action_guard.py"
     with writable(guards_dir(image)):

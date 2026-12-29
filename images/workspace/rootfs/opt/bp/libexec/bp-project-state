@@ -44,10 +44,13 @@ It is read from the same state file and, for the current run, the optional plan 
 fields above are what they were before it existed, and an older home app ignores it.
 
 "pause", "must_fix" and "usage" are what holds the run up and what it cost
-(docs/project-status-data.md, "What holds a run up"). "pause" is the note the conductor
-leaves in /work/<project>/.conductor-cache when a run stops at its token cap. The note is
-readable by its own user only, so its being there is what counts; its text and the resume
-command are sent when this user can read them, the command only in its exact written form.
+(docs/project-status-data.md, "What holds a run up"). "pause" is there while a run is stopped
+at its token cap. The conductor says so in two files: a note in /work/<project>/.conductor-cache,
+which only its own user can read, and since conductor-kernel 0.7.1 its figures in
+/work/<project>/.conductor/runs/token-cap-status.out, which this user can read. The second alone
+decides when it can be read and is in its form; the first counts only without it. The first
+one's text and resume command are sent when this user can read them, the command only in its
+exact written form. A file or folder that cannot be read has a line in "problems".
 "must_fix" lists the findings of review_budget that block the release. "usage" is the token
 use the state file reports (token_budget, or its other name cost_tracking).
 
@@ -68,8 +71,8 @@ untrusted agent wrote: every string is cut to 300 characters and loses its contr
 format characters; the page escapes it again (Jinja2 autoescape). At most 1000
 entries are looked at; state files are read newest first until 20 runs are found, at
 most 100 files per request (with a cache keyed by the file's identity and
-modification time), and one plan file and one pause note under the same rules; at most 200 tasks per list
-are examined (1000 for "progress", which stays under 240 KiB by leaving out tasks from
+modification time), and one plan file, one pause note and its copy under the same rules;
+at most 200 tasks per list are examined (1000 for "progress", which stays under 240 KiB by leaving out tasks from
 the end and saying so); and the body stays under 512 KiB.
 
 Peers (call 19; Milestone 4, slice S8): the exporter listens on its own container's
@@ -131,6 +134,8 @@ STATE_FILE = "conductor-state.json"
 PLAN_FILE = "project-plan.json"
 CACHE_FOLDER = ".conductor-cache"
 PAUSE_FILE = "TOKEN-CAP-PAUSED.txt"
+COPY_PLACE = (".conductor", "runs")
+PAUSE_COPY = "token-cap-status.out"
 PLAN_SCHEMA = "bp-project-plan/1"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TEXT = 300
@@ -1319,33 +1324,67 @@ def pause_text(cache_fd: int) -> str:
         os.close(fd)
 
 
+def copied_pause(doc: dict) -> dict:
+    """The pause as the conductor's readable copy tells it, {} for a run that is not paused;
+    Skip when it is not in that form. The conductor sends null for a figure it does not know."""
+    if doc.get("paused") is False:
+        return {}
+    since, used, cap = moment(doc.get("since")), doc.get("used"), doc.get("cap")
+    if doc.get("paused") is not True or not {"since", "used", "cap"} <= doc.keys() or (
+            since is None and doc["since"] is not None) or any(
+            n is not None and (type(n) is not int or not 0 <= n <= MAX_FIGURE) for n in (used, cap)):
+        raise Skip("not in the conductor's form")
+    return {"since": since, "text": None if None in (used, cap) else
+            f"The run used {used:,} tokens, and its cap is {cap:,}.", "resume": None}
+
+
 def pause_of(work: int, folder: str) -> tuple[dict | None, list[str]]:
     """(the run's pause at its token cap or None, the problems met). Asked at every request:
-    the note comes and goes while the state file stays the same."""
+    the note and its copy come and go while the state file stays the same."""
     try:
         folder_fd = open_folder(work, folder)
     except Skip:
         return None, []  # gone since it was read
     try:
+        copied, unsure = None, []
         try:
-            cache_fd = os.open(CACHE_FOLDER, PLACE_FLAGS, dir_fd=folder_fd)
-        except OSError as exc:
-            reason = lstat_reason(folder_fd, CACHE_FOLDER, exc)
-            return None, [] if reason == NO_FILE else [
-                f"{CACHE_FOLDER}: {reason}; whether the run is paused is not known"]
-        try:
-            info = os.stat(PAUSE_FILE, dir_fd=cache_fd, follow_symlinks=False)
-            if not stat.S_ISREG(info.st_mode):
-                return None, []
-            text = pause_text(cache_fd)
-        except FileNotFoundError:
-            return None, []
-        except OSError:
-            return None, [f"{CACHE_FOLDER}: not readable; whether the run is paused is not known"]
-        finally:
-            os.close(cache_fd)
+            place = open_folder(folder_fd, COPY_PLACE[0])
+            try:
+                copied = read_in(place, COPY_PLACE[1], None, PAUSE_COPY, copied_pause)[1]
+            finally:
+                os.close(place)
+        except Skip as exc:
+            if str(exc) != NO_FILE:
+                unsure = [f"{'/'.join(COPY_PLACE)}/{PAUSE_COPY}: {exc}; "
+                          "whether the run is paused is not known"]
+        if copied is not None:
+            return copied or None, []  # it alone decides: the private note may be a leftover
+        noted, problems = noted_pause(folder_fd)
     finally:
         os.close(folder_fd)
+    return noted, [] if noted else unsure or problems
+
+
+def noted_pause(folder_fd: int) -> tuple[dict | None, list[str]]:
+    """The same from the note alone: all that a conductor-kernel before 0.7.1 leaves. A closed
+    cache folder may hold one."""
+    try:
+        cache_fd = os.open(CACHE_FOLDER, PLACE_FLAGS, dir_fd=folder_fd)
+    except OSError as exc:
+        reason = lstat_reason(folder_fd, CACHE_FOLDER, exc)
+        return None, [] if reason == NO_FILE else [
+            f"{CACHE_FOLDER}: {reason}; whether the run is paused is not known"]
+    try:
+        info = os.stat(PAUSE_FILE, dir_fd=cache_fd, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            return None, []
+        text = pause_text(cache_fd)
+    except FileNotFoundError:
+        return None, []
+    except OSError:
+        return None, [f"{CACHE_FOLDER}: not readable; whether the run is paused is not known"]
+    finally:
+        os.close(cache_fd)
     command = RESUME.search(text)
     # The first line says PAUSED, the second how far the run got.
     lines = text.splitlines()

@@ -41,7 +41,7 @@ SCRIPT = BUILD / "components" / "governance.sh"
 PLAN = BUILD / "components" / "claude-seed.json"
 SEED_COMPONENTS = ("marketplace", "conductor-kernel", "conductor-dev", "context-guard",
                    "governance", "orchestrator", "validation-gate", "compliance")
-# governance's requirements.txt at governance--v0.6.2 (ec05e186; v0.6.1's but httpx 0.29.0; v0.3.6's but that and portalocker 4.4.2),
+# governance's requirements.txt at governance--v0.8.0 (2b7c623b; v0.6.2's, which is v0.6.1's but httpx 0.29.0; v0.3.6's but that and portalocker 4.4.2),
 # pip-compile's hash-pinned
 # output: these are its 21 pins (httpx with the http2 extra).
 COMPONENT_PINS = {

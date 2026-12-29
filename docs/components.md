@@ -26,15 +26,15 @@ pin.
 | a2a-gateway | bulletproof-a2a-gateway | `v1.4.1` | `58fa32d` | python-services | at the pin (2026-12-21) |
 | agent-economics | bulletproof-agent-economics | `v1.1.8` | `2d5baff` | node-services | 18 commits ahead (2026-12-25) |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
-| compliance | bulletproof-compliance | `v0.4.1` | `2c27515` | python-services, workspace | 1 commit ahead (2026-12-27) |
-| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.11.1` | `996a48e` | workspace | at the pin (2026-12-27) |
-| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.6.1` | `29aaaff` | workspace | at the pin (2026-12-27) |
+| compliance | bulletproof-compliance | `v0.4.2` | `4ef38fb` | python-services, workspace | 2 commits ahead (2026-12-29) |
+| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.13.0` | `45104c2` | workspace | at the pin (2026-12-29) |
+| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.7.1` | `0373c29` | workspace | at the pin (2026-12-29) |
 | context-guard | bulletproof-context-guard | `context-guard--v3.10.1` | `c736935` | workspace | at the pin (2026-12-27) |
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
-| governance | bulletproof-governance-plugin | `governance--v0.6.2` | `ec05e18` | workspace | at the pin (2026-12-27) |
+| governance | bulletproof-governance-plugin | `governance--v0.8.0` | `2b7c623` | workspace | at the pin (2026-12-29) |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |
-| marketplace | bulletproof-marketplace | no tag; `main` | `38b5e12` | workspace | at the pin (2026-12-27) |
+| marketplace | bulletproof-marketplace | no tag; `main` | `ccd383f` | workspace | at the pin (2026-12-29) |
 | memory | bulletproof-memory | `v3.4.2` | `8580245` | workspace, node-services, python-services | 2 commits ahead (2026-12-27) |
 | metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
@@ -85,8 +85,8 @@ this table: it ships as its own `codehardener-*` stack ([README](../README.md)).
   context-guard, governance, orchestrator, validation-gate and bulletproof-compliance are the
   seven plugins of the `bulletproof` marketplace (the marketplace component). The marketplace
   lists bulletproof-compliance as a `git-subdir` source: the `plugin/` directory of the
-  compliance component, at compliance's own release tag (`v0.4.1`; plugin.json spells
-  the version `0.4.1`). `build/stage_component.py` exports
+  compliance component, at compliance's own release tag (`v0.4.2`; plugin.json spells
+  the version `0.4.2`). `build/stage_component.py` exports
   the paths listed in `build/components/<name>.files`, and `build/seed_marketplace.py`
   writes `/opt/bp/claude-seed` from them; it refuses a staged commit, plugin manifest or
   catalogue that disagrees with `components.lock`, through `build/components/claude-seed.json`,

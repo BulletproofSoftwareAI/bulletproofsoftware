@@ -1,7 +1,7 @@
 {
   "source": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
-  "tag": "conductor-kernel--v0.6.1",
-  "commit": "29aaaff7842c08fe082554a6e70a11799a8c02a9",
+  "tag": "conductor-kernel--v0.7.1",
+  "commit": "0373c29d1863f327643669f830dde71bc0da14a2",
   "path": "schemas/workflow-state.schema.json",
   "note": "The properties the project-state exporter reads, copied verbatim from the kernel schema at the components.lock commit (git show COMMIT:PATH). tests/unit/test_project_state.py checks the exporter against them.",
   "properties": {
@@ -12,7 +12,7 @@
     },
     "phases_planned": {
       "type": "object",
-      "description": "Map of phase number/name to summary."
+      "description": "Map of phase number/name to its name or summary: the milestones of the run. A status page reads them, and current_phase says which one is running."
     },
     "current_phase": {
       "oneOf": [
@@ -89,7 +89,24 @@
             "type": "string"
           },
           {
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "area": {
+                "type": "string"
+              },
+              "estimate_hours": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 10000
+              },
+              "started_at": {
+                "type": "string",
+                "format": "date-time"
+              },
+              "waiting_for": {
+                "type": "string"
+              }
+            }
           }
         ]
       }
@@ -114,6 +131,21 @@
           },
           "blocked_by_step": {
             "type": "integer"
+          },
+          "area": {
+            "type": "string"
+          },
+          "estimate_hours": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "waiting_for": {
+            "type": "string"
           }
         }
       }
@@ -122,7 +154,24 @@
       "type": "array",
       "description": "Dead letter queue. Reference v2 conductor-state schema for full structure.",
       "items": {
-        "type": "object"
+        "type": "object",
+        "properties": {
+          "area": {
+            "type": "string"
+          },
+          "estimate_hours": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "started_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "waiting_for": {
+            "type": "string"
+          }
+        }
       }
     },
     "verification_status": {
@@ -156,8 +205,26 @@
     },
     "open_decisions": {
       "type": "array",
+      "description": "Questions that wait for an answer: a text, or an object with id and question. An answered one moves to decisions.",
       "items": {
-        "type": "string"
+        "type": [
+          "string",
+          "object"
+        ],
+        "required": [
+          "id",
+          "question"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "question": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
       }
     }
   }

@@ -116,7 +116,7 @@ A plan file that cannot be used (not JSON, half written, another `schema`, a lin
 - Decisions: the open ones first, then the newest. Releases: the planned ones first, then the newest. Phases: the last ones, in the file's order.
 - `blocked_reason` and `blocked_since` are sent only for a blocked task, `completed_at` only for a finished one, `waiting_for` only for one that is neither finished nor skipped.
 - `unread` names `decisions` or `releases` when some of them could not be read: an entry that is missing is then not a gone one.
-- A reader must not call a run finished while `ended` is null and the last entry of `phases` has a `started_at` and no `completed_at`, or, for a run with phases, a gate is waiting (`pending`, `in_progress` or `ambiguous`). It must never call a run finished whose `ended` is `stopped`: the conductor says that the run failed, was cancelled or was stopped. `ended` is `finished` when the conductor says `workflow_complete`, a `workflow_status` or `status` of `completed`, `complete` or `released`, or a completed step in phase 7; that is its own rule, and the first completed step of phase 7 already counts. The reason: the conductor lists the tasks of a phase only when it begins, so all listed tasks can be done with most of the work still ahead. The page then shows no percentage and no finish.
+- A reader must not call a run finished while `ended` is null and the last entry of `phases` has a `started_at` and no `completed_at`, or, for a run with phases, a gate is waiting (`pending`, `in_progress` or `ambiguous`), also when `ended` is `finished`, or the state file has `phases_planned`: while `milestones` names later phases, also when `ended` is `finished`, or `ended` is not recorded, the end is not known. A state file without `phases_planned` is read as before. It must never call a run finished whose `ended` is `stopped`: the conductor says that the run failed, was cancelled or was stopped. `ended` is `finished` when the conductor says `workflow_complete`, a `workflow_status` or `status` of `completed`, `complete` or `released`, or a completed step in phase 7; that is its own rule, and the first completed step of phase 7 already counts. Accepted limit: a complete run with a gate left pending is not shown as Finished. The reason: the conductor lists the tasks of a phase only when it begins, so all listed tasks can be done with most of the work still ahead. The page then shows no percentage and no finish.
 - `partial` is true when tasks are missing from the list or cannot be told apart: more than the limits allow, a task list out of form, a plan file that could not be used, or a match by name alone (above). A reader must not take a missing task for a removed one.
 - A value out of form (a wrong type, NaN, a number or time out of range) is left out alone, with one counted line per field in `problems`.
 
@@ -143,8 +143,9 @@ Three more fields of `current`, outside `progress`:
  "usage": {"input_tokens": 1240000, "output_tokens": 86000, "cost_usd": 9.4}}
 ```
 
-- The exporter is another user than the conductor. It needs the folder `.conductor-cache` to let others pass through (0711): it asks for the note by name and cannot list the folder. The Conductor creates that folder closed (0700, conductor-kernel 0.6.1), so the exporter cannot tell whether a run is paused: `pause` stays `null`, and `problems` says so.
-- `pause` is there while `.conductor-cache/TOKEN-CAP-PAUSED.txt` exists in the run's folder, else `null`. The conductor writes that note, and nothing about the pause into the state file. The note belongs to the user who runs the conductor and others cannot read it, so `text` and `resume` are usually `null`: the page then shows the command with a place for the new cap. At most 8 KB of the note are read, and `resume` is sent only when it is the conductor's own resume command.
+- The exporter is another user than the conductor, which says that a run is paused in two files of the run's folder and not in the state file. The first one below alone decides when it can be read and is in its form; the second counts only without it.
+- `.conductor/runs/token-cap-status.out` (JSON, since conductor-kernel 0.7.1) can be read by others. It is `{"paused": false}` while the run is not paused, and then `pause` is `null` without a line in `problems`. While it is paused: `{"paused": true, "since": "2026-12-29T12:00:00Z", "used": 121400000, "cap": 120000000}`. `since` and `text` come from it; a figure the Conductor does not know is null there, and the pause still counts. A file that cannot be read, is a link or is not in this form counts as not there; without the second one `pause` is then `null` and `problems` says that it is not known. Known limit: `.conductor` or `.conductor/runs` without read permission for the exporter, for example with mode 0711, gives the same answer, although the file itself could be read.
+- `.conductor-cache/TOKEN-CAP-PAUSED.txt` is the conductor's note for its own user. The Conductor creates that folder closed (0700), so without the first file, as with an older Conductor, the exporter cannot tell whether a run is paused: `pause` is `null` and `problems` says that it is not known, also for a run that goes on. In a folder that lets others pass through (0711) the note's being there is enough. The note belongs to the user who runs the conductor and others cannot read it, so `text` and `resume` are usually `null`: the page then shows the command with a place for the new cap. At most 8 KB of the note are read, and `resume` is sent only when it is the conductor's own resume command.
 - `must_fix` holds the entries of `review_budget.open_items` with the status `blocks_run`, the worst first and those without a known severity before them, at most 24, with `total` for all. It is `null` when the file has no `review_budget` or one that cannot be read; an empty list means that none is open. `stopped` is true when the review budget stopped the run.
 - `usage` holds the figures of `token_budget`, else of `cost_tracking`: what the run's agents wrote, not a count.
 - An older exporter sends none of the three, and an older home app ignores them.
@@ -173,24 +174,10 @@ The summary keeps its schema name, `bp-project-state/1`, and every field it had.
 - **Waits:** you, for approvals, tasks whose `waiting_for` is a word for the project's owner, and open decisions whose `owner` is one or missing; the agent, for tasks in progress; `other`, for any other `waiting_for` or `owner`. The words, in upper or lower case, are `you`, `owner`, `user`, `operator` and `admin`, the last four also with `the`. The home app does not know who reads the page, so a name can be the reader's (`TBD`, `none`, `nobody`, `unknown` and `agent` are no names, and count as no owner): the page shows it ("Waits for Ann", under "Named"), and `waits.named` counts these decisions beside your own. A task that waits for an open decision is counted with the decision.
 - **Old data:** `live` is null unless the summary is current. `chart` then holds the recorded days, with `recorded_until`.
 
-## Changes needed in the other repositories
+## Where the fields come from
 
-Not made here. Until they are, a project gets these fields only when somebody writes them.
+- conductor-kernel 0.7.0 has the fields in `schemas/workflow-state.schema.json`: `area`, `estimate_hours`, `started_at`, `completed_at` and `waiting_for` of a task, an open decision as an object with `id` and `question`, `question`, `date`, `choice` and `decided_by` of a decision, and `releases`. An entry of `task_queue` must keep to one form: with both `step`, `name`, `agent`, `status` and `id`, `description`, `status` it matches two and is refused.
+- conductor-dev 1.13.0 tells the conductor to write them (`agents/conductor.md`, "Progress in the state file"). A run that began with an older version has only what was written then.
+- The schema also has `skipped_gates`, the gates that did not run and why. The exporter does not read it.
 
-**`bulletproof-conductor-kernel`, `schemas/workflow-state.schema.json`.** The schema allows extra fields, so files with them are valid today, with one exception: `open_decisions` allows strings only.
-
-- `task_queue`, in both object forms: `"area": {"type": "string"}`, `"estimate_hours": {"type": "number", "minimum": 0, "maximum": 10000}`, `"started_at"` and `"completed_at"` as `{"type": "string", "format": "date-time"}`, `"waiting_for": {"type": "string"}`. An entry must keep to one form: with both `step`, `name`, `agent`, `status` and `id`, `description`, `status` it matches two and is refused.
-- `completed_tasks`, `failed_tasks`, `blocked_tasks`, objects: the same fields.
-- `open_decisions`: `"items": {"type": ["string", "object"]}`.
-- `decisions`, each record: `date`, `choice`, `decided_by`, `question`, all strings.
-- New at the top: `"releases": {"type": "array", "items": {"type": "object", "required": ["version"], "properties": {"version": {"type": "string"}, "released_at": {"type": "string", "format": "date-time"}, "summary": {"type": "string"}}}}`.
-- `skills/state-management/SKILL.md`: the same fields in its example of a state file.
-
-**`bulletproof-conductor-dev`, `agents/conductor.md`.**
-
-- Planning: give every task an `area` and an `estimate_hours`.
-- Dispatch: write `started_at` when a task starts.
-- Completion: write `completed_at`, and copy `area`, `estimate_hours` and `started_at` along when the task moves to `completed_tasks`.
-- "If Step Fails": write `blocked_reason`, `blocked_since` and `waiting_for` with the entry in `blocked_tasks`.
-- Decisions: when a question is answered, take it out of `open_decisions` and record it in `decisions` under the same id with `question`, `date`, `choice` and `decided_by`.
-- "Phase 6: Deployment & Release": add the version to `releases` with `released_at` and `summary`.
+A pause at the token cap comes from `.conductor/runs/token-cap-status.out`, which conductor-kernel writes since 0.7.1 (above, "What holds a run up"). With an older one the exporter can usually not tell whether a run is paused.

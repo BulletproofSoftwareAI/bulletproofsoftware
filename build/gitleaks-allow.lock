@@ -32,7 +32,8 @@ workspace generic-api-key opt/bp/claude-seed/marketplace/plugins/conductor-dev/a
 workspace curl-auth-user opt/bp/claude-seed/marketplace/plugins/conductor-dev/agents/conductor-qa.md:393 sha256=7da1d657dcb0943e7285d826932c3d3f1bf80563987fc00678bbceb78111e7dc
 
 # The governance plugin's list of the bulletproof-core files it carries (components.lock), read
-# 2026-12-23: lines 13 and 14 are the SHA-256 of two files whose names hold the words
-# "credential" and "secret" (credential_write_guard.py, secret_output_guard.py).
-workspace generic-api-key opt/bp/claude-seed/marketplace/plugins/governance/guards/_vendor/VENDORED.json:13 sha256=dcd35619901c34f6f6b8fc561289b77bfe910c873a773f6848c4712b454e7ab8
-workspace generic-api-key opt/bp/claude-seed/marketplace/plugins/governance/guards/_vendor/VENDORED.json:14 sha256=dcd35619901c34f6f6b8fc561289b77bfe910c873a773f6848c4712b454e7ab8
+# again 2026-12-29 for governance v0.8.0: lines 16 and 22 (13 and 14 before) are the SHA-256 of
+# two files whose names hold the words "credential" and "secret" (credential_write_guard.py,
+# secret_output_guard.py); each was compared with the hash of that file.
+workspace generic-api-key opt/bp/claude-seed/marketplace/plugins/governance/guards/_vendor/VENDORED.json:16 sha256=00eff4e9e18256e8241485de72d0f503dabd17667c6f906c63b3a030e0105b2c
+workspace generic-api-key opt/bp/claude-seed/marketplace/plugins/governance/guards/_vendor/VENDORED.json:22 sha256=00eff4e9e18256e8241485de72d0f503dabd17667c6f906c63b3a030e0105b2c
