@@ -561,3 +561,121 @@ def test_the_volume_is_written_by_the_home_app_only():
     assert 'DECISIONS_DIR = "/data/approvals/decisions"' in source
     assert 'REQUESTS_DIR = "/data/approvals/requests"' in source
     assert "environ" not in source
+
+
+# --- the Decided list ------------------------------------------------------------------------
+
+
+def decided_of(page: str) -> list[tuple[str, str]]:
+    part = re.search(r'<section class="panel view c5" data-panel="decided">.*?</section>', page,
+                     re.S).group(0)
+    return re.findall(r'<li data-outcome="([a-z]+)">(.*?)</li>', part, re.S)
+
+
+def test_the_page_lists_what_was_decided_and_what_expired_newest_first(site, dirs):
+    client, clock, _, _ = site
+    requests, _ = dirs
+    put_request(requests, "1" * 32, tool="Bash", summary="git push origin main",
+                created=NOW - 900, expires=NOW - 600)
+    assert [o for o, _ in decided_of(client.get("/approvals").text)] == ["expired"]
+    put_request(requests)
+    post_decision(client, RID, "approve")
+    clock.t += 60
+    put_request(requests, OTHER, summary="Mail <b>two</b>")
+    post_decision(client, OTHER, "deny")
+    rows = decided_of(client.get("/approvals").text)
+    assert [o for o, _ in rows] == ["deny", "approve", "expired"]
+    assert "Denied" in rows[0][1] and "Mail &lt;b&gt;two&lt;/b&gt;" in rows[0][1]
+    assert "An agent wants to send an email with Gmail" in rows[1][1] and "Approved" in rows[1][1]
+    assert "Expired" in rows[2][1] and "git push origin main" in rows[2][1]
+    assert iso(NOW + 60)[:10] in rows[0][1] and iso(NOW + 60)[11:16] in rows[0][1]
+    assert not any("<form" in body or "<b>two" in body for _, body in rows)
+
+
+def test_nothing_decided_says_so(site):
+    assert "Nothing decided yet" in site[0].get("/approvals").text
+
+
+def test_a_waiting_request_is_not_in_the_decided_list(box, dirs):
+    a, _ = box
+    put_request(dirs[0])
+    assert a.decided() == ([], True)
+
+
+def test_a_request_rewritten_after_its_decision_does_not_lend_it_its_words(box, dirs):
+    a, _ = box
+    requests, _ = dirs
+    put_request(requests)
+    a.decide(RID, True, ADMIN)
+    put_request(requests, summary="something harmless")
+    [row], _ = a.decided()
+    assert (row.outcome, row.summary) == ("approve", "") and "changed" in row.plain
+    (requests / f"{RID}.json").unlink()
+    [row], _ = a.decided()
+    assert (row.outcome, row.summary) == ("approve", "") and "no longer" in row.plain
+
+
+@pytest.mark.parametrize("result, outcome", [
+    (None, "expired"), ({"outcome": "expired", "winner": "none"}, "expired"),
+    ({"outcome": "approved", "winner": "telegram"}, "elsewhere"),
+    ({"outcome": "denied", "winner": "web"}, "elsewhere"), ([1], "elsewhere"),
+    (b"\xff not json", "elsewhere")])
+def test_a_request_answered_by_another_approver_is_not_called_expired(box, dirs, result, outcome):
+    """The hook can take another approver's answer; it leaves no decision here, only the
+    hook's own <id>.result.json, which the workspace writes: enough not to say "expired",
+    never enough to say who approved."""
+    a, _ = box
+    requests, _ = dirs
+    put_request(requests, expires=NOW - 10)
+    if result is not None:
+        (requests / f"{RID}.result.json").write_bytes(
+            result if isinstance(result, bytes) else json.dumps(result).encode())
+    assert [r.outcome for r in a.decided()[0]] == [outcome]
+
+
+def test_a_request_answered_elsewhere_before_it_lapsed_is_listed(box, dirs):
+    a, _ = box
+    requests, _ = dirs
+    put_request(requests)
+    (requests / f"{RID}.result.json").write_text(json.dumps(
+        {"outcome": "approved", "winner": "telegram", "finished": iso(NOW - 2)}))
+    [row], _ = a.decided()
+    assert (row.outcome, row.at) == ("elsewhere", NOW - 2)
+
+
+def test_the_decided_list_is_bounded_and_forged_requests_do_not_push_decisions_off(
+        box, dirs, monkeypatch):
+    a, clock = box
+    requests, _ = dirs
+    for i in range(3):
+        put_request(requests, f"{i:032x}")
+        a.decide(f"{i:032x}", True, ADMIN)
+    for i in range(3, 40):
+        put_request(requests, f"{i:032x}", expires=NOW - 1)
+    rows, whole = a.decided()
+    assert whole and [r.outcome for r in rows].count("approve") == 3
+    assert [r.outcome for r in rows].count("expired") == approvals.MAX_LAPSED
+    monkeypatch.setattr(approvals, "MAX_SCANNED", 5)
+    assert a.decided()[1] is False
+
+
+def test_the_decided_list_reads_only_well_formed_decisions_and_regular_files(box, dirs):
+    a, _ = box
+    requests, decisions = dirs
+    requests.mkdir(parents=True)
+    for i, text in enumerate(("{}", "not json", "[1]", json.dumps(
+            {"id": "3" * 32, "decision": "maybe", "decided": iso(NOW)}), "[" * 4000)):
+        (decisions / (str(i) * 32 + ".json")).write_text(text)
+    (decisions / f"prd-{RID}.json").write_text("{}")
+    os.mkfifo(requests / ("a" * 32 + ".json"))
+    os.symlink("/etc/hosts", requests / ("b" * 32 + ".json"))
+    assert a.decided() == ([], True)
+    assert Approvals("/nonexistent/r", "/nonexistent/d", clock=Clock(NOW)).decided() == ([], True)
+
+
+def test_a_long_request_is_shortened_in_the_decided_list(box, dirs):
+    a, _ = box
+    put_request(dirs[0], summary="word " * 300)
+    a.decide(RID, False, ADMIN)
+    [row], _ = a.decided()
+    assert len(row.summary) <= approvals.DECIDED_CHARS and row.summary.endswith("\u2026")

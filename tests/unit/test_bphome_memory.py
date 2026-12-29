@@ -136,7 +136,7 @@ class Panel:
 
     def html(self) -> str:
         page = self.client.get("/memory").text
-        m = re.search(r'<section class="panel" data-panel="memory".*?</section>', page, re.S)
+        m = re.search(r'<section class="grid" data-panel="memory".*?</section>', page, re.S)
         assert m, page
         return m.group(0)
 
@@ -157,6 +157,85 @@ def state_of(html: str) -> str:
     return re.search(r'data-panel="memory" data-state="([a-z]+)"', html).group(1)
 
 
+def plain(html: str) -> str:
+    return re.sub(r"\s+", " ", re.sub(r"<[^>]*>", " ", html))
+
+
+def pairs(html: str, name: str) -> dict[str, str]:
+    part = re.search(rf'<ul class="{name}".*?</ul>', html, re.S).group(0)
+    return dict(re.findall(r'<li[^>]*>(?:<i[^>]*></i>)?<span>([^<]*)</span> <b>([^<]*)</b></li>',
+                           part))
+
+
+def rows_of(html: str) -> dict[str, str]:
+    return pairs(html, "facts")
+
+
+def tiers_of(html: str) -> dict[str, str]:
+    return pairs(html, "tiers")
+
+
+def recents_of(html: str) -> list[tuple[str, str, str]]:
+    return re.findall(r'<li class="recent"><span class="kind">([^<]*)</span> <span class="txt">'
+                      r'([^<]*)</span> <span class="age">([^<]*)</span></li>', html)
+
+
+def test_the_page_is_a_store_panel_and_a_recent_panel(panel):
+    panel.ask()
+    html = panel.html()
+    assert re.findall(r'<div class="panel (c\d+)">', html) == ["c4", "c8"]
+    assert re.findall(r"<h2>([^<]*)</h2>", html) == ["Store", "Recent"]
+    assert "Browse and search every memory" in panel.client.get("/memory").text
+
+
+def test_the_bar_has_one_part_for_each_tier_that_holds_memories(panel):
+    panel.ask()
+    bar = re.search(r'<svg class="tier-bar".*?</svg>', panel.html(), re.S).group(0)
+    parts = re.findall(r'<rect data-tier="([a-z_]+)" x="([\d.]+)%" y="0" width="([\d.]+)%"', bar)
+    assert [p[0] for p in parts] == ["hot", "warm", "cold", "long_term", "working"]
+    at = 0.0
+    for _, x, width in parts:  # each part starts where the one before it ends
+        assert abs(float(x) - at) < 0.05
+        at = float(x) + float(width)
+    assert abs(at - 100) < 0.05
+    assert 'role="img"' not in bar and 'aria-hidden="true"' in bar  # the legend says it
+
+
+def test_an_empty_store_has_a_total_of_0_and_no_bar(panel, dashboard):
+    _, answers = dashboard
+    answers["/api/stats"] = (200, {"tier_counts": {}, "conflict_count": 0, "timeline": []})
+    answers["/api/recent"] = (200, {"memories": []})
+    answers["/api/decisions"] = (200, {"total": 0, "decisions": []})
+    panel.ask()
+    html = panel.html()
+    assert '<p class="total"><b>0</b> memories</p>' in html and "tier-bar" not in html
+    assert "No memory stored yet." in html and "No decision recorded yet." in html
+
+
+def test_a_memory_without_a_project_or_a_usable_time_says_only_what_is_known(panel, dashboard):
+    _, answers = dashboard
+    answers["/api/recent"] = (200, {"memories": [
+        {"type": "fact", "created_at": "2026-11-17T11:30:00Z"},
+        {"type": "context", "project": "<b>x</b>", "created_at": "someday, later"}, {}]})
+    panel.ask()
+    assert recents_of(panel.html()) == [
+        ("context", "&lt;b&gt;x&lt;/b&gt;", "someday, l"), ("fact", "No project", "30 min ago"),
+        ("unknown", "No project", "")]
+
+
+def test_a_decision_shows_its_title_and_age(panel):
+    panel.ask()
+    assert ('<li class="decision"><span class="txt">Decision 6</span> '
+            '<span class="age">1 day ago</span></li>') in panel.html()
+
+
+def test_the_two_notes_are_under_a_closed_more(panel):
+    panel.ask()
+    page = panel.html()
+    more = re.search(r'<details class="more">(.*?)</details>', page, re.S).group(1)
+    assert more.count('class="note"') == page.count('class="note"') == 2
+
+
 def test_the_source_reads_the_dashboard_with_the_read_token_on_three_gets_only():
     assert (memory.HOST, memory.PORT) == ("memory-dashboard", 8180)
     assert memory.READ_CREDENTIAL_FILE == "memory-dashboard-read-token"
@@ -168,18 +247,19 @@ def test_live_counts_tiers_recent_kinds_and_decision_titles(panel):
     panel.ask()
     html = panel.html()
     assert state_of(html) == "live"
-    assert "14 memories · 5 added today · 2 conflicts" in html
-    for tier in ("Hot 3", "Warm 2", "Cold 1", "Long-term 7", "Short-term 0", "Working 1"):
-        assert tier in html, tier
+    assert '<p class="total"><b>14</b> memories</p>' in html
+    assert rows_of(html) == {"Added today": "5", "Disagreements to look at": "2"}
+    assert tiers_of(html) == {"Hot": "3", "Warm": "2", "Cold": "1", "Long-term": "7",
+                              "Short-term": "0", "Working": "1"}
     # The newest five decision titles, newest first; never a decision's text.
-    titles = re.findall(r'<li class="decision">(.*?)</li>', html)
+    titles = re.findall(r'<li class="decision"><span class="txt">(.*?)</span>', html)
     assert titles == ["Decision 6", "Decision 5", "Decision 4", "Decision 3", "Decision 2"]
     assert "7 decisions recorded" in html
-    # The newest memories by kind, project and day; never their text.
-    kinds = re.findall(r'<li class="recent">(.*?)</li>', html)
-    assert kinds == ["decision · bps · 2026-11-15", "fact · bps · 2026-11-14",
-                     "decision · bps · 2026-11-13", "fact · bps · 2026-11-12",
-                     "decision · bps · 2026-11-11"]
+    # The newest memories by kind, project and age; never their text.
+    assert recents_of(html) == [
+        ("decision", "bps", "2 days ago"), ("fact", "bps", "3 days ago"),
+        ("decision", "bps", "4 days ago"), ("fact", "bps", "5 days ago"),
+        ("decision", "bps", "6 days ago")]
     for never in ("MEMORY-CONTENT", "DECISION-TEXT", "TOP-ACCESSED-CONTENT", TOKEN):
         assert never not in panel.client.get("/memory").text, never
     # Exactly the three GETs, each with the read token as a Bearer header.
@@ -192,24 +272,26 @@ def test_live_counts_tiers_recent_kinds_and_decision_titles(panel):
 # page, never 0, and the total is not given while a tier is unknown.
 @pytest.mark.parametrize("change, shown, gone", [
     ({"tier_counts": {**STATS["tier_counts"], "hot": None}, "unread": ["the tier counts"]},
-     ["Hot could not be read", "Total could not be read · 5 added today · 2 conflicts",
-      "Warm 2"], ["14 memories", "11 memories", "Hot 0"]),
+     ["Hot could not be read", "Total could not be read", "Added today 5",
+      "Disagreements to look at 2", "Warm 2"], ["14 memories", "11 memories", "Hot 0"]),
     ({"tier_counts": {k: None for k in STATS["tier_counts"]}, "unread": ["the tier counts"]},
      ["Hot could not be read", "Working could not be read", "Total could not be read"],
      ["0 memories", "Hot 0"]),
     ({"conflict_count": None, "timeline": [],
       "unread": ["the memories (projects, timeline, meta-memories, stale, conflicts, most accessed)"]},
-     ["14 memories · Added today could not be read · Conflicts could not be read"],
-     ["0 conflicts", "0 added today"]),
+     ["14 memories", "Added today could not be read",
+      "Disagreements to look at could not be read"],
+     ["Disagreements to look at 0", "Added today 0"]),
     ({"timeline": [], "unread": ["the memories (projects, timeline, meta-memories, stale, "
                                  "conflicts, most accessed)"]},
-     ["Added today could not be read"], ["0 added today"]),
-    ({"conflict_count": None}, ["Conflicts could not be read", "Added today could not be read"],
-     ["0 conflicts"]),
+     ["Added today could not be read"], ["Added today 0"]),
+    ({"conflict_count": None}, ["Disagreements to look at could not be read",
+                                "Added today could not be read"],
+     ["Disagreements to look at 0"]),
     ({"counts": {"long_term": None}, "pipeline": None, "meta_count": None, "stale_count": None,
       "hot_count": None, "corpora": None, "sensitivity": None, "type_breakdown": None,
       "unread": ["the counts of long_term"]},
-     ["14 memories · 5 added today · 2 conflicts"], []),
+     ["14 memories", "Added today 5", "Disagreements to look at 2"], []),
 ])
 def test_a_number_the_dashboard_could_not_read_is_never_shown_as_0(panel, dashboard, change,
                                                                    shown, gone):
@@ -218,10 +300,13 @@ def test_a_number_the_dashboard_could_not_read_is_never_shown_as_0(panel, dashbo
     panel.ask()
     html = panel.html()
     assert state_of(html) == "live", html
+    words = plain(html)
     for line in shown:
-        assert line in html, (line, html)
+        assert line in words, (line, words)
     for line in gone:
-        assert line not in html, (line, html)
+        assert line not in words, (line, words)
+    # A bar with a part missing would read as the whole store.
+    assert ('class="tier-bar"' in html) == ("Total could not be read" not in words)
 
 
 @pytest.mark.parametrize("change", [
@@ -360,7 +445,7 @@ def test_a_failure_after_a_good_answer_shows_the_last_good_time(panel, dashboard
     panel.ask()
     html = panel.html()
     assert state_of(html) == "down" and "Last good answer:" in html
-    assert "14 memories" not in html
+    assert "14 memories" not in plain(html)
 
 
 def test_an_answer_older_than_30_s_is_stale_never_live(panel):
@@ -368,7 +453,7 @@ def test_an_answer_older_than_30_s_is_stale_never_live(panel):
     panel.clock.t += memory.STALE_AFTER_S + 1
     html = panel.html()
     assert state_of(html) == "stale" and "Stale" in html
-    assert "14 memories" not in html
+    assert "14 memories" not in plain(html)
 
 
 def test_untrusted_titles_are_escaped(panel, dashboard):

@@ -32,6 +32,7 @@ from test_bphome import (EMPTY_RUN, home, home_app, lights_of, run_round,  # noq
                          secret_values, secrets_dir)
 from test_project_state import FIXTURES, load, put  # noqa: E402
 
+from bphome import project as project_module  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, ProbeError, Result  # noqa: E402
 from bphome.project import text as project_text  # noqa: E402
@@ -92,7 +93,7 @@ def test_band_shows_latest_run(home, tmp_path):
     assert "Tasks: 30 done, 0 blocked, 0 failed" in band
     gates = re.findall(r'<li><span class="gname"[^>]*>([^<]*)</span> <span class="stamp" '
                        r'data-kind="([a-z]+)"[^>]*>([^<]*)</span>', band)
-    assert ("spec alignment", "ok", "pass") in gates and ("post qa", "wait", "pending") in gates
+    assert ("Spec alignment", "ok", "Passed") in gates and ("Post qa", "wait", "Not started") in gates
     # workflow_initiator holds free text, not a status: it is not a gate, and no chip stands
     # in for its text.
     assert "workflow_initiator" not in band and "Text 325" not in band
@@ -236,12 +237,12 @@ def test_gates_read_in_plain_words_and_keep_what_is_recorded(home, tmp_path):
     seed(home, scan(tmp_path))
     run_round(collector)
     band = band_of(client.get("/project").text)[1]
-    assert ('<li><span class="gname" title="post_ciso">post ciso</span> '
+    assert ('<li><span class="gname" title="post_ciso">Post ciso</span> '
             '<span class="stamp" data-kind="ok" title="advisory_pass_with_findings">'
-            'advisory pass with findings</span><span class="vh"> (recorded as post_ciso: '
+            'Advisory pass with findings</span><span class="vh"> (recorded as post_ciso: '
             'advisory_pass_with_findings)</span></li>') in band
-    assert ('<li><span class="gname">tests</span> <span class="stamp" data-kind="ok">pass</span>'
-            '</li>') in band
+    assert ('<li><span class="gname">Tests</span> <span class="stamp" data-kind="ok" title="pass">'
+            'Passed</span><span class="vh"> (recorded as tests: pass)</span></li>') in band
     assert 'title="a_&#34;b"' in band
 
 
@@ -264,7 +265,7 @@ def test_the_hidden_words_of_the_track_have_a_fixed_left_edge():
         assert any(re.search(r"(?:^|;)left:0(?:;|$)", body) for body in rules), (name, rules)
 
 
-def test_the_gates_are_below_the_milestones_in_columns():
+def test_the_gates_are_below_the_milestones_in_columns_where_there_is_no_room_beside_them():
     css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
     band = re.search(r"\.panel\.band\{([^}]*)\}", css)[1]
     assert "grid-template-columns:minmax(0,1fr);" in band
@@ -447,9 +448,9 @@ def test_summary_text_from_a_misbehaving_exporter_is_checked_again(home):
     assert "w" * 300 not in band
     # A gate whose value is not a status is left out here too, and not counted as hidden.
     # A status word the page does not know is shown, in the neutral colour, never hidden.
-    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>', band) == [
-        ("ok", "pass"), ("idle", "needs-changes-block"), ("fail", "fail")]
-    assert '<span class="gname">unnamed</span>' in band
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)"[^>]*>([^<]*)</span>', band) == [
+        ("ok", "Passed"), ("idle", "needs-changes-block"), ("fail", "Failed")]
+    assert '<span class="gname">Unnamed</span>' in band
     assert '<span class="gname">free</span>' not in band and "more gates" not in band
     assert "too-long" not in band
 
@@ -524,8 +525,8 @@ def test_a_gate_value_never_carries_the_beginning_of_a_secret(home, tmp_path, se
     run_round(collector)
     page = client.get("/project").text
     assert "example-token" not in page.lower()
-    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>',
-                      band_of(page)[1]) == [("ok", "pass")]
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)"[^>]*>([^<]*)</span>',
+                      band_of(page)[1]) == [("ok", "Passed")]
 
 
 def secret_values_store(collector: Collector) -> list[str]:
@@ -639,3 +640,28 @@ def test_the_band_carries_no_token(home, secrets_dir, tmp_path):
         assert token not in r.text and token not in json.dumps(dict(r.headers)), path
         # The token has the shape of a status word: no lowered copy of it is shown either.
         assert token.lower() not in r.text.lower(), path
+
+
+@pytest.mark.parametrize("value, words", [
+    ("pass", "Passed"), ("passed", "Passed"), ("PASS", "Passed"), ("in_progress", "Running"),
+    ("in-progress", "Running"), ("pending", "Not started"), ("fail", "Failed"),
+    ("failed", "Failed"), ("block", "Blocked"), ("approved_with_conditions", "Approved with conditions"),
+    ("skip", "Skipped"), ("not_applicable", "Not applicable"),
+    ("pass-353-tests-mypy-clean", "pass-353-tests-mypy-clean"), ("on_hold", "on hold")])
+def test_a_gate_s_status_is_in_plain_words_and_an_unknown_one_as_it_is(value, words):
+    assert project_module.gate_words(value) == words
+
+
+def test_every_status_the_page_knows_has_plain_words():
+    assert set(project_module.GATE_WORDS) == GATE_STATUSES
+
+
+@pytest.mark.parametrize("n, many", [(1, False), (12, False), (13, True)])
+def test_more_gates_than_the_right_column_holds_stay_below(home, tmp_path, n, many):
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "p", "verification_status": {
+        f"g{i}": "pass" for i in range(n)}}, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    page = client.get("/project").text
+    assert ('data-gates="many"' in page) == many

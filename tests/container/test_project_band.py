@@ -203,8 +203,8 @@ def test_band_shows_latest_run(stack):
     states = re.findall(r'<li data-state="([a-z]+)"', body)
     assert states == ["done", "current"] + ["upcoming"] * 9, states
     assert "Tasks: 30 done, 0 blocked, 0 failed" in body  # completed_tasks and task_queue
-    assert ('<span class="gname" title="spec_alignment">spec alignment</span> '
-            '<span class="stamp" data-kind="ok">pass</span>') in body
+    assert ('<span class="gname" title="spec_alignment">Spec alignment</span> '
+            '<span class="stamp" data-kind="ok" title="pass">Passed</span>') in body
     # workflow_initiator holds free text, not a status: not a gate, and no chip for it.
     assert "workflow_initiator" not in body and "Text 325" not in body
     # The band is read for each page; the light is the collector's last round, which can
@@ -265,8 +265,8 @@ def test_project_state_is_untrusted(stack):
     assert "\x00" not in body and "\x1b" not in body and "\u202e" not in body
     assert "y" * 300 not in body
     # The hostile gate name is shown as text beside its status; the hostile value is no gate.
-    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>', body) == [
-        ("ok", "pass")]
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)"[^>]*>([^<]*)</span>', body) == [
+        ("ok", "Passed")]
     assert '<span class="gname">free</span>' not in body
     status, page = stack.http("/project")
     # The page's own scripts only (theme.js; project.js), from this origin; the

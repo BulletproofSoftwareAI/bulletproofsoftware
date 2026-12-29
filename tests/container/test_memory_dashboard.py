@@ -44,7 +44,7 @@ OK = ("memory-dashboard: ok: Qdrant, memory's Postgres and the decisions pool co
       "read token held; Memgraph probe off")
 LIGHT = re.compile(r'<li class="light" data-light="memory-dashboard" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
-PANEL = re.compile(r'<section class="panel" data-panel="memory" data-state="([a-z]+)">'
+PANEL = re.compile(r'<section class="grid" data-panel="memory" data-state="([a-z]+)">'
                    r'(.*?)</section>', re.S)
 
 
@@ -376,8 +376,9 @@ def test_home_shows_memory_dashboard(ollama_stack):
     assert '<span class="name">Memory dashboard</span>' in body, body
     assert f'<span class="reason">{OK.replace(chr(39), "&#39;")}</span>' in body, body
     live = wait_panel(stack, "live")
-    assert re.search(r'<p class="counts">[\d,]+ memor(y|ies) · [\d,]+ added today · [\d,]+ conflicts?</p>',
-                     live), live
+    assert re.search(r'<p class="total"><b>[\d,]+</b> memor(y|ies)</p>', live), live
+    for row in ("Added today", "Disagreements to look at"):
+        assert re.search(rf"<span>{row}</span> <b>[\d,]+</b>", live), live
     for note in NOTES:
         assert note in live, live
     token = read_secret(stack, "bphome", "memory-dashboard-read-token")

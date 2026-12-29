@@ -1,10 +1,26 @@
 {% extends "base.html" %}
 {% block head %}<script src="/static/approvals.js" defer></script>{% endblock %}
 {% block main %}
-<section class="panel view" data-view="{{ current }}">
+<div class="grid">
+<section class="panel view c7" data-view="{{ current }}">
 <header><span class="dot" data-state="{{ 'amber' if waiting else 'none' }}" aria-hidden="true"></span><h2>Waiting now</h2></header>
 {% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
 {% set none_word, none_line = nothing %}
 {% include "approvals_list.html" %}
 </section>
+{# What no longer waits, as it was when the page was loaded. The workspace's text: escaped. #}
+<section class="panel view c5" data-panel="decided">
+<header><h2>Decided</h2></header>
+{% if decided %}
+<ul class="decided">
+{% for d in decided %}
+<li data-outcome="{{ d.outcome }}"><span class="chip" data-kind="{{ {'approve': 'ok', 'deny': 'fail', 'expired': 'hold'}.get(d.outcome, 'idle') }}">{{ d.word }}</span> <span class="age">{{ d.when }}</span><p class="what">{{ d.plain }}</p>{% if d.summary %}<p class="asked">{{ d.summary }}</p>{% endif %}</li>
+{% endfor %}
+</ul>
+{% else %}
+<div class="empty"><span class="word" data-state="empty">Nothing decided yet</span><p>What you approve or deny is listed here, and what expired without an answer.</p></div>
+{% endif %}
+{% if not decided_whole %}<p class="cap">There are more stored requests than this page reads, so some may be missing here.</p>{% endif %}
+</section>
+</div>
 {% endblock %}

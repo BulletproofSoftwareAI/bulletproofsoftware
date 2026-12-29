@@ -1,7 +1,7 @@
 {# The current-project band (Task 1.8): the live conductor run, or truthfully why none is shown.
    Every value from the run is untrusted text: autoescaped, never a link, class or request. #}
 {% set said = {"done": "done", "current": "current", "upcoming": "to come", "unknown": "position not recorded"} %}
-<section class="panel band" data-panel="project" data-state="{{ band.state }}" aria-labelledby="band-title">
+<section class="panel band" data-panel="project" data-state="{{ band.state }}"{% if band.state == "run" and band.gates_many %} data-gates="many"{% endif %} aria-labelledby="band-title">
 <div class="band-main">
 {% if band.state == "run" %}
 <p class="eyebrow">Current project</p>
@@ -60,7 +60,7 @@
 {% if band.state == "run" and band.gates %}
 <ul>
 {% for g in band.gates %}
-<li><span class="gname"{% if g.says != g.name %} title="{{ g.name }}"{% endif %}>{{ g.says }}</span> <span class="stamp" data-kind="{{ g.kind }}"{% if g.result != g.value %} title="{{ g.value }}"{% endif %}>{{ g.result }}</span>{% if g.says != g.name or g.result != g.value %}<span class="vh"> (recorded as {{ g.name }}: {{ g.value }})</span>{% endif %}</li>
+<li><span class="gname"{% if g.says|lower != g.name|lower %} title="{{ g.name }}"{% endif %}>{{ g.says }}</span> <span class="stamp" data-kind="{{ g.kind }}"{% if g.result != g.value %} title="{{ g.value }}"{% endif %}>{{ g.result }}</span>{% if g.says != g.name or g.result != g.value %}<span class="vh"> (recorded as {{ g.name }}: {{ g.value }})</span>{% endif %}</li>
 {% endfor %}
 </ul>
 {% if band.gates_more %}<p class="cap">The state file records {{ band.gates_more }} more gates than shown.</p>{% endif %}

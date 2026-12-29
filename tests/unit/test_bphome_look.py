@@ -383,7 +383,8 @@ def test_templates_carry_one_script_file_and_only_the_named_forms():
 # The Memory panel (Task 2.2) is styled like the other live panels: its state word is a pill
 # in the state's colour, its counts and tiers are figures, its lists and notes are set apart.
 # Found unstyled in the v1.0.5 dashboard (2026-12-19): browser bullets and a plain "Live".
-MEMORY_PANEL_CLASSES = ("mem-state", "counts", "tiers", "recents", "decisions", "notes", "note")
+MEMORY_PANEL_CLASSES = ("mem-state", "total", "tier-bar", "tiers", "facts", "recents",
+                        "decisions", "kind", "txt", "age", "notes", "note")
 
 
 def test_every_class_of_the_memory_panel_is_styled_inside_that_panel():
@@ -413,3 +414,17 @@ def test_the_pages_before_sign_in_carry_no_health_count_and_no_menu():
 def test_every_step_of_first_start_has_a_plain_name():
     from bphome import app, probes
     assert set(app.SETUP_STEP_LABELS) == set(probes.FIRSTSTART_STEPS)
+
+
+def test_each_tier_has_its_colour_in_the_bar_and_the_legend():
+    from bphome.memory import TIERS
+    for key, _ in TIERS:
+        rule = block(rf'\[data-panel="memory"\] \[data-tier="{key}"\]')
+        assert "fill:" in rule and "background:" in rule, key
+
+
+def test_the_gates_leave_the_right_column_at_900_px():
+    wide = CSS[CSS.index("@media (min-width:901px)"):]
+    wide = wide[:wide.index("\n}")]
+    assert re.search(r"\.panel\.band:not\(\[data-gates=\"many\"\]\)\{grid-template-columns:", wide)
+    assert "border-left:1px solid var(--band-line)" in wide

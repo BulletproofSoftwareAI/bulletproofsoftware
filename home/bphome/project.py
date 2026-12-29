@@ -510,6 +510,30 @@ def gate_kind(value: str) -> str:
     return next((kind for kind, words in GATE_KINDS.items() if root in words), "idle")
 
 
+# The words the page has for each status of GATE_KINDS.
+GATE_WORDS = {
+    "pass": "Passed", "approved": "Approved", "aligned": "Aligned", "completed": "Completed",
+    "advisory_pass_with_findings": "Advisory pass with findings",
+    "approved_with_conditions": "Approved with conditions", "pass_with_notes": "Passed with notes",
+    "fail": "Failed", "block": "Blocked", "needs_rework": "Needs rework", "drift": "Drift",
+    "pending": "Not started", "in_progress": "Running", "ambiguous": "Ambiguous",
+    "skipped": "Skipped", "skip": "Skipped", "not_applicable": "Not applicable"}
+# More gates than this stand below the milestones in columns: beside them they would make the
+# band several times as high as its other half.
+MAX_GATES_BESIDE = 12
+
+
+def gate_words(value: str) -> str:
+    """A gate's status in plain words; one the page has no words for as it is recorded."""
+    known = value.casefold().replace("-", "_")
+    return GATE_WORDS.get(STATUS_FORMS.get(known, known), value.replace("_", " "))
+
+
+def gate_name(name: str) -> str:
+    said = name.replace("_", " ")
+    return said[:1].upper() + said[1:]
+
+
 def task_counts(tasks: list[dict]) -> dict[str, int]:
     """How many tasks are in each state: the numbers of the band and of the status page."""
     return {state: sum(1 for t in tasks if t["state"] == state) for state in TASK_STATES}
@@ -575,8 +599,8 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
     if cur is None:
         return {**view, "state": "empty", "word": "No run yet"}
     # Drawn in plain words; what the state file records stays beside them.
-    gates = [{**g, "kind": gate_kind(g["value"]), "says": g["name"].replace("_", " "),
-              "result": g["value"].replace("_", " ")} for g in cur["gates"] or []]
+    gates = [{**g, "kind": gate_kind(g["value"]), "says": gate_name(g["name"]),
+              "result": gate_words(g["value"])} for g in cur["gates"] or []]
     since = now - cur["updated_at"]
     old = since > RUN_LIVE_S
     partial = cur.get("progress") is not None and cur["progress"]["partial"]
@@ -587,6 +611,7 @@ def band_state(entry, cache: ProjectCache, now: float, when, spec_fix: str) -> d
             "age": None if old and not paused else age(since), "gates": gates,
             "milestones": [{**m, "short": short_milestone(m["name"])}
                            for m in cur["milestones"] or []],
+            "gates_many": len(gates) > MAX_GATES_BESIDE,
             "gates_more": max(0, cur["gates_total"] - len(gates)),
             "milestones_more": max(0, cur["milestones_total"] - len(cur["milestones"] or [])),
             "decisions": cur["decisions"],

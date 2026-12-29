@@ -42,11 +42,11 @@ def test_the_project_view_is_the_band_plus_the_open_decisions(home, tmp_path):
     page = client.get(home_app.PROJECT_PATH)
     assert page.status_code == 200
     text = page.text
-    assert "<h1>Project</h1>" in text and 'aria-current="page"' in text
+    assert "<h1>Demo</h1>" in text and 'aria-current="page"' in text
     assert "Not installed in this build" not in text and "does not include it yet" not in text
     # The band in full: every gate the run records (ten), not a placeholder.
     assert 'data-panel="project" data-state="run"' in text
-    assert all(f'<span class="gname">g{i}</span>' in text for i in range(10))
+    assert all(f'<span class="gname">G{i}</span>' in text for i in range(10))
     panel = html.unescape(decisions_of(text))
     assert "Pick a database" in panel and "Which region?" in panel and "D1 · Status: open." in panel
     assert "Status: open." in panel and "Owner: Marc." in panel and "Blocks the run." in panel
@@ -131,3 +131,20 @@ def test_decisions_out_of_form_are_not_said_to_be_none(home, tmp_path, decisions
     panel = decisions_of(page)
     assert ">Not readable</span>" in panel and "None recorded" not in panel
     assert "open_decisions: not in the kernel schema" in html.unescape(page)
+
+
+def test_the_page_is_named_project_when_no_run_is_shown(home, tmp_path):
+    client, collector, _, _ = home
+    assert "<h1>Project</h1>" in client.get("/project").text  # before the first answer
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    assert "<h1>Project</h1>" in client.get("/project").text  # no run
+
+
+def test_the_page_s_name_is_the_run_s_text_never_markup(home, tmp_path):
+    client, collector, clock, _ = home
+    run_with(tmp_path, clock)
+    put(tmp_path, "proj", {"project_name": "<b>shop</b>"}, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    assert "<h1>&lt;b&gt;shop&lt;/b&gt;</h1>" in client.get("/project").text

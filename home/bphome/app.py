@@ -815,8 +815,10 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         as sign-out is)."""
         session = access.session(request.scope)
         waiting = await asyncio.to_thread(approvals.pending)
+        decided, whole = await asyncio.to_thread(approvals.decided)
         return page("approvals.html", APPROVALS_PATH, APPROVALS_TITLE, status=status,
                     request=request, nothing=APPROVALS_NONE, waiting=waiting, message=message,
+                    decided=decided, decided_whole=whole,
                     decide_token=csrf.token(key, session[0]) if session else None)
 
     @route(APPROVALS_PATH)
@@ -1039,6 +1041,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return status_page(band, recorded, approvals.pending(), approval_log(store), clock())
         project_status = await asyncio.to_thread(status)
         return page("project.html", PROJECT_PATH, "Project", request=request, band=band,
+                    heading=band["title"] if band["state"] == "run" else "Project",
                     band_empty=BAND_EMPTY, project_status=project_status,
                     view=page_view(project_status, band, picked(request.query_params), clock()))
 
