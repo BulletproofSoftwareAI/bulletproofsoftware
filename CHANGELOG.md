@@ -12,6 +12,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - An approval begins with a plain sentence, such as "An agent wants to send an email with Gmail". The request's own words stand below it, and "The complete request" shows the request file as it was written, which until now was not shown.
 - Memory shows the dashboard's own summary first; the full memory browser, which has its own menu, opens beneath it.
 - AgentXDR, Agent authorization and Activity have a page of their own.
+- Approvals lists what was decided last and what expired without an answer. On the Project page the gates stand beside the build steps, with their status in plain words. Memory shows the store by tier beside the newest decisions and memories.
 - The pages themselves are calmer. The Project page's timeline has its dates on one line, and long lists of what waits or is blocked open on request. A PRD or a design has its own title as the page's heading. Economics keeps how its figures are counted folded under one line. The Terminal has no second heading, and sign-in and setup are one card, with plain names for the steps of the first start.
 
 ### Fixed
