@@ -3,6 +3,19 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
+## Unreleased
+
+### Changed
+
+- Economics no longer says "Connected" while the metrics engine answers but takes in no new events. It says so, with the fix, also beside figures that were recorded before.
+- A Code Hardener scan whose tools all failed shows the findings it has and "not measured" for the rest, not 0.
+- The Project page no longer says that a run lists no tasks when its tasks could not be read.
+- When you save a PRD or a design with a form from before your last sign-in and the data directory cannot be read, the page shows your text again. It was a plain error page without the text.
+- The Project page no longer marks a run as stopped by an open finding when the `stopped` field in `conductor-state.json` is `false` or empty.
+- A decision that is open in one list of `conductor-state.json` and decided in the other no longer keeps the open entry's status and date.
+- The start step for agent-economics' database takes back rights to create, delete or truncate that its service must not have. Until now its check refused them at every start and nothing removed them.
+- `codehardener-setup.sh` no longer says that the dashboard's key still works when Code Hardener could not tell whether it may start scans. It keeps the key and asks you to run the setup again.
+
 ## 1.0.8 - 2026-12-28
 
 ### Added

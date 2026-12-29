@@ -832,6 +832,18 @@ def test_what_was_not_counted_is_not_measured_and_never_zero(site, api, change):
     assert "found nothing" not in page
 
 
+def test_a_scan_whose_only_tool_failed_shows_what_it_found_and_no_zero_beside_it():
+    from bphome.codehardener_scans import scan_row
+    item = scan(S_DONE, "p", "sample", "completed", findingsCount={**NONE, "critical": 1},
+                toolsExecuted=1, scannerResults=FAILED_TOOL)
+    row = scan_row(item, [])
+    assert row["counts"].pop("critical") == 1
+    assert set(row["counts"].values()) == {None}
+    assert row["found"] == "not measured" and row["worst"][0][2] == 1
+    item["scannerResults"] = [{**FAILED_TOOL[0], "status": "success"}]
+    assert scan_row(item, [])["counts"] == {**NONE, "critical": 1}
+
+
 def test_a_scan_that_measured_and_found_nothing_says_zero(site, api):
     api.scans[S_DONE]["findingsCount"] = dict(NONE)
     api.findings = []

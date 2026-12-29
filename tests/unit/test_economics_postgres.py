@@ -111,6 +111,16 @@ def test_the_api_s_rights_are_read_add_and_update_only(step):
     assert not [s for c in Fake.made for s in c.statements if s.startswith("DROP")]
 
 
+def test_the_step_takes_back_every_right_its_check_refuses(step):
+    """--check fails while economics may create, delete or truncate, also through PUBLIC. A step
+    that left such a right in place would run again at every start and never pass."""
+    assert step.main([]) == 0
+    inside = Fake.made[1].statements
+    assert "REVOKE CREATE ON SCHEMA public FROM PUBLIC, economics" in inside
+    assert ("REVOKE DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM PUBLIC, economics"
+            in inside)
+
+
 def test_a_second_run_alters_and_keeps(step):
     Fake.state["answers"] |= {"SELECT 1 FROM pg_roles": [[1]], "SELECT 1 FROM pg_database": [[1]]}
     assert step.main([]) == 0

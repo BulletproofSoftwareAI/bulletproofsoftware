@@ -153,7 +153,7 @@ codehardener-pair: paired: the terminal and the BPS Code Hardener page can reach
 codehardener-setup: done: in the Terminal, type exit and press Reconnect; the conductor's hardening step and the Code Hardener page use it
 ```
 
-On a later run, the two `made` lines read `kept ... (it still works)`. What it sets up:
+On a later run, the two `made` lines read `kept ... (it still works)`. If the dashboard's line says instead that the right to start scans could not be checked, Code Hardener was busy or had an error: run the setup again later. What it sets up:
 
 - **Nothing listens on your machine.** Code Hardener publishes no port. The stack reaches it inside Docker as `http://codehardener:4000`.
 - **It reads your projects, read-only.** Code Hardener sees the Terminal's `/work` folder, so a project at `/work/<name>` is scanned as `file:///host-code/<name>`.

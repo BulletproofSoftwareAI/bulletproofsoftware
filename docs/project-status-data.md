@@ -70,7 +70,7 @@ An entry of `open_decisions` is open, and a record in `decisions` is decided, un
 
 Any other status, such as `closed for now`, `resolved by Ann` or `largely resolved`, leaves the entry what its list makes it: open in `open_decisions`, decided in `decisions`. A record in `decisions` is open when its status begins with `open`, `reopened`, `pending` or one of those doubts, or when it begins with a finished word and has a doubt before the explanation (`approved pending legal`) or at its beginning. Every status is sent and shown.
 
-`resolution`, else a `ruling` that is not already the text, is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `resolved: false` keeps an entry without a `choice` open. So does a choice or a resolution that is only a placeholder (`TBD`, `none`, `n/a`, `unknown`) or begins with one of the doubts above (`to be decided`, `pending legal`); `None of the two` is a choice. `raised_at` is the date of an open one only.
+`resolution`, else a `ruling` that is not already the text, is read as the choice, and `resolved` as the date, of a decided entry; without a status, either of them also decides it. `resolved: false` keeps an entry without a `choice` open. So does a choice or a resolution that is only a placeholder (`TBD`, `none`, `n/a`, `unknown`) or begins with one of the doubts above (`to be decided`, `pending legal`); `None of the two` is a choice. `raised_at` is the date of an open one only. When a decision is open in `open_decisions` and decided in `decisions`, the decided record counts: the status and the date of the open entry are not shown for it, also when the record has none of its own.
 
 ## The plan file
 

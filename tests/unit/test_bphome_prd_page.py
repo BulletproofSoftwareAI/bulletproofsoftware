@@ -256,6 +256,25 @@ def test_a_form_of_an_earlier_sign_in_keeps_the_typed_text(site):
     assert site.client.post("/prd/save", data=again, headers={"origin": ORIGIN}).status_code == 303
 
 
+def test_an_old_form_keeps_the_typed_text_when_the_data_cannot_be_read(site, monkeypatch):
+    from bphome.prd import Prds
+    from bphome.store import StoreError
+    rid = site.made()
+    old = {"csrf": site.token(), "step": "save", "id": rid, "base": "1 shop Tea shop",
+           "title": "Tea shop", "folder": "shop", "note": "Mine", "text": CHANGED}
+    site.client.cookies.set("bp_session", site.app.state.sessions.issue(ADMIN, NOW))
+
+    def fail(*_args, **_kwargs):
+        raise StoreError("unreadable")
+    monkeypatch.setattr(Prds, "get", fail)
+    got = site.client.post("/prd/save", data=old, headers={"origin": ORIGIN})
+    assert got.status_code == 503 and textarea(got.text) == CHANGED
+    assert "Nothing was changed" in words(got.text) and 'value="Mine"' in got.text
+    monkeypatch.undo()
+    again = {**old, "csrf": CSRF.search(got.text).group(1)}
+    assert site.client.post("/prd/save", data=again, headers={"origin": ORIGIN}).status_code == 303
+
+
 def test_a_save_over_a_newer_version_saves_nothing_and_shows_the_difference(site):
     rid = site.made()
     site.made(CHANGED, rid=rid, base="1")

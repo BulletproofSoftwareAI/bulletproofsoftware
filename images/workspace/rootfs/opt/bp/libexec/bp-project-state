@@ -581,7 +581,7 @@ def must_fix(doc: dict, problems: list[str]) -> dict | None:
                       "gate": label(item, "gate", MAX_GATE_NAME)})
     # A finding without a known severity is not known to be a small one: it comes first.
     found.sort(key=lambda f: SEVERITIES.index(f["severity"]) if f["severity"] else -1)
-    return {"stopped": budget.get("stopped") is not None, "total": len(found),
+    return {"stopped": bool(budget.get("stopped")), "total": len(found),
             "items": found[:MAX_FINDINGS]}
 
 
@@ -1008,6 +1008,8 @@ def choices(doc: dict, notes: Notes, problems: list[str]) -> tuple[list[dict], b
             rows.append(row)
         else:
             if known["open"] and not row["open"]:  # the record of the choice is the later word
+                for key in ("status", "date"):  # these said that it was open, and since when
+                    known.pop(key, None)
                 known.update({k: row[k] for k in (*CHOICE_FIELDS[1:], "open") if k in row})
             for key in CHOICE_FIELDS:
                 if key in row:

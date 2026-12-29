@@ -792,7 +792,8 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                 or economics.cost_view(collector.entries.get(economics.KEY), costs, clock(), when,
                                        service=collector.entries.get(economics.SERVICE),
                                        reporter=collector.entries.get(economics.REPORTER),
-                                       router=collector.entries.get(economics.ROUTER)))
+                                       router=collector.entries.get(economics.ROUTER),
+                                       engine=collector.entries.get(OUTCOMES_LIGHT)))
 
     def memory_now() -> dict | None:
         return (absent_panel(collector, MEMORY_LIGHT, clock(), notes=())
@@ -1093,6 +1094,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                  else audit.PRD_REFUSED_MALFORMED, client_ip(request), clock())
             raise
 
+    def prd_typed(form: dict[str, str]) -> dict:
+        """The editor with the typed text, when the data directory cannot be used."""
+        base, was = prdpage.began(form)
+        return prdpage.editor(
+            **{name: form[name] for name in ("title", "folder", "note", "text")},
+            base=base, was=was, rid=form["id"], message=PRD_NOT_SAVED)
+
     @app.post(PRD_SAVE_PATH, include_in_schema=False)
     async def prd_save(request: Request) -> Response:
         """The editor's form: the typed text again with its preview, or a new version. A refused
@@ -1107,12 +1115,17 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             if session is None or set(form) != prdpage.SAVE_FIELDS or not prdpage.known(form):
                 return prd_refused(refused.line, refused.status)
             # The form of an earlier sign-in: nothing is saved, and the text is shown again.
-            async with one_prd:
-                _none, fields, _kind = await asyncio.to_thread(
-                    prdpage.save, prds, {**form, "step": "preview"}, session[1])
+            status, message = refused.status, PRD_OLD_FORM
+            try:
+                async with one_prd:
+                    _none, fields, _kind = await asyncio.to_thread(
+                        prdpage.save, prds, {**form, "step": "preview"}, session[1])
+            except StoreError:
+                status, message = 503, PRD_NOT_SAVED
+                fields = prd_typed(form)
             return page("prd_editor.html", PRD_PATH, dict(NAV)[PRD_PATH], request=request,
-                        status=refused.status, token=csrf.token(key, session[0]),
-                        **{**fields, "message": PRD_OLD_FORM})
+                        status=status, token=csrf.token(key, session[0]),
+                        **{**fields, "message": message})
         if not prdpage.known(form):
             note(audit.PRD_REFUSED_MALFORMED, ip, now)
             return prd_refused(FORM_EXPIRED, 400)
@@ -1122,10 +1135,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         except StoreError:
             note(audit.PRD_REFUSED_NOT_SAVED, ip, now)
             saved, kind = None, "damaged"
-            base, was = prdpage.began(form)
-            fields = prdpage.editor(
-                **{name: form[name] for name in ("title", "folder", "note", "text")},
-                base=base, was=was, rid=form["id"], message=PRD_NOT_SAVED)
+            fields = prd_typed(form)
         else:
             if kind:
                 note(audit.PRD_REFUSED_CHANGED if kind in ("conflict", "archived")
@@ -1251,6 +1261,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return Response(status_code=302, headers={"location": LOGIN_PATH})
         return design_refused(refused.line, refused.status)
 
+    def design_typed(form: dict[str, str]) -> dict:
+        """prd_typed for the Design page."""
+        base, was = designpage.began(form)
+        return designpage.editor(
+            prds, **{name: form[name] for name in ("title", "folder", "prd", "note", "text")},
+            base=base, was=was, rid=form["id"], message=PRD_NOT_SAVED)
+
     @app.post(DESIGN_SAVE_PATH, include_in_schema=False)
     async def design_save(request: Request) -> Response:
         """The editor's form: the typed text again with its preview, or a new version. A refused
@@ -1265,12 +1282,17 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                     or not designpage.known(form):
                 return design_form_refused(refused)
             # The form of an earlier sign-in: nothing is saved, and the text is shown again.
-            async with one_design:
-                _none, fields, _kind = await asyncio.to_thread(
-                    designpage.save, designs, prds, {**form, "step": "preview"}, session[1])
+            status, message = refused.status, PRD_OLD_FORM
+            try:
+                async with one_design:
+                    _none, fields, _kind = await asyncio.to_thread(
+                        designpage.save, designs, prds, {**form, "step": "preview"}, session[1])
+            except StoreError:
+                status, message = 503, PRD_NOT_SAVED
+                fields = await asyncio.to_thread(design_typed, form)
             return page("design_editor.html", DESIGN_PATH, dict(NAV)[DESIGN_PATH],
-                        request=request, status=refused.status,
-                        token=csrf.token(key, session[0]), **{**fields, "message": PRD_OLD_FORM})
+                        request=request, status=status,
+                        token=csrf.token(key, session[0]), **{**fields, "message": message})
         if not designpage.known(form):
             note(audit.DESIGN_REFUSED_MALFORMED, ip, now)
             return design_refused(FORM_EXPIRED, 400)
@@ -1281,10 +1303,7 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         except StoreError:
             note(audit.DESIGN_REFUSED_NOT_SAVED, ip, now)
             saved, kind = None, "damaged"
-            base, was = designpage.began(form)
-            fields = await asyncio.to_thread(lambda: designpage.editor(
-                prds, **{name: form[name] for name in ("title", "folder", "prd", "note", "text")},
-                base=base, was=was, rid=form["id"], message=PRD_NOT_SAVED))
+            fields = await asyncio.to_thread(design_typed, form)
         else:
             if kind:
                 note(audit.DESIGN_REFUSED_CHANGED if kind in ("conflict", "archived")

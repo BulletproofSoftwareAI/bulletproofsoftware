@@ -309,6 +309,19 @@ def test_only_the_missing_permission_replaces_a_key_that_reads(run, api, answer)
     assert stored(run, "bphome", "codehardener-read-key") == before
 
 
+@pytest.mark.parametrize("status, unsure", [(401, True), (429, True), (500, True), (503, True),
+                                            (403, False), (422, False)])
+def test_a_kept_key_is_not_said_to_work_when_its_right_was_not_checked(run, api, status, unsure):
+    assert run().returncode == 0
+    api.scan_answer = (status, {"success": False})
+    proc = run()
+    assert proc.returncode == 0, proc.stdout
+    line = next(x for x in proc.stdout.splitlines() if "kept bphome/codehardener-read-key" in x)
+    assert ("(it still works)" in line) is not unsure
+    assert (f"HTTP {status}" in line and "run codehardener-setup.sh again" in line) is unsure
+    assert "kept workspace/codehardener-api-key (it still works)" in proc.stdout
+
+
 def test_no_answer_is_exit_1_not_a_storage_failure(run, api, tmp_path):
     text = run.runner.read_text().replace(repr(api.url), repr("http://127.0.0.1:9"))
     text = text.replace("m.READY_S = 5.0", "m.READY_S = 0.5")

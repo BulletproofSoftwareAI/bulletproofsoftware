@@ -636,10 +636,10 @@ def forecast(total: dict, per_day: list[tuple[int, int]], span: int, partial: bo
            "hours_left": None, "hours_per_day": None, "pace_days": span}
     if stopped:
         return {**out, "state": "stopped"}
-    if not total["tasks_total"]:
-        return {**out, "state": "no_tasks"}
     if partial:
         return {**out, "state": "partial"}
+    if not total["tasks_total"]:
+        return {**out, "state": "no_tasks"}
     if total["tasks_done"] == total["tasks_total"]:
         return {**out, "state": "goes_on" if goes_on else "finished"}
     if total["hours_total"] is None:
