@@ -1225,8 +1225,7 @@ def test_remove_of_something_not_installed_is_a_no_op(world):
 def test_an_unknown_tool_is_a_clear_error_and_changes_nothing(world, args):
     proc = world.run(*args)
     assert proc.returncode == 2
-    assert "unknown tool 'nope'. The tools are: conductor-kernel conductor-dev" in proc.stderr
-    assert "process-knowledge-mcp (see --list)" in proc.stderr
+    assert f"unknown tool 'nope'. The tools are: {' '.join(TOOLS)} (see --list)" in proc.stderr
     assert world.calls() == [] and world.installed() == []
 
 
