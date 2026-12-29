@@ -5,6 +5,10 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ## Unreleased
 
+### Added
+
+- **The installer lists Bulletproof's checks for Codex, LangGraph and the OpenAI Agents SDK**, one entry each, off by default. They show as coming soon until `bulletproof-core` has a public release. For Codex the installer adds hooks to `hooks.json`, keeps yours and backs the file up; you still have to trust them in Codex. For the two libraries it installs the package into the Python you name and prints the lines to add to your program. `docs/install.md` has the steps and the limits.
+
 ### Changed
 
 - Economics no longer says "Connected" while the metrics engine answers but cannot get new events from event-router. It says so, with the fix, also beside figures that were recorded before. An engine that answers but cannot store events, for example because its volume is full, still shows as connected.

@@ -684,6 +684,33 @@
       "description": "MCP server over a process-knowledge collection",
       "status": "coming-soon",
       "reason": "Qdrant, the ingest and the MCP registration are three separate steps today"
+    },
+    {
+      "name": "core-codex",
+      "kind": "core",
+      "core_for": "codex",
+      "title": "Core for Codex",
+      "description": "Guard hooks for Codex CLI: refuse destructive commands",
+      "status": "coming-soon",
+      "reason": "bulletproof-core has no public release yet"
+    },
+    {
+      "name": "core-langgraph",
+      "kind": "core",
+      "core_for": "langgraph",
+      "title": "Core for LangGraph",
+      "description": "Guard middleware for your own LangGraph program",
+      "status": "coming-soon",
+      "reason": "bulletproof-core has no public release yet"
+    },
+    {
+      "name": "core-openai-agents",
+      "kind": "core",
+      "core_for": "openai-agents",
+      "title": "Core for Agents SDK",
+      "description": "Guardrail for your own OpenAI Agents SDK program",
+      "status": "coming-soon",
+      "reason": "bulletproof-core has no public release yet"
     }
   ]
 }
