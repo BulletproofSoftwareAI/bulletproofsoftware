@@ -230,6 +230,42 @@ def test_a_run_in_an_open_phase_is_not_finished_when_its_listed_tasks_are():
     assert unknown["forecast"]["state"] == "finished"
 
 
+def between_phases(ps, root: Path, **fields) -> dict:
+    """The live part of a run as the exporter sends it: phase 1 has closed, phase 2 has not begun,
+    and every task that is listed is done."""
+    doc = {"project_name": "Shop", "current_phase": {"number": 1, "name": "Plan"},
+           "current_step": {"number": 3, "name": "Requirements", "status": "completed"},
+           "phase_history": [{"phase": 1, "name": "Plan", "started_at": "2026-03-10T08:00:00Z",
+                              "completed_at": "2026-03-11T08:00:00Z"}],
+           "verification_status": {"post_architect": None},
+           "completed_tasks": [{"step": 1, "name": "Write the requirements",
+                                "completed_at": "2026-03-11T07:00:00Z"}],
+           "phases_planned": {"1": "Plan", "2": "Design", "3": "Build"}, **fields}
+    put(root, "shop", {k: v for k, v in doc.items() if v is not None}, mtime=NOW - 60)
+    return page(normalize(ps.scan(root), []))["live"]
+
+
+def test_a_run_with_planned_phases_is_finished_only_when_it_says_so(tmp_path):
+    ps = load()
+    live = between_phases(ps, tmp_path)
+    assert live["forecast"]["state"] == "goes_on" and live["plan_open"] == "later_phases"
+    assert live["complete"]["percent"] is None
+    listed = between_phases(ps, tmp_path, phases_planned=[
+        {"number": n, "name": w} for n, w in ((1, "Plan"), (2, "Design"))])
+    assert listed["plan_open"] == "later_phases" and listed["forecast"]["state"] == "goes_on"
+    # In its last planned phase, or with a plan that cannot be used, it has not recorded its end.
+    for plan in ({"1": "Plan"}, {"8": "Other"}, {}, "Plan, then build"):
+        got = between_phases(ps, tmp_path, phases_planned=plan)
+        assert got["plan_open"] == "no_end" and got["forecast"]["state"] == "goes_on", plan
+    # A recorded end counts more than the plan.
+    over = between_phases(ps, tmp_path, workflow_complete=True)
+    assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
+    assert over["plan_open"] is None
+    # An older state file, without the plan, is read as before.
+    old = between_phases(ps, tmp_path, phases_planned=None)
+    assert old["forecast"]["state"] == "finished" and old["complete"]["percent"] == 100
+
+
 def test_100_percent_only_when_every_task_is_done():
     almost = [task("a", "done", 999), task("b", hours=1)]
     assert page(summary(almost))["live"]["complete"]["percent"] == 99

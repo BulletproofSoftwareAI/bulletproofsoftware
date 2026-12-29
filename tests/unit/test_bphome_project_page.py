@@ -619,6 +619,13 @@ def test_a_run_in_a_phase_or_between_two_is_not_called_finished():
     said = plain(panel(text, "glance"))
     assert "The run still has 1 gate ahead. Later phases can add tasks." in said
     assert "Finished" not in said and "100%" not in said
+    for state, why in (("upcoming", "still has planned phases ahead"),
+                       ("current", "has not recorded its end")):
+        doc = summary([task("Set up", "done", completed_at=NOW - DAY)])
+        doc["current"]["milestones"] = [{"label": "2", "name": "Design", "state": state}]
+        said = plain(panel(drawn(doc), "glance"))
+        assert f"Likely finish Not known The run {why}. Later phases can add tasks." in said
+        assert "Complete Not known" in said and "Finished" not in said and "100%" not in said
     text = drawn(summary([task("Set up", "done", completed_at=NOW - DAY)], ended="stopped"))
     said = plain(panel(text, "glance"))
     assert "The run failed or was stopped before its end." in said and "Later phases" not in said

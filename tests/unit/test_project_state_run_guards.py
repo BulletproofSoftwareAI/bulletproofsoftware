@@ -169,6 +169,93 @@ def test_another_runs_pause_is_not_this_runs(ps, tmp_path):
     assert current(ps, tmp_path)["pause"] is None
 
 
+# --- the readable copy (conductor-kernel 0.7.1) ------------------------------------------
+
+COPY = {"paused": True, "since": "2026-09-21T14:13:20Z", "used": 121_400_000, "cap": 120_000_000}
+COPIED = {"since": SINCE, "text": "The run used 121,400,000 tokens, and its cap is 120,000,000.",
+          "resume": None}
+UNSURE = "whether the run is paused is not known"
+
+
+def copy(root: Path, body=COPY) -> Path:
+    folder = root / "shop" / ".conductor"
+    folder.mkdir(parents=True, exist_ok=True)
+    target = folder / "token-cap-paused.json"
+    target.write_bytes(body if isinstance(body, bytes) else json.dumps(body).encode())
+    return target
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_the_copy_says_paused_while_the_cache_folder_is_closed(ps, tmp_path):
+    cache = note(tmp_path, "shop").parent
+    written = copy(tmp_path)
+    os.chmod(cache, 0)
+    run = current(ps, tmp_path)
+    written.unlink()
+    after = current(ps, tmp_path)
+    os.chmod(cache, 0o700)
+    assert run["pause"] == COPIED and run["problems"] == []
+    assert after["pause"] is None and after["problems"] == [f".conductor-cache: not readable; {UNSURE}"]
+
+
+def test_a_note_that_can_be_read_adds_its_command_to_the_copy(ps, tmp_path):
+    note(tmp_path, "shop")
+    copy(tmp_path)
+    run = current(ps, tmp_path)
+    assert run["pause"]["resume"] == COMMAND and run["pause"]["text"].startswith(FACTS)
+    assert run["problems"] == []
+
+
+@pytest.mark.parametrize("body", [
+    b"", b"\xff\xfe", b"[]", b"{", b"x" * 3_000_000, {}, {**COPY, "paused": False},
+    {**COPY, "paused": 1}, {**COPY, "since": "yesterday"}, {**COPY, "since": None},
+    {**COPY, "used": "5"}, {**COPY, "used": -1}, {**COPY, "cap": True}, {**COPY, "cap": 10**16},
+    {**COPY, "used": MARKUP}], ids=lambda b: repr(b)[:40])
+def test_a_copy_out_of_form_leaves_the_pause_unknown(ps, tmp_path, body):
+    copy(tmp_path, body)
+    run = current(ps, tmp_path)
+    assert run["pause"] is None and len(run["problems"]) == 1
+    assert run["problems"][0].startswith(".conductor/token-cap-paused.json: ")
+    assert run["problems"][0].endswith(UNSURE)
+    # The note itself still counts.
+    note(tmp_path, "shop")
+    assert current(ps, tmp_path)["pause"]["since"] == SINCE
+
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every file")
+@pytest.mark.parametrize("closed", ["file", "folder"])
+def test_a_copy_that_cannot_be_read_leaves_the_pause_unknown(ps, tmp_path, closed):
+    target = copy(tmp_path)
+    target = target if closed == "file" else target.parent
+    os.chmod(target, 0)
+    run = current(ps, tmp_path)
+    os.chmod(target, 0o700)
+    assert run["pause"] is None
+    assert run["problems"] == [f".conductor/token-cap-paused.json: not readable; {UNSURE}"]
+
+
+@pytest.mark.parametrize("linked", ["file", "folder", "hard"])
+def test_a_linked_copy_is_not_followed(ps, tmp_path, linked):
+    root = tmp_path / "work"
+    outside = copy(tmp_path / "outside")
+    put(root, "shop", {})
+    if linked == "folder":
+        (root / "shop" / ".conductor").symlink_to(outside.parent)
+    else:
+        (root / "shop" / ".conductor").mkdir()
+        name = root / "shop" / ".conductor" / outside.name
+        name.symlink_to(outside) if linked == "file" else os.link(outside, name)
+    run = bounded(ps.scan, root)["current"]
+    assert run["pause"] is None and len(run["problems"]) == 1
+    assert "link" in run["problems"][0] and run["problems"][0].endswith(UNSURE)
+
+
+def test_a_conductor_folder_without_a_copy_is_no_pause(ps, tmp_path):
+    (tmp_path / "shop" / ".conductor").mkdir(parents=True)
+    run = current(ps, tmp_path)
+    assert run["pause"] is None and run["problems"] == []
+
+
 # --- the must-fix findings ---------------------------------------------------------------
 
 

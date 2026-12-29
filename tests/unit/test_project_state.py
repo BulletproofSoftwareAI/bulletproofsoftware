@@ -489,9 +489,9 @@ def test_every_open_uses_nofollow_and_nonblock(ps, tmp_path, monkeypatch):
     monkeypatch.setattr(ps.os, "open", spy)
     ps.scan(tmp_path)
     # /work, the folder to order the runs, the folder again to read, the file; then the
-    # current run's folder with its cache folder (for the pause note), and again with its
-    # plan file; neither need exist.
-    assert [name for name, _ in flags] == [tmp_path.name, "a", "a", STATE, "a",
+    # current run's folder with the folders of the pause's copy and of its note, and again with
+    # its plan file; none of the three need exist.
+    assert [name for name, _ in flags] == [tmp_path.name, "a", "a", STATE, "a", ".conductor",
                                            ".conductor-cache", "a", "project-plan.json"]
     for name, flag in flags:
         assert flag & os.O_NOFOLLOW and flag & os.O_NONBLOCK, (name, flag)
