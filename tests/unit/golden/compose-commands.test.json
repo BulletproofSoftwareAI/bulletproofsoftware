@@ -2356,7 +2356,8 @@
         "7017",
         "7022",
         "7023",
-        "7024"
+        "7024",
+        "7025"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -3288,7 +3289,8 @@
         "7017",
         "7022",
         "7023",
-        "7024"
+        "7024",
+        "7025"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",
       "keys": [
@@ -5082,6 +5084,7 @@
         "7022",
         "7023",
         "7024",
+        "7025",
         "7020"
       ],
       "image": "ghcr.io/bulletproofsoftware-ai/bulletproofsoftware-init:dev",

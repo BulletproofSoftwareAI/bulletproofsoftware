@@ -595,6 +595,32 @@ def test_allow_list_accepts_loopback_and_resolved_names_only(monkeypatch):
     assert asyncio.run(go()) == [True, True, True, False, False, False]
 
 
+def test_the_a2a_gateway_lets_in_the_memory_service_but_no_one_off_container_of_it(monkeypatch):
+    """Plan task G5, with the owner's compose.delegation.yaml: Docker's DNS answers the name memory with the address of the container
+    `up` started. One made by `docker compose run memory` holds the same secrets at an address
+    of its own, which no name on the list resolves to, so the relay refuses it; so it does
+    while memory is stopped and its name resolves to nothing."""
+    gw_mod = load_gateway()
+    override = (IMAGE.parents[1] / "compose.delegation.yaml").read_text()
+    names = re.search(r'^    environment: \{BP_GATEWAY_ALLOW: "([^"]+)"', override, re.M)[1].split(",")
+    dns = {"front": "10.9.0.5", "bphome": "10.9.0.6", "memory": "10.9.0.7", "memory-mcp": "10.9.0.8"}
+    one_off = "10.9.0.99"
+
+    async def go() -> list[bool]:
+        async def fake_getaddrinfo(name, *args, **kwargs):
+            if name in dns:
+                return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (dns[name], 0))]
+            raise OSError("unknown host")
+
+        monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", fake_getaddrinfo)
+        up = [await gw_mod.Gateway(names, 8100).allowed(p)
+              for p in ("10.9.0.7", one_off, "10.9.0.8")]
+        del dns["memory"]
+        return [*up, await gw_mod.Gateway(names, 8100).allowed(one_off)]
+
+    assert asyncio.run(go()) == [True, False, False, False]
+
+
 def test_health_has_its_own_connection_limit():
     gw_mod = load_gateway()
     assert (gw_mod.FORWARD_CONNECTIONS, gw_mod.HEALTH_CONNECTIONS) == (256, 16)

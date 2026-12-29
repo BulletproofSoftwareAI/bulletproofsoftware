@@ -86,6 +86,8 @@ def _jpeg(data: bytes) -> tuple[int, int]:
                 at = data.index(b"\xff", at)
                 if data[at + 1] == 0 or 0xD0 <= data[at + 1] <= 0xD7:
                     at += 2
+                elif data[at + 1] == 0xFF:   # a fill byte before a marker
+                    at += 1
                 else:
                     break
 

@@ -24,10 +24,12 @@ tests/container/test_memory.py runs the same pieces in the image.
 
 from __future__ import annotations
 
+import base64
 import http.server
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -51,8 +53,13 @@ GATEWAY = REPO / "images" / "python-services" / "rootfs" / "opt" / "bp" / "libex
 PG_PASSWORD = "p" * 43
 QDRANT_KEY = "q" * 43
 GOVERNANCE_KEY = "g" * 43
-AUDIT_KEY = "a" * 43
-ALL_VALUES = (PG_PASSWORD, QDRANT_KEY, GOVERNANCE_KEY, AUDIT_KEY)
+AUDIT_KEY = "k" * 43
+# Plan task G5: the bytes 0 to 31 as memory's agent seed, and init's copy of the gateway's key.
+AGENT_SEED = base64.urlsafe_b64encode(bytes(range(32))).rstrip(b"=").decode()
+A2A_KEY = "a" * 43
+ALL_VALUES = (PG_PASSWORD, QDRANT_KEY, GOVERNANCE_KEY, AUDIT_KEY, AGENT_SEED, A2A_KEY)
+# RFC 8410: an Ed25519 private key as PKCS#8 is this prefix and the 32 raw bytes.
+PKCS8_ED25519 = bytes.fromhex("302e020100300506032b657004220420")
 
 # The shipped constant lines a test copy replaces.
 SHIPPED_HELPER = 'HELPER = "/opt/bp/lib/secret"\n'
@@ -60,6 +67,8 @@ SHIPPED_NODE = 'NODE = "/usr/bin/node"\n'
 SHIPPED_ENDPOINT = 'ENDPOINT = ("127.0.0.1", 5681)\n'
 SETUP_SECRETS = 'SECRETS = "/secrets/memory-setup"\n'
 MEMORY_SECRETS = 'SECRETS = "/secrets/memory"\n'
+SHIPPED_AGENT_KEY = 'AGENT_KEY_FILE = "/tmp/memory-agent.pem"\n'
+SHIPPED_DELEGATION = 'DELEGATION = "/secrets/memory-delegation"\n'
 INIT_JS = "/opt/bp/memory/dist/store-init.js"
 SERVER_JS = "/opt/bp/memory/dist/index.js"
 
@@ -100,6 +109,8 @@ HOSTILE = {
     "GOVERNANCE_HTTP_PORT": "9", "REKOR_ENABLED": "true", "REKOR_URL": "http://evil",
     "PROOF_STATE_DIR": "/tmp", "GOVERNANCE_API_KEY": "x" * 43, "QDRANT_API_KEY": "x" * 43,
     "A2A_GATEWAY_URL": "http://evil", "RERANK_URL": "http://evil",
+    "A2A_GATEWAY_API_KEY": "x" * 43, "A2A_GATEWAY_API_KEY_ALLOWED_HOSTS": "evil",
+    "AAB_AGENT_KEY_FILE": "/tmp/evil", "AAB_AGENT_CLASS": "evil", "BPM_A2A_OVER_HTTP": "true",
     "BP_SECRET": "/tmp/evil-helper", "BP_SECRETS_DIR": "/tmp", "BP_PYTHON": "/tmp/evil-python",
     "BP_PLACEHOLDERS": "/dev/null",
 }
@@ -165,6 +176,7 @@ class World:
                                f"BP_PLACEHOLDERS='{PLACEHOLDERS}' exec '{INIT_SECRET}' \"$@\"\n")
         self.helper.chmod(0o755)
         self.pause_log = tmp_path / "pauses.log"
+        self.agent_key = tmp_path / "memory-agent.pem"
 
     def plan(self, plan: dict) -> None:
         self.plan_file.write_text(json.dumps(plan))
@@ -199,6 +211,12 @@ class World:
         if port is not None:
             assert text.count(SHIPPED_ENDPOINT) == 1, f"{script.name}: the endpoint line moved"
             text = text.replace(SHIPPED_ENDPOINT, f'ENDPOINT = ("127.0.0.1", {port})\n')
+        if script == SERVE:  # the signing key goes to tmp_path, never to this machine's /tmp
+            assert text.count(SHIPPED_AGENT_KEY) == 1, f"{script.name}: the agent key line moved"
+            text = text.replace(SHIPPED_AGENT_KEY, f"AGENT_KEY_FILE = {str(self.agent_key)!r}\n")
+            assert text.count(SHIPPED_DELEGATION) == 1, f"{script.name}: the switch line moved"
+            text = text.replace(SHIPPED_DELEGATION,
+                                f"DELEGATION = {str(self.root / 'memory-delegation')!r}\n")
         dest = self.tmp / f"{script.name}-copy"
         dest.write_text(text)
         dest.chmod(0o755)
@@ -506,15 +524,46 @@ def test_setup_refuses_an_unusable_secret_before_node_runs(world, odd, value, mo
 # --- memory-serve (M4) -------------------------------------------------------------------
 
 
-def serve_world(world: World, **kw) -> Path:
+def serve_world(world: World, delegation: bool = False) -> Path:
+    """memory-serve's copy with its secrets; ``delegation``: with the directory that
+    compose.delegation.yaml mounts, the owner's switch (plan task G5)."""
     write_secrets(world.root, "memory", {"governance-key": GOVERNANCE_KEY,
                                          "pg-password": PG_PASSWORD,
                                          "qdrant-api-key": QDRANT_KEY,
-                                         "audit-key": AUDIT_KEY}, **kw)
+                                         "audit-key": AUDIT_KEY})
+    if delegation:
+        write_secrets(world.root, "memory-delegation", {"agent-seed": AGENT_SEED,
+                                                        "a2a-gateway-api-key": A2A_KEY})
     return world.copy(SERVE, MEMORY_SECRETS)
 
 
+def base_env(world: World) -> dict[str, str]:
+    """What memory always gets, and all it gets with delegation off."""
+    own = world.root / "memory"
+    return {**SERVER_ENV,
+            "GOVERNANCE_API_KEY_FILE": str(own / "governance-key"),
+            "CLAUDE_MEMORY_PG_PASSWORD_FILE": str(own / "pg-password"),
+            "QDRANT_API_KEY_FILE": str(own / "qdrant-api-key"),
+            "BPM_AUDIT_KEY_FILE": str(own / "audit-key")}
+
+
+def delegation_env(world: World) -> dict[str, str]:
+    """What the switch adds: the one gateway, the one host its key may go to, the key memory
+    signs with, and memory's own switch for its HTTP bridge."""
+    return {"A2A_GATEWAY_URL": "http://a2a-gateway:8180",
+            "A2A_GATEWAY_API_KEY_ALLOWED_HOSTS": "a2a-gateway",
+            "A2A_GATEWAY_API_KEY_FILE": str(world.root / "memory-delegation" / "a2a-gateway-api-key"),
+            "AAB_AGENT_KEY_FILE": str(world.agent_key), "AAB_AGENT_CLASS": "memory",
+            "BPM_A2A_OVER_HTTP": "true"}
+
+
+def lines_of(proc: subprocess.CompletedProcess) -> list[str]:
+    return [ln for ln in proc.stderr.splitlines() if ln.startswith("memory-serve: ")]
+
+
 def test_launcher_starts_the_server_with_files_constants_and_stdin_dev_null(world):
+    """The default install: delegation is off, no name of it reaches memory, whatever the start
+    environment holds, no key file is written, neither secret is read and no line speaks of it."""
     script = serve_world(world)
     r, w = os.pipe()  # a pipe on stdin would make the server an MCP client's: it must not see it
     try:
@@ -526,13 +575,116 @@ def test_launcher_starts_the_server_with_files_constants_and_stdin_dev_null(worl
     (call,) = world.calls()
     assert call["argv"] == [str(world.node), SERVER_JS]
     assert call["stdin_devnull"]
-    own = world.root / "memory"
-    assert call["env"] == {**SERVER_ENV,
-                           "GOVERNANCE_API_KEY_FILE": str(own / "governance-key"),
-                           "CLAUDE_MEMORY_PG_PASSWORD_FILE": str(own / "pg-password"),
-                           "QDRANT_API_KEY_FILE": str(own / "qdrant-api-key"),
-                           "BPM_AUDIT_KEY_FILE": str(own / "audit-key")}
+    assert call["env"] == base_env(world)
+    assert not [name for name in call["env"] if "A2A" in name or name.startswith("AAB_")]
+    assert not world.agent_key.exists()
+    assert world.reads() == [f"memory {n}" for n in ("governance-key", "pg-password",
+                                                     "qdrant-api-key", "audit-key")]
+    assert lines_of(proc) == []
     no_value_in(proc.stdout, proc.stderr, json.dumps(call["env"]).replace(str(world.root), ""))
+
+
+def test_the_owner_s_switch_gives_memory_all_it_needs_to_delegate(world):
+    script = serve_world(world, delegation=True)
+    proc = world.run(script, HOSTILE)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (call,) = world.calls()
+    assert call["argv"] == [str(world.node), SERVER_JS] and call["stdin_devnull"]
+    assert call["env"] == {**base_env(world), **delegation_env(world)}
+    assert lines_of(proc) == []
+    no_value_in(proc.stdout, proc.stderr, json.dumps(call["env"]).replace(str(world.root), ""))
+
+
+def test_launcher_writes_the_signing_key_as_memory_reads_it(world):
+    """Plan task G5. memory takes its agent key as a PKCS#8 PEM only it can read (0600), and
+    init's secret is a group-readable seed: the launcher makes the one from the other at every
+    start, in place of what is there, and never writes through a link."""
+    script = serve_world(world, delegation=True)
+    victim = world.tmp / "victim"
+    victim.write_text("untouched")
+    world.agent_key.symlink_to(victim)
+    for _ in range(2):  # the second start finds the first one's file
+        proc = world.run(script)
+        assert proc.returncode == 0, proc.stdout + proc.stderr
+        assert not world.agent_key.is_symlink()
+        assert stat.S_IMODE(world.agent_key.stat().st_mode) == 0o600
+        lines = world.agent_key.read_text().splitlines()
+        assert [ln.strip("-") for ln in (lines[0], lines[-1])] == ["BEGIN PRIVATE KEY",
+                                                                   "END PRIVATE KEY"]
+        assert base64.b64decode("".join(lines[1:-1])) == PKCS8_ED25519 + bytes(range(32))
+        no_value_in(proc.stdout, proc.stderr)
+    assert victim.read_text() == "untouched"
+
+
+def stays_off(world: World, script: Path) -> str:
+    """memory starts with all it had, delegation is wholly off, and one line says why."""
+    proc = world.run(script, HOSTILE)
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    (call,) = world.calls()
+    assert call["env"] == base_env(world)
+    (line,) = lines_of(proc)
+    prefix = "memory-serve: memory starts without delegation to other agents: "
+    assert line.startswith(prefix), line
+    no_value_in(proc.stdout, proc.stderr)
+    return line.removeprefix(prefix)
+
+
+UNUSABLE = "is missing, damaged or has the wrong mode or group"
+
+
+@pytest.mark.parametrize("value, mode", [
+    (None, 0o440),
+    (AGENT_SEED, 0o444),
+    (AGENT_SEED, 0o000),
+    ("changeme", 0o440),
+    ("not one key", 0o440),
+    ("A" * 44, 0o440),
+])
+def test_without_a_usable_seed_memory_starts_and_delegation_stays_off(world, value, mode):
+    """memory's own work does not depend on the agent key. The key file of an earlier start is
+    gone, so a refused seed is not used that way either."""
+    if mode == 0 and os.geteuid() == 0:
+        pytest.skip("root reads a file of mode 0000")
+    script = serve_world(world, delegation=True)
+    seed = world.root / "memory-delegation" / "agent-seed"
+    seed.unlink()
+    if value is not None:
+        seed.write_text(value + "\n")
+        seed.chmod(mode)
+    world.agent_key.write_text("an earlier start's key")
+    assert stays_off(world, script) == f"/secrets/memory-delegation/agent-seed {UNUSABLE}"
+    assert not world.agent_key.exists()
+
+
+def test_a_signing_key_that_cannot_be_written_stops_only_delegation(world):
+    script = serve_world(world, delegation=True)
+    world.agent_key.mkdir()  # can be neither removed as a file nor replaced
+    assert stays_off(world, script) == "cannot write the signing key"
+
+
+def test_without_the_gateway_s_key_memory_starts_and_delegation_stays_off(world):
+    script = serve_world(world, delegation=True)
+    (world.root / "memory-delegation" / "a2a-gateway-api-key").unlink()
+    assert stays_off(world, script) == f"/secrets/memory-delegation/a2a-gateway-api-key {UNUSABLE}"
+
+
+def test_with_neither_delegation_secret_one_line_names_both(world):
+    script = serve_world(world, delegation=True)
+    for name in ("agent-seed", "a2a-gateway-api-key"):
+        (world.root / "memory-delegation" / name).unlink()
+    said = stays_off(world, script)
+    assert "agent-seed" in said and "a2a-gateway-api-key" in said
+
+
+def test_the_terminal_s_memory_server_gets_no_way_to_delegate():
+    """memory-mcp runs the same server for the terminal: no agent key, no gateway key or
+    address, and the A2A tool is not among the tools it lets through."""
+    code = (SERVE.parent / "memory-mcp-serve").read_text()
+    for word in ("a2a-gateway", "A2A_", "AAB_", "agent-seed", "memory-delegation"):
+        assert word not in code, word
+    for name in ("ALLOWED_TOOLS", "SESSION_TOOLS"):
+        tools = re.search(rf"^{name} = \((.*?)\)", code, re.M | re.S)
+        assert tools and "a2a" not in tools.group(1), name
 
 
 @pytest.mark.parametrize("odd", ["governance-key", "pg-password", "qdrant-api-key", "audit-key"])

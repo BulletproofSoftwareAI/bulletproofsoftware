@@ -539,6 +539,134 @@ def test_admin_stops_on_an_unusable_operator_token(tmp_path, secret_helper):
     assert proc.stderr == "authz-broker-admin: the operator token is not usable: secret: refused\n"
 
 
+# The parts of aab 0.5.0 that enroll-memory uses, with its refusals (observe.py, policy.py,
+# crypto.py); the policy is JSON here, as FAKE_YAML writes it.
+FAKE_OBSERVE = """\
+import copy
+
+
+class EnrollError(ValueError):
+    pass
+
+
+def enroll_agent(doc, agent_class, identities, description="", new_version=None):
+    out = copy.deepcopy(doc)
+    agents = out["agents"] = out.get("agents") or {}
+    for other, entry in agents.items():
+        if other != agent_class and set(identities) & set(entry.get("identities") or []):
+            raise EnrollError("identity is already bound to another agent class")
+    agents[agent_class] = {"mode": "observe", "identities": list(identities),
+                           "description": description}
+    out["policy_version"] = "next"
+    return out
+"""
+FAKE_POLICY = """\
+import json
+
+
+class PolicyError(ValueError):
+    pass
+
+
+def dump_policy(doc, path):
+    if doc.get("broken"):
+        raise PolicyError("unknown key 'broken'")
+    with open(path, "w") as f:
+        json.dump(doc, f)
+"""
+FAKE_DID = """\
+def public_from_did_key(did):
+    if not did.startswith("did:key:z6Mk"):
+        raise ValueError("not a base58btc did:key")
+"""
+SHIPPED_POLICY = 'POLICY = "/data/authz-broker/policy.yaml"\n'
+MEMORY_DID = "did:key:z6MkMemory"
+MEMORY_GRANT = {"capabilities": {"a2a.invoke": ["invoke"]}, "ceiling": "internal",
+                "reach": ["internal"]}
+
+
+def run_enroll_memory(tmp_path: Path, helper: Path, policy: str | None, args: list[str]):
+    src = tmp_path / "admin-root" / "src"
+    (src / "aab").mkdir(parents=True)
+    for name, text in (("__init__", ""), ("cli", FAKE_CLI), ("observe", FAKE_OBSERVE),
+                       ("policy", FAKE_POLICY), ("crypto", FAKE_DID)):
+        (src / "aab" / f"{name}.py").write_text(text)
+    (src / "yaml.py").write_text("import json\n\n\nclass YAMLError(ValueError):\n    pass\n\n\n"
+                                 "def safe_load(text):\n    try:\n        return json.loads(text)\n"
+                                 "    except ValueError as exc:\n        raise YAMLError(str(exc))\n")
+    live = tmp_path / "live-policy"
+    if policy is not None:
+        live.write_text(policy)
+    admin = copy_with(ADMIN, tmp_path / "admin", {
+        SHIPPED_APP_ROOT: f"APP_ROOT = {str(tmp_path / 'admin-root')!r}\n",
+        SHIPPED_POLICY: f"POLICY = {str(live)!r}\n"})
+    proc = subprocess.run([sys.executable, "-I", str(admin), "enroll-memory", *args],
+                          capture_output=True, text=True, timeout=30,
+                          env={"PATH": os.environ["PATH"], "BP_SECRET": str(helper)})
+    return proc, live
+
+
+def test_enroll_memory_gives_the_class_one_right_in_enforce_mode(tmp_path, secret_helper):
+    """Plan task G5: memory's class may invoke an agent through the gateway, for internal data
+    inside the stack, and nothing else; in enforce mode from the start, because a class in
+    observe mode (what plain `enroll` makes) is allowed everything. Other classes stay."""
+    other = {"mode": "enforce", "identities": ["did:key:z6MkOther"]}
+    policy = {"policy_version": "bp-1", "agents": {"other": other}}
+    proc, live = run_enroll_memory(tmp_path, secret_helper(), json.dumps(policy), [MEMORY_DID])
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    got = json.loads(live.read_text())
+    assert got["policy_version"] == "next" and got["agents"]["other"] == other
+    entry = got["agents"]["memory"]
+    assert entry.pop("description")
+    assert entry == {"mode": "enforce", "identities": [MEMORY_DID], "grant": MEMORY_GRANT}
+    assert json.loads(proc.stdout) == {"enrolled": "memory", "mode": "enforce",
+                                       "policy_version": "next"}
+    assert "authz-broker-admin reload" in proc.stderr
+    assert "FAKE-CLI" not in proc.stdout and OPERATOR not in proc.stdout + proc.stderr
+
+
+@pytest.mark.parametrize("agents, args, reason", [
+    ({}, [], "takes one argument"),
+    ({}, [MEMORY_DID, "more"], "takes one argument"),
+    ({}, ["did:web:example.org"], "not an Ed25519 did:key"),
+    ({"other": {"mode": "observe", "identities": [MEMORY_DID]}}, [MEMORY_DID],
+     "already bound to another agent class"),
+    # The owner's own entry, whatever is in it, is never rewritten.
+    ({"memory": {"mode": "observe", "identities": ["did:key:z6MkOld"]}}, [MEMORY_DID],
+     "class memory is already in the policy"),
+])
+def test_enroll_memory_refuses_and_leaves_the_policy_alone(tmp_path, secret_helper, agents, args,
+                                                          reason):
+    before = json.dumps({"policy_version": "bp-1", "agents": agents})
+    proc, live = run_enroll_memory(tmp_path, secret_helper(), before, args)
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert proc.stderr.startswith("authz-broker-admin: enroll-memory") and reason in proc.stderr
+    assert "Traceback" not in proc.stderr
+    assert live.read_text() == before
+
+
+def test_enroll_memory_says_that_another_key_does_not_replace_the_old_one(tmp_path, secret_helper):
+    """aab 0.5.0's `enroll` adds the key to the class (observe.enroll_agent), and no aab command
+    takes one away: only the owner's edit of the policy does."""
+    policy = {"policy_version": "bp-1",
+              "agents": {"memory": {"mode": "enforce", "identities": ["did:key:z6MkOld"]}}}
+    proc, live = run_enroll_memory(tmp_path, secret_helper(), json.dumps(policy), [MEMORY_DID])
+    assert proc.returncode == 2
+    assert "enroll memory --identity <did:key> adds a key and leaves the old one bound" \
+        in proc.stderr
+    assert "no command removes a key" in proc.stderr
+    assert f"delete it from the class's identities in {live}, then reload" in proc.stderr
+
+
+@pytest.mark.parametrize("policy", [None, "{", "[]", '{"agents": [], "policy_version": "1"}',
+                                    '{"agents": {}, "broken": true}'])
+def test_enroll_memory_refuses_a_policy_it_cannot_read_or_write(tmp_path, secret_helper, policy):
+    proc, live = run_enroll_memory(tmp_path, secret_helper(), policy, [MEMORY_DID])
+    assert proc.returncode == 2, proc.stdout + proc.stderr
+    assert "Traceback" not in proc.stderr and "the policy" in proc.stderr
+    assert (live.read_text() if live.exists() else None) == policy
+
+
 # --- the service directory, its row and its probe -------------------------------------------
 
 
