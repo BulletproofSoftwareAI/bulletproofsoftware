@@ -180,7 +180,7 @@ UNSURE = "whether the run is paused is not known"
 def copy(root: Path, body=COPY) -> Path:
     folder = root / "shop" / ".conductor" / "runs"
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / "token-cap-paused.json"
+    target = folder / "token-cap-status.out"
     target.write_bytes(body if isinstance(body, bytes) else json.dumps(body).encode())
     return target
 
@@ -198,12 +198,22 @@ def test_the_copy_says_paused_while_the_cache_folder_is_closed(ps, tmp_path):
     assert after["pause"] is None and after["problems"] == [f".conductor-cache: not readable; {UNSURE}"]
 
 
-def test_a_note_that_can_be_read_adds_its_command_to_the_copy(ps, tmp_path):
-    note(tmp_path, "shop")
+def test_the_copy_alone_decides_when_both_are_there(ps, tmp_path):
+    private = note(tmp_path, "shop")
+    os.utime(private, (SINCE + 5000, SINCE + 5000))
     copy(tmp_path)
     run = current(ps, tmp_path)
-    assert run["pause"]["resume"] == COMMAND and run["pause"]["text"].startswith(FACTS)
-    assert run["problems"] == []
+    assert run["pause"] == COPIED and run["problems"] == []
+    copy(tmp_path, {**COPY, "since": None})  # not filled in from the other one
+    assert current(ps, tmp_path)["pause"] == {**COPIED, "since": None}
+    # The private note was left behind by a pause that is over.
+    written = copy(tmp_path, {"paused": False})
+    run = current(ps, tmp_path)
+    assert run["pause"] is None and run["problems"] == []
+    # Without the copy, as with an older Conductor, the note decides.
+    written.unlink()
+    run = current(ps, tmp_path)
+    assert run["pause"]["since"] == SINCE + 5000 and run["pause"]["resume"] == COMMAND
 
 
 @pytest.mark.parametrize("body", [
@@ -216,9 +226,9 @@ def test_a_copy_out_of_form_leaves_the_pause_unknown(ps, tmp_path, body):
     copy(tmp_path, body)
     run = current(ps, tmp_path)
     assert run["pause"] is None and len(run["problems"]) == 1
-    assert run["problems"][0].startswith(".conductor/runs/token-cap-paused.json: ")
+    assert run["problems"][0].startswith(".conductor/runs/token-cap-status.out: ")
     assert run["problems"][0].endswith(UNSURE)
-    # The note itself still counts.
+    # Without a valid copy the private note counts.
     note(tmp_path, "shop")
     assert current(ps, tmp_path)["pause"]["since"] == SINCE
 
@@ -232,7 +242,7 @@ def test_a_copy_that_cannot_be_read_leaves_the_pause_unknown(ps, tmp_path, close
     run = current(ps, tmp_path)
     os.chmod(target, 0o700)
     assert run["pause"] is None
-    assert run["problems"] == [f".conductor/runs/token-cap-paused.json: not readable; {UNSURE}"]
+    assert run["problems"] == [f".conductor/runs/token-cap-status.out: not readable; {UNSURE}"]
 
 
 @pytest.mark.parametrize("linked", ["file", "folder", "runs", "hard"])

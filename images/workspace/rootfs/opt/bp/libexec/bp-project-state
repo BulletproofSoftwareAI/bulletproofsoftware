@@ -47,9 +47,10 @@ fields above are what they were before it existed, and an older home app ignores
 (docs/project-status-data.md, "What holds a run up"). "pause" is there while a run is stopped
 at its token cap. The conductor says so in two files: a note in /work/<project>/.conductor-cache,
 which only its own user can read, and since conductor-kernel 0.7.1 its figures in
-/work/<project>/.conductor/runs/token-cap-paused.json, which this user can read. Either is enough.
-The note's text and the resume command are sent when this user can read them, the command only
-in its exact written form. A file or folder that cannot be read has a line in "problems".
+/work/<project>/.conductor/runs/token-cap-status.out, which this user can read. The second alone
+decides when it can be read and is in its form; the first counts only without it. The first
+one's text and resume command are sent when this user can read them, the command only in its
+exact written form. A file or folder that cannot be read has a line in "problems".
 "must_fix" lists the findings of review_budget that block the release. "usage" is the token
 use the state file reports (token_budget, or its other name cost_tracking).
 
@@ -134,7 +135,7 @@ PLAN_FILE = "project-plan.json"
 CACHE_FOLDER = ".conductor-cache"
 PAUSE_FILE = "TOKEN-CAP-PAUSED.txt"
 COPY_PLACE = (".conductor", "runs")
-PAUSE_COPY = "token-cap-paused.json"
+PAUSE_COPY = "token-cap-status.out"
 PLAN_SCHEMA = "bp-project-plan/1"
 MAX_FILE_BYTES = 2 * 1024 * 1024
 MAX_TEXT = 300
@@ -1356,13 +1357,12 @@ def pause_of(work: int, folder: str) -> tuple[dict | None, list[str]]:
             if str(exc) != NO_FILE:
                 unsure = [f"{'/'.join(COPY_PLACE)}/{PAUSE_COPY}: {exc}; "
                           "whether the run is paused is not known"]
+        if copied is not None:
+            return copied or None, []  # it alone decides: the private note may be a leftover
         noted, problems = noted_pause(folder_fd)
     finally:
         os.close(folder_fd)
-    if noted and copied:
-        return {k: noted[k] or copied[k] for k in noted}, []
-    found = noted or copied or None
-    return found, [] if found or copied is not None else unsure or problems
+    return noted, [] if noted else unsure or problems
 
 
 def noted_pause(folder_fd: int) -> tuple[dict | None, list[str]]:

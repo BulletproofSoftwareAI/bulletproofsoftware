@@ -257,13 +257,31 @@ def test_a_run_with_planned_phases_is_finished_only_when_it_says_so(tmp_path):
     for plan in ({"1": "Plan"}, {"8": "Other"}, {}, "Plan, then build"):
         got = between_phases(ps, tmp_path, phases_planned=plan)
         assert got["plan_open"] == "no_end" and got["forecast"]["state"] == "goes_on", plan
-    # A recorded end counts more than the plan.
-    over = between_phases(ps, tmp_path, workflow_complete=True)
-    assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100
-    assert over["plan_open"] is None
+    # A recorded end is the end when no later phase is planned, or when the plan cannot be used.
+    for plan in ({"1": "Plan"}, {"8": "Other"}, {}, "Plan, then build"):
+        over = between_phases(ps, tmp_path, workflow_complete=True, phases_planned=plan)
+        assert over["forecast"]["state"] == "finished" and over["complete"]["percent"] == 100, plan
+        assert over["plan_open"] is None, plan
+    # A stopped run stays stopped, whatever its plan says.
+    off = between_phases(ps, tmp_path, workflow_status="failed")
+    assert off["forecast"]["state"] == "stopped" and off["plan_open"] is None
     # An older state file, without the plan, is read as before.
     old = between_phases(ps, tmp_path, phases_planned=None)
     assert old["forecast"]["state"] == "finished" and old["complete"]["percent"] == 100
+
+
+def test_a_finished_phase_7_is_not_the_end_while_phase_8_is_planned(tmp_path):
+    ps = load()
+    plan = {"5": "Documentation", "7": "Final Validation", "8": "Release"}
+    last = {"current_phase": {"number": 7, "name": "Final Validation"}}
+    for end in ({}, {"workflow_complete": True}, {"workflow_status": "completed"}):
+        live = between_phases(ps, tmp_path, phases_planned=plan, **last, **end)
+        assert live["ended"] == "finished" and live["plan_open"] == "later_phases", end
+        assert live["forecast"]["state"] == "goes_on" and live["complete"]["percent"] is None, end
+    # Without phase 8, or without a plan, it is.
+    for planned in ({"5": "Documentation", "7": "Final Validation"}, None):
+        live = between_phases(ps, tmp_path, phases_planned=planned, **last)
+        assert live["forecast"]["state"] == "finished" and live["complete"]["percent"] == 100
 
 
 def test_100_percent_only_when_every_task_is_done():
