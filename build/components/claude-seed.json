@@ -8,20 +8,20 @@
   },
   "plugins": [
     {
-      "commit": "29aaaff7842c08fe082554a6e70a11799a8c02a9",
+      "commit": "02a64a1f9bfbfd0abc9b2bb36a922c993a12b10a",
       "component": "conductor-kernel",
       "name": "conductor-kernel",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-kernel",
-      "tag": "conductor-kernel--v0.6.1",
-      "version": "0.6.1"
+      "tag": "conductor-kernel--v0.7.0",
+      "version": "0.7.0"
     },
     {
-      "commit": "996a48edf95e310c56003c02a40a9ba69c0b2997",
+      "commit": "45104c21fbb8c1606e24b6912c9b67a22cd676da",
       "component": "conductor-dev",
       "name": "conductor-dev",
       "repo": "BulletproofSoftwareAI/bulletproof-conductor-dev",
-      "tag": "conductor-dev--v1.11.1",
-      "version": "1.11.1"
+      "tag": "conductor-dev--v1.13.0",
+      "version": "1.13.0"
     },
     {
       "commit": "c7369357d0ee2306fc5e5e32fdae42c0dac410dc",

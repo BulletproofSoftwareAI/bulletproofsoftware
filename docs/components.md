@@ -27,8 +27,8 @@ pin.
 | agent-economics | bulletproof-agent-economics | `v1.1.8` | `2d5baff` | node-services | 18 commits ahead (2026-12-25) |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
 | compliance | bulletproof-compliance | `v0.4.1` | `2c27515` | python-services, workspace | 1 commit ahead (2026-12-27) |
-| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.11.1` | `996a48e` | workspace | at the pin (2026-12-27) |
-| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.6.1` | `29aaaff` | workspace | at the pin (2026-12-27) |
+| conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.13.0` | `45104c2` | workspace | at the pin (2026-12-29) |
+| conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.7.0` | `02a64a1` | workspace | at the pin (2026-12-29) |
 | context-guard | bulletproof-context-guard | `context-guard--v3.10.1` | `c736935` | workspace | at the pin (2026-12-27) |
 | docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
 | event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |

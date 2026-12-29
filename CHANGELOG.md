@@ -11,6 +11,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Changed
 
+- **The Conductor writes down more of what the Project page shows** (conductor-kernel 0.7.0, conductor-dev 1.13.0): the names of a run's phases, each task's area, estimated hours and start, answered decisions and releases. A run that began with an older version has only what was written then. The page still cannot show that a run is paused at its token cap; the session in the Terminal does.
 - Economics no longer says "Connected" while the metrics engine answers but cannot get new events from event-router. It says so, with the fix, also beside figures that were recorded before. An engine that answers but cannot store events, for example because its volume is full, still shows as connected.
 - A Code Hardener scan whose tools all failed shows the findings it has and "not measured" for the rest, not 0.
 - The Project page no longer says that a run lists no tasks when its tasks could not be read.

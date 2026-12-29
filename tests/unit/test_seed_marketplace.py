@@ -153,7 +153,7 @@ def test_seed_marketplace_pins_equal_components_lock():
             assert p["tag"] == f"{p['name']}--v{p['version']}" and "subdir" not in p
         assert "workspace" in comp.containers
     assert {p["name"]: p["version"] for p in the_plan["plugins"]} == {
-        "conductor-kernel": "0.6.1", "conductor-dev": "1.11.1", "context-guard": "3.10.1",
+        "conductor-kernel": "0.7.0", "conductor-dev": "1.13.0", "context-guard": "3.10.1",
         "governance": "0.6.2", "bulletproof-orchestrator": "0.3.0", "validation-gate": "0.5.0",
         "bulletproof-compliance": "0.4.1"}
 

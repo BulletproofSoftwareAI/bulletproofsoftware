@@ -147,6 +147,8 @@ containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
 [components.conductor-dev]
+# 2026-12-29: conductor-dev--v1.13.0 (needs conductor-kernel ^0.7.0; writes milestones, areas, hours and
+# answered decisions into its state file; 1.12.0's scan rules with it).
 # 2026-12-27, for v1.0.8: conductor-dev--v1.11.1 (no Python module from the project's folder; Code Hardener
 # scans without a usable result).
 # 2026-12-26, for v1.0.8: conductor-dev--v1.11.0 (needs conductor-kernel ^0.6.0).
@@ -161,11 +163,14 @@ build = "build/components/compliance.sh"
 # 2026-11-29: conductor-dev--v1.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-dev"
-tag = "conductor-dev--v1.11.1"
-commit = "996a48edf95e310c56003c02a40a9ba69c0b2997"
+tag = "conductor-dev--v1.13.0"
+commit = "45104c21fbb8c1606e24b6912c9b67a22cd676da"
 containers = ["workspace"]
 
 [components.conductor-kernel]
+# 2026-12-29: conductor-kernel--v0.7.0 (schemas/workflow-state.schema.json: the task fields, decision
+# objects and releases the project-state exporter already reads; skipped_gates, which it does not read).
+# As in 0.6.1 its hook creates .conductor-cache closed (0700), so the exporter cannot see the pause note.
 # 2026-12-27, for v1.0.8: conductor-kernel--v0.6.1 (no Python module from the project's folder); schemas/
 # unchanged.
 # 2026-12-26, for v1.0.8: conductor-kernel--v0.6.0 (schemas/workflow-state.schema.json since 0.2.17: only
@@ -181,8 +186,8 @@ containers = ["workspace"]
 # 2026-11-29: conductor-kernel--v0.2.11 (each memory tool its agents use also granted as
 # mcp__bulletproof-memory__*).
 repo = "BulletproofSoftwareAI/bulletproof-conductor-kernel"
-tag = "conductor-kernel--v0.6.1"
-commit = "29aaaff7842c08fe082554a6e70a11799a8c02a9"
+tag = "conductor-kernel--v0.7.0"
+commit = "02a64a1f9bfbfd0abc9b2bb36a922c993a12b10a"
 containers = ["workspace"]
 
 [components.context-guard]
