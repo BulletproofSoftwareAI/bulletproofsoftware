@@ -12,6 +12,11 @@ secrets, links, the recommended set); its version fields are derived:
   install.script, install.sha256         from the entry's install, for a tool installed by its
                                          release's own script
 
+The entries of kind "core" (bulletproof-core for Codex, LangGraph and the OpenAI Agents SDK) come
+from catalog/core.pin.json instead: the core's release version and the sha256 of that release's
+wheel. While both are empty the entries are coming-soon, so nobody can pick them; with both filled
+in they are available, with the wheel's address, its sha256 and the version.
+
 Usage:
   sync_catalog.py            rewrite catalog.json's version fields from the pinned copy
   sync_catalog.py --check    exit 1, naming each difference, when catalog.json is not derived
@@ -35,6 +40,9 @@ ROOT = Path(__file__).resolve().parents[1]
 CATALOG = ROOT / "catalog.json"
 COPY = ROOT / "catalog" / "marketplace-services.json"
 PIN = ROOT / "catalog" / "marketplace-services.pin.json"
+CORE_PIN = ROOT / "catalog" / "core.pin.json"
+CORE_REPO = "BulletproofSoftwareAI/bulletproof-core"
+CORE_REASON = "bulletproof-core has no public release yet"
 
 # The fields of a catalog/v1 service entry this script reads (contracts/catalog-v1.md in
 # bulletproof-marketplace). catalog/v1 is final: these keep their meaning for every v1 document,
@@ -42,6 +50,7 @@ PIN = ROOT / "catalog" / "marketplace-services.pin.json"
 READ_FIELDS = ("name", "repo", "ref", "commit", "version")
 HEX40 = re.compile(r"^[0-9a-f]{40}$")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
+CORE_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+([a-z0-9.]*[a-z0-9])?$")
 
 
 def read_services(doc: dict) -> tuple[dict[str, dict], list[str]]:
@@ -103,6 +112,29 @@ def pin_problems(copy_bytes: bytes, pin: dict) -> list[str]:
     return bad
 
 
+def with_core(catalog: dict, pin: dict) -> tuple[dict, list[str]]:
+    """catalog with every core entry's status, version, wheel and sha256 taken from the core's pin."""
+    out = json.loads(json.dumps(catalog))
+    version, sha256 = str(pin.get("version", "")), str(pin.get("sha256", ""))
+    if pin.get("repo") != CORE_REPO:
+        return out, [f"core pin: does not name {CORE_REPO}"]
+    if (version or sha256) and not (CORE_VERSION.match(version) and HEX64.match(sha256)):
+        return out, ["core pin: needs a release version and the 64-hex sha256 of its wheel, or neither"]
+    for t in out["tools"]:
+        if t.get("kind") != "core":
+            continue
+        for key in ("status", "reason", "version", "install"):
+            t.pop(key, None)
+        if version:
+            t["status"], t["version"] = "available", version
+            t["install"] = {
+                "wheel": f"https://github.com/{CORE_REPO}/releases/download/v{version}/bulletproof_core-{version}-py3-none-any.whl",
+                "sha256": sha256}
+        else:
+            t["status"], t["reason"] = "coming-soon", CORE_REASON
+    return out, []
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--check", action="store_true", help="report differences instead of rewriting catalog.json")
@@ -115,6 +147,8 @@ def main() -> int:
     catalog = json.loads(text)
     new, underivable = derived(catalog, services)
     bad += underivable
+    new, core_bad = with_core(new, json.loads(CORE_PIN.read_text()))
+    bad += core_bad
     new_text = json.dumps(new, indent=2) + "\n"
     if args.check:
         if new_text != text:
@@ -124,6 +158,8 @@ def main() -> int:
                         bad.append(f"catalog.json: {old_t['name']} {key} is {old_t.get(key)!r}, the marketplace pins {new_t.get(key)!r}")
                 if old_t.get("install", {}).get("sha256") != new_t.get("install", {}).get("sha256"):
                     bad.append(f"catalog.json: {old_t['name']} install.sha256 differs from the marketplace's")
+                if old_t.get("kind") == "core" and old_t != new_t:
+                    bad.append(f"catalog.json: {old_t['name']} is not what catalog/core.pin.json gives")
             if not bad:
                 bad.append("catalog.json: not in the form this script writes (json.dumps, indent 2)")
         for line in bad:
@@ -136,7 +172,7 @@ def main() -> int:
         return 1
     if new_text != text:
         CATALOG.write_text(new_text)
-        print("catalog.json: version fields rewritten from the marketplace copy")
+        print("catalog.json: version fields rewritten from the pins")
     else:
         print("catalog.json: already derived from the marketplace copy")
     return 0
