@@ -3,11 +3,11 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
-## Unreleased
+## 1.1.0 - 2026-12-29
 
 ### Added
 
-- **The installer lists Bulletproof's checks for Codex, LangGraph and the OpenAI Agents SDK**, one entry each, off by default. They show as coming soon until `bulletproof-core` has a public release. For Codex the installer adds hooks to `hooks.json`, keeps yours and backs the file up; you still have to trust them in Codex. For the two libraries it installs the package into the Python you name and prints the lines to add to your program. `docs/install.md` has the steps and the limits.
+- **The installer lists Bulletproof's checks for Codex, LangGraph and the OpenAI Agents SDK**, one entry each, off by default. They use the public release 0.1.0 of `bulletproof-core`. For Codex the installer adds hooks to `hooks.json`, keeps yours and backs the file up; you still have to trust them in Codex. For the two libraries it installs the package into the Python you name and prints the lines to add to your program. `docs/install.md` has the steps and the limits.
 - **Memory can be allowed to hand tasks to other agents**, through a2a-gateway and with a decision by authz-broker each time. Off by default; `docs/install.md` has the steps. No agent can be registered in this release yet, so there is nothing to hand a task to. An update makes two new key files. While it is off no running service has them; a backup holds them, as it does every other secret.
 
 ### Changed

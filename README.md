@@ -1,6 +1,6 @@
 # bulletproofsoftware
 
-> **This page describes release 1.0.8.** [Releases](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) has every published version and its notes; the first, v1.0.0, was published on 2026-11-28. The stack's own five images on ghcr.io are public and signed with cosign (each release carries `cosign.pub`), and [docs/install.md](docs/install.md) installs a release with no registry sign-in. From this checkout, `docker compose --env-file dev.env build` and then `docker compose --env-file dev.env up -d` build and start the whole stack (Development, below).
+> **This page describes release 1.1.0.** [Releases](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) has every published version and its notes; the first, v1.0.0, was published on 2026-11-28. The stack's own five images on ghcr.io are public and signed with cosign (each release carries `cosign.pub`), and [docs/install.md](docs/install.md) installs a release with no registry sign-in. From this checkout, `docker compose --env-file dev.env build` and then `docker compose --env-file dev.env up -d` build and start the whole stack (Development, below).
 
 ![bulletproofsoftware — overview](docs/media/infographic.png)
 
