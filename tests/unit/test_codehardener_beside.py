@@ -245,8 +245,10 @@ def test_the_source_tree_is_readable_by_its_containers_whatever_the_umask(tmp_pa
 
 
 def test_a_rerun_opens_only_the_release_s_own_folders(tmp_path):
-    """What a user keeps in the tree keeps its mode, and a link in the place of one of the
-    release's folders does not open the folder it points to."""
+    """What a user keeps in the tree keeps its mode, and after a rerun over a link in the place
+    of one of the release's folders, the folder it points to has its old mode. That is the
+    result, not who brings it about: a tar that puts its own folder in the link's place (macOS'
+    does) leaves nothing for the script's check of links to refuse."""
     folder, env = stand_in(tmp_path)
     tree = folder / "codehardener-0.2.2"
     own = tree / "postgres/backups"
@@ -267,17 +269,20 @@ NO_BASE = 3  # init's exit status for a database with none of its basic tables
 
 
 @pytest.mark.parametrize("tables, code, applied", [("0", NO_BASE, 0), ("1", 0, 1), ("4", 0, 1),
-                                                   ("unreadable", 1, 0)])
+                                                   ("elsewhere", 0, 1), ("unreadable", 1, 0)])
 def test_init_stops_before_the_migrations_on_a_database_without_its_basic_tables(
         cfg, tmp_path, tables, code, applied):
-    """What a failed first start leaves: Postgres does not read init.sql a second time."""
+    """What a failed first start leaves: Postgres does not read init.sql a second time. Tables
+    in another schema than public ("elsewhere") are there too."""
     migrations = tmp_path / "migrations"
     migrations.mkdir()
     (migrations / "002_x.sql").write_text("select 1;\n")
     log = tmp_path / "psql.log"
     (tmp_path / "psql").write_text(
         f'#!/bin/sh\necho "$*" >> "{log}"\ncase "$*" in\n'
-        f'  *pg_tables*) [ {tables} != unreadable ] || exit 2; echo {tables} ;;\nesac\n')
+        f'  *pg_tables*schemaname*) [ {tables} != elsewhere ] || {{ echo 0; exit; }} ;;\nesac\n'
+        f'case "$*" in *pg_tables*) [ {tables} != unreadable ] || exit 2\n'
+        f'  [ {tables} = elsewhere ] && echo 4 || echo {tables} ;;\nesac\n')
     (tmp_path / "psql").chmod(0o755)
     entry = cfg["services"]["init"]["entrypoint"]
     script = entry[2].replace("$$", "$").replace("/app/migrations", str(migrations))
@@ -303,10 +308,14 @@ def test_the_setup_says_what_to_do_about_a_database_without_its_basic_tables(tmp
         return
     volume = "bulletproofsoftware-codehardener_postgres_data"
     assert "has none of its basic tables" in proc.stderr and "first start" in proc.stderr
-    assert f"{volume} holds no data from a working install" in proc.stderr
+    assert volume in proc.stderr and "Nothing was deleted" in proc.stderr
     title = re.search(r"docs/install\.md, step 4, '([^']+)'", proc.stderr).group(1)
     step = (REPO_ROOT / "docs/install.md").read_text().split(f"**{title}:**")[1].split("\n")[0]
     assert volume in step and "sh codehardener-setup.sh" in step
+    # The volume is the whole Postgres: what else goes with it, and to save it first.
+    for text in (proc.stderr, step):
+        assert "working install" not in text and "save it first" in text
+        assert "n8n" in text and "defectdojo" in text
 
 
 def test_the_setup_script_is_posix_sh():

@@ -309,11 +309,21 @@ def test_only_the_missing_permission_replaces_a_key_that_reads(run, api, answer)
     assert stored(run, "bphome", "codehardener-read-key") == before
 
 
-@pytest.mark.parametrize("status, unsure", [(401, True), (429, True), (500, True), (503, True),
-                                            (403, False), (422, False)])
-def test_a_kept_key_is_not_said_to_work_when_its_right_was_not_checked(run, api, status, unsure):
+NO_WORD = {"success": False}
+OTHER_REASON = {"success": False, "error": {"code": "FORBIDDEN", "message": "scan limit reached"}}
+LIMIT = {"error": "Monthly scan limit reached", "message": "200 of 200 scans used"}
+
+
+@pytest.mark.parametrize("status, doc, unsure", [
+    (400, NO_WORD, False), (422, NO_WORD, False), (403, OTHER_REASON, False), (403, LIMIT, False),
+    (403, NO_WORD, True), (403, {"error": {"message": " "}}, True), (200, NO_WORD, True),
+    (401, NO_WORD, True), (404, NO_WORD, True), (405, OTHER_REASON, True), (429, NO_WORD, True),
+    (500, NO_WORD, True), (503, NO_WORD, True)])
+def test_a_kept_key_is_said_to_work_only_when_the_answer_shows_its_right(run, api, status, doc,
+                                                                         unsure):
+    """Past the permission: the missing fields (400, 422), or a 403 that names another reason."""
     assert run().returncode == 0
-    api.scan_answer = (status, {"success": False})
+    api.scan_answer = (status, doc)
     proc = run()
     assert proc.returncode == 0, proc.stdout
     line = next(x for x in proc.stdout.splitlines() if "kept bphome/codehardener-read-key" in x)

@@ -78,6 +78,7 @@ def step(tmp_path, monkeypatch):
         "SELECT count(*) FROM aclexplode": [[0]],
         "SELECT has_database_privilege": [[False]],
         "SELECT NOT has_schema_privilege": [[False]],
+        "SELECT EXISTS (SELECT 1 FROM pg_default_acl": [[False]],
         "SELECT count(DISTINCT d.defaclobjtype)": [[2]]}}
     return module
 
@@ -119,6 +120,18 @@ def test_the_step_takes_back_every_right_its_check_refuses(step):
     assert "REVOKE CREATE ON SCHEMA public FROM PUBLIC, economics" in inside
     assert ("REVOKE DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM PUBLIC, economics"
             in inside)
+    # What an earlier version granted on tables that are still to be made, too.
+    for where in ("", "IN SCHEMA public "):
+        assert (f"ALTER DEFAULT PRIVILEGES FOR ROLE economics_owner {where}"
+                "REVOKE DELETE, TRUNCATE ON TABLES FROM PUBLIC, economics") in inside
+
+
+def test_the_check_refuses_rights_on_tables_still_to_be_made(step, capsys):
+    """Without this the marker stays good, and the step never takes those rights back."""
+    Fake.state["answers"]["SELECT EXISTS (SELECT 1 FROM pg_default_acl"] = [[True]]
+    assert step.main(["--check"]) == 1
+    assert "economics would get more than read, add and update on a new table" \
+        in capsys.readouterr().err
 
 
 def test_a_second_run_alters_and_keeps(step):

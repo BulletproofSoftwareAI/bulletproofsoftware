@@ -641,6 +641,18 @@ def test_a_taken_record_keeps_no_open_status_and_no_raised_date(ps, tmp_path):
     assert (decision["status"], decision["date"]) == ("decided", ps.moment("2026-11-08"))
 
 
+def test_an_open_record_after_the_choice_adds_no_status_and_no_raised_date(ps, tmp_path):
+    """The other order: the first list has the choice, the second still has the question."""
+    out = progress(ps, tmp_path, {
+        "open_decisions": [{"id": "D-1", "question": "A?", "choice": "Blue"}],
+        "decisions": [{"id": "D-1", "question": "A?", "status": "pending", "owner": "Ann",
+                       "raised_at": "2026-11-01"}]})
+    assert out["decisions_total"] == 1
+    decision = out["decisions"][0]
+    assert (decision["open"], decision["choice"], decision["owner"]) == (False, "Blue", "Ann")
+    assert "status" not in decision and "date" not in decision
+
+
 @pytest.mark.parametrize("status", ["open", "largely resolved", "escalated"])
 def test_a_time_or_a_choice_does_not_settle_what_the_status_leaves_open(ps, tmp_path, status):
     out = progress(ps, tmp_path, {"open_decisions": [

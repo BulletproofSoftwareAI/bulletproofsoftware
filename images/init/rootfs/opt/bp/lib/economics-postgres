@@ -67,6 +67,10 @@ SEQUENCE_RIGHTS = "USAGE, SELECT"
 GRANTS = (
     f"REVOKE CREATE ON SCHEMA public FROM PUBLIC, {API}",
     f"REVOKE DELETE, TRUNCATE ON ALL TABLES IN SCHEMA public FROM PUBLIC, {API}",
+    f"ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER} "
+    f"REVOKE DELETE, TRUNCATE ON TABLES FROM PUBLIC, {API}",
+    f"ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER} IN SCHEMA public "
+    f"REVOKE DELETE, TRUNCATE ON TABLES FROM PUBLIC, {API}",
     f"GRANT USAGE ON SCHEMA public TO {API}",
     f"GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA public TO {API}",
     f"GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA public TO {API}",
@@ -95,6 +99,14 @@ DEFAULTS_SQL = (
     f"WHERE pg_get_userbyid(d.defaclrole) = '{OWNER}' "
     "AND d.defaclnamespace = 'public'::regnamespace AND d.defaclobjtype IN ('r', 'S') "
     f"AND pg_get_userbyid(a.grantee) = '{API}'")
+# DELETE or TRUNCATE on the tables economics_owner will make, in public or in every schema.
+DEFAULTS_TOO_MUCH_SQL = (
+    "SELECT EXISTS (SELECT 1 FROM pg_default_acl d "
+    "CROSS JOIN LATERAL aclexplode(d.defaclacl) a "
+    f"WHERE pg_get_userbyid(d.defaclrole) = '{OWNER}' "
+    "AND d.defaclnamespace IN (0, 'public'::regnamespace) AND d.defaclobjtype = 'r' "
+    "AND a.privilege_type IN ('DELETE', 'TRUNCATE') "
+    f"AND (a.grantee = 0 OR pg_get_userbyid(a.grantee) = '{API}'))")
 
 
 def memberships_sql(role: str) -> str:
@@ -199,6 +211,8 @@ def drift(conn, role: str) -> str | None:
         return f"{API} may not read, add and update rows in every table"
     if conn.run(DEFAULTS_SQL) != [[2]]:
         return f"{API} would get no rights on a new table"
+    if conn.run(DEFAULTS_TOO_MUCH_SQL) != [[False]]:
+        return f"{API} would get more than read, add and update on a new table"
     return None
 
 

@@ -80,7 +80,8 @@ fi
   die "extracting $CH_DIR.tar.gz failed"
 # Some tars leave a folder that is already there as it is, so the release's own folders are opened
 # after it: the names the archive lists, not what a user put beside them, and none reached through
-# a link (cd -P then ends elsewhere).
+# a link (cd -P then ends elsewhere). The install folder itself may be a link: the folder it
+# names is then the release's own, and its containers must be able to read it.
 ch_names=$(tar tzf "$CH_DIR.tar.gz") || die "listing $CH_DIR.tar.gz failed"
 ch_top=$(cd -P "./$CH_DIR" && pwd) || die "$CH_DIR cannot be entered"
 printf '%s\n' "$ch_names" | while IFS= read -r name; do
@@ -113,7 +114,7 @@ say "applying its database migrations"
 rc=0
 "$@" run --rm --no-deps init || rc=$?
 if [ "$rc" -eq 3 ]; then
-  die "Code Hardener's database has none of its basic tables: its first start, in an earlier run of this script, failed before it made them, and it makes them on a first start only. Its volume ${PROJECT}-codehardener_postgres_data holds no data from a working install. Nothing was deleted. What to do: docs/install.md, step 4, 'If the setup says the database has none of its basic tables'"
+  die "Code Hardener's database has none of its basic tables: its first start, in an earlier run of this script, failed before it made them, and it makes them on a first start only. Nothing was deleted. Its volume ${PROJECT}-codehardener_postgres_data is the whole Postgres: other databases in it, such as n8n and defectdojo, go with it if you delete it. If anything in it was ever used, save it first. What to do: docs/install.md, step 4, 'If the setup says the database has none of its basic tables'"
 fi
 [ "$rc" -eq 0 ] || die "the migrations failed (the line above names the one)"
 say "starting Code Hardener (backend, scanner)"

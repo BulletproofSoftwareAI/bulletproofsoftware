@@ -1012,6 +1012,8 @@ def choices(doc: dict, notes: Notes, problems: list[str]) -> tuple[list[dict], b
                     known.pop(key, None)
                 known.update({k: row[k] for k in (*CHOICE_FIELDS[1:], "open") if k in row})
             for key in CHOICE_FIELDS:
+                if key in ("status", "date") and row["open"] and not known["open"]:
+                    continue  # as above, with the choice read first
                 if key in row:
                     known.setdefault(key, row[key])
         if "id" in known:
