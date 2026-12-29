@@ -280,6 +280,8 @@ def test_more_ids_than_the_page_lists_are_counted(desk):
     assert "FR-2499 ( D ) and 3 more." in text and "FR-2500" not in text.split("The design names 503")[1].split(" more.")[0]
     text = words(desk.page(f"?id={desk.design('# D' + chr(10) * 2 + known + more)}"))
     assert "This design names FR-1000 ( D )" in text and "FR-1499 ( D ) and 503 more." in text
+    text = words(desk.page(f"?id={desk.design('# D' + chr(10) * 2 + more, prd=desk.made('# P'))}"))
+    assert "The PRD has no requirement ids" in text and "FR-2499 ( D ) and 3 more." in text
 
 
 def test_the_approved_version_of_the_prd_counts(desk):

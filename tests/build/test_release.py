@@ -867,6 +867,9 @@ def test_a_heading_with_spaces_before_it_counts(tmp_path, spaces):
     path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n{indent}## 1.2.2 - 2026-12-01\n\n- old\n")
     proc = lib("changelog", str(path), VERSION)
     assert (proc.returncode, proc.stdout) == (0, "Released 2026-12-25.\n\n- x\n"), proc.stderr
+    path.write_text(f"{indent}## {VERSION} - 2026-12-25\n\n- x\n\n##\t1.2.2 - 2026-12-01\n\n- old\n")
+    proc = lib("changelog", str(path), VERSION)   # the only one has the spaces; a tab after ##
+    assert (proc.returncode, proc.stdout) == (0, "Released 2026-12-25.\n\n- x\n"), proc.stderr
     path.write_text(f"## {VERSION} - 2026-12-25\n\n- x\n\n    ## {VERSION}\n")   # four: code
     assert lib("changelog", str(path), VERSION).returncode == 0
 

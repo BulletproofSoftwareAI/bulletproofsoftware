@@ -59,7 +59,8 @@ def test_the_install_script_checks_before_it_installs():
 
 @pytest.mark.parametrize("path, refused", [
     ("api/server.js", False), ("api/latest.js", False), ("api/cost.test.js", True),
-    ("api/cost.spec.js.map", True), ("api/__tests__/cost.js", True), ("tests/cost.js", True)])
+    ("api/cost.spec.js.map", True), ("api/__tests__/cost.js", True), ("tests/cost.js", True),
+    ("test/cost.js", True)])
 def test_a_build_with_compiled_tests_is_refused(tmp_path, path, refused):
     lines = [line for line in SCRIPT.read_text().splitlines() if "tests" in line and "dist" in line
              or '"$tests"' in line]

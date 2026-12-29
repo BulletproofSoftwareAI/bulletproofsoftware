@@ -172,6 +172,24 @@ def test_a_refused_place_makes_no_folder(desk, capsys, before):
     assert [p.as_posix() for p in sorted(Path().rglob("*")) if p.is_dir()] == list(before)
 
 
+@pytest.mark.parametrize("depth, line", [(2, "belongs to another design"), (3, "changed in this")])
+def test_a_folder_that_appears_after_the_look_is_looked_at(desk, monkeypatch, capsys, depth, line):
+    doc, real, theirs = desk.approved(LOGIN), desk.program.folder, {}
+
+    def folder(*steps, make):
+        if make and len(steps) == depth and not theirs:   # another placement is faster
+            theirs.update({PLACED: b"theirs", RECORD: json.dumps({"id": "b" * 32}).encode()}
+                          if depth == 2 else {IMAGE: b"theirs"})
+            for name, data in theirs.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_bytes(data)
+        return real(*steps, make=make)
+
+    monkeypatch.setattr(desk.program, "folder", folder)
+    assert desk.place(doc) == 1 and line in " ".join(capsys.readouterr().err.split())
+    assert {name: Path(name).read_bytes() for name in theirs} == theirs
+
+
 def test_a_folder_s_name_is_printed_without_its_control_characters(desk, monkeypatch, capsys):
     folder = desk.work / "a\x1b]0;title\x07b"
     folder.mkdir()

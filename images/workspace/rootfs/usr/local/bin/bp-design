@@ -104,15 +104,17 @@ def asked_for(rid, sha256):
 
 
 def folder(*steps, make):
-    """The folder ``steps`` of this project, opened step by step without following a link."""
+    """The folder ``steps`` of this project, opened step by step without following a link. With
+    ``make`` the last one must be new: FileExistsError when it is there."""
     at = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    for step in steps:
+    for n, step in enumerate(steps, 1):
         try:
             if make:
                 try:
                     os.mkdir(step, 0o755, dir_fd=at)
                 except FileExistsError:
-                    pass
+                    if n == len(steps):
+                        raise
             below = os.open(step, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
                             dir_fd=at)
         finally:
@@ -189,6 +191,8 @@ def place(rid, sha256, replace, anyway):
                     images={n: digest(files[n]) for n in sorted(files)})
         prd.publish(note, (json.dumps({"schema": RECORD_SCHEMA, **kept}, indent=2)
                            + "\n").encode(), directory)
+    except FileExistsError:   # another placement made a folder since the look: look again
+        return place(rid, sha256, replace, anyway)
     finally:
         for fd in (directory, beside):
             if fd is not None:

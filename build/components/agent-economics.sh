@@ -61,7 +61,7 @@ if ! { [ -f dist/api/server.js ] && [ -f dist/run-migrations.js ]; }; then
   die "the build made no dist/api/server.js or dist/run-migrations.js"
 fi
 [ ! -e dist/dashboard ] || die "the build holds the component's web dashboard"
-tests=$(find dist -name '*.test.*' -o -name '*.spec.*' -o -name tests -o -name __tests__)
+tests=$(find dist -name '*.test.*' -o -name '*.spec.*' -o -name test -o -name tests -o -name __tests__)
 [ -z "$tests" ] || die "the build holds compiled tests: $tests"
 npm_config_update_notifier=false npm prune --omit=dev --ignore-scripts --no-audit --no-fund
 for dev in typescript vitest tsx supertest; do
