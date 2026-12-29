@@ -128,20 +128,24 @@ def fail(msg: str) -> None:
     print(f"memory-serve: {msg}", file=sys.stderr, flush=True)
 
 
-def read_secret(name: str, service: str = SERVICE) -> tuple[str | None, str]:
-    """(value, "") or (None, why it is not usable)."""
+def read_secret(name: str, service: str = SERVICE, log: bool = True) -> str | None:
+    """The value, or None and one log line that says why (without `log`, the caller says it)."""
+    say = fail if log else (lambda _msg: None)
     try:
         proc = subprocess.run([HELPER, service, name], capture_output=True, text=True,
                               timeout=15, stdin=subprocess.DEVNULL, env=HELPER_ENV)
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return None, f"cannot run the secret helper: {exc.__class__.__name__}"
+        say(f"cannot run the secret helper: {exc.__class__.__name__}")
+        return None
     if proc.returncode != 0:
         reason = (proc.stderr.strip().splitlines() or [f"exit code {proc.returncode}"])[0]
-        return None, f"the {service} {name} secret is not usable: {reason}"
+        say(f"the {service} {name} secret is not usable: {reason}")
+        return None
     value = proc.stdout.strip()
     if not KEY_SHAPE.fullmatch(value):
-        return None, f"the {service} {name} secret is not usable: not one base64url key"
-    return value, ""
+        say(f"the {service} {name} secret is not usable: not one base64url key")
+        return None
+    return value
 
 
 def write_agent_key() -> str:
@@ -150,7 +154,7 @@ def write_agent_key() -> str:
     try:
         with contextlib.suppress(FileNotFoundError):
             os.unlink(AGENT_KEY_FILE)
-        value, _ = read_secret(AGENT_SEED, DELEGATION_SERVICE)
+        value = read_secret(AGENT_SEED, DELEGATION_SERVICE, log=False)
         if value is None:
             return SEED_UNUSABLE
         seed = base64.urlsafe_b64decode(value + "=" * (-len(value) % 4)) if len(value) == 43 else b""
@@ -172,8 +176,7 @@ def delegation_env() -> dict[str, str]:
     if not os.path.isdir(DELEGATION):
         return {}
     reasons = [r for r in (write_agent_key(),) if r]
-    value, _ = read_secret(GATEWAY_KEY, DELEGATION_SERVICE)
-    if value is None:
+    if read_secret(GATEWAY_KEY, DELEGATION_SERVICE, log=False) is None:
         reasons.append(GATEWAY_KEY_UNUSABLE)
     if reasons:
         fail(f"memory starts without delegation to other agents: {'; '.join(reasons)}")
@@ -183,9 +186,7 @@ def delegation_env() -> dict[str, str]:
 
 def main() -> int:
     for name, _ in CREDENTIALS:
-        value, reason = read_secret(name)
-        if value is None:
-            fail(reason)
+        if read_secret(name) is None:
             return 1
     env = {**SERVER_ENV, **{f"{var}_FILE": f"{SECRETS}/{name}" for name, var in CREDENTIALS},
            **delegation_env()}
