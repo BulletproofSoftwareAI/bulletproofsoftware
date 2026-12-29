@@ -159,6 +159,46 @@ def test_a_design_without_images_makes_no_folder(desk, capsys):
     assert desk.check(doc) == 0
 
 
+@pytest.mark.parametrize("before", [(), ("docs",), ("docs", "docs/design")])
+def test_a_refused_place_makes_no_folder(desk, capsys, before):
+    doc = desk.approved(LOGIN)
+    for folder in before:
+        Path(folder).mkdir()
+    if len(before) == 2:
+        Path(PLACED).write_text("mine\n")
+    else:
+        desk.program.prd.foreign = lambda *_: True   # the one refusal that needs no file there
+    assert desk.place(doc) == 1 and "nothing was placed" in capsys.readouterr().err
+    assert [p.as_posix() for p in sorted(Path().rglob("*")) if p.is_dir()] == list(before)
+
+
+@pytest.mark.parametrize("depth, line", [(2, "belongs to another design"), (3, "changed in this")])
+def test_a_folder_that_appears_after_the_look_is_looked_at(desk, monkeypatch, capsys, depth, line):
+    doc, real, theirs = desk.approved(LOGIN), desk.program.folder, {}
+
+    def folder(*steps, make):
+        if make and len(steps) == depth and not theirs:   # another placement is faster
+            theirs.update({PLACED: b"theirs", RECORD: json.dumps({"id": "b" * 32}).encode()}
+                          if depth == 2 else {IMAGE: b"theirs"})
+            for name, data in theirs.items():
+                Path(name).parent.mkdir(parents=True, exist_ok=True)
+                Path(name).write_bytes(data)
+        return real(*steps, make=make)
+
+    monkeypatch.setattr(desk.program, "folder", folder)
+    assert desk.place(doc) == 1 and line in " ".join(capsys.readouterr().err.split())
+    assert {name: Path(name).read_bytes() for name in theirs} == theirs
+
+
+def test_a_folder_s_name_is_printed_without_its_control_characters(desk, monkeypatch, capsys):
+    folder = desk.work / "a\x1b]0;title\x07b"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    assert desk.place(desk.approved(), "--here") == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out and "a\\x1b]0;title\\x07b/docs/design/" in out
+
+
 def test_a_newer_approval_replaces_and_removes_what_it_placed(desk, capsys):
     doc = desk.approved(LOGIN)
     desk.place(doc)

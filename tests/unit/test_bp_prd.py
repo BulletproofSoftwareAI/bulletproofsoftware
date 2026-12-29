@@ -106,6 +106,15 @@ def test_place_writes_the_approved_bytes_and_their_record(desk, capsys):
     assert desk.run("place", doc.id, sha(TEXT)) == 0, "twice is the same as once"
 
 
+def test_a_folder_s_name_is_printed_without_its_control_characters(desk, monkeypatch, capsys):
+    folder = desk.work / "a\x1b]0;title\x07b"
+    folder.mkdir()
+    monkeypatch.chdir(folder)
+    assert desk.run("place", desk.approved().id, sha(TEXT), "--here") == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out and "a\\x1b]0;title\\x07b/docs/prd/" in out
+
+
 def test_a_newer_approval_replaces_an_unedited_copy(desk):
     doc = desk.approved()
     desk.run("place", doc.id, sha(TEXT))

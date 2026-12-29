@@ -207,12 +207,12 @@ def cmd_changelog(args: list[str]) -> int:
     unshown, unclosed = unshown_lines(lines)
     # Every heading of the version counts, so a second one in another form is refused too. One
     # that goes on in words ("## 1.0.8 upgrade notes") is another heading, unless it has a date
-    # or says "unreleased".
-    named = re.compile(rf"##\s+\[?v?{re.escape(version)}(?![\w.-])"
+    # or says "unreleased". As in Markdown, up to three spaces may stand before a heading.
+    named = re.compile(rf" {{0,3}}##\s+\[?v?{re.escape(version)}(?![\w.-])"
                        r"(?:\s*(?:[^\w\s].*|\d.*)?|.*(?:\d{4}-\d{2}-\d{2}|\bunreleased\b).*)",
                        re.IGNORECASE)
     found = [i for i, line in enumerate(lines) if i not in unshown and named.fullmatch(line)]
-    dated = re.fullmatch(rf"## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})\s*",
+    dated = re.fullmatch(rf" {{0,3}}## {re.escape(version)} - (\d{{4}}-\d{{2}}-\d{{2}})\s*",
                          lines[found[0]]) if len(found) == 1 else None
     if not dated:
         print(f"{len(found)} section(s) of {version}; needed: one, named "
@@ -225,7 +225,7 @@ def cmd_changelog(args: list[str]) -> int:
         print(f"the section of {version} is dated {day}, which is no day", file=sys.stderr)
         return 1
     end = next((i for i in range(start + 1, len(lines))
-                if i not in unshown and lines[i].startswith("## ")), len(lines))
+                if i not in unshown and re.match(r" {0,3}##[ \t]", lines[i])), len(lines))
     if unclosed is not None and start < unclosed < end:
         print(f"the section of {version} has a code block or a comment that does not end",
               file=sys.stderr)

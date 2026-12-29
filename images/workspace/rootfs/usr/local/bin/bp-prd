@@ -232,7 +232,7 @@ def place(rid, sha256, replace, anyway):
                 directory)
     finally:
         os.close(directory)
-    print(f"Placed version {found['version']} in {here}/docs/prd/{text}\n"
+    print(f"Placed version {found['version']} in {ascii(here)[1:-1]}/docs/prd/{text}\n"
           f"SHA-256 {sha256}\n\nStart Claude Code here and give it:\n"
           f"/conductor-dev:conduct new --prd docs/prd/{text} --expect-sha256 {sha256}")
     return 0

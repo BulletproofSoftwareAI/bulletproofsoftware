@@ -293,7 +293,8 @@ class Designs(Prds):
             root = self._store().root
             for sha in {i.sha256 for v in doc.versions for i in v.images} - kept:
                 if not damaged:
-                    os.unlink(os.path.join(root, sha))
+                    with contextlib.suppress(OSError):   # one that is gone keeps no other
+                        os.unlink(os.path.join(root, sha))
 
     # -- the file for the workspace --------------------------------------------------------
 

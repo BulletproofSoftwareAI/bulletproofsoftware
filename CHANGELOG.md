@@ -21,6 +21,12 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - `codehardener-setup.sh` no longer says that the dashboard's key still works when Code Hardener could not tell whether it may start scans. It keeps the key and asks you to run the setup again.
 - **Code Hardener's setup works on Linux whatever your umask is.** With a umask such as 077, its database could not read its files and stayed empty, and every migration failed. The setup now makes the release's own folders readable for its containers. Folders you added yourself keep their permissions.
 - The setup recognizes a database that such a failed first start left without Code Hardener's basic tables. It stops, deletes nothing, and says which volume it is, what else is in it, and where `docs/install.md` tells what to do.
+- `bp-design place` makes no folder in the project when it refuses to place a design. When another placement makes the folder in between, it looks at the contents again before it writes.
+- `bp-design place` and `bp-prd place` print the project folder's name with its control characters escaped.
+- Deleting a design removes the images that no other design uses, also when one of them is already gone. The rest stayed in the data directory.
+- A JPEG with fill bytes before a restart marker is accepted as a design's image. It was refused as damaged.
+- The Design page counts all requirement ids that a design names and the PRD does not have. In a design that names more than 500, some were left out without a word. The page now lists the first 500 and says how many more there are.
+- The build stops when agent-economics' compiled tests are in it, and the release notes check sees a version's heading that has up to three spaces before it.
 
 ## 1.0.8 - 2026-12-28
 

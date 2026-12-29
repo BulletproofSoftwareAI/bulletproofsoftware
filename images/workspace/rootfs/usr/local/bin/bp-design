@@ -25,6 +25,7 @@ fake what the Terminal shows; the dashboard's page is the place to trust for wha
 
 import base64
 import binascii
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -103,15 +104,17 @@ def asked_for(rid, sha256):
 
 
 def folder(*steps, make):
-    """The folder ``steps`` of this project, opened step by step without following a link."""
+    """The folder ``steps`` of this project, opened step by step without following a link. With
+    ``make`` the last one must be new: FileExistsError when it is there."""
     at = os.open(".", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
-    for step in steps:
+    for n, step in enumerate(steps, 1):
         try:
             if make:
                 try:
                     os.mkdir(step, 0o755, dir_fd=at)
                 except FileExistsError:
-                    pass
+                    if n == len(steps):
+                        raise
             below = os.open(step, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC,
                             dir_fd=at)
         finally:
@@ -141,19 +144,21 @@ def place(rid, sha256, replace, anyway):
     prd.own_folder(here, found, "design", anyway)
     name, files = found["name"], found["files"]
     text, note = f"{name}.md", f"{name}.approval.json"
-    directory, beside = folder("docs", "design", make=True), None
+    # Everything is looked at before anything is made or written.
+    directory = beside = None
     try:
-        beside = images_folder(name, make=bool(files))
-        note_data = read(note, MAX_FILE, directory)
+        with contextlib.suppress(FileNotFoundError):
+            directory = folder("docs", "design", make=False)
+        beside = images_folder(name, make=False)
+        note_data = read(note, MAX_FILE, directory) if directory is not None else None
         record = fields_of(note_data) if note_data is not None else {}
         if shaped("id", record.get("id")) and record["id"] != rid:
             raise Refused(f"docs/design/{text} belongs to another design ({record['id']}). Rename "
                           "or move that file and its approval.json first.")
         before = placed_images(record)
-        old = read(text, MAX_FILE, directory)
+        old = read(text, MAX_FILE, directory) if directory is not None else None
         have = {n: read(n, MAX_FILE, beside) for n in {*files, *before}} if beside is not None \
             else {}
-        # Everything is looked at before anything is written.
         edited = [f"docs/design/{text}"] if (
             old is not None and old != found["data"] and digest(old) != record.get("text")) else []
         edited += [f"docs/design/{name}/{n}" for n in sorted(files)
@@ -167,6 +172,10 @@ def place(rid, sha256, replace, anyway):
         if prd.foreign(note_data, RECORD_SCHEMA) and not replace:
             raise Refused(f"docs/design/{note} was not written by bp-design, so nothing was placed. "
                           "Rename that file, or add --replace to this command to write over it.")
+        if directory is None:
+            directory = folder("docs", "design", make=True)
+        if beside is None and files:
+            beside = images_folder(name, make=True)
         for n in sorted(files):
             if have.get(n) != files[n]:
                 prd.publish(n, files[n], beside)
@@ -182,11 +191,13 @@ def place(rid, sha256, replace, anyway):
                     images={n: digest(files[n]) for n in sorted(files)})
         prd.publish(note, (json.dumps({"schema": RECORD_SCHEMA, **kept}, indent=2)
                            + "\n").encode(), directory)
+    except FileExistsError:   # another placement made a folder since the look: look again
+        return place(rid, sha256, replace, anyway)
     finally:
         for fd in (directory, beside):
             if fd is not None:
                 os.close(fd)
-    print(f"Placed version {found['version']} in {here}/docs/design/{text}")
+    print(f"Placed version {found['version']} in {ascii(here)[1:-1]}/docs/design/{text}")
     if files:
         print(f"with {len(files)} image{'' if len(files) == 1 else 's'} in docs/design/{name}/")
     if left:
