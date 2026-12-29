@@ -410,8 +410,9 @@ built and no registry was reached. Open until the first real run:
   with `--source-name`, `--source-version` and `--base-path` no local path is in the SPDX
   documents; the manifest step's scan of the release files for local paths stays the check that
   stops a release);
-- the exact output of `syft --version` and `cosign version` (neither tool was installed), and
-  every cosign and `gh release create --draft` call against the real services;
+- the exact output of `syft --version` and `cosign version`, and every cosign and
+  `gh release create --draft` call against the real services (answered: v1.0.8 was signed and
+  drafted on 2026-12-28 with syft 1.57.2 and cosign v3.1.4);
 - the draft lookup: that `gh api --paginate repos/<repo>/releases --jq '.[].tag_name'` lists
   unpublished drafts, with the tag name they will get, for the owner's key, so that a draft an
   earlier run left behind stops the next run. It has only run against a stand-in;

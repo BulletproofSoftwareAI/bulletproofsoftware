@@ -142,11 +142,15 @@ browsers that were not tested. The commands and the text to expect are in
 | B9 | Leave the tab 10 minutes, then `echo B9-OK`. | `B9-OK`; the page never said it was not connected. |
 | B10 | Sign out, then open `/terminal`. | "Sign in to BPS.ai" both times; no terminal. |
 
-## Record: v1.0.8 (candidate, not released)
+## Record: v1.0.8
 
-- Release: none yet. This is the record of the candidate; the release's date, its `images.lock` and
-  the amd64 run on the signed images are added when it is published.
-- Commit the images were built from: 0f086957b21e157d94a3dd88b6fbabc9ecbefc7a
+- Release: [v1.0.8](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases/tag/v1.0.8), published 2026-12-28T23:25:32Z.
+- Full amd64 run on the signed images: [run 52374950504](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/actions/runs/52374950504), 451 passed.
+- Release commit: 0e67327936e023aff5d35180561e5ebd417732c6
+- images.lock: d052557934f11c99dc719887f57eb8bf78e3096b30a33853c1b5354ec4dc850c
+- Last candidate of the checks by hand: 0f086957b21e157d94a3dd88b6fbabc9ecbefc7a; the text below says
+  which rows ran on an earlier one. They were not repeated on the released images. In the product, the release differs from it in one route of the
+  front door (`/authz`, [#227](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/pull/227)) and in comments of `compose.yaml`.
 - Date (UTC): 2026-12-28
 - Recorded by: Claude Code, run for the owner. The owner did the subscription sign-in (2.1, 2.2).
 - Machine: a Mac with Apple silicon, macOS 27.3; Docker 29.9.3
@@ -156,13 +160,13 @@ browsers that were not tested. The commands and the text to expect are in
 
 The stack ran as a separate copy beside the owner's own containers: project name `bps-signin`,
 front door on port 8180, container names `bps-signin-*`. Commands were adjusted to those names.
-The copy was moved from earlier candidates to these images with its data and sign-in kept. Rows
+The copy was moved from earlier candidates to the images of 0f086957 with its data and sign-in kept. Rows
 1.1, 2.1 and 2.2 are results of an earlier candidate, because the copy stayed signed in. **The other
 rows were run on the images of 095f4111, the candidate before this one.** Between the two only the
 init image's start-up changed, with the shared `secret` helper that the Python and Node service
 images also hold (the repair of Code Hardener's two keys). The workspace and front images have the
 same layers in both, so the rows were not run again, except G7, which was repeated; the rows under "Backup, restore and update"
-were run on the images of the commit above. `claude` ran without a person at the
+were run on the images of 0f086957. `claude` ran without a person at the
 keyboard: the commands and keys came from scripts.
 
 | Row | Result | Evidence |
@@ -179,7 +183,7 @@ keyboard: the commands and keys came from scripts.
 | G4 | pass | Both values were shown as `<redacted:...>`. No value appeared. |
 | G5 | pass | `failed; blocking because onFailure is "block"` |
 | G6 | pass | Every settings and environment variant was refused, and so was the override word; the fixture was unchanged each time. The environment runs were done twice: the first time the test script set a wrong variable name. |
-| G7 | pass | A hook in bp's own settings changed `ls` into the delete. The second check refused the call and named the hook's file; the fixture was unchanged, and another hook of bp's own still ran. First pass of this row; repeated on 28 December at 08:06 UTC, after the move to the commit above, with the same result. |
+| G7 | pass | A hook in bp's own settings changed `ls` into the delete. The second check refused the call and named the hook's file; the fixture was unchanged, and another hook of bp's own still ran. First pass of this row; repeated on 28 December at 08:06 UTC, after the move to 0f086957, with the same result. |
 | G8 | pass | bash 5.3.0 both times, also with `CLAUDE_CODE_SHELL=/bin/sh` in bp's settings. |
 | 4.1 | pass | `INSTALL GATE — this command did not pass on its own.`, request 9315946b; `/work` was unchanged. |
 | 4.2 | pass | Refused: not allowed by enterprise policy. |
@@ -214,14 +218,17 @@ driven by a script: keys, mouse, copy and paste were sent by the script, not by 
 
 | Check | Result | Evidence |
 |---|---|---|
-| Backup with Code Hardener connected | pass | On 095f4111 `bp backup` failed: `init` refused Code Hardener's two keys, which belonged to root. 1.0.7 has the same fault. After the move to this commit both keys belong to uid 7000 with the same group and mode, and the backup ended with exit 0. |
+| Backup with Code Hardener connected | pass | On 095f4111 `bp backup` failed: `init` refused Code Hardener's two keys, which belonged to root. 1.0.7 has the same fault. After the move to 0f086957 both keys belong to uid 7000 with the same group and mode, and the backup ended with exit 0. |
 | Restore of that backup into a new, empty stack | pass | The backup file from the row above was restored into a new, empty test stack. After signing in there, the Economics page showed the same figures as before the backup, and the Project page showed the project `contact-book`. |
-| Update from the published 1.0.7 | pass | A stack of the published 1.0.7 images with its own `compose.yaml`, with two test keys stored as 1.0.7's connection to Code Hardener stores them (owned by root), was updated to these images (the init image rebuilt as version 1.0.8). The update made its backup first, both keys then belonged to uid 7000 with their values unchanged, every service was healthy, a file in `/work` was kept and every database was still there. The contents of the databases were not compared in this check. |
+| Update from the published 1.0.7 | pass | A stack of the published 1.0.7 images with its own `compose.yaml`, with two test keys stored as 1.0.7's connection to Code Hardener stores them (owned by root), was updated to the images of 0f086957 (the init image rebuilt as version 1.0.8). The update made its backup first, both keys then belonged to uid 7000 with their values unchanged, every service was healthy, a file in `/work` was kept and every database was still there. The contents of the databases were not compared in this check. |
 
-**Automated tests of this commit:**
+**Automated tests of the release commit (arm64):** 452 container tests passed in one run, and the
+emulated amd64 start test passed.
+
+**Automated tests of the candidate:**
 
 - Tests without containers: 9,083 passed, 22 skipped.
-- Container tests on these images: 47 of 49 files passed in the full run. The other two passed
+- Container tests on its images: 47 of 49 files passed in the full run. The other two passed
   when run again on their own, after a change to the tests, not to the product.
   `test_terminal.py`: its helper waited for ever when the terminal asked a question or the
   connection was closed. `test_codehardener.py`: the machine had no free default network range
@@ -234,7 +241,7 @@ driven by a script: keys, mouse, copy and paste were sent by the script, not by 
 - A STANDARD Conductor run on a small contact book, unattended: 27 of 27 tests, 21 of 21 requirements
   tested, four validations by the Claude reviewer. It stopped in the hardening loop and was not
   finished: the install gate held a command whose program path was in a shell variable, and nobody
-  approved it. **A run that finishes on these images is not shown yet.**
+  approved it. **A run that finishes on the images of 1.0.8 is not shown yet.**
 - A step with deliberately wrong work: the Claude reviewer answered `VERDICT: FAIL` and named all three faults, and the Conductor session did not go on (`MAY_PROCEED=no`, repair first).
 - A command of several parts with masked values ran without an approval.
 
