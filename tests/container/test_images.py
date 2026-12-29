@@ -185,6 +185,14 @@ def test_python_services_image_has_no_s6_and_one_user_per_service():
     assert dirs.split() == sorted(s for s, _ in rows), dirs
 
 
+def open_to_the_image(root: Path) -> None:
+    """Let the image's own user read the bind-mounted tree ROOT, as it can the image's files:
+    folders 0755, files 0644, or 0755 when executable. build/release.sh runs the suite under
+    umask 077, and native Linux enforces those modes in the container; Docker Desktop does not."""
+    for path in (root, *root.rglob("*")):
+        path.chmod(0o755 if path.is_dir() or path.stat().st_mode & 0o100 else 0o644)
+
+
 def test_python_services_healthcheck_fails_closed(tmp_path):
     """Plan Revision 8, call 1; step A review 4: the health check runs the gateway self-check,
     which asks the gateway's one verdict (GET /healthz), and fails closed on anything else."""
@@ -204,6 +212,7 @@ def test_python_services_healthcheck_fails_closed(tmp_path):
 
     rc = tmp_path / "rc"
     rc.mkdir()
+    open_to_the_image(rc)
     mount = [f"type=bind,src={rc},dst=/rc,readonly"]
     env = {"BP_GATEWAY_SELF_CHECK": "/rc/gateway-check", "BP_CHECK_TIMEOUT": "2"}
 
@@ -245,6 +254,7 @@ def test_python_services_healthcheck_ends_a_check_tree_that_ignores_sigterm(tmp_
                      "while :; do sleep 0.1; done' </dev/null >/dev/null 2>&1 &\n"
                      "echo $$ >> /tmp/pids\nwhile :; do sleep 0.1; done\n")
     check.chmod(0o755)
+    open_to_the_image(rc)
     script = ("/opt/bp/bin/healthcheck; echo \"rc=$?\"; sleep 1; for p in $(cat /tmp/pids); do "
               "s=$(cut -d' ' -f3 /proc/$p/stat 2>/dev/null); "
               "[ -n \"$s\" ] && [ \"$s\" != Z ] && echo \"alive $p\"; done; echo end")
@@ -324,7 +334,7 @@ def test_python_services_gateway_ends_what_a_failed_run_detached(tmp_path):
     (svc / "data" / "probe").write_text("path /health\nstatus 200\ncontains taxonomy_loaded\n")
     for p in (svc / "run", svc / "data" / "check"):
         p.chmod(0o755)
-    rc.chmod(0o755)
+    open_to_the_image(rc)
     proc = run_image(image, user, ["-c", GATEWAY_REAPS], init=True,
                      mounts=[f"type=bind,src={rc},dst=/rc,readonly"],
                      env={"BP_SERVICE": "alpha", "BP_SERVICES_DIR": "/rc/services",
