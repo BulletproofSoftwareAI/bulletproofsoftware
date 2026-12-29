@@ -293,6 +293,8 @@ def test_shared_secret_copies_match(stack):
         "memory/pg-password firststart/memory-pg-password same",
         # Task 2.2, M4 and M6: memory's copy of Qdrant's key; the setup's two copies.
         "qdrant/api-key memory/qdrant-api-key same",
+        # Task G5: memory's copy of a2a-gateway's key, mounted only by compose.delegation.yaml.
+        "a2a-gateway/api-key memory-delegation/a2a-gateway-api-key same",
         "memory/pg-password memory-setup/memory-pg-password same",
         "qdrant/api-key memory-setup/qdrant-api-key same",
         # Task 2.2, M8 and M11: the dashboard's copy of memory's Postgres password; bphome's

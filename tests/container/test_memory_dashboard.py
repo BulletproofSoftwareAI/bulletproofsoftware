@@ -44,7 +44,7 @@ OK = ("memory-dashboard: ok: Qdrant, memory's Postgres and the decisions pool co
       "read token held; Memgraph probe off")
 LIGHT = re.compile(r'<li class="light" data-light="memory-dashboard" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
-PANEL = re.compile(r'<section class="grid" data-panel="memory" data-state="([a-z]+)">'
+PANEL = re.compile(r'<section class="grid" data-panel="memory" data-state="([a-z]+)"[^>]*>'
                    r'(.*?)</section>', re.S)
 
 
