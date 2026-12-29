@@ -178,7 +178,7 @@ UNSURE = "whether the run is paused is not known"
 
 
 def copy(root: Path, body=COPY) -> Path:
-    folder = root / "shop" / ".conductor"
+    folder = root / "shop" / ".conductor" / "runs"
     folder.mkdir(parents=True, exist_ok=True)
     target = folder / "token-cap-paused.json"
     target.write_bytes(body if isinstance(body, bytes) else json.dumps(body).encode())
@@ -207,15 +207,16 @@ def test_a_note_that_can_be_read_adds_its_command_to_the_copy(ps, tmp_path):
 
 
 @pytest.mark.parametrize("body", [
-    b"", b"\xff\xfe", b"[]", b"{", b"x" * 3_000_000, {}, {**COPY, "paused": False},
-    {**COPY, "paused": 1}, {**COPY, "since": "yesterday"}, {**COPY, "since": None},
+    b"", b"\xff\xfe", b"[]", b"{", b"x" * 3_000_000, {}, {"paused": True},
+    {"paused": None}, {"paused": 0},
+    {**COPY, "paused": 1}, {**COPY, "since": "yesterday"}, {**COPY, "since": 5},
     {**COPY, "used": "5"}, {**COPY, "used": -1}, {**COPY, "cap": True}, {**COPY, "cap": 10**16},
     {**COPY, "used": MARKUP}], ids=lambda b: repr(b)[:40])
 def test_a_copy_out_of_form_leaves_the_pause_unknown(ps, tmp_path, body):
     copy(tmp_path, body)
     run = current(ps, tmp_path)
     assert run["pause"] is None and len(run["problems"]) == 1
-    assert run["problems"][0].startswith(".conductor/token-cap-paused.json: ")
+    assert run["problems"][0].startswith(".conductor/runs/token-cap-paused.json: ")
     assert run["problems"][0].endswith(UNSURE)
     # The note itself still counts.
     note(tmp_path, "shop")
@@ -231,27 +232,50 @@ def test_a_copy_that_cannot_be_read_leaves_the_pause_unknown(ps, tmp_path, close
     run = current(ps, tmp_path)
     os.chmod(target, 0o700)
     assert run["pause"] is None
-    assert run["problems"] == [f".conductor/token-cap-paused.json: not readable; {UNSURE}"]
+    assert run["problems"] == [f".conductor/runs/token-cap-paused.json: not readable; {UNSURE}"]
 
 
-@pytest.mark.parametrize("linked", ["file", "folder", "hard"])
+@pytest.mark.parametrize("linked", ["file", "folder", "runs", "hard"])
 def test_a_linked_copy_is_not_followed(ps, tmp_path, linked):
     root = tmp_path / "work"
     outside = copy(tmp_path / "outside")
     put(root, "shop", {})
     if linked == "folder":
-        (root / "shop" / ".conductor").symlink_to(outside.parent)
-    else:
+        (root / "shop" / ".conductor").symlink_to(outside.parent.parent)
+    elif linked == "runs":
         (root / "shop" / ".conductor").mkdir()
-        name = root / "shop" / ".conductor" / outside.name
+        (root / "shop" / ".conductor" / "runs").symlink_to(outside.parent)
+    else:
+        (root / "shop" / ".conductor" / "runs").mkdir(parents=True)
+        name = root / "shop" / ".conductor" / "runs" / outside.name
         name.symlink_to(outside) if linked == "file" else os.link(outside, name)
     run = bounded(ps.scan, root)["current"]
     assert run["pause"] is None and len(run["problems"]) == 1
     assert "link" in run["problems"][0] and run["problems"][0].endswith(UNSURE)
 
 
-def test_a_conductor_folder_without_a_copy_is_no_pause(ps, tmp_path):
-    (tmp_path / "shop" / ".conductor").mkdir(parents=True)
+@pytest.mark.skipif(os.geteuid() == 0, reason="root reads every folder")
+def test_a_copy_that_says_not_paused_settles_it(ps, tmp_path):
+    copy(tmp_path, {"paused": False})
+    cache = tmp_path / "shop" / ".conductor-cache"
+    cache.mkdir()
+    os.chmod(cache, 0)
+    run = current(ps, tmp_path)
+    os.chmod(cache, 0o700)
+    assert run["pause"] is None and run["problems"] == []
+
+
+@pytest.mark.parametrize("gone", ["since", "used", "cap"])
+def test_a_figure_the_conductor_does_not_know_leaves_the_pause(ps, tmp_path, gone):
+    copy(tmp_path, {**COPY, gone: None})
+    run = current(ps, tmp_path)
+    assert run["pause"] == {**COPIED, "since" if gone == "since" else "text": None}
+    assert run["problems"] == []
+
+
+@pytest.mark.parametrize("folder", [".conductor", ".conductor/runs"])
+def test_a_conductor_folder_without_a_copy_is_no_pause(ps, tmp_path, folder):
+    (tmp_path / "shop" / folder).mkdir(parents=True)
     run = current(ps, tmp_path)
     assert run["pause"] is None and run["problems"] == []
 

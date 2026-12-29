@@ -47,7 +47,7 @@ fields above are what they were before it existed, and an older home app ignores
 (docs/project-status-data.md, "What holds a run up"). "pause" is there while a run is stopped
 at its token cap. The conductor says so in two files: a note in /work/<project>/.conductor-cache,
 which only its own user can read, and since conductor-kernel 0.7.1 its figures in
-/work/<project>/.conductor/token-cap-paused.json, which this user can read. Either is enough.
+/work/<project>/.conductor/runs/token-cap-paused.json, which this user can read. Either is enough.
 The note's text and the resume command are sent when this user can read them, the command only
 in its exact written form. A file or folder that cannot be read has a line in "problems".
 "must_fix" lists the findings of review_budget that block the release. "usage" is the token
@@ -133,7 +133,7 @@ STATE_FILE = "conductor-state.json"
 PLAN_FILE = "project-plan.json"
 CACHE_FOLDER = ".conductor-cache"
 PAUSE_FILE = "TOKEN-CAP-PAUSED.txt"
-COPY_FOLDER = ".conductor"
+COPY_PLACE = (".conductor", "runs")
 PAUSE_COPY = "token-cap-paused.json"
 PLAN_SCHEMA = "bp-project-plan/1"
 MAX_FILE_BYTES = 2 * 1024 * 1024
@@ -1324,13 +1324,17 @@ def pause_text(cache_fd: int) -> str:
 
 
 def copied_pause(doc: dict) -> dict:
-    """The pause as the conductor's readable copy tells it; Skip when it is not in that form."""
+    """The pause as the conductor's readable copy tells it, {} for a run that is not paused;
+    Skip when it is not in that form. The conductor sends null for a figure it does not know."""
+    if doc.get("paused") is False:
+        return {}
     since, used, cap = moment(doc.get("since")), doc.get("used"), doc.get("cap")
-    if doc.get("paused") is not True or since is None or any(
-            type(n) is not int or not 0 <= n <= MAX_FIGURE for n in (used, cap)):
+    if doc.get("paused") is not True or not {"since", "used", "cap"} <= doc.keys() or (
+            since is None and doc["since"] is not None) or any(
+            n is not None and (type(n) is not int or not 0 <= n <= MAX_FIGURE) for n in (used, cap)):
         raise Skip("not in the conductor's form")
-    return {"since": since, "text": f"The run used {used:,} tokens, and its cap is {cap:,}.",
-            "resume": None}
+    return {"since": since, "text": None if None in (used, cap) else
+            f"The run used {used:,} tokens, and its cap is {cap:,}.", "resume": None}
 
 
 def pause_of(work: int, folder: str) -> tuple[dict | None, list[str]]:
@@ -1343,18 +1347,22 @@ def pause_of(work: int, folder: str) -> tuple[dict | None, list[str]]:
     try:
         copied, unsure = None, []
         try:
-            copied = read_in(folder_fd, COPY_FOLDER, None, PAUSE_COPY, copied_pause)[1]
+            place = open_folder(folder_fd, COPY_PLACE[0])
+            try:
+                copied = read_in(place, COPY_PLACE[1], None, PAUSE_COPY, copied_pause)[1]
+            finally:
+                os.close(place)
         except Skip as exc:
             if str(exc) != NO_FILE:
-                unsure = [f"{COPY_FOLDER}/{PAUSE_COPY}: {exc}; "
+                unsure = [f"{'/'.join(COPY_PLACE)}/{PAUSE_COPY}: {exc}; "
                           "whether the run is paused is not known"]
         noted, problems = noted_pause(folder_fd)
     finally:
         os.close(folder_fd)
     if noted and copied:
         return {k: noted[k] or copied[k] for k in noted}, []
-    found = noted or copied
-    return found, [] if found else unsure or problems
+    found = noted or copied or None
+    return found, [] if found or copied is not None else unsure or problems
 
 
 def noted_pause(folder_fd: int) -> tuple[dict | None, list[str]]:
