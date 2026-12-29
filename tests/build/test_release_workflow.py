@@ -315,6 +315,23 @@ def test_the_containerd_store_is_turned_on_or_the_job_fails():
     assert script.splitlines()[-4].strip().startswith("*) printf '::error::")
 
 
+def test_the_browser_tests_image_is_pulled_by_the_test_s_own_digest_before_the_script():
+    """test_browser.py runs its Playwright image with --pull never and the script does not fetch
+    it; the hosted run 52408080362 failed the four browser tests with "No such image"."""
+    name = "Pull the browser tests' Playwright image, by its digest"
+    at = [text().index(f"- name: {n}\n") for n in (
+        "Docker's containerd image store, which a two-platform image needs", name,
+        "Build and check, all but the steps that need the personal-data patterns")]
+    assert at == sorted(at)
+    script = run_script(named(name)).strip().splitlines()
+    assert [ln.strip() for ln in script[1:]] == ['test -n "$image"', 'docker pull "$image"']
+    browser = (ROOT / "tests" / "container" / "test_browser.py").read_text(encoding="utf-8")
+    pin = re.search(r'^PLAYWRIGHT_IMAGE = "([^"]+)"$', browser, re.M).group(1)
+    got = subprocess.run(["sh", "-c", script[0] + '\nprintf "%s" "$image"'], cwd=ROOT,
+                         capture_output=True, text=True, check=True).stdout
+    assert got == pin and re.search(r"@sha256:[0-9a-f]{64}$", got)
+
+
 def test_the_script_is_called_once_without_the_patterns_steps_and_cannot_publish():
     lines = body()
     assert [ln for ln in lines if "release.sh" in ln] == [CALL]
