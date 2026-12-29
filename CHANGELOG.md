@@ -13,6 +13,10 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - Memory shows the dashboard's own summary first; the full memory browser, which has its own menu, opens beneath it.
 - AgentXDR, Agent authorization and Activity have a page of their own.
 
+### Fixed
+
+- The Project page no longer says that a run is finished while its milestones or gates are still ahead, also for a run that records no phases.
+
 ## 1.0.8 - 2026-12-28
 
 ### Added

@@ -622,16 +622,21 @@ def open_phase(phases: list[dict]) -> dict | None:
 
 
 def waiting_gates(run: dict) -> int:
-    """The gates a run with phases still has ahead. Between two phases none is open, and these
-    are what says that the run goes on."""
-    return sum(gate_kind(g["value"]) == "wait" for g in run["gates"] or []) \
-        if run["progress"]["phases"] else 0
+    """The gates a run still has ahead. Between two phases none is open, and these are what
+    says that the run goes on; a run that records no phases can have them too."""
+    return sum(gate_kind(g["value"]) == "wait" for g in run["gates"] or [])
+
+
+def open_milestones(run: dict) -> int:
+    """The milestones the band above the page draws as current or still to come."""
+    return sum(m["state"] in ("current", "upcoming") for m in run["milestones"] or [])
 
 
 def forecast(total: dict, per_day: list[tuple[int, int]], span: int, partial: bool,
              now: float, goes_on: bool = False, stopped: bool = False) -> dict:
     """``per_day``: finished_per_day's; ``span``: days_of_work's; ``goes_on``: the run is in a
-    phase or has gates ahead; ``stopped``: it ended before its end, so no date can be right."""
+    phase or has gates or milestones ahead; ``stopped``: it ended before its end, so no date can be
+    right."""
     out = {"state": "known", "likely": None, "earliest": None, "latest": None,
            "hours_left": None, "hours_per_day": None, "pace_days": span}
     if stopped:
@@ -844,9 +849,9 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     span = days_of_work(rows, now)
     # What the conductor says about the end counts more than an entry it left open.
     ended = progress["ended"]
-    phase, gates = (None, 0) if ended else \
-        (open_phase(progress["phases"]), waiting_gates(run))
-    goes_on = phase is not None or gates > 0 or ended == "stopped"
+    phase, gates, steps = (None, 0, 0) if ended else \
+        (open_phase(progress["phases"]), waiting_gates(run), open_milestones(run))
+    goes_on = phase is not None or gates > 0 or steps > 0 or ended == "stopped"
     end = forecast(total, per_day, span, partial is not None, now, goes_on,
                    ended == "stopped")
     # No share of a whole that is not known, or that the run never reached.
@@ -883,6 +888,7 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
         "estimated": any(r["hours"] is not None for r in rows if r["state"] != "skipped"),
         "forecast": end,
         "open_phase": phase,
+        "milestones_ahead": steps,
         "gates_ahead": gates,
         "ended": ended,
         "goes_on": goes_on,

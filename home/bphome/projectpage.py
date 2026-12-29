@@ -330,7 +330,9 @@ def goes_on_text(live: dict) -> str:
     phase, gates = live["open_phase"], live["gates_ahead"]
     more = "Later phases can add tasks."
     if not phase:
-        return f"The run still has {plural(gates, 'gate')} ahead. {more}"
+        ahead = " and ".join(plural(n, word) for n, word in (
+            (live["milestones_ahead"], "milestone"), (gates, "gate")) if n)
+        return f"The run still has {ahead} ahead. {more}"
     name = phase["label"] or phase["name"]
     return f"The run is still in {f'phase {name}' if name else 'one of its phases'}. {more}"
 

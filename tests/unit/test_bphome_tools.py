@@ -19,6 +19,7 @@ from bphome import approvals, tools  # noqa: E402
 from bphome.collector import Result  # noqa: E402
 from test_bphome import STACK, home, lights_of, run_round, secrets_dir  # noqa: E402,F401
 from test_bphome_approvals import RID, box, dirs, put_request, site  # noqa: E402,F401
+from test_bphome_project_status import page, summary, task  # noqa: E402
 
 BAND = {"state": "run", "word": "Live", "paused": False, "gates": [], "decisions": [],
         "milestones": [{"state": "done"}, {"state": "current"}, {"state": "upcoming"}],
@@ -181,3 +182,24 @@ def test_a_request_whose_words_were_changed_for_the_page_is_open(site, dirs):  #
 
 def test_nothing_in_a_request_file_can_hide_or_reorder_the_text():
     assert approvals.as_shown('{"a": "x\u202ey\u200b"}\n') == '{"a": "x\\u202ey\\u200b"}\n'
+
+
+# --- a run at work is never finished ------------------------------------------------------
+
+def at_work(milestones=None, **more) -> dict:
+    """A summary whose listed tasks are all done, with MILESTONES as project-state lists them."""
+    out = summary([task("a", "done", 5)], **more)
+    out["current"]["milestones"] = milestones
+    return out
+
+
+@pytest.mark.parametrize("ahead", [
+    {"gates": {"acceptance": "pending"}},
+    {"milestones": [{"label": "3", "name": "Payments", "state": "current"}]},
+    {"milestones": [{"label": "8", "name": "Acceptance", "state": "upcoming"}]}])
+def test_a_run_with_work_ahead_is_not_finished_when_its_listed_tasks_are(ahead):
+    """Without a history of phases too: the band above the page draws these as open."""
+    live = page(at_work(**ahead))["live"]
+    assert live["forecast"]["state"] == "goes_on" and live["complete"]["percent"] is None
+    over = page(at_work(ended="finished", **ahead))["live"]
+    assert over["forecast"]["state"] == "finished"
