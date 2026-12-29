@@ -54,8 +54,8 @@ TERMINAL_CSP = ("default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; frame
                 "base-uri 'none'; form-action 'self'")
 WORDS = {"green": "Healthy", "amber": "Degraded", "red": "Down", "checking": "Checking",
          "stale": "Stale", "absent": "Not installed"}
-LIGHT_PAPER = "rgb(248, 250, 252)"
-DARK_PAPER = "rgb(10, 18, 32)"
+LIGHT_PAPER = "rgb(255, 255, 255)"   # the page's background: bphome.css's --surface
+DARK_PAPER = "rgb(14, 24, 40)"
 PROBE = Path(__file__).with_name("browser_probe.py")
 REQUIREMENTS = REPO_ROOT / "tests" / "requirements-browser.txt"
 
