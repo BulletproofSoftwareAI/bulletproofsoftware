@@ -347,20 +347,22 @@ with an agent that exists only in that test.
 While it is off:
 
 - init makes two files in `/secrets/memory-delegation`, in every install: `agent-seed`, the seed of
-  memory's Ed25519 agent key, and `a2a-gateway-api-key`, a copy of the gateway's API key. No service
-  mounts that directory. Only init, pre-init and the restore, which write all secrets, have its group.
+  memory's Ed25519 agent key, and `a2a-gateway-api-key`, a copy of the gateway's API key. No
+  long-running service mounts that directory. init, pre-init and the restore, which write all secrets,
+  have its group, and a backup holds both files, as it does every other secret.
 - a2a-gateway's relay refuses memory's connections. memory gets no setting, key or address for
   delegation, and its bridge answers a call of `a2a_protocol` with 400, "Unsupported tool".
 
 While it is on:
 
 - memory mounts that directory, read-only. `memory-serve` writes the key file from the seed at every
-  start, readable by memory's user alone, on the container's `/tmp`. memory signs each call with it as
-  class `memory`.
+  start, readable by memory's user alone, on the container's `/tmp`. memory signs each task it hands on with it,
+  as class `memory`. Its reads of the gateway's agent list and of a job's state carry the API key alone.
 - a2a-gateway's relay admits memory. memory holds the same API key as every caller of the front door's
   keyed routes: with it memory can also read a job's result by its id and reach the page-read route
-  (SECURITY.md, a2a-gateway's known limitations). The key alone starts nothing: an invoke or page read
-  without a signature is refused (401), and one the policy does not grant is refused (403).
+  (SECURITY.md, a2a-gateway's known limitations). The key alone starts nothing: an invoke of a
+  registered agent or a page read without a signature is refused (401), and one the policy does not grant
+  is refused (403). An invoke of an agent that is not registered gets 404 before its signature is looked at.
 - memory's bridge takes `a2a_protocol` with two operations, `delegate` and `poll`, from a caller with
   the `admin` grant. In the stack that is whoever holds memory's governance key. Only memory's own
   container has it, and memory's relay admits only bphome, which does not have it. The terminal's Claude
@@ -377,8 +379,8 @@ When a file is missing or damaged:
 
 - Missing: init makes it at the next `up` (the seed anew, the API key as a copy).
 - Damaged (empty, more than one line, a known placeholder): init never replaces it. As for every other
-  secret, `up` stops: init exits 3, its log (`docker compose logs init`) names the file, and no service
-  that waits for init is started. Remove the file, then run `up` again:
+  secret, `up` stops: init or, before it, pre-init exits 3, its log (`docker compose logs pre-init init`)
+  names the file, and no service that waits for init is started. Remove the file, then run `up` again:
   `docker compose --env-file images.lock run --rm --no-deps --entrypoint rm init -f
   /secrets/memory-delegation/agent-seed` (or `/secrets/memory-delegation/a2a-gateway-api-key`). The API
   key is copied again, unchanged. A new seed is a new key: enroll the new one and drop the old one (below).

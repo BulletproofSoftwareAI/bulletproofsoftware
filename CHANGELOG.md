@@ -7,7 +7,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Added
 
-- **Memory can be allowed to hand tasks to other agents**, through a2a-gateway and with a decision by authz-broker each time. Off by default; `docs/install.md` has the steps. No agent can be registered in this release yet, so there is nothing to hand a task to. An update makes two new key files, which no service reads while it is off.
+- **Memory can be allowed to hand tasks to other agents**, through a2a-gateway and with a decision by authz-broker each time. Off by default; `docs/install.md` has the steps. No agent can be registered in this release yet, so there is nothing to hand a task to. An update makes two new key files. While it is off no running service has them; a backup holds them, as it does every other secret.
 
 ### Changed
 

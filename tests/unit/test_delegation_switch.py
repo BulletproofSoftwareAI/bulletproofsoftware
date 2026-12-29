@@ -24,7 +24,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_compose_config import DEV_ENV, REPO_ROOT, config, read_table, run_config, services  # noqa: E402
+from test_compose_config import DEV_ENV, REPO_ROOT, config, profiled, read_table, run_config, services  # noqa: E402
 
 OVERRIDE = "compose.delegation.yaml"
 DIRECTORY = "memory-delegation"
@@ -75,6 +75,16 @@ def test_a_default_install_gives_no_container_the_means_to_delegate(files):
         assert SETTING not in json.dumps(spec), name
     allow = services(config(*files))["a2a-gateway"]["environment"]["BP_GATEWAY_ALLOW"]
     assert allow == "front,bphome"
+
+
+def test_no_one_shot_of_a_profile_gets_the_delegation_group_or_directory():
+    """The tools and upgrade profiles too: some of their one-shots mount the whole secrets
+    volume, so the group alone would let them read the two files."""
+    every = services(profiled())
+    assert {"doctor", "backup"} <= set(every)
+    for name, spec in every.items():
+        assert not [v for v in spec.get("volumes") or [] if DIRECTORY in json.dumps(v)], name
+        assert gid() not in (spec.get("group_add") or []) or name in WRITERS, name
 
 
 def test_the_two_delegation_secrets_are_in_a_directory_of_their_own():

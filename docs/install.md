@@ -332,7 +332,7 @@ Turn it on:
    docker compose --env-file images.lock exec -T authz-broker /opt/bp/libexec/authz-broker-admin reload
    ```
 
-   The first prints `"enrolled": "memory"`. You do this once: the key stays the same over restarts and updates.
+   The first prints `"enrolled": "memory"`. You do this once: the key stays the same over restarts and updates. Run one such command at a time: of two that change the policy at the same moment, only the last one's change stays.
 
 A program that asks memory to hand on a task must wait longer than 6 minutes for the answer, because memory waits that long for the agent.
 
@@ -342,7 +342,7 @@ Turn it off by running the same `up` without the override file:
 docker compose --env-file images.lock up -d memory a2a-gateway
 ```
 
-Compose starts both again without the key and the way in. Every later `up` decides again: one without `-f compose.delegation.yaml`, an update's too, turns it off. The entry at authz-broker stays, and has no effect while the switch is off. To remove it, delete the class `memory` from `/data/authz-broker/policy.yaml` in the volume `authz-broker-data`, then run the `reload` line again.
+Compose starts both again without the key and the way in. Every later `up` that covers `memory` and `a2a-gateway` decides again: one without `-f compose.delegation.yaml`, an update's too, turns it off. An `up` of other services alone leaves it as it is. The entry at authz-broker stays, and has no effect while the switch is off. To remove it, delete the class `memory` from `/data/authz-broker/policy.yaml` in the volume `authz-broker-data`, then run the `reload` line again.
 
 ## Memories that memory held back
 
