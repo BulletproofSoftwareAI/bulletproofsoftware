@@ -3,8 +3,7 @@
    are typed text, shown as text. #}
 {% extends "base.html" %}
 {% block main %}
-<div class="prd-lead"><p class="lead">Write how it should be built and look, approve one version, and give it to the Conductor with the PRD.</p>
-<nav class="picks" aria-label="Start a design"><a href="/design?new=import">Import a Markdown file</a><a class="action" href="/design?new=template">New design</a></nav></div>
+<nav class="picks start" aria-label="Start a design"><a href="/design?new=import">Import a Markdown file</a><a class="action" href="/design?new=template">New design</a></nav>
 <div class="grid status">
 <section class="panel c8" aria-labelledby="design-list-title">
 <header><h2 id="design-list-title">Designs</h2>{% if docs %}<span class="sub push">{{ docs|length }}</span>{% endif %}</header>
@@ -32,9 +31,9 @@
 <section class="panel" aria-labelledby="design-how-title">
 <header><h2 id="design-how-title">From a design to a build</h2></header>
 <ol class="prd-steps">
-<li><b>Write.</b> Name the PRD's requirements where the design meets them. The page shows which ones are left.</li>
-<li><b>Approve.</b> One SHA-256 covers the text and every image. A later change is a new version that is not approved.</li>
-<li><b>Build.</b> In the Terminal, <code>bp-design</code> places the design in the project. The command that starts the Conductor has the SHA-256, and a design that differs is refused.</li>
+<li><b>Write.</b> Name the PRD's requirements. The page shows which ones are left.</li>
+<li><b>Approve.</b> You approve one version, its text and its images. A later change needs a new approval.</li>
+<li><b>Build.</b> The Conductor gets the approved version and refuses any other.</li>
 </ol>
 </section>
 <section class="panel" aria-labelledby="design-gate-title">
@@ -51,8 +50,9 @@
 {% else %}
 <p>{{ running.word }}{% if running.line %}. {{ running.line }}{% endif %}</p>
 {% endif %}
-<p class="prd-note">The gate's rules and their tests are not connected to this page. In the project's folder, read them in the Terminal:</p>
-<pre class="prd-cmd" tabindex="0"><code>cat .conductor/design.json</code></pre>
+<details class="tbl"><summary>The gate's rules</summary>
+<p class="sub">The gate's rules and their tests are not connected to this page. In the project's folder, read them in the Terminal:</p>
+<pre class="prd-cmd" tabindex="0"><code>cat .conductor/design.json</code></pre></details>
 </section>
 </div>
 </div>

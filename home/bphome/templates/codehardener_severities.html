@@ -2,7 +2,7 @@
 {% if ch.measured %}
 <ul class="sev" aria-label="Open findings by severity">
 {% for label, n, kind in ch.severities %}
-<li{% if kind %} data-kind="{{ kind }}"{% endif %}><b>{{ n }}</b><span>{{ label }}</span></li>
+<li{% if kind and n %} data-kind="{{ kind }}"{% endif %}><b>{{ n }}</b><span>{{ label }}</span></li>
 {% endfor %}
 </ul>
 {% else %}

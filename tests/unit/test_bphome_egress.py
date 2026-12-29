@@ -33,7 +33,7 @@ def test_home_shows_the_outbound_proxy(home):
     client, collector, _, fakes = home
     fakes["egress"].answer = egress(Result("green", OK))
     run_round(collector)
-    for path in ("/", "/system"):
+    for path in ("/system",):
         page = client.get(path).text
         light = lights_of(page)["egress"]
         assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", OK), path
@@ -54,7 +54,7 @@ def test_home_shows_the_outbound_proxy(home):
 def test_outbound_proxy_light_red_with_its_reason_and_fix_and_the_rest_unchanged(home):
     client, collector, _, fakes = home
     run_round(collector)
-    before = lights_of(client.get("/").text)
+    before = lights_of(client.get("/system").text)
     reason = "egress: an unlisted name was not refused: CONNECT answered 200"
     fakes["egress"].answer = egress(Result("red", reason))
     run_round(collector)

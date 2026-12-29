@@ -122,8 +122,8 @@ def seed(stack, entries: list[dict]) -> None:
 
 
 def band(stack) -> tuple[str, str]:
-    status, html = stack.http("/")
-    assert status == 200, f"GET / answered {status}"
+    status, html = stack.http("/project")
+    assert status == 200, f"GET /project answered {status}"
     m = BAND.search(html)
     assert m, "no band on the page"
     return m.group(1), m.group(2)
@@ -199,12 +199,12 @@ def test_band_shows_latest_run(stack):
     body = wait_band(stack, "run", "sample-project")
     assert '<h2 id="band-title">sample-project</h2>' in body
     assert "an older run" not in body and "1 other run in the workspace." in body
-    assert "Now: step 10, Step name (in_progress). Last update 3 h ago." in body
+    assert "Now: step 10, Step name (in progress). Last update 3 h ago." in body
     states = re.findall(r'<li data-state="([a-z]+)"', body)
     assert states == ["done", "current"] + ["upcoming"] * 9, states
     assert "Tasks: 30 done, 0 blocked, 0 failed" in body  # completed_tasks and task_queue
-    assert ('<span class="gname" title="spec_alignment">spec alignment</span> '
-            '<span class="stamp" data-kind="ok">pass</span>') in body
+    assert ('<span class="gname" title="spec_alignment">Spec alignment</span> '
+            '<span class="stamp" data-kind="ok" title="pass">Passed</span>') in body
     # workflow_initiator holds free text, not a status: not a gate, and no chip for it.
     assert "workflow_initiator" not in body and "Text 325" not in body
     # The band is read for each page; the light is the collector's last round, which can
@@ -258,22 +258,21 @@ def test_project_state_is_untrusted(stack):
     body = wait_band(stack, "run", "alert(1)")
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in body
     assert "<script" not in body.lower() and "<img" not in body.lower()
-    # The one link is the band's own Open (W12, on /), never one from the state file.
-    assert re.findall(r"<a\b[^>]*>", body) == [
-        '<a class="open" href="/project" aria-label="Open Project">'], body
+    # On its own page the band has no link at all, so none can come from the state file.
+    assert re.findall(r"<a\b[^>]*>", body) == [], body
     assert "&lt;a href=&#34;javascript:alert(3)&#34;&gt;" in body
     assert "javascript:" not in body.replace("&#34;javascript:alert(3)&#34;", "")
     assert "\x00" not in body and "\x1b" not in body and "\u202e" not in body
     assert "y" * 300 not in body
     # The hostile gate name is shown as text beside its status; the hostile value is no gate.
-    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>', body) == [
-        ("ok", "pass")]
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)"[^>]*>([^<]*)</span>', body) == [
+        ("ok", "Passed")]
     assert '<span class="gname">free</span>' not in body
-    status, page = stack.http("/")
-    # The page's own scripts only (theme.js; approvals.js, Task 5.2), from this origin; the
+    status, page = stack.http("/project")
+    # The page's own scripts only (theme.js; project.js), from this origin; the
     # hostile project state added none.
     assert [t.lower() for t in re.findall(r"<script\b", page, re.I)] == ["<script"] * 2
-    assert re.findall(r'<script src="([^"]*)"', page) == ["/static/theme.js", "/static/approvals.js"]
+    assert re.findall(r'<script src="([^"]*)"', page) == ["/static/theme.js", "/static/project.js"]
     assert not [h for h in re.findall(r'href="([^"]*)"', page) if not h.startswith(("/", "#main"))]
     skipped = dict(re.findall(r"<li>([a-z]+): ([^<]+)</li>", body))
     assert skipped == {"huge": "larger than 2 MB", "tokenlink": "a symbolic link",

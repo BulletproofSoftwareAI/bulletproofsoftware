@@ -105,7 +105,7 @@ class Home:
         return page.text[page.text.index('<main id="main"'):page.text.index("</main>")]
 
     def panel(self) -> str:
-        return section(self.client.get("/").text, "economics")
+        return section(self.main(), "econ-total")
 
 
 @pytest.fixture
@@ -148,9 +148,8 @@ def test_a_dollar_figure_is_an_equivalent_and_never_a_bill(home):
             assert word not in text.lower(), word
     text = words(home.main())
     assert "API-equivalent value" in text and "On a subscription you do not pay per token" in text
-    assert "Dollar figures are estimates" in text
+    assert "An estimate, not a bill." in text
     assert "includes cache reads, which the token figures leave out" in text
-    assert "an estimate" in words(home.panel())
     assert "times the price list of the tool that sent it" in text
 
 
@@ -160,14 +159,6 @@ def test_bars_are_drawn_against_the_largest_row_without_a_style(home):
     assert re.findall(r'class="fill" width="([0-9.]+)%"', section(main, "econ-days")) == \
         ["15.7", "100.0"]
     assert " style=" not in main and "<script" not in main
-
-
-def test_the_overview_shows_the_same_three_figures_and_opens_the_view(home):
-    home.round()
-    panel = home.panel()
-    assert re.findall(r"<dt>([^<]+)</dt><dd><b>([^<]+)</b>", panel) == [
-        ("Estimated value", "$10.72"), ("Input tokens", "3 M"), ("Output tokens", "100.5 K")]
-    assert '<a class="open" href="/economics"' in panel
 
 
 def test_the_newest_200_are_said_not_to_be_everything(home):

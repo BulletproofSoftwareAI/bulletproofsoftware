@@ -1,7 +1,9 @@
-{# The activity feed on the System view, in full (activity.py). Every text is untrusted:
+{# The activity feed (activity.py). Every text is untrusted:
    autoescaped, never a link, class or request. #}
+{% extends "base.html" %}
+{% block main %}
 <section class="panel activity" id="activity" data-panel="activity" aria-labelledby="activity-title">
-<header><h2 id="activity-title">Activity</h2><span class="sub">Newest first, from the records this page can read</span></header>
+<header><h2 id="activity-title">What was done</h2><span class="sub">Newest first, from the records this page can read</span></header>
 {% if feed.rows %}
 <ul class="feed">
 {% for r in feed.rows %}
@@ -21,3 +23,4 @@
 </ul>
 {% endif %}
 </section>
+{% endblock %}

@@ -32,6 +32,7 @@ from test_bphome import (EMPTY_RUN, home, home_app, lights_of, run_round,  # noq
                          secret_values, secrets_dir)
 from test_project_state import FIXTURES, load, put  # noqa: E402
 
+from bphome import project as project_module  # noqa: E402
 from bphome import probes  # noqa: E402
 from bphome.collector import Collector, ProbeError, Result  # noqa: E402
 from bphome.project import text as project_text  # noqa: E402
@@ -72,12 +73,12 @@ def test_band_shows_latest_run(home, tmp_path):
     put(tmp_path, "sample", doc, mtime=clock.t - 3 * 3600)
     seed(home, scan(tmp_path))
     run_round(collector)
-    state, band = band_of(client.get("/").text)
+    state, band = band_of(client.get("/project").text)
     assert state == "run"
     assert '<h2 id="band-title">sample-project</h2>' in band
     assert '<span class="word" data-state="run">Live</span>' in band
     assert "an older run" not in band and "1 other run in the workspace." in band
-    assert "Now: step 10, Step name (in_progress). Last update 3 h ago." in band
+    assert "Now: step 10, Step name (in progress). Last update 3 h ago." in band
     track = re.findall(r'<li data-state="([a-z]+)"( aria-current="step")?><span class="node" '
                        r'aria-hidden="true">([^<]*)</span><span class="ms">([^<]*)</span>', band)
     assert [t[0] for t in track] == ["done", "current"] + ["upcoming"] * 9
@@ -92,7 +93,7 @@ def test_band_shows_latest_run(home, tmp_path):
     assert "Tasks: 30 done, 0 blocked, 0 failed" in band
     gates = re.findall(r'<li><span class="gname"[^>]*>([^<]*)</span> <span class="stamp" '
                        r'data-kind="([a-z]+)"[^>]*>([^<]*)</span>', band)
-    assert ("spec alignment", "ok", "pass") in gates and ("post qa", "wait", "pending") in gates
+    assert ("Spec alignment", "ok", "Passed") in gates and ("Post qa", "wait", "Not started") in gates
     # workflow_initiator holds free text, not a status: it is not a gate, and no chip stands
     # in for its text.
     assert "workflow_initiator" not in band and "Text 325" not in band
@@ -112,8 +113,7 @@ def test_band_counts_the_tasks_of_the_queue_as_the_status_page_does(home, tmp_pa
         mtime=clock.t)
     seed(home, scan(tmp_path))
     run_round(collector)
-    for path in ("/", "/project"):
-        assert "Tasks: 2 done, 1 blocked, 0 failed" in band_of(client.get(path).text)[1]
+    assert "Tasks: 2 done, 1 blocked, 0 failed" in band_of(client.get("/project").text)[1]
 
 
 def test_band_counts_of_an_older_exporter_say_when_a_list_is_longer_than_200(home, tmp_path):
@@ -124,7 +124,7 @@ def test_band_counts_of_an_older_exporter_say_when_a_list_is_longer_than_200(hom
     del doc["current"]["progress"]
     seed(home, doc)
     run_round(collector)
-    _, band = band_of(client.get("/").text)
+    _, band = band_of(client.get("/project").text)
     assert "Tasks: 200+ done, 1 failed" in band
     assert "blocked" not in band  # absent from the state file, so not shown
 
@@ -141,7 +141,7 @@ def test_band_says_when_no_gates_are_recorded(home, tmp_path, gates):
     put(tmp_path, "p", doc, mtime=clock.t)
     seed(home, scan(tmp_path))
     run_round(collector)
-    state, band = band_of(client.get("/").text)
+    state, band = band_of(client.get("/project").text)
     assert state == "run"
     gates_column = band[band.index('<div class="gates">'):]
     assert '<p class="cap">No gates recorded.</p>' in gates_column
@@ -170,7 +170,7 @@ def test_band_empty_state_without_run(home, tmp_path):
     client, collector, _, _ = home
     seed(home, scan(tmp_path))
     run_round(collector)
-    state, band = band_of(client.get("/").text)
+    state, band = band_of(client.get("/project").text)
     assert state == "empty"
     assert '<span class="word" data-state="empty">No run yet</span>' in band
     assert home_app.BAND_EMPTY in band
@@ -182,7 +182,7 @@ def test_band_lists_what_it_could_not_read(home, tmp_path):
     put(tmp_path, "broken", b"{not json")
     seed(home, scan(tmp_path))
     run_round(collector)
-    state, band = band_of(client.get("/").text)
+    state, band = band_of(client.get("/project").text)
     assert state == "empty"
     assert "Not read (1):" in band and "<li>broken: not valid JSON</li>" in band
 
@@ -194,7 +194,7 @@ def test_a_run_is_live_for_a_day_after_its_last_update(home, tmp_path, ago, word
     put(tmp_path, "p", {"project_name": "p"}, mtime=clock.t - ago)
     seed(home, scan(tmp_path))
     run_round(collector)
-    band = band_of(client.get("/").text)[1]
+    band = band_of(client.get("/project").text)[1]
     assert f'data-state="run">{word}</span>' in band and band.count("Last update") == 1
 
 
@@ -220,7 +220,7 @@ def test_a_long_milestone_shows_its_short_name_and_keeps_the_full_one(home, tmp_
                           milestones_total=1)
     seed(home, doc)
     run_round(collector)
-    band = band_of(client.get("/").text)[1]
+    band = band_of(client.get("/project").text)[1]
     if short is None:
         assert f'<span class="ms">{name}</span>' in band and 'class="full"' not in band
     else:  # the short one is only drawn; the full one is read, and shown on hover and focus
@@ -236,13 +236,13 @@ def test_gates_read_in_plain_words_and_keep_what_is_recorded(home, tmp_path):
         "a_\"b": "pass"}}, mtime=clock.t)
     seed(home, scan(tmp_path))
     run_round(collector)
-    band = band_of(client.get("/").text)[1]
-    assert ('<li><span class="gname" title="post_ciso">post ciso</span> '
+    band = band_of(client.get("/project").text)[1]
+    assert ('<li><span class="gname" title="post_ciso">Post ciso</span> '
             '<span class="stamp" data-kind="ok" title="advisory_pass_with_findings">'
-            'advisory pass with findings</span><span class="vh"> (recorded as post_ciso: '
+            'Advisory pass with findings</span><span class="vh"> (recorded as post_ciso: '
             'advisory_pass_with_findings)</span></li>') in band
-    assert ('<li><span class="gname">tests</span> <span class="stamp" data-kind="ok">pass</span>'
-            '</li>') in band
+    assert ('<li><span class="gname">Tests</span> <span class="stamp" data-kind="ok" title="pass">'
+            'Passed</span><span class="vh"> (recorded as tests: pass)</span></li>') in band
     assert 'title="a_&#34;b"' in band
 
 
@@ -265,7 +265,7 @@ def test_the_hidden_words_of_the_track_have_a_fixed_left_edge():
         assert any(re.search(r"(?:^|;)left:0(?:;|$)", body) for body in rules), (name, rules)
 
 
-def test_the_gates_are_below_the_milestones_in_columns():
+def test_the_gates_are_below_the_milestones_in_columns_where_there_is_no_room_beside_them():
     css = (Path(home_app.STATIC_DIR) / "bphome.css").read_text()
     band = re.search(r"\.panel\.band\{([^}]*)\}", css)[1]
     assert "grid-template-columns:minmax(0,1fr);" in band
@@ -274,7 +274,7 @@ def test_the_gates_are_below_the_milestones_in_columns():
 
 def test_band_checking_before_the_first_answer(home):
     client, _, _, _ = home
-    state, band = band_of(client.get("/").text)
+    state, band = band_of(client.get("/project").text)
     assert state == "checking"
     assert '<span class="word" data-state="checking">Checking</span>' in band
 
@@ -291,22 +291,22 @@ def test_no_stale_as_live(home, tmp_path):
     seed(home, scan(tmp_path))
     run_round(collector)
     good_at = clock.t
-    state, band = band_of(client.get("/").text)
+    state, band = band_of(client.get("/project").text)
     assert (state, "a week-old run" in band) == ("run", True)
     assert '<span class="word" data-state="run">Last update 7 days ago</span>' in band
     assert "Stale" not in band and "Live" not in band
     assert band.count("Last update") == 1
     clock.t += 30
-    assert band_of(client.get("/").text)[0] == "run"
+    assert band_of(client.get("/project").text)[0] == "run"
     clock.t += 1
-    state, band = band_of(client.get("/").text)
+    state, band = band_of(client.get("/project").text)
     assert state == "stale"
     assert '<span class="word" data-state="stale">Stale</span>' in band
     assert "No answer from the project-state exporter for 31 s." in band
     assert "a week-old run" not in band and "Live" not in band
     assert f"Last good: {home_app.when(good_at)}" in band
     assert f"Fix: {STALE_FIX}" in band
-    assert lights_of(client.get("/").text)["project-state"]["word"] == "Stale"
+    assert lights_of(client.get("/system").text)["project-state"]["word"] == "Stale"
 
 
 def test_a_summary_older_than_30_s_is_stale_even_while_the_light_is_fresh(home, tmp_path):
@@ -315,7 +315,7 @@ def test_a_summary_older_than_30_s_is_stale_even_while_the_light_is_fresh(home, 
     seed(home, scan(tmp_path))
     run_round(collector)
     collector.project.fetched_at -= 31
-    state, band = band_of(client.get("/").text)
+    state, band = band_of(client.get("/project").text)
     assert state == "stale" and "kept back" not in band
 
 
@@ -328,13 +328,13 @@ def test_band_says_when_the_exporter_is_down_and_the_page_is_unaffected(home, tm
     seed(home, scan(tmp_path))
     run_round(collector)
     good_at = clock.t
-    before = client.get("/").text
+    before = client.get("/memory").text
     clock.t += 10
     saved = fakes[BAND_ENTRY].answer
     refused = ConnectionRefusedError(111, "Connection refused")
     fakes[BAND_ENTRY].answer = fakes["project-state"].answer = refused
     run_round(collector)
-    page = client.get("/").text
+    page = client.get("/project").text
     state, band = band_of(page)
     assert state == "down"
     assert '<span class="word" data-state="down">Not reachable</span>' in band
@@ -342,18 +342,16 @@ def test_band_says_when_the_exporter_is_down_and_the_page_is_unaffected(home, tm
     assert f"Last good: {home_app.when(good_at)}" in band and "Fix: Run docker compose logs " \
         "project-state to see why, then docker compose up -d project-state" in band
     assert "visible before" not in band
-    lights = lights_of(page)
+    lights = lights_of(client.get("/system").text)
     assert lights["project-state"]["word"] == "Down"
     assert lights["project-state"]["reason"] == ("project-state: not reachable: connection "
                                                  "refused")
     assert all(lights[n]["word"] == "Healthy" for n in lights if n != "project-state")
     # The band's entry is the band's: no light of that name, on either page.
     assert BAND_ENTRY not in lights and BAND_ENTRY not in lights_of(client.get("/system").text)
-    # Every other panel is exactly as it was.
-    strip = re.compile(r'<section class="panel band".*?</section>|<ul class="lights.*?</ul>|'
-                       r'<p class="health".*?</p>|<span class="sub">.*?</span>|'
-                       r'<span class="dot" data-state="[a-z]+"|<p class="checked">.*?</p>', re.S)
-    assert strip.sub("", page) == strip.sub("", before)
+    # Every other tool's page is exactly as it was, but for the count of healthy services.
+    health = re.compile(r'<p class="health".*?</p>', re.S)
+    assert health.sub("", client.get("/memory").text) == health.sub("", before)
 
     # The container is healthy by its own check (its own copy of the token) while the home
     # app's copy is refused: the light is green, the band says refused, and /healthz, which
@@ -363,16 +361,16 @@ def test_band_says_when_the_exporter_is_down_and_the_page_is_unaffected(home, tm
         "red", f"{BAND_ENTRY}: the project-state exporter refused the home app's token",
         TOKEN_FIX)}
     run_round(collector)
-    page = client.get("/").text
+    page = client.get("/project").text
     state, band = band_of(page)
     assert state == "down" and '<span class="word" data-state="down">Refused</span>' in band
     assert f"Fix: {TOKEN_FIX}" in band
     assert "restart project-state bphome" in TOKEN_FIX and "workspace" not in TOKEN_FIX
-    assert lights_of(page)["project-state"]["word"] == "Healthy"
+    assert lights_of(client.get("/system").text)["project-state"]["word"] == "Healthy"
     assert client.get("/healthz").status_code == 200
     fakes[BAND_ENTRY].answer = saved
     run_round(collector)
-    assert band_of(client.get("/").text)[0] == "run"
+    assert band_of(client.get("/project").text)[0] == "run"
 
 
 # --- untrusted text (call 16; docs/dashboard.md check 4) -----------------------------------
@@ -399,17 +397,15 @@ def test_project_state_is_untrusted(home, tmp_path, secrets_dir):
     assert {"folder": "huge", "reason": "larger than 2 MB"} in summary["skipped"]
     seed(home, summary)
     run_round(collector)
-    page = client.get("/").text
+    page = client.get("/project").text
     state, band = band_of(page)
     assert state == "run"
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in band
-    # The band's one link is its own constant Open link to /project (W12): no link from the run.
-    band = band.replace('<a class="open" href="/project" aria-label="Open Project">Open</a>', '', 1)
     lower = band.lower()
     assert "<script" not in lower and "<img" not in lower and "<a " not in lower
-    # theme.js, and (Task 5.2) approvals.js for the live approvals list: none from the band.
+    # The page's own two scripts: none from the band.
     assert re.findall(r"<script\b[^>]*>", page, re.I) == ['<script src="/static/theme.js">',
-                                                    '<script src="/static/approvals.js" defer>']
+                                                    '<script src="/static/project.js" defer>']
     hrefs = re.findall(r'href="([^"]*)"', page)
     # Only the page's own links: the stylesheet, the skip link and the navigation.
     assert hrefs and not [h for h in hrefs if not h.startswith(("/", "#main"))], hrefs
@@ -445,16 +441,16 @@ def test_summary_text_from_a_misbehaving_exporter_is_checked_again(home):
                             "gates_total": 5,
                             "problems": [long]}})
     run_round(collector)
-    page = client.get("/").text
+    page = client.get("/project").text
     _, band = band_of(page)
     assert "<b>" not in band and "&lt;b&gt;bold&lt;/b&gt;" in band
     assert secret not in page and "\x1b" not in page
     assert "w" * 300 not in band
     # A gate whose value is not a status is left out here too, and not counted as hidden.
     # A status word the page does not know is shown, in the neutral colour, never hidden.
-    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>', band) == [
-        ("ok", "pass"), ("idle", "needs-changes-block"), ("fail", "fail")]
-    assert '<span class="gname">unnamed</span>' in band
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)"[^>]*>([^<]*)</span>', band) == [
+        ("ok", "Passed"), ("idle", "needs-changes-block"), ("fail", "Failed")]
+    assert '<span class="gname">Unnamed</span>' in band
     assert '<span class="gname">free</span>' not in band and "more gates" not in band
     assert "too-long" not in band
 
@@ -527,10 +523,10 @@ def test_a_gate_value_never_carries_the_beginning_of_a_secret(home, tmp_path, se
     assert {g["name"]: g["value"] for g in summary["current"]["gates"]}["g"] == "pass-EXAMPLE-token"
     seed(home, summary)
     run_round(collector)
-    page = client.get("/").text
+    page = client.get("/project").text
     assert "example-token" not in page.lower()
-    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)">([^<]*)</span>',
-                      band_of(page)[1]) == [("ok", "pass")]
+    assert re.findall(r'<span class="stamp" data-kind="([a-z]+)"[^>]*>([^<]*)</span>',
+                      band_of(page)[1]) == [("ok", "Passed")]
 
 
 def secret_values_store(collector: Collector) -> list[str]:
@@ -644,3 +640,28 @@ def test_the_band_carries_no_token(home, secrets_dir, tmp_path):
         assert token not in r.text and token not in json.dumps(dict(r.headers)), path
         # The token has the shape of a status word: no lowered copy of it is shown either.
         assert token.lower() not in r.text.lower(), path
+
+
+@pytest.mark.parametrize("value, words", [
+    ("pass", "Passed"), ("passed", "Passed"), ("PASS", "Passed"), ("in_progress", "Running"),
+    ("in-progress", "Running"), ("pending", "Not started"), ("fail", "Failed"),
+    ("failed", "Failed"), ("block", "Blocked"), ("approved_with_conditions", "Approved with conditions"),
+    ("skip", "Skipped"), ("not_applicable", "Not applicable"),
+    ("pass-353-tests-mypy-clean", "pass-353-tests-mypy-clean"), ("on_hold", "on hold")])
+def test_a_gate_s_status_is_in_plain_words_and_an_unknown_one_as_it_is(value, words):
+    assert project_module.gate_words(value) == words
+
+
+def test_every_status_the_page_knows_has_plain_words():
+    assert set(project_module.GATE_WORDS) == GATE_STATUSES
+
+
+@pytest.mark.parametrize("n, many", [(1, False), (12, False), (13, True)])
+def test_more_gates_than_the_right_column_holds_stay_below(home, tmp_path, n, many):
+    client, collector, clock, _ = home
+    put(tmp_path, "p", {"project_name": "p", "verification_status": {
+        f"g{i}": "pass" for i in range(n)}}, mtime=clock.t)
+    seed(home, scan(tmp_path))
+    run_round(collector)
+    page = client.get("/project").text
+    assert ('data-gates="many"' in page) == many

@@ -595,3 +595,13 @@ def test_the_editor_script_is_a_file_of_this_app(site):
     tag = '<script src="/static/prd.js" defer></script>'
     assert tag in site.get("?new=template") and tag not in site.get()
     assert site.client.get("/static/prd.js").status_code == 200
+
+
+def test_a_prd_s_own_title_is_the_page_s_heading(site):
+    rid = site.made()
+    site.made(CHANGED, rid=rid, base="1")
+    for query in ("", "&view=compare&v=2", "&view=source", "&view=remove"):
+        got = site.get(f"?id={rid}{query}")
+        assert re.findall(r"<h1>(.*?)</h1>", got) == ["Tea shop"], query
+        assert '<p class="job">Project folder /work/shop</p>' in got, query
+        assert '<a href="/prd">All PRDs</a>' in got, query

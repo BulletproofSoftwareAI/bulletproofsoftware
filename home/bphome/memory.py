@@ -8,8 +8,9 @@ three routes that credential opens (PATHS):
 
   GET /api/stats      tier_counts, conflict_count (there is no conflicts route) and the
                       timeline of additions per day;
-  GET /api/recent     the newest memories; only their type, project and day are kept;
-  GET /api/decisions  the decisions; only the count and the newest MAX_DECISIONS titles.
+  GET /api/recent     the newest memories; only their type, project and time are kept;
+  GET /api/decisions  the decisions; only the count and the newest MAX_DECISIONS titles,
+                      each with its time.
 
 bphome answers GET and HEAD only, so the dashboard's search (a POST) is not offered. That
 credential can read memory excerpts and whole decisions, so it stays in this process and
@@ -48,7 +49,7 @@ import time
 from dataclasses import dataclass, field
 
 from .collector import ProbeError, Source, describe
-from .project import iso_seconds
+from .project import age, iso_seconds
 from .project import text as clean_text
 
 # bphome's copy of the dashboard's read credential (shared-secrets: memory-dashboard
@@ -122,6 +123,11 @@ def day(value) -> str:
     return value[:10]
 
 
+def time_of(value, secrets: list[str]) -> dict:
+    """A record's time, and what is shown instead of its age when it is not a time."""
+    return {"at": iso_seconds(value), "day": word(day(value), secrets) if value else ""}
+
+
 def normalize_stats(doc, today: str) -> dict:
     """The panel's numbers. None is a number the dashboard could not read (v1.1.25): a tier,
     the conflicts (from its scroll), today's additions (the scroll's timeline, empty when it
@@ -159,7 +165,7 @@ def normalize_stats(doc, today: str) -> dict:
     return {"total": total, "today": added, "conflicts": conflicts, "tiers": tiers}
 
 
-def normalize_recent(doc, secrets: list[str]) -> list[str]:
+def normalize_recent(doc, secrets: list[str]) -> list[dict]:
     if not isinstance(doc, dict) or not isinstance(doc.get("memories"), list):
         raise Shape
     kept = []
@@ -169,11 +175,11 @@ def normalize_recent(doc, secrets: list[str]) -> list[str]:
         kind = word(item.get("type", "unknown"), secrets)
         project = item.get("project") or ""
         created = item.get("created_at") or ""
-        parts = [kind] + ([word(project, secrets)] if project else []) + \
-            ([day(created)] if created else [])
-        kept.append((day(created) if created else "", " · ".join(parts)))
+        kept.append((day(created) if created else "",
+                     {"kind": kind, "project": word(project, secrets) if project else "",
+                      **time_of(created, secrets)}))
     kept.sort(key=lambda k: k[0], reverse=True)
-    return [line for _, line in kept[:MAX_RECENT]]
+    return [row for _, row in kept[:MAX_RECENT]]
 
 
 def normalize_decisions(doc, secrets: list[str]) -> dict:
@@ -186,10 +192,12 @@ def normalize_decisions(doc, secrets: list[str]) -> dict:
         when = item.get("decided_at") or ""
         if not isinstance(when, str):
             raise Shape
-        kept.append((when, clean_text(item["title"], secrets)))
-    kept.sort(key=lambda k: k[0], reverse=True)
+        kept.append((when, {"title": clean_text(item["title"], secrets),
+                            **time_of(when, secrets)}))
+    # By the time, whatever offset it is written with; one that is not a time comes last.
+    kept.sort(key=lambda k: (-1 if k[1]["at"] is None else k[1]["at"], k[0]), reverse=True)
     total = count(doc.get("total", len(kept)))
-    return {"total": total, "recent": [title for _, title in kept[:MAX_DECISIONS]]}
+    return {"total": total, "recent": [row for _, row in kept[:MAX_DECISIONS]]}
 
 
 def feed_of(recent, decisions, secrets: list[str]) -> list[dict]:
@@ -298,7 +306,21 @@ def memory_source(store, cache: MemoryCache, clock=time.time, host: str = HOST,
 
 
 def plural(n: int, one: str, many: str) -> str:
-    return f"{n} {one if n == 1 else many}"
+    return f"{n:,} {one if n == 1 else many}"
+
+
+def tier_bar(tiers: list[tuple[str, int | None]], total: int | None) -> list[dict]:
+    """The bar's parts in percent, one for each tier that holds memories. None when a tier could
+    not be read: a bar without it would read as the whole store."""
+    parts, before = [], 0
+    if not total:
+        return parts
+    for (key, _), (_, n) in zip(TIERS, tiers):
+        if n:
+            parts.append({"key": key, "x": f"{100 * before / total:.3f}",
+                          "width": f"{100 * n / total:.3f}"})
+            before += n
+    return parts
 
 
 def panel_view(cache: MemoryCache, now: float, when) -> dict:
@@ -317,11 +339,21 @@ def panel_view(cache: MemoryCache, now: float, when) -> dict:
         return {**base, "state": "down", "word": word_, "dot": "red", "line": cache.error,
                 "last_good": when(cache.fetched_at), "fix": cache.fix or DOWN_FIX}
     s, r, d = cache.view["stats"], cache.view["recent"], cache.view["decisions"]
-    totals = [f"Total {UNREAD}" if s["total"] is None else plural(s["total"], "memory", "memories"),
-              f"Added today {UNREAD}" if s["today"] is None else f"{s['today']} added today",
-              f"Conflicts {UNREAD}" if s["conflicts"] is None
-              else plural(s["conflicts"], "conflict", "conflicts")]
+
+    def said(n: int | None) -> str:
+        return UNREAD if n is None else f"{n:,}"
+
+    def aged(rows: list[dict]) -> list[dict]:
+        # A time more than a minute ahead (clock skew) has no age: its date is shown.
+        return [{**row, "age": row["day"] if row["at"] is None or row["at"] - now > 60
+                 else age(now - row["at"])}
+                for row in rows]
     return {**base, "state": "live", "word": "Live", "dot": "green",
-            "totals": totals,
-            "tiers": [(label, UNREAD if n is None else n) for label, n in s["tiers"]], "recent": r, "decisions": d["recent"],
+            "total": said(s["total"]), "total_unread": s["total"] is None,
+            "total_word": "memory" if s["total"] == 1 else "memories",
+            "bar": tier_bar(s["tiers"], s["total"]),
+            "tiers": [(key, label, said(n)) for (key, _), (label, n) in zip(TIERS, s["tiers"])],
+            "facts": [("Added today", said(s["today"]), False),
+                      ("Disagreements to look at", said(s["conflicts"]), bool(s["conflicts"]))],
+            "recent": aged(r), "decisions": aged(d["recent"]),
             "decisions_total": plural(d["total"], "decision", "decisions") + " recorded"}

@@ -585,7 +585,7 @@
 			header_up -Authorization
 		}
 
-		@home path / /system /project /memory /codehardener /compliance /docs /prd /design /economics /approvals /terminal /approvals/events
+		@home path / /system /project /prd /design /memory /docs /approvals /compliance /authorization /agentxdr /codehardener /economics /terminal /activity /approvals/events
 		handle @home {
 			@write not method GET HEAD
 			header @write Allow "GET, HEAD"

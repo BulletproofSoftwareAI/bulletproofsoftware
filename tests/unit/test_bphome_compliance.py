@@ -53,7 +53,7 @@ def test_home_shows_compliance(home):
     client, collector, _, fakes = home
     fakes["compliance"].answer = answer(Result("green", OK))
     run_round(collector)
-    for path in ("/", "/system"):
+    for path in ("/system",):
         page = client.get(path).text
         light = lights_of(page)["compliance"]
         assert (light["state"], light["word"], light["reason"]) == ("green", "Healthy", OK), path
@@ -72,7 +72,7 @@ def test_home_shows_compliance(home):
 def test_compliance_light_red_with_the_gateway_s_reason_and_its_fix(home):
     client, collector, _, fakes = home
     run_round(collector)
-    before = lights_of(client.get("/").text)
+    before = lights_of(client.get("/system").text)
     fakes["compliance"].answer = answer(Result("red", DOWN))
     run_round(collector)
     lights = lights_of(client.get("/system").text)
@@ -92,19 +92,14 @@ def test_compliance_panel_shows_bpcd_live_and_no_figure_of_its_own(home):
     client, collector, clock, fakes = home
     fakes["compliance"].answer = answer(Result("green", OK))
     run_round(collector)
-    panel = panels(client.get("/").text)["compliance"]
+    panel = panels(client.get("/compliance").text)["compliance"]
     assert '<span class="dot" data-state="green" aria-hidden="true"></span>' in panel
     assert '<span class="word" data-state="green">Healthy</span>' in panel
-    assert f'<span class="reason">{OK}</span>' in panel
+    assert f'<summary>What the check said</summary><p class="cap">{OK}</p>' in panel
     assert f"Checked: {home_app.when(clock.t)}" in panel
-    assert home_app.COMPLIANCE_GAP in htmllib.unescape(panel)
-    assert 'href="/compliance"' in panel
+    assert 'class="gap"' not in panel
     assert "Not installed" not in panel and "Not connected" not in panel
-    # The only figures are the light's own (its reason and its time).
-    gap = htmllib.unescape(re.sub(r"<[^>]+>", " ", panel.split('<p class="gap">')[1]))
-    assert not re.search(r"\d", gap), gap
-    word = [p for p in home_app.PANELS if p[0] == "compliance"][0][2]
-    assert word is None and home_app.LIVE_PANELS["compliance"] == "compliance"
+    assert home_app.SERVICE_PANELS["/compliance"] == ("compliance", "compliance", None)
 
 
 def test_compliance_panel_isolated_when_source_down(home):
@@ -114,11 +109,11 @@ def test_compliance_panel_isolated_when_source_down(home):
     fakes["compliance"].answer = answer(Result("green", OK))
     run_round(collector)
     good_at = clock.t
-    before = panels(client.get("/").text)
+    before = panels(client.get("/compliance").text)
     clock.t += 10
     fakes["compliance"].answer = answer(Result("red", DOWN))
     run_round(collector)
-    after = panels(client.get("/").text)
+    after = panels(client.get("/compliance").text)
     panel = after["compliance"]
     assert '<span class="word" data-state="red">Down</span>' in panel
     assert f'<span class="reason">{DOWN}</span>' in panel
@@ -136,7 +131,7 @@ def test_compliance_panel_never_shows_stale_as_live(home):
     fakes["compliance"].answer = answer(Result("green", OK))
     run_round(collector)
     clock.t += 31
-    panel = panels(client.get("/").text)["compliance"]
+    panel = panels(client.get("/compliance").text)["compliance"]
     assert '<span class="word" data-state="stale">Stale</span>' in panel
     assert "Healthy" not in panel and OK not in panel
 

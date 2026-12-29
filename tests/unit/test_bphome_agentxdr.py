@@ -148,12 +148,12 @@ class Home:
         return self.collector.entries[agentxdr.LIGHT]
 
     def page(self) -> str:
-        r = self.client.get("/")
+        r = self.client.get("/agentxdr")
         assert r.status_code == 200
         return r.text
 
     def panel(self) -> str:
-        m = re.search(r'<section class="panel c4" data-panel="agentxdr".*?</section>',
+        m = re.search(r'<section class="panel" data-panel="agentxdr".*?</section>',
                       self.page(), re.S)
         assert m
         return m.group(0)
@@ -184,12 +184,6 @@ def test_the_light_is_agentxdr_s_outside_the_stack():
     assert (agentxdr.HOST, agentxdr.PORT, agentxdr.PATH) == ("agentxdr", 8701, "/health")
     assert agentxdr.CALL_S <= 3 and agentxdr.CALL_S < agentxdr.ASK_S < 4
     assert agentxdr.LIGHT in probes.OWN_PROBES
-    # The panel sits beside Code hardener's, the same width.
-    keys = [p[0] for p in home_app.PANELS]
-    assert keys[keys.index("codehardener") + 1] == "agentxdr"
-    spans = {p[0]: p[4] for p in home_app.PANELS}
-    assert spans["agentxdr"] == spans["codehardener"] == "c4"
-
 
 def test_default_sources_ask_agentxdr_only_while_it_is_installed(secrets_dir):
     store = SecretStore(secrets_dir)
@@ -221,12 +215,13 @@ def test_ok_is_green_and_the_panel_shows_version_status_mode_and_each_check(secr
     for line in ("Healthy", "Version 0.4.4", "Status ok", "Mode shadow",
                  "Checked: 2026-12-11 14:40:00 UTC"):
         assert line in text, line
-    assert checks_of(panel) == ["ledger ok 128 records", "judge off not configured",
-                                "broker_feed off not configured", "router_feed ok cursor 42",
-                                "containment off alert-only (no broker link)",
-                                "alert_webhook off not configured"]
+    assert checks_of(panel) == ["Ledger ok Details 128 records", "Judge off Details not configured",
+                                "Broker feed off Details not configured",
+                                "Router feed ok Details cursor 42",
+                                "Containment off Details alert-only (no broker link)",
+                                "Alert webhook off Details not configured"]
     # Alerts need a reader token: never asked, never shown.
-    assert "alert" not in text.lower().replace("alert_webhook", "").replace("alert-only", "")
+    assert "alert" not in text.lower().replace("alert webhook", "").replace("alert-only", "")
     for tag in ("<form", "<button", "<input", "<script", "<iframe", "<img", " style=", "<a "):
         assert tag not in panel.lower(), tag
     row = home.row()
@@ -250,7 +245,7 @@ def test_degraded_is_amber_and_names_the_degraded_checks(secrets_dir, api):
     panel = home.panel()
     assert '<span class="dot" data-state="amber"' in panel and 'data-state="live"' in panel
     assert "Degraded" in text_of(panel) and "Status degraded" in text_of(panel)
-    assert "judge degraded last call failed; tier 3 is skipped until it answers" in \
+    assert "Judge degraded last call failed; tier 3 is skipped until it answers" in \
         checks_of(panel)
     assert '<li class="check" data-state="amber">' in panel
 
@@ -274,7 +269,7 @@ def test_the_panel_shows_one_document_while_the_round_that_kept_it_is_not_publis
     assert "Healthy" not in text and "answers; mode shadow" not in text
     assert "agentxdr: degraded: judge" in text and "Status degraded" in text
     assert f"Fix: {agentxdr.DEGRADED_FIX}" in text
-    assert "judge degraded last call failed" in checks_of(panel)
+    assert "Judge degraded last call failed" in checks_of(panel)
 
 
 @pytest.mark.parametrize("case, status, body, reason", [
@@ -407,12 +402,12 @@ def test_every_string_is_cleaned_cut_and_escaped(secrets_dir, api):
     assert "<script>" not in panel and "<img" not in panel and "<b>enforce" not in panel
     assert "&lt;b&gt;enforce&lt;/b&gt;" in panel
     rows = checks_of(panel)
-    assert "\x1b" not in rows[0] and rows[0].startswith("led [31mger ok <img src=x>")
-    name = rows[1].split(" off ")[0]
+    assert "\x1b" not in rows[0] and rows[0].startswith("Led [31mger ok Details <img src=x>")
+    name = rows[1].split(" off Details ")[0]
     assert len(name) == agentxdr.MAX_WORD and name.endswith("…")
-    detail = rows[0].split(" ok ", 1)[1]
+    detail = rows[0].split(" ok Details ", 1)[1]
     assert len(detail) == agentxdr.MAX_DETAIL and detail.endswith("…")
-    assert rows[1].endswith("off line break")
+    assert rows[1].endswith("off Details line break")
     # Only the fields kept: nothing else of the document reaches the cache.
     assert set(home.cache.view) == {"version", "status", "mode", "checks"}
     assert all(set(c) == {"name", "status", "word", "detail"} for c in home.cache.view["checks"])

@@ -100,11 +100,22 @@
 {% if long %}<details class="long"><summary><strong>{{ text }}</strong> <span class="all"><span class="shut">Show all</span><span class="opened">Show less</span></span></summary></details>{% else %}<strong>{{ text }}</strong>{% endif %}
 {% endmacro %}
 
+{% macro waiting(w) %}
+<li>{{ headline(w.title, w.long) }}<span class="side">{% if w.when %}since {{ w.when }}{% endif %}{% if w.kind == "decision" and w.who == "you" %}<a href="/terminal">Answer in the terminal</a>{% elif w.kind == "approval" %}<a href="/approvals">Open Approvals</a>{% endif %}</span>
+<p class="cap"><span class="pill" data-kind="{{ w.who }}">{{ {"you": "You", "agent": "Agents", "other": "Named"}[w.who] }}</span> {{ w.text }}</p></li>
+{% endmacro %}
+
+{% macro blocker(b) %}
+<li><strong>{{ b.title }}</strong><span class="side">{% if b.size %}<span>{{ b.size }}</span>{% endif %}{% if b.when %}<span>since {{ b.when }}</span>{% endif %}</span>
+<p class="cap">{{ b.reason or "No reason recorded" }}{% if b.waiting_for %}. Waits for {{ b.waiting_for }}{% endif %}{% if b.area %}. Area: {{ b.area }}{% endif %}</p></li>
+{% endmacro %}
+
 {% macro decision(d) %}
-<li{% if d.open and d.blocking %} data-blocking="true"{% endif %}>{{ headline(d.text, d.long) }}{% if d.id and d.id != d.text %} <span class="cap">({{ d.id }})</span>{% endif %}
+<li{% if d.open and d.blocking %} data-blocking="true"{% endif %}>{{ headline(d.text, d.long) }}
 <span class="side"><span class="pill" data-kind="{{ {'you': 'you', 'other': 'other', 'listed': 'other'}[d.who] if d.open else 'ok' }}">{{ {"you": "Waits for you", "other": "Waits for " ~ d.waits_for, "listed": "Listed as open"}[d.who] if d.open else "Decided" }}</span>{% if d.when %} {{ d.when }}{% endif %}</span>
 {% if d.choice %}<p>Choice: <b>{{ d.choice }}</b></p>{% endif %}
-{% if d.notes %}<p class="cap">{{ d.notes }}</p>{% endif %}</li>
+{% set named = d.id and d.id != d.text %}
+{% if named or d.notes %}<p class="cap">{% if named %}{{ d.id }}{% if d.notes %} · {% endif %}{% endif %}{{ d.notes }}</p>{% endif %}</li>
 {% endmacro %}
 
 {% macro decisions() %}
@@ -133,7 +144,7 @@
 {% elif band.state == "run" %}
 <div class="empty"><span class="word" data-state="empty">Nothing open</span><p>The run lists no open decisions.</p></div>
 {% else %}
-<div class="empty"><span class="word" data-state="none">{{ "No run" if band.state == "empty" else "Not known" }}</span><p>The open decisions of the current run appear here with the run.</p></div>
+<div class="empty"><span class="word" data-state="none">{{ "No run" if band.state == "empty" else "Not known" }}</span><p>{{ "Start a project in the Terminal: the decisions it asks you for are listed here." if band.state == "empty" else "The run could not be read, so its decisions are not known." }}</p></div>
 {% endif %}
 {% if view.decisions and "decisions" in view.unread %}<p class="cap">Some decisions could not be read, so this list is not complete.</p>{% endif %}
 {% if view.decisions_more %}<p class="cap">The state file records {{ view.decisions_more }} more decisions than shown.</p>{% endif %}
@@ -200,11 +211,18 @@
 <header><h2 id="waits-title">What waits for whom</h2>{{ picks(live.wait_links, "what waits for") }}</header>
 {% if live.waits %}
 <ul class="rows">
-{% for w in live.waits %}
-<li>{{ headline(w.title, w.long) }}<span class="side">{% if w.when %}since {{ w.when }}{% endif %}{% if w.kind == "decision" and w.who == "you" %}<a href="/terminal">Answer in the terminal</a>{% elif w.kind == "approval" %}<a href="/approvals">Open Approvals</a>{% endif %}</span>
-<p class="cap"><span class="pill" data-kind="{{ w.who }}">{{ {"you": "You", "agent": "Agents", "other": "Named"}[w.who] }}</span> {{ w.text }}</p></li>
+{% for w in live.waits[:view.listed] %}
+{{ waiting(w) }}
 {% endfor %}
 </ul>
+{% if live.waits|length > view.listed %}
+<details class="more"><summary>Show {{ live.waits|length - view.listed }} more</summary>
+<ul class="rows">
+{% for w in live.waits[view.listed:] %}
+{{ waiting(w) }}
+{% endfor %}
+</ul></details>
+{% endif %}
 {% if live.waits_more %}<p class="cap">{{ live.waits_more }} more than shown.</p>{% endif %}
 {% else %}
 <p class="none">{{ live.waits_empty }}</p>
@@ -227,11 +245,18 @@
 <header><h2 id="blockers-title">Blockers</h2><span class="sub">{{ at.blocked }}</span></header>
 {% if live.blockers %}
 <ul class="rows">
-{% for b in live.blockers %}
-<li><strong>{{ b.title }}</strong><span class="side">{% if b.size %}<span>{{ b.size }}</span>{% endif %}{% if b.when %}<span>since {{ b.when }}</span>{% endif %}</span>
-<p class="cap">{{ b.reason or "No reason recorded" }}{% if b.waiting_for %}. Waits for {{ b.waiting_for }}{% endif %}{% if b.area %}. Area: {{ b.area }}{% endif %}</p></li>
+{% for b in live.blockers[:view.listed] %}
+{{ blocker(b) }}
 {% endfor %}
 </ul>
+{% if live.blockers|length > view.listed %}
+<details class="more"><summary>Show {{ live.blockers|length - view.listed }} more</summary>
+<ul class="rows">
+{% for b in live.blockers[view.listed:] %}
+{{ blocker(b) }}
+{% endfor %}
+</ul></details>
+{% endif %}
 {% if live.blockers_total > live.blockers|length %}<p class="cap">{{ live.blockers_total - live.blockers|length }} more than shown.</p>{% endif %}
 {% if at.by_you %}<p class="cap">Your open decisions hold up {{ at.by_you }} of these.</p>{% endif %}
 {% else %}
@@ -371,7 +396,7 @@
 <header><h2 id="next-title">No run yet</h2></header>
 <div class="empty"><p>Start one with <code>/conductor-dev:conduct</code> in <a href="/terminal">the terminal</a>, in a project folder of the workspace.</p><p>Completion, a likely finish date, what waits for whom, blockers, progress by area, a timeline, decisions, events and releases fill in by themselves once a project runs. The progress line starts on the first day. The date needs an hour estimate on every task and at least five finished tasks.</p></div>
 </section>
-<div class="col c7">
+<div class="col c12">
 {{ decisions() }}
 </div>
 
@@ -380,7 +405,7 @@
 <h2 id="state-title">Asking for the current status</h2>
 <p>The page fills in when the project-state exporter has answered. Reload it in a few seconds.</p>
 </section>
-<div class="col c7">
+<div class="col c12">
 {{ decisions() }}
 </div>
 
@@ -391,7 +416,7 @@
 <p>Fix: {{ project_status.fix }}</p>
 </section>
 {% if view.chart or view.progress %}<div class="col c7">{{ progress(view.chart, "Progress, recorded until " ~ view.recorded_until, none) if view.chart else progress_line() }}</div>{% endif %}
-<div class="col c7">
+<div class="col c12">
 {{ decisions() }}
 </div>
 

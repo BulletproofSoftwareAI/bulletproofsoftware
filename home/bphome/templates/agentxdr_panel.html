@@ -1,14 +1,14 @@
-{# The overview's AgentXDR panel (C5.3): AgentXDR's own health document, its version, overall
+{# The AgentXDR panel (C5.3): AgentXDR's own health document, its version, overall
    status, mode and one row per check, or truthfully why none is shown (agentxdr.py). Its alerts
    need a reader token and are not shown. Every value from AgentXDR is untrusted text:
    autoescaped, never a link, class or request; a check's status is one of four known words. #}
-<section class="panel {{ span }}" data-panel="agentxdr" data-state="{{ ax.state }}">
-<header><span class="dot" data-state="{{ ax.dot }}" aria-hidden="true"></span><h2>{{ heading }}</h2></header>
+<section class="panel" data-panel="agentxdr" data-state="{{ ax.state }}">
+<header><span class="dot" data-state="{{ ax.dot }}" aria-hidden="true"></span><h2>Its own checks</h2></header>
 {% if ax.state == "live" %}
-<div class="live" data-state="{{ ax.dot }}"><p><span class="word" data-state="{{ ax.dot }}">{{ ax.word }}</span> <span class="reason">{{ ax.line }}</span></p><p class="counts">Version {{ ax.version }} · Status {{ ax.status }} · Mode {{ ax.mode }}</p>{% if ax.fix %}<p class="fix">Fix: {{ ax.fix }}</p>{% endif %}</div>
+<div class="live" data-state="{{ ax.dot }}"><p><span class="word" data-state="{{ ax.dot }}">{{ ax.word }}</span>{% if ax.dot != "green" %} <span class="reason">{{ ax.line }}</span>{% endif %}</p><p class="counts">Version {{ ax.version }} · Status {{ ax.status }} · Mode {{ ax.mode }}</p>{% if ax.fix %}<p class="fix">Fix: {{ ax.fix }}</p>{% endif %}</div>
 <ul class="checks" aria-label="AgentXDR's checks">
 {% for check in ax.checks %}
-<li class="check" data-state="{{ check.word }}"><span class="dot" data-state="{{ check.word }}" aria-hidden="true"></span><strong>{{ check.name }}</strong> <span class="status">{{ check.status }}</span> <span class="cap">{{ check.detail }}</span></li>
+<li class="check" data-state="{{ check.word }}"><span class="dot" data-state="{{ check.word }}" aria-hidden="true"></span><strong>{{ check.name|replace("_", " ")|capitalize }}</strong> <span class="status">{{ check.status }}</span>{% if check.detail %}{% if check.word in ("green", "none") %} <details class="raw"><summary>Details</summary><p class="cap">{{ check.detail }}</p></details>{% else %} <span class="cap">{{ check.detail }}</span>{% endif %}{% endif %}</li>
 {% endfor %}
 </ul>
 <p class="checked">Checked: {{ ax.checked }}</p>

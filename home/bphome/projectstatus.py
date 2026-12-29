@@ -622,10 +622,9 @@ def open_phase(phases: list[dict]) -> dict | None:
 
 
 def waiting_gates(run: dict) -> int:
-    """The gates a run with phases still has ahead. Between two phases none is open, and these
-    are what says that the run goes on."""
-    return sum(gate_kind(g["value"]) == "wait" for g in run["gates"] or []) \
-        if run["progress"]["phases"] else 0
+    """The gates a run still has ahead. Between two phases none is open, and these are what
+    says that the run goes on; a run that records no phases can have them too."""
+    return sum(gate_kind(g["value"]) == "wait" for g in run["gates"] or [])
 
 
 def plan_open(run: dict) -> str | None:
@@ -768,7 +767,7 @@ def waits_of(rows: list[dict], decisions: list[dict], approvals: list, by_hours:
                       blocking=d["blocking"]) for d in opened]
     for request in approvals:
         at = approval_time(request.created)
-        questions.append(item("you", "approval", request.tool, None if at is None else int(at),
+        questions.append(item("you", "approval", request.plain, None if at is None else int(at),
                               request.summary, id=request.id))
     you = [q for q in questions if q["who"] == "you"] + you
     other = [q for q in questions if q["who"] == "other"] + other
@@ -856,9 +855,11 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     # counts more than "finished", which the first completed step of phase 7 already gives.
     ended = progress["ended"]
     phase = None if ended else open_phase(progress["phases"])
-    gates = 0 if ended == "stopped" else waiting_gates(run)
+    # Without phases a recorded end is all there is, so it stands.
+    over = ended == "stopped" or ended and not progress["phases"]
+    gates = 0 if over else waiting_gates(run)
     planned = plan_open(run)
-    if ended == "stopped" or ended and planned == "no_end":
+    if over or ended and planned == "no_end":
         planned = None  # but an end with planned phases still ahead is not the end of the plan
     goes_on = phase is not None or gates > 0 or planned is not None or ended == "stopped"
     end = forecast(total, per_day, span, partial is not None, now, goes_on,

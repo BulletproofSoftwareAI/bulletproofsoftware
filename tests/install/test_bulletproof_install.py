@@ -42,7 +42,9 @@ from bphome.lights import LIGHTS, add_command  # noqa: E402
 SCRIPT = ROOT / "bulletproof-install.sh"
 CATALOG = json.loads((ROOT / "catalog.json").read_text())
 TOOLS = {t["name"]: t for t in CATALOG["tools"]}
-AVAILABLE = [t["name"] for t in CATALOG["tools"] if t["status"] == "available"]
+# The core's entries (kind "core") are picked by name only and have tests of their own
+# (test_core_option.py), which hold whether or not the core's pin is filled in.
+AVAILABLE = [t["name"] for t in CATALOG["tools"] if t["status"] == "available" and t["kind"] != "core"]
 COMING_SOON = [t["name"] for t in CATALOG["tools"] if t["status"] == "coming-soon"]
 LINKS = [(t["name"], link) for t in CATALOG["tools"] for link in t.get("optional_links", [])]
 # What the curl stub serves as a tool's release install script. It also says whether the
@@ -440,7 +442,7 @@ def test_the_catalog_holds_marcs_recommended_set_and_the_one_plugin_dependency()
         assert t["description"] and len(t["description"]) <= 60, t["name"]
         if t.get("repo"):
             assert len(t["commit"]) == 40 and t["ref"] == "v" + t["version"], t["name"]
-        if t["status"] == "available" and t["kind"] != "plugin":
+        if t["status"] == "available" and t["kind"] not in ("plugin", "core"):
             assert t["install"]["command"], t["name"]
     assert len(TOOLS["agentxdr"]["install"]["sha256"]) == 64
     for tool, link in LINKS:
@@ -727,7 +729,7 @@ def test_a_release_file_codehardener_needs_is_checked_before_any_change(world):
 # Code Hardener (whose light reads its pairing key) and a coming-soon tool (nobody could pick it,
 # and the stack may run it) are never named.
 NAMEABLE = [t["name"] for t in CATALOG["tools"]
-            if t["status"] == "available" and t["kind"] != "stack" and not t.get("self_detected")]
+            if t["status"] == "available" and t["kind"] not in ("stack", "core") and not t.get("self_detected")]
 
 
 def not_installed(world) -> list[str]:
@@ -1223,8 +1225,7 @@ def test_remove_of_something_not_installed_is_a_no_op(world):
 def test_an_unknown_tool_is_a_clear_error_and_changes_nothing(world, args):
     proc = world.run(*args)
     assert proc.returncode == 2
-    assert "unknown tool 'nope'. The tools are: conductor-kernel conductor-dev" in proc.stderr
-    assert "process-knowledge-mcp (see --list)" in proc.stderr
+    assert f"unknown tool 'nope'. The tools are: {' '.join(TOOLS)} (see --list)" in proc.stderr
     assert world.calls() == [] and world.installed() == []
 
 

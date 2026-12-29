@@ -581,10 +581,10 @@ def test_totp_secret_shown_once(fresh):
             assert key not in text and grouped not in text, where
             assert key not in text.replace(" ", ""), where
             assert secret_hash not in text and "otpauth" not in text, where
-        # The brand mark, and on the overview alone the Economics panel's drawn trend (W24).
-        spark = answer.body.count('<svg class="spark"')
-        assert path == "/" or spark == 0, where
-        drawn = answer.body.count("<svg") - spark
+        # The brand mark, and the arrows of the overview's rows and of a page's way back.
+        arrows = answer.body.count('<svg class="chev"') + answer.body.count('<a class="back"')
+        assert path != "/setup" or arrows == 0, where
+        drawn = answer.body.count("<svg") - arrows
         assert 'class="qr-code"' not in answer.body and drawn <= 1, where
 
     # Another browser's GET does not touch this setup.

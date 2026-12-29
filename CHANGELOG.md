@@ -3,10 +3,11 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
-## Unreleased
+## 1.1.0 - 2026-12-29
 
 ### Added
 
+- **The installer lists Bulletproof's checks for Codex, LangGraph and the OpenAI Agents SDK**, one entry each, off by default. They use the public release 0.1.0 of `bulletproof-core`. For Codex the installer adds hooks to `hooks.json`, keeps yours and backs the file up; you still have to trust them in Codex. For the two libraries it installs the package into the Python you name and prints the lines to add to your program. `docs/install.md` has the steps and the limits.
 - **Memory can be allowed to hand tasks to other agents**, through a2a-gateway and with a decision by authz-broker each time. Off by default; `docs/install.md` has the steps. No agent can be registered in this release yet, so there is nothing to hand a task to. An update makes two new key files. While it is off no running service has them; a backup holds them, as it does every other secret.
 
 ### Changed
@@ -15,7 +16,17 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **The Project page shows that a run is paused at its token cap**, since when, and the tokens used. It needs conductor-kernel 0.7.1 or later, which this version has. When the page cannot tell, a line on it says so.
 - **governance 0.8.0 and compliance 0.4.2.** The guards that the managed settings start decide as before. The build now stops when one of them needs a part of governance that the image's guard folder does not have. In Compliance, evidence that arrives late counts from the time its sender gave, so a control can turn stale after the update.
 - The tool picker installs memory 3.5.1, agentxdr 0.5.2 and agent-economics 1.2.0. The versions inside the suite's own images stay.
-- The Project page no longer says "Finished" between two phases, or while a gate is still waiting. While the run plans later phases or has not recorded its end, the finish is "Not known". A run whose state file lists no planned phases is read as before.
+- **The dashboard is calmer.** The Overview is one row for each tool: what it is for, a light and one figure, with a link to its page. The menu is grouped and has one entry for each tool; PRD and Design are tabs of Conductor, and Services, Terminal and Activity are tabs of Stack. Every earlier address still works. On a phone the Overview is the menu.
+- Healthy services take one line. A service with a problem stands open above it with what to do.
+- An approval begins with a plain sentence, such as "An agent wants to send an email with Gmail". The request's own words stand below it, and "The complete request" shows the request file as it was written, which until now was not shown.
+- Memory shows the dashboard's own summary first; the full memory browser, which has its own menu, opens beneath it.
+- AgentXDR, Agent authorization and Activity have a page of their own.
+- Approvals lists what was decided last and what expired without an answer. On the Project page the gates stand beside the build steps, with their status in plain words. Memory shows the store by tier beside the newest decisions and memories.
+- The pages themselves are calmer. The Project page's timeline has its dates on one line, and long lists of what waits or is blocked open on request. A PRD or a design has its own title as the page's heading. Economics keeps how its figures are counted folded under one line. The Terminal has no second heading, and sign-in and setup are one card, with plain names for the steps of the first start.
+
+### Fixed
+
+- The Project page no longer says that a run is finished between two phases, while a gate still waits, while later phases are planned, or before a run that lists its phases has recorded its end. It reads the first 24 gates of a run.
 - Economics no longer says "Connected" while the metrics engine answers but cannot get new events from event-router. It says so, with the fix, also beside figures that were recorded before. An engine that answers but cannot store events, for example because its volume is full, still shows as connected.
 - A Code Hardener scan whose tools all failed shows the findings it has and "not measured" for the rest, not 0.
 - The Project page no longer says that a run lists no tasks when its tasks could not be read.

@@ -118,9 +118,9 @@ DEGRADED_WITHOUT = {"event-router": ("metrics-engine",)}
 
 def page_lights(stack) -> tuple[float, dict[str, dict[str, str]]]:
     began = time.monotonic()
-    status, html = stack.http("/")
+    status, html = stack.http("/system")
     took = time.monotonic() - began
-    assert status == 200, f"GET / answered {status}"
+    assert status == 200, f"GET /system answered {status}"
     return took, parse_lights(html)
 
 

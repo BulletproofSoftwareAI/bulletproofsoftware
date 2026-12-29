@@ -43,10 +43,16 @@ def bp_status(collector, clock, argv=("bp", "status"), **kw) -> tuple[int, list[
 
 def page(client) -> list[tuple[str, str, str]]:
     return [(name, light["state"], htmllib.unescape(light["reason"]))
-            for name, light in lights_of(client.get("/").text).items()]
+            for name, light in lights_of(client.get("/system").text).items()]
 
 
-def test_status_prints_every_light_of_the_page_in_the_page_s_order(home):
+def as_on_the_page(lights):
+    """Lights in the table's order, put as the System page puts them: what needs a look, then
+    the healthy, then what is not installed, each group in the table's order."""
+    return sorted(lights, key=lambda light: {"green": 1, "absent": 2}.get(light[1], 0))
+
+
+def test_status_prints_every_light_of_the_page_in_the_table_s_order(home):
     client, collector, clock, fakes = home
     fakes["qdrant"].answer = {"qdrant": Result("red", "qdrant: GET /collections answered 500")}
     fakes["ollama"].answer = {"ollama": Result("amber", "ollama: not set yet: no Ollama address "
@@ -55,17 +61,18 @@ def test_status_prints_every_light_of_the_page_in_the_page_s_order(home):
     assert code == 1 and err == ""
     # One round was run: every source was asked once, as the page's collector asks them.
     assert {key: fake.calls for key, fake in fakes.items()} == {key: 1 for key in fakes}
-    shown = page(client)
-    assert [name for name, _s, _r in shown] == [spec.name for spec in lights_module.LIGHTS]
-    assert lines == [f"{name}: {state} ({reason[len(name) + 2:]})" for name, state, reason in shown]
+    printed = [LINE.fullmatch(line).groups() for line in lines]
+    assert [name for name, _s, _r in printed] == [spec.name for spec in lights_module.LIGHTS]
+    assert [(name, state, reason[len(name) + 2:]) for name, state, reason in page(client)] == \
+        as_on_the_page(printed)
     assert "qdrant: red (GET /collections answered 500)" in lines
     assert "ollama: amber (not set yet: no Ollama address is stored)" in lines
     assert "postgres: green (ok: fake)" in lines
     assert all(LINE.fullmatch(line) for line in lines)
     # It is health.collect, the page's own view, line for line.
     assert lines == [status.line(light) for light in health.collect(collector, clock())]
-    assert [(v["name"], v["state"], v["reason"]) for v in home_app.view(collector, clock())] \
-        == shown
+    viewed = [(v["name"], v["state"], v["reason"]) for v in home_app.view(collector, clock())]
+    assert page(client) == as_on_the_page(viewed)
 
 
 def test_status_exit_code_is_zero_only_when_every_light_is_green(home):

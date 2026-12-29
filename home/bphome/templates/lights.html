@@ -1,5 +1,17 @@
-<ul class="lights {{ 'compact' if compact else 'wide' }}">
-{% for light in lights %}
-<li class="light" data-light="{{ light.name }}" data-state="{{ light.state }}"><span class="dot" aria-hidden="true"></span> <span class="name">{{ light.label }}</span> <span class="word">{{ light.word }}</span> <span class="reason">{{ light.reason }}</span>{% if light.version and not compact %} <span class="version">{{ light.version }}</span>{% endif %}{% if light.add %} <span class="add">{{ light.add.lead }} <code>{{ light.add.command }}</code></span>{% endif %}{% if light.checked %} <span class="checked">Checked: {{ light.checked }}</span>{% endif %}{% if light.last_good %} <span class="last-good">Last good: {{ light.last_good }}</span>{% endif %}{% if light.fix %} <span class="fix">Fix: {{ light.fix }}</span>{% endif %}</li>
+{# What needs a look first, with all its room; then what is not installed and what is healthy,
+   each one line until it is opened. #}
+{% macro rows(some) %}
+<ul class="lights wide">
+{% for light in some %}
+<li class="light" data-light="{{ light.name }}" data-state="{{ light.state }}"><span class="dot" aria-hidden="true"></span> <span class="name">{{ light.label }}</span> <span class="word">{{ light.word }}</span> <span class="reason">{{ light.reason }}</span>{% if light.version %} <span class="version">{{ light.version }}</span>{% endif %}{% if light.add %} <span class="add">{{ light.add.lead }} <code>{{ light.add.command }}</code></span>{% endif %}{% if light.checked %} <span class="checked">Checked: {{ light.checked }}</span>{% endif %}{% if light.last_good %} <span class="last-good">Last good: {{ light.last_good }}</span>{% endif %}{% if light.fix %} <span class="fix">Fix: {{ light.fix }}</span>{% endif %}</li>
 {% endfor %}
 </ul>
+{% endmacro %}
+{% set well = lights|selectattr("state", "equalto", "green")|list %}
+{% set missing = lights|selectattr("add")|list %}
+{% set others = lights|rejectattr("state", "equalto", "green")|rejectattr("add")|list %}
+{% if others %}{{ rows(others) }}{% endif %}
+{% if well %}<details class="fold" data-lights="healthy"><summary><span class="dot" data-state="green" aria-hidden="true"></span>{% set counted = well|selectattr("counted")|list|length %}{{ counted }} healthy{% if well|length > counted %}, and {{ well|length - counted }} outside the stack{% endif %}</summary>
+{{ rows(well) }}</details>{% endif %}
+{% if missing %}<details class="fold" data-lights="absent"><summary><span class="dot" data-state="absent" aria-hidden="true"></span>{{ missing|length }} not installed</summary>
+{{ rows(missing) }}</details>{% endif %}

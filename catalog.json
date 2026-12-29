@@ -684,6 +684,45 @@
       "description": "MCP server over a process-knowledge collection",
       "status": "coming-soon",
       "reason": "Qdrant, the ingest and the MCP registration are three separate steps today"
+    },
+    {
+      "name": "core-codex",
+      "kind": "core",
+      "core_for": "codex",
+      "title": "Core for Codex",
+      "description": "Guard hooks for Codex CLI: refuse destructive commands",
+      "status": "available",
+      "version": "0.1.0",
+      "install": {
+        "wheel": "https://github.com/BulletproofSoftwareAI/bulletproof-core/releases/download/v0.1.0/bulletproof_core-0.1.0-py3-none-any.whl",
+        "sha256": "8924a31e0e744dc6597af08f65d9cdd66d40c14dd9b06bf9fb9dd40f3f212096"
+      }
+    },
+    {
+      "name": "core-langgraph",
+      "kind": "core",
+      "core_for": "langgraph",
+      "title": "Core for LangGraph",
+      "description": "Guard middleware for your own LangGraph program",
+      "status": "available",
+      "version": "0.1.0",
+      "install": {
+        "wheel": "https://github.com/BulletproofSoftwareAI/bulletproof-core/releases/download/v0.1.0/bulletproof_core-0.1.0-py3-none-any.whl",
+        "sha256": "8924a31e0e744dc6597af08f65d9cdd66d40c14dd9b06bf9fb9dd40f3f212096"
+      }
+    },
+    {
+      "name": "core-openai-agents",
+      "kind": "core",
+      "core_for": "openai-agents",
+      "title": "Core for Agents SDK",
+      "description": "Guardrail for your own OpenAI Agents SDK program",
+      "status": "available",
+      "version": "0.1.0",
+      "install": {
+        "wheel": "https://github.com/BulletproofSoftwareAI/bulletproof-core/releases/download/v0.1.0/bulletproof_core-0.1.0-py3-none-any.whl",
+        "sha256": "8924a31e0e744dc6597af08f65d9cdd66d40c14dd9b06bf9fb9dd40f3f212096"
+      }
     }
   ]
 }

@@ -1,5 +1,5 @@
 /* theme.js: the light and dark switch (Task 1.7, plan Revision 6, call 21), and the
- * navigation's cue (owner's ruling 2026-11-15, with Task 1.8).
+ * cue on a tool's tabs (owner's ruling 2026-11-15, with Task 1.8).
  *
  * Loaded from the page's <head> as a file (the content security policy allows no inline
  * script). Until the user chooses, the page follows the system setting (prefers-color-scheme
@@ -7,10 +7,10 @@
  * applied before the page is drawn, so a reload keeps it. Without this script the button
  * stays hidden and the system setting applies.
  *
- * Below 820 px the navigation scrolls sideways inside its bar. data-more on the bar names
- * the side or sides where entries are hidden ("start", "end") and bphome.css fades that
- * edge; with nothing hidden (at desktop width the bar is a column) it is removed. The
- * current page's entry on load, and a focused entry, are scrolled into view clear of the
+ * Where a tool's tabs have no room they scroll sideways inside their bar. data-more on the bar
+ * names the side or sides where tabs are hidden ("start", "end") and bphome.css fades that
+ * edge; with nothing hidden it is removed. The
+ * current page's tab on load, and a focused tab, are scrolled into view clear of the
  * fade (the bar's scroll-padding), instantly.
  * Without this script nothing is marked and the bar still scrolls.
  */
@@ -62,7 +62,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
-    var nav = document.querySelector("nav.nav");
+    var nav = document.querySelector("nav.tabs");
     if (!nav) {
       return;
     }

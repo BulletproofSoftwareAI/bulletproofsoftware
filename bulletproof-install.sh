@@ -53,6 +53,8 @@ case $BP_HOME in /*) ;; *) BP_HOME=$(pwd)/$BP_HOME ;; esac
 STACK_DIR=${BP_STACK_DIR:-$HERE}
 STACK_ENV=${BP_STACK_ENV_FILE:-images.lock}
 CLAUDE_DIR=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+CODEX_DIR=${CODEX_HOME:-$HOME/.codex}
+case $CODEX_DIR in /*) ;; *) CODEX_DIR=$(pwd)/$CODEX_DIR ;; esac
 STATE=$BP_HOME/installed
 PICKS=$BP_HOME/picked-in-dashboard
 PROJECTS=$BP_HOME/projects
@@ -94,7 +96,8 @@ ticked, and installs what you tick. That needs a terminal; scripts use --tools o
 
 Environment: BP_HOME (default ~/.bulletproof), BP_CATALOG (default catalog.json beside this
 script), BP_STACK_DIR and BP_STACK_ENV_FILE (the dashboard stack: default this script's
-folder and images.lock).
+folder and images.lock). For the core entries (off by default, never part of all): CODEX_HOME
+(default ~/.codex), and BP_CORE_PYTHON, the Python that runs your LangGraph or Agents SDK program.
 EOF
 }
 
@@ -371,7 +374,13 @@ check_catalog() {
         esac
         case $c_kind in
             plugin | service | stack) ;;
-            *) die "catalog: $c_id has kind '$c_kind', not plugin, service or stack" ;;
+            core)
+                case $(tf "$c_id" core_for) in
+                    codex | langgraph | openai-agents) ;;
+                    *) die "catalog: $c_id has kind core, but its core_for is not codex, langgraph or openai-agents" ;;
+                esac
+                ;;
+            *) die "catalog: $c_id has kind '$c_kind', not plugin, service, stack or core" ;;
         esac
         for c_req in $(tf_list "$c_id" requires); do
             tool_idx "$c_req" >/dev/null || die "catalog: $c_id requires $c_req, which is not in the catalog"
@@ -393,6 +402,15 @@ check_catalog() {
         [ "$c_status" = available ] || continue
         case $c_kind in
             plugin) [ -n "$(tf "$c_id" plugin)" ] || die "catalog: the plugin $c_id names no plugin" ;;
+            core)
+                case $(tf "$c_id" install.wheel) in
+                    *://*.whl) ;;
+                    *) die "catalog: $c_id is available but has no wheel address (install.wheel)" ;;
+                esac
+                [ -n "$(tf "$c_id" version)" ] || die "catalog: $c_id is available but has no version"
+                printf '%s' "$(tf "$c_id" install.sha256)" | grep -Eq '^[0-9a-f]{64}$' ||
+                    die "catalog: $c_id's install.wheel has no 64-character install.sha256"
+                ;;
             service | stack)
                 [ -n "$(tf "$c_id" install.steps.#)" ] || die "catalog: $c_id has no install steps"
                 [ -n "$(tf "$c_id" install.cwd)" ] || die "catalog: $c_id has no install.cwd"
@@ -1134,10 +1152,11 @@ sha256_of() {
     fi
 }
 
-# fetch_script ID: the tool's own install script from its release, checked against the
+# fetch_script ID: the tool's own install script (or the core's wheel) from its release, checked against the
 # catalog's sha256, into the tool's folder.
 fetch_script() {
     fsc_url=$(tf "$1" install.script)
+    [ -n "$fsc_url" ] || fsc_url=$(tf "$1" install.wheel)
     fsc_sum=$(tf "$1" install.sha256)
     fsc_dir=$(tool_dir "$1")
     fsc_file=$fsc_dir/${fsc_url##*/}
@@ -1164,7 +1183,7 @@ fetch_script() {
 # fetch_source ID: the tool's repository at the catalog's ref, checked against its commit
 # (or, for a tool installed by its release's own script, that script).
 fetch_source() {
-    if [ -n "$(tf "$1" install.script)" ]; then
+    if [ -n "$(tf "$1" install.script)$(tf "$1" install.wheel)" ]; then
         fetch_script "$1"
         return 0
     fi
@@ -2292,6 +2311,7 @@ install_tools() {
         say "$it_chk"
     fi
     preflight "$it_own"
+    core_checks "$it_own"
     install_needs "$it_own"
     release_files "$it_own"
     # An overlay's release file is needed only where this run makes the overlay: for the tools
@@ -2352,6 +2372,7 @@ install_tools() {
                 run_in "$HERE" claude plugin install "$(tf "$it_id" plugin)@$MP_NAME" ||
                     die "$it_id: 'claude plugin install' failed. What installed before it is kept; run the same command again to go on"
                 ;;
+            core) install_core "$it_id" ;;
             *)
                 # Its overlay is in place before its own install starts it.
                 sync_overlay "$it_id" "$(dash_on "$it_after")"
@@ -2392,6 +2413,330 @@ install_tools() {
     fi
 }
 
+# ---------------------------------------------------------------------------------------------
+# bulletproof-core in another tool (kind "core"): one release wheel, checked against the
+# catalog's sha256. Each entry changes another program's setup, so it is picked one by one (by name,
+# or ticked in the checklist): never in the recommended set or in "all", and the dashboard is not told about it.
+#   core_for codex: the wheel is unpacked into the tool's folder, and one PreToolUse group is
+#     appended to Codex's hooks.json. $dir/target records that file, "added", the Python in the
+#     hooks, and the wheel's file name.
+#   core_for langgraph | openai-agents: the wheel is installed with pip into the Python that
+#     BP_CORE_PYTHON names. $dir/target records that Python, whether the package was
+#     added here or found there, its version, and the wheel's file name.
+
+CORE_POLICIES='destructive_action_guard self_kill_guard credential_write_guard'
+
+# The edit of hooks.json: check | add | remove, FILE, our hook script, the Python to run it with,
+# and the policies. "check" and a file already as wanted write nothing. It prints what it did.
+# Ours is a PreToolUse group exactly as this writes it; one that differs at all is the user's.
+# Our group goes last and nothing else moves, since Codex keys the trust of a hook by its place.
+# shellcheck disable=SC2016
+CORE_HOOKS_PY='
+import json, os, shlex, shutil, sys, tempfile
+action, path, script, python = sys.argv[1:5]
+def stop(why):
+    sys.exit("%s %s; it was not changed" % (path, why))
+def once(pairs):
+    if len(dict(pairs)) != len(pairs):
+        raise ValueError("a key is given twice in one object")
+    return dict(pairs)
+real = os.path.realpath(path)
+def read():
+    if not os.path.lexists(path):
+        return None
+    with open(real, "rb") as f:
+        return f.read()
+doc, seen = {}, None
+if os.path.lexists(path):
+    try:
+        seen = read()
+        doc = json.loads(seen.decode("utf-8"), object_pairs_hook=once)
+    except (OSError, ValueError) as e:
+        stop("cannot be read as JSON (%s)" % e)
+hooks = doc.get("hooks", {}) if isinstance(doc, dict) else None
+groups = hooks.get("PreToolUse", []) if isinstance(hooks, dict) else None
+if not isinstance(groups, list) or not all(isinstance(g, dict) and isinstance(g.get("hooks", []), list) for g in groups):
+    stop("does not have the form of a Codex hooks file")
+ours = {"matcher": "*", "hooks": [
+    {"type": "command", "timeout": 60,
+     "command": " ".join(shlex.quote(a) for a in (python, "-I", script, p, "--hook-event", "PreToolUse"))}
+    for p in sys.argv[5:]]}
+if action == "check":
+    sys.exit(0)
+if (action == "add") == (ours in groups):
+    print("unchanged")
+    sys.exit(0)
+if action == "add":
+    groups.append(ours)
+    hooks["PreToolUse"] = groups
+    doc["hooks"] = hooks
+    print("added")
+else:
+    moved = groups[-1] != ours
+    groups[:] = [g for g in groups if g != ours]
+    if not groups:
+        del hooks["PreToolUse"]
+    if not hooks:
+        del doc["hooks"]
+    print("removed, later hooks shifted" if moved else "removed")
+fd, new = tempfile.mkstemp(dir=os.path.dirname(real), prefix=".hooks.json.")
+try:
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(json.dumps(doc, indent=2, ensure_ascii=False) + "\n")
+    if os.path.exists(real):
+        shutil.copymode(real, new)
+    # A save by another program between this read and the replace below would still be lost.
+    # Codex has no lock to take for this file, so that small gap stays.
+    if read() != seen:
+        sys.exit("%s was changed by another program just now, and is left as that program wrote it; run the same command again" % path)
+    os.replace(new, real)
+except BaseException:
+    os.unlink(new)
+    raise
+'
+
+# codex_hooks ACTION FILE PYTHON HOOK_PYTHON: run that edit with PYTHON for our hook script, as
+# HOOK_PYTHON runs it.
+codex_hooks() {
+    # shellcheck disable=SC2086
+    "$3" -I -c "$CORE_HOOKS_PY" "$1" "$2" "$(tool_dir core-codex)/lib/bulletproof_core/adapters/codex_hook.py" "$4" $CORE_POLICIES
+}
+
+# Takes the files of WHEEL out of the folder lib beside it, with the bytecode Python made of them,
+# and each of their folders that is empty then. Any other file stays.
+# shellcheck disable=SC2016
+CORE_UNPACK_PY='
+import glob, os, sys, zipfile
+whl = sys.argv[1]
+lib = os.path.join(os.path.dirname(whl), "lib")
+dirs = {lib}
+for name in zipfile.ZipFile(whl).namelist():
+    path = os.path.join(lib, name)
+    folder, base = os.path.split(path)
+    cache = os.path.join(folder, "__pycache__")
+    found = [path] if os.path.isfile(path) else []
+    if base.endswith(".py"):
+        found += glob.glob(os.path.join(glob.escape(cache), glob.escape(base[:-2]) + "*.pyc"))
+    for f in found:
+        os.unlink(f)
+    dirs.add(cache)
+    while folder != lib:
+        dirs.add(folder)
+        folder = os.path.dirname(folder)
+for d in sorted(dirs, key=len, reverse=True):
+    if os.path.isdir(d) and not os.listdir(d):
+        os.rmdir(d)
+'
+
+# core_found PYTHON [-I]: the version of bulletproof-core a program run with that Python finds first (""
+# when none). Without -I, which hides the packages of pip install --user; from /, so that no
+# file of the current folder counts. With -I: the one that "PYTHON -I -m pip uninstall" takes out.
+core_found() {
+    (cd / && "$1" ${2:+"$2"} -c 'from importlib import metadata as m
+try: print(m.version("bulletproof-core"))
+except m.PackageNotFoundError: pass')
+}
+
+# core_env PYTHON: the folder that Python's pip installs into, which tells one environment from
+# another however its Python is named (bin/python, bin/python3); the name when it does not run.
+core_env() {
+    "$1" -I -c 'import os, sysconfig; print(os.path.realpath(sysconfig.get_path("purelib")))' 2>/dev/null || printf '%s\n' "$1"
+}
+
+# core_foreign ID: something in ID's folder when no install of this script is recorded there. A
+# run that stopped early leaves at most the wheel.
+core_foreign() {
+    case $(core_target "$1" 2) in found | added) return 0 ;; esac
+    cf_whl=$(tf "$1" install.wheel)
+    # shellcheck disable=SC2010
+    ls -A "$(tool_dir "$1")" 2>/dev/null | grep -vxF -e "${cf_whl##*/}" -e "${cf_whl##*/}.part" | head -n 1
+}
+
+# core_target ID N: line N of what the install of ID recorded ("" when nothing).
+core_target() { sed -n "${2}p" "$(tool_dir "$1")/target" 2>/dev/null || :; }
+
+# core_stop WHY: what a core entry needs is not there. A dry run says so and goes on.
+core_stop() {
+    [ "$DRY" = 1 ] || die "$1; nothing was changed"
+    warn "$1 (a real run stops here)"
+}
+core_python_ok() {
+    "$1" -I -c 'import sys; sys.exit(sys.version_info < (3, 9))' 2>/dev/null
+}
+
+# core_checks IDS: everything the core entries among IDS need, checked before any change.
+core_checks() {
+    for cc_id in $1; do
+        [ "$(tf "$cc_id" kind)" = core ] || continue
+        check_command curl "the core's wheel is downloaded from its release with curl"
+        [ -z "$(core_foreign "$cc_id")" ] ||
+            core_stop "$cc_id: $(tool_dir "$cc_id") holds files this script did not put there ($(core_foreign "$cc_id")): move that folder away and run this again"
+        if [ "$(tf "$cc_id" core_for)" = codex ]; then
+            check_command python3 "Codex runs the core's hook with python3"
+            cc_py=$(command -v python3) || continue
+            core_python_ok "$cc_py" || core_stop "$cc_id: $cc_py is not Python 3.9 or newer"
+            if [ ! -d "$CODEX_DIR" ]; then
+                core_stop "$cc_id: there is no Codex folder at $CODEX_DIR: start Codex once, or set CODEX_HOME to the folder yours uses"
+            else
+                codex_hooks check "$CODEX_DIR/hooks.json" "$cc_py" "$cc_py" || core_stop "$cc_id: Codex's hooks.json cannot be edited"
+            fi
+            continue
+        fi
+        cc_py=${BP_CORE_PYTHON:-}
+        case $cc_py in
+            /*) ;;
+            *)
+                core_stop "$cc_id goes into the Python that runs your program. Name it by its full path: BP_CORE_PYTHON=/path/to/venv/bin/python sh bulletproof-install.sh --add $cc_id"
+                continue ;;
+        esac
+        core_python_ok "$cc_py" || { core_stop "$cc_id: $cc_py does not run, or is not Python 3.9 or newer"; continue; }
+        "$cc_py" -I -m pip --version >/dev/null 2>&1 || core_stop "$cc_id: $cc_py has no pip"
+        cc_have=$(core_found "$cc_py")
+        [ -z "$cc_have" ] || [ "$cc_have" = "$(tf "$cc_id" version)" ] ||
+            core_stop "$cc_id: $cc_py already has bulletproof-core $cc_have, and this release installs $(tf "$cc_id" version)"
+    done
+}
+
+# install_core ID: the wheel is in the tool's folder and checked (fetch_script). Put it to use.
+install_core() {
+    ic_dir=$(tool_dir "$1")
+    ic_url=$(tf "$1" install.wheel)
+    ic_name=${ic_url##*/}
+    ic_whl=$ic_dir/$ic_name
+    if [ "$(tf "$1" core_for)" = codex ]; then
+        ic_file=$CODEX_DIR/hooks.json
+        if [ "$DRY" = 1 ]; then
+            printf '  would unpack it into %s/lib, back up %s if it is there, and add a PreToolUse group to it that runs: %s\n' "$ic_dir" "$ic_file" "$CORE_POLICIES"
+            return 0
+        fi
+        ic_py=$(command -v python3)
+        codex_backup "$1" "$ic_file"
+        if [ "$(core_target "$1" 1)" = "$ic_file" ]; then
+            # A run before this one stopped here, maybe with another python3 in its hooks.
+            ic_old=$(core_target "$1" 3)
+            [ "$ic_old" = "$ic_py" ] || [ ! -e "$ic_file" ] || codex_hooks remove "$ic_file" "$ic_py" "$ic_old" >/dev/null ||
+                die "$1: taking the hooks of an earlier run out of $ic_file failed"
+        fi
+        # Recorded before the first file is unpacked, so the folder is known as this script's.
+        printf '%s\n' "$ic_file" added "$ic_py" "$ic_name" >"$ic_dir/target"
+        "$ic_py" -I -m zipfile -e "$ic_whl" "$ic_dir/lib" || die "$1: unpacking $ic_whl failed"
+        ic_did=$(codex_hooks add "$ic_file" "$ic_py" "$ic_py") || die "$1: adding the hook to $ic_file failed"
+        say "  $1: hook $ic_did in $ic_file ($CORE_POLICIES)"
+        say "  $1: Codex does not run the hook yet. Three steps are yours:"
+        say "    1. In $CODEX_DIR/config.toml, under [features], set: unified_exec_tty = false"
+        say "       (with it on, commands typed into an open terminal reach no hook)"
+        say "    2. Start codex, open /hooks and trust the Bulletproof hooks. Codex skips a hook you have not trusted without a warning."
+        say "    3. In each project (macOS only for now): PYTHONPATH=$(show_cmd "$ic_dir/lib") $(show_cmd "$ic_py") -m bulletproof_core.adapters.codex check"
+        say "       Count on the hook only where this prints 'codex: protected'."
+        return 0
+    fi
+    ic_py=${BP_CORE_PYTHON:-}
+    if [ "$DRY" = 1 ]; then
+        printf '  would install it with pip into %s, and print the lines to add to your program\n' "${ic_py:-the Python BP_CORE_PYTHON names}"
+        return 0
+    fi
+    ic_ver=$(tf "$1" version)
+    if [ -n "$(core_found "$ic_py")" ]; then
+        # A package without a record of ours counts as the user's, and is kept on removal.
+        [ "$(core_target "$1" 1)" = "$ic_py" ] || printf '%s\n' "$ic_py" found "$ic_ver" "$ic_name" >"$ic_dir/target"
+        say "  $1: $ic_py already has bulletproof-core $ic_ver"
+    else
+        rm -f "$ic_dir/target"
+        run_in "$ic_dir" "$ic_py" -I -m pip install --disable-pip-version-check --quiet --no-index --no-deps "$ic_whl" ||
+            die "$1: installing the package into $ic_py failed"
+        [ "$(core_found "$ic_py")" = "$ic_ver" ] ||
+            die "$1: pip reported success, but $ic_py does not find bulletproof-core $ic_ver"
+        # Only now: after a pip that failed, a package found later is the user's own.
+        printf '%s\n' "$ic_py" added "$ic_ver" "$ic_name" >"$ic_dir/target"
+    fi
+    say "  $1: the package is there, and your program does not use it yet. This script does not change your program. Add, with your own tools' names:"
+    if [ "$(tf "$1" core_for)" = langgraph ]; then
+        say '    from bulletproof_core.adapters.langgraph import BulletproofMiddleware'
+        say '    guard = BulletproofMiddleware(["destructive_action_guard"], {"your_shell_tool": "shell"})'
+        say '    agent = create_agent(model, tools, middleware=[guard])  # after any other middleware'
+    else
+        say '    from bulletproof_core.adapters.openai_agents import protect'
+        say '    agent = protect(agent, ["destructive_action_guard"], category_map={"your_shell_tool": "shell"})'
+        say '    # on the finished agent, and again after each change to it'
+    fi
+    say "    A tool you do not list is not checked by the shell and file policies. If its argument is not called 'command', name it with input_map."
+}
+
+# codex_backup ID FILE: a copy of Codex's hooks.json, when there is one, before it is edited.
+codex_backup() {
+    cb_dir=$BP_HOME/backups/$1-$(date -u +%Y%m%dT%H%M%SZ)
+    [ -e "$2" ] || return 0
+    make_backup_dir "$cb_dir"
+    (umask 077 && cp "$2" "$cb_dir/hooks.json") || die "$1: backing up $2 failed; it was not changed"
+    say "  $1: $2 backed up to $cb_dir/hooks.json"
+}
+
+# remove_core ID: take out what its install put in, and nothing else.
+remove_core() {
+    rc_dir=$(tool_dir "$1")
+    rc_target=$(core_target "$1" 1)
+    rc_how=$(core_target "$1" 2)
+    rc_ver=$(core_target "$1" 3) # for Codex: the Python in the hooks
+    rc_whl=$(core_target "$1" 4)
+    [ -n "$rc_target" ] && [ -n "$rc_ver" ] && [ -n "$rc_whl" ] ||
+        die "$1: $rc_dir/target, which records what its install changed, is missing or not complete; nothing was changed"
+    rc_codex=0
+    [ "$(tf "$1" core_for)" != codex ] || rc_codex=1
+    if [ "$rc_codex" = 1 ]; then
+        say "Removing $1: its hooks in $rc_target, and $rc_dir"
+        check_command python3 "Codex's hooks.json is edited with python3"
+        rc_py=$(command -v python3) || rc_py=python3
+        [ ! -e "$rc_target" ] || codex_hooks check "$rc_target" "$rc_py" "$rc_ver" || core_stop "$1: $rc_target cannot be edited"
+    else
+        say "Removing $1: the package in $rc_target if this script added it, and $rc_dir"
+        say "  Take its lines out of your program first: the import fails once the package is gone."
+    fi
+    confirm "Remove $1?"
+    if [ "$DRY" = 1 ]; then
+        say "Dry run: nothing was changed."
+        return 0
+    fi
+    if [ "$rc_codex" = 1 ] && [ -e "$rc_target" ]; then
+        codex_backup "$1" "$rc_target"
+        rc_did=$(codex_hooks remove "$rc_target" "$rc_py" "$rc_ver") || die "$1: taking the hooks out of $rc_target failed"
+        say "  $1: hooks $rc_did in $rc_target"
+        case $rc_did in *shifted) say "  $1: hooks of yours after them moved up. Codex keys trust by a hook's place: open /hooks in codex and trust them again, or it skips them." ;; esac
+        ! grep -qF "$rc_dir/lib/" "$rc_target" ||
+            warn "$1: a hook you wrote or changed in $rc_target still runs a script in $rc_dir/lib, which goes now. Take that hook out: Codex lets a command through when its hook fails"
+    elif [ "$rc_codex" = 0 ] && [ "$rc_how" = added ]; then
+        rc_other=
+        rc_env=$(core_env "$rc_target")
+        for rc_o in $ALL_IDS; do
+            [ "$(tf "$rc_o" kind)" = core ] && [ "$(tf "$rc_o" core_for)" != codex ] || continue
+            if [ "$rc_o" != "$1" ] && is_installed "$rc_o" && [ "$(core_env "$(core_target "$rc_o" 1)")" = "$rc_env" ]; then
+                rc_other=$rc_o
+            fi
+        done
+        if [ -n "$rc_other" ]; then
+            rc_o=$(core_target "$rc_other" 1)
+            rc_w=$(core_target "$rc_other" 4)
+            printf '%s\n' "$rc_o" added "$rc_ver" "$rc_w" >"$(tool_dir "$rc_other")/target"
+            say "  $1: kept the package in $rc_target: $rc_other uses it"
+        elif [ ! -x "$rc_target" ]; then
+            say "  $1: $rc_target is gone, and the package with it"
+        elif [ "$(core_found "$rc_target" -I)" != "$rc_ver" ]; then
+            say "  $1: $rc_target no longer has the version this script added ($rc_ver); left as it is"
+        else
+            run_in "$rc_dir" "$rc_target" -I -m pip uninstall --disable-pip-version-check --quiet --yes bulletproof-core ||
+                die "$1: taking the package out of $rc_target failed"
+        fi
+    elif [ "$rc_codex" = 0 ]; then
+        say "  $1: kept the package in $rc_target: it was there before"
+    fi
+    state_del "$1"
+    # Only what this script put there, then the folder when nothing else is in it.
+    [ "$rc_codex" = 0 ] || "$rc_py" -I -c "$CORE_UNPACK_PY" "$rc_dir/$rc_whl" || warn "$1: not every file in $rc_dir/lib could be removed"
+    rm -f "$rc_dir/$rc_whl" "$rc_dir/target"
+    rmdir "$rc_dir" 2>/dev/null ||
+        say "  $1: kept $rc_dir: it holds files this script did not put there. Move it away before you add $1 again."
+    say "Removed $1."
+}
+
 # repair_tool ID: --add of a tool that is already installed. For a tool it does not see, the
 # dashboard shows one line, "--add ID", and it cannot tell a tool that was never installed from
 # one it no longer sees: after a down -v of the stack, Code Hardener's pairing key went with the
@@ -2407,6 +2752,10 @@ install_tools() {
 # nothing is changed.
 repair_tool() {
     rp_id=$1
+    if [ "$(tf "$rp_id" kind)" = core ]; then
+        say "$rp_id is already installed (in $(core_target "$rp_id" 1)); nothing to add."
+        return 0
+    fi
     rp_self=$(tf "$rp_id" self_detected)
     rp_dash=0
     is_installed dashboard && rp_dash=1
@@ -2482,14 +2831,14 @@ repair_tool() {
 
 # not_installed_ids [ASSUMED]: the tools the dashboard shows as "Not installed", comma-separated:
 # every tool the user could have picked (status available) that is not present (nor in ASSUMED,
-# the ones about to be installed), except a stack and a tool the dashboard detects on its own
-# (catalog "self_detected"). A coming-soon tool was never left out: nobody could pick it, and
+# the ones about to be installed), except a stack, a core entry (the dashboard has no light for
+# it) and a tool the dashboard detects on its own (catalog "self_detected"). A coming-soon tool was never left out: nobody could pick it, and
 # the stack may run it anyway, so naming it would grey a container that runs.
 not_installed_ids() {
     ni_out=
     for ni_id in $ALL_IDS; do
         [ "$(tf "$ni_id" status)" = available ] || continue
-        [ "$(tf "$ni_id" kind)" != stack ] || continue
+        case $(tf "$ni_id" kind) in stack | core) continue ;; esac
         [ -z "$(tf "$ni_id" self_detected)" ] || continue
         is_present "$ni_id" && continue
         in_list "$ni_id" "${1-}" && continue
@@ -2697,6 +3046,10 @@ remove_tool() {
     done
     [ -z "$rm_users" ] || die "$rm_id is needed by$rm_users: remove$rm_users first; nothing was changed"
     rm_kind=$(tf "$rm_id" kind)
+    if [ "$rm_kind" = core ]; then
+        remove_core "$rm_id"
+        return 0
+    fi
     rm_bdir=$BP_HOME/backups/$rm_id-$(date -u +%Y%m%dT%H%M%SZ)
     if [ "$PURGE" = 1 ]; then
         say "Removing $rm_id and deleting its data, after a backup"
@@ -2919,6 +3272,10 @@ picker() {
             a | A)
                 pk_sel=
                 for pk_id in $ALL_IDS; do
+                    if [ "$(tf "$pk_id" kind)" = core ]; then
+                        [ "$(tf "$pk_id" status)" = coming-soon ] || pk_msg="The core entries change another tool's setup, so 'a' leaves them out: tick them by number."
+                        continue
+                    fi
                     [ "$(tf "$pk_id" status)" = available ] && ! is_present "$pk_id" && pk_sel="$pk_sel $pk_id"
                 done
                 ;;
@@ -3026,10 +3383,16 @@ case $ACTION in
                     fi
                     ;;
                 all)
-                    TOOLS=
+                    TOOLS='' BY_NAME=
                     for p_id in $ALL_IDS; do
-                        [ "$(tf "$p_id" status)" = available ] && TOOLS="$TOOLS $p_id"
+                        [ "$(tf "$p_id" status)" = available ] || continue
+                        if [ "$(tf "$p_id" kind)" = core ]; then
+                            BY_NAME="$BY_NAME $p_id"
+                        else
+                            TOOLS="$TOOLS $p_id"
+                        fi
                     done
+                    [ -z "$BY_NAME" ] || say "Not in 'all', since they change another tool's setup (add them by name):$BY_NAME"
                     BLOCKED=$(blocked "$ALL_IDS")
                     [ -z "$BLOCKED" ] || say "Not installable yet, so not in 'all': ${BLOCKED% } (--list says why)"
                     ;;

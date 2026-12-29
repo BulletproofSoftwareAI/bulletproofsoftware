@@ -126,7 +126,7 @@ def test_a_decision_is_listed_once_and_a_waiting_request_too():
                       "0" * 64)
     out = feed(line(audit.APPROVAL_APPROVE, 90, RID), [request])
     assert texts(out) == [
-        ("Approvals", "Waits for your answer: send_email: To: a customer"),
+        ("Approvals", "Waits for your answer: An agent wants to use send_email"),
         ("Approvals", "Approval granted: request ab12cd34")]
 
 
@@ -249,7 +249,7 @@ class Page:
 
     def section(self, path: str) -> str:
         text = self.client.get(path).text
-        return re.search(r'<section class="panel [^"]*"(?: id="activity")? data-panel="activity".*?'
+        return re.search(r'<section class="panel[^"]*"[^>]* data-panel="activity".*?'
                          r"</section>", text, re.S).group(0)
 
 
@@ -258,8 +258,8 @@ def page(tmp_path, secrets_dir):
     return Page(tmp_path, secrets_dir)
 
 
-def test_the_system_view_lists_records_of_every_source(page):
-    part = page.section("/system")
+def test_the_activity_page_lists_records_of_every_source(page):
+    part = page.section("/activity")
     said = htmllib.unescape(re.sub(r"<[^>]+>", " ", part))
     for text in ("Signed in", "Finished: Take <b>payments</b>", "Decision recorded: Decision 6",
                  "Scan of atlas-api: "):
@@ -272,11 +272,9 @@ def test_the_system_view_lists_records_of_every_source(page):
     assert "Preview" not in part
 
 
-def test_the_overview_shows_the_newest_and_opens_the_rest(page):
-    part = page.section("/")
-    assert part.count("<li>") == activity.MAX_SHORT and "Signed in" in part
-    assert 'href="/system#activity"' in part and "Event router, Compliance" in part
-    assert page.client.get("/system").text.count('id="activity"') == 1
+def test_the_old_address_of_the_feed_leads_to_it(page):
+    system = page.client.get("/system").text
+    assert system.count('id="activity"') == 1 and '<a href="/activity">' in system
 
 
 def test_a_new_install_says_nothing_is_recorded(tmp_path, secrets_dir):
@@ -285,5 +283,4 @@ def test_a_new_install_says_nothing_is_recorded(tmp_path, secrets_dir):
                               start_collector=False, project=ProjectCache(),
                               gate=open_gate(tmp_path), hasher=cheap_hasher())
     client = signed_in(app, clock)
-    assert "Nothing is recorded yet." in client.get("/system").text
-    assert '<span class="word" data-state="none">Nothing yet</span>' in client.get("/").text
+    assert "Nothing is recorded yet." in client.get("/activity").text
