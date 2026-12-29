@@ -11,14 +11,32 @@
 {% extends "base.html" %}
 {% block main %}
 {% if absent %}
-<section class="panel view" data-view="{{ current }}">
+<section class="panel" data-view="{{ current }}">
 <header><span class="dot" data-state="{{ absent.dot }}" aria-hidden="true"></span><h2>{{ title }}</h2></header>
 <div class="live" data-state="{{ absent.dot }}"><p><span class="word" data-state="{{ absent.dot }}">{{ absent.word }}</span></p><p><span class="add">{{ absent.add.lead }} <code>{{ absent.add.command }}</code></span></p></div>
 </section>
 {% else %}
-<section class="panel view framed" data-view="{{ current }}">
-<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>{{ title }}</h2><a class="open" href="{{ src }}" target="_blank" rel="noopener">Open in its own tab</a></header>
+{# What this app itself knows of the component: folded while all is well, open when it is not. #}
+{% set light = lights|selectattr("name", "equalto", service[1])|first if service else none %}
+{% macro component() %}
+<section class="framed" data-view="{{ current }}">
+<p class="onward"><a class="open" href="{{ src }}" target="_blank" rel="noopener">Open in its own tab</a></p>
 <iframe class="component" src="{{ src }}" title="{{ title }}" referrerpolicy="same-origin"></iframe>
 </section>
+{% endmacro %}
+{% if mem %}
+{# Memory: this app's own reading of it. The dashboard brings its own menu, so it is folded. #}
+{% include "memory.html" %}
+<details class="fold below"><summary>Browse and search every memory</summary>
+{{ component() }}
+</details>
+{% else %}
+{% if service %}
+<details class="fold"{% if light.state != "green" %} open{% endif %}><summary><span class="dot" data-state="{{ light.state }}" aria-hidden="true"></span>Its service: {{ light.word|lower }}</summary>
+{% include "service_panel.html" %}
+</details>
+{% endif %}
+{{ component() }}
+{% endif %}
 {% endif %}
 {% endblock %}

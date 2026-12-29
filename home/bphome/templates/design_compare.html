@@ -1,5 +1,7 @@
 {# Two versions of a design: the images that differ, then the text. #}
 {% extends "base.html" %}
+{% set heading = doc.title %}
+{% block job %}Project folder /work/{{ doc.folder }}{% endblock %}
 {% block main %}
 {% set at = "compare" %}
 {% include "design_head.html" %}

@@ -36,7 +36,6 @@ from .project import age, iso_seconds
 from .projectstatus import CLOCKS_S, approval_events
 
 MAX_ROWS = 50
-MAX_SHORT = 7
 MAX_LINES = 2000  # of the audit log, the newest
 MAX_TEXT = 220
 DASHBOARD, APPROVALS, PROJECT = "Dashboard", "Approvals", "Project"
@@ -144,7 +143,7 @@ def request_rows(waiting) -> list[dict]:
         at = iso_seconds(r.created)
         if at is not None:
             out.append({"at": at, "source": APPROVALS,
-                        "text": f"Waits for your answer: {r.tool}: {r.summary}"})
+                        "text": f"Waits for your answer: {r.plain}"})
     return out
 
 

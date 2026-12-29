@@ -3,8 +3,8 @@
 <script type="module" src="/static/terminal.js"></script>
 {% endblock %}
 {% block main %}
-<section class="panel terminal" data-view="/terminal">
-<header><h2>Terminal</h2><span class="sub" id="terminal-title"></span></header>
+<section class="panel terminal" data-view="/terminal" aria-label="Terminal">
+<header><i class="lights3" aria-hidden="true"></i><span class="sub" id="terminal-title"></span></header>
 <div class="screen" id="terminal-screen"></div>
 <p class="closed" id="terminal-closed" hidden>The terminal is not connected. <button type="button" class="action" id="terminal-reconnect">Reconnect</button></p>
 </section>

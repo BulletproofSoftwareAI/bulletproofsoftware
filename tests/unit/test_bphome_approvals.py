@@ -117,13 +117,12 @@ def test_pending_request_listed(box, dirs, site):
     assert [r.id for r in listed] == [RID]
     assert listed[0].request_sha256 == hashlib.sha256(data).hexdigest()
     assert listed[0].summary == "Gmail send to a@example.com: Quarterly report"
-    # On the overview's "Needs you" panel and on the approvals view, with Approve and Deny
-    # only on the view.
+    # The overview counts it; the approvals view lists it, with Approve and Deny.
     client = site[0]
     overview = client.get("/").text
-    panel = re.search(r'data-panel="needs-you">(.*?)</section>', overview, re.S).group(1)
-    assert f'<li data-id="{RID}">' in panel and "Quarterly report" in panel
-    assert "<form" not in panel and '<div class="empty" data-approvals-none hidden>' in panel
+    row = re.search(r'<a class="tool" href="/approvals".*?</a>', overview, re.S).group(0)
+    assert 'data-led="hold"' in row and "<b>1</b><span>waiting on you</span>" in row
+    assert "Quarterly report" not in overview and "decide" not in overview
     view = client.get("/approvals").text
     assert f'<li data-id="{RID}">' in view
     assert f'<input type="hidden" name="id" value="{RID}">' in view
@@ -562,3 +561,226 @@ def test_the_volume_is_written_by_the_home_app_only():
     assert 'DECISIONS_DIR = "/data/approvals/decisions"' in source
     assert 'REQUESTS_DIR = "/data/approvals/requests"' in source
     assert "environ" not in source
+
+
+# --- the Decided list ------------------------------------------------------------------------
+
+
+def decided_of(page: str) -> list[tuple[str, str]]:
+    part = re.search(r'<section class="panel view c5" data-panel="decided">.*?</section>', page,
+                     re.S).group(0)
+    return re.findall(r'<li data-outcome="([a-z]+)">(.*?)</li>', part, re.S)
+
+
+def test_the_page_lists_what_was_decided_and_what_expired_newest_first(site, dirs):
+    client, clock, _, _ = site
+    requests, _ = dirs
+    put_request(requests, "1" * 32, tool="Bash", summary="git push origin main",
+                created=NOW - 900, expires=NOW - 600)
+    assert [o for o, _ in decided_of(client.get("/approvals").text)] == ["expired"]
+    put_request(requests)
+    post_decision(client, RID, "approve")
+    clock.t += 60
+    put_request(requests, OTHER, summary="Mail <b>two</b>")
+    post_decision(client, OTHER, "deny")
+    rows = decided_of(client.get("/approvals").text)
+    assert [o for o, _ in rows] == ["deny", "approve", "expired"]
+    assert "Denied" in rows[0][1] and "Mail &lt;b&gt;two&lt;/b&gt;" in rows[0][1]
+    assert "An agent wants to send an email with Gmail" in rows[1][1] and "Approved" in rows[1][1]
+    assert "Expired" in rows[2][1] and "git push origin main" in rows[2][1]
+    assert iso(NOW + 60)[:10] in rows[0][1] and iso(NOW + 60)[11:16] in rows[0][1]
+    assert not any("<form" in body or "<b>two" in body for _, body in rows)
+
+
+def test_nothing_decided_says_so(site):
+    assert "Nothing decided yet" in site[0].get("/approvals").text
+
+
+def test_a_waiting_request_is_not_in_the_decided_list(box, dirs):
+    a, _ = box
+    put_request(dirs[0])
+    assert a.decided() == ([], True)
+
+
+def test_a_request_rewritten_after_its_decision_does_not_lend_it_its_words(box, dirs):
+    a, _ = box
+    requests, _ = dirs
+    put_request(requests)
+    a.decide(RID, True, ADMIN)
+    put_request(requests, summary="something harmless")
+    [row], _ = a.decided()
+    assert (row.outcome, row.summary) == ("approve", "") and "changed" in row.plain
+    (requests / f"{RID}.json").unlink()
+    [row], _ = a.decided()
+    assert (row.outcome, row.summary) == ("approve", "") and "no longer" in row.plain
+
+
+@pytest.mark.parametrize("result, outcome", [
+    (None, "expired"), ({"outcome": "expired", "winner": "none"}, "expired"),
+    ({"outcome": "approved", "winner": "telegram"}, "elsewhere"),
+    ({"outcome": "denied", "winner": "web"}, "elsewhere"), ([1], "elsewhere"),
+    (b"\xff not json", "elsewhere")])
+def test_a_request_answered_by_another_approver_is_not_called_expired(box, dirs, result, outcome):
+    """The hook can take another approver's answer; it leaves no decision here, only the
+    hook's own <id>.result.json, which the workspace writes: enough not to say "expired",
+    never enough to say who approved."""
+    a, _ = box
+    requests, _ = dirs
+    put_request(requests, expires=NOW - 10)
+    if result is not None:
+        (requests / f"{RID}.result.json").write_bytes(
+            result if isinstance(result, bytes) else json.dumps(result).encode())
+    assert [r.outcome for r in a.decided()[0]] == [outcome]
+
+
+def test_a_request_answered_elsewhere_before_it_lapsed_is_listed(box, dirs):
+    a, _ = box
+    requests, _ = dirs
+    put_request(requests)
+    (requests / f"{RID}.result.json").write_text(json.dumps(
+        {"outcome": "approved", "winner": "telegram", "finished": iso(NOW - 2)}))
+    [row], _ = a.decided()
+    assert (row.outcome, row.at) == ("elsewhere", NOW - 2)
+
+
+def test_the_decided_list_is_bounded_and_forged_requests_do_not_push_decisions_off(
+        box, dirs, monkeypatch):
+    a, clock = box
+    requests, _ = dirs
+    for i in range(3):
+        put_request(requests, f"{i:032x}")
+        a.decide(f"{i:032x}", True, ADMIN)
+    for i in range(3, 40):
+        put_request(requests, f"{i:032x}", expires=NOW - 1)
+    rows, whole = a.decided()
+    assert whole and [r.outcome for r in rows].count("approve") == 3
+    assert [r.outcome for r in rows].count("expired") == approvals.MAX_LAPSED
+    monkeypatch.setattr(approvals, "MAX_SCANNED", 5)
+    assert a.decided()[1] is False
+
+
+def test_the_decided_list_reads_only_well_formed_decisions_and_regular_files(box, dirs):
+    a, _ = box
+    requests, decisions = dirs
+    requests.mkdir(parents=True)
+    for i, text in enumerate(("{}", "not json", "[1]", json.dumps(
+            {"id": "3" * 32, "decision": "maybe", "decided": iso(NOW)}), "[" * 4000)):
+        (decisions / (str(i) * 32 + ".json")).write_text(text)
+    (decisions / f"prd-{RID}.json").write_text("{}")
+    os.mkfifo(requests / ("a" * 32 + ".json"))
+    os.symlink("/etc/hosts", requests / ("b" * 32 + ".json"))
+    assert a.decided() == ([], True)
+    assert Approvals("/nonexistent/r", "/nonexistent/d", clock=Clock(NOW)).decided() == ([], True)
+
+
+def test_a_long_request_is_shortened_in_the_decided_list(box, dirs):
+    a, _ = box
+    put_request(dirs[0], summary="word " * 300)
+    a.decide(RID, False, ADMIN)
+    [row], _ = a.decided()
+    assert len(row.summary) <= approvals.DECIDED_CHARS and row.summary.endswith("\u2026")
+
+
+@pytest.mark.parametrize("decide", [True, False])
+def test_a_decided_request_of_several_lines_does_not_read_as_one_command(site, dirs, decide):
+    client, clock, _, _ = site
+    put_request(dirs[0], tool="Bash", summary="echo ONE\r\n\n  echo <b>TWO</b>\u2028echo 3\n")
+    if decide:
+        post_decision(client, RID, "approve")
+    else:
+        clock.t += 400
+    [(_, body)] = decided_of(client.get("/approvals").text)
+    assert ('<p class="asked">echo ONE\\r \u21b5  \u21b5   echo &lt;b&gt;TWO&lt;/b&gt;\\u2028echo 3</p>'
+            in body)
+
+
+@pytest.mark.parametrize("spoil", [
+    lambda f: f.unlink(), lambda f: f.write_bytes(f.read_bytes() + b" "),
+    lambda f: f.write_bytes(f.read_bytes() + b" " * approvals.MAX_REQUEST_BYTES),
+    lambda f: f.write_bytes(b"not json")], ids=["gone", "changed", "too large", "unreadable"])
+def test_one_line_says_that_the_decided_text_cannot_be_shown(box, dirs, spoil):
+    a, _ = box
+    put_request(dirs[0])
+    a.decide(RID, True, ADMIN)
+    spoil(dirs[0] / f"{RID}.json")
+    [row], _ = a.decided()
+    assert (row.plain, row.summary) == (
+        "The request's text is no longer there or has changed since the decision", "")
+
+
+@pytest.mark.parametrize("left", [0, 100])
+def test_a_scan_that_runs_out_of_bytes_says_the_list_may_be_incomplete(
+        site, box, dirs, monkeypatch, left):
+    """Also when a few bytes are left, but not enough for the next file."""
+    a, _ = box
+    requests, _ = dirs
+    put_request(requests, expires=NOW - 1)
+    os.utime(requests / f"{RID}.json", (1, 1))   # the oldest file
+    newer = [len(put_request(requests, f"{i:032x}")) for i in range(3)]
+    monkeypatch.setattr(approvals, "MAX_REQUEST_BYTES", max(newer))
+    monkeypatch.setattr(approvals, "MAX_LISTING_BYTES", sum(newer) + left)
+    assert a.decided() == ([], False)
+    assert "some may be missing here" in site[0].get("/approvals").text
+    monkeypatch.setattr(approvals, "MAX_LISTING_BYTES", 10 * sum(newer))
+    rows, whole = a.decided()
+    assert [r.id for r in rows] == [RID] and whole
+
+
+def test_a_full_decided_list_is_not_an_incomplete_scan(box, dirs):
+    a, _ = box
+    for i in range(approvals.MAX_DECIDED + 2):
+        put_request(dirs[0], f"{i:032x}")
+        a.decide(f"{i:032x}", True, ADMIN)
+    for i in range(20, 20 + approvals.MAX_LAPSED + 2):
+        put_request(dirs[0], f"{i:032x}", expires=NOW - 1)
+    rows, whole = a.decided()
+    assert len(rows) == approvals.MAX_DECIDED + approvals.MAX_LAPSED and whole
+
+
+def test_a_request_that_lapses_while_the_page_is_made_stands_in_one_list(site, dirs, monkeypatch):
+    client, clock, _, _ = site
+    put_request(dirs[0])
+    pending = Approvals.pending
+
+    def then_it_lapses(self):
+        found = pending(self)
+        clock.t = NOW + 301
+        return found
+
+    monkeypatch.setattr(Approvals, "pending", then_it_lapses)
+    page = client.get("/approvals").text
+    assert f'<li data-id="{RID}">' in page and decided_of(page) == []
+    page = client.get("/approvals").text
+    assert f'<li data-id="{RID}">' not in page
+    assert [o for o, _ in decided_of(page)] == ["expired"]
+
+
+def test_the_spaces_of_a_decided_command_stay_as_they_were(box, dirs):
+    """Two spaces in a file's name are another file. What draws nothing is shown as its code."""
+    a, _ = box
+    put_request(dirs[0], tool="Bash", summary='cat "July  report.txt"\tx\u200b\nrm  -r  "a  b"')
+    a.decide(RID, True, ADMIN)
+    [row], _ = a.decided()
+    assert row.summary == 'cat "July  report.txt"\tx\\u200b \u21b5 rm  -r  "a  b"'
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["requests", "decisions"])
+@pytest.mark.parametrize("how", ["not a directory", "no permission"])
+def test_a_directory_that_cannot_be_opened_is_an_incomplete_scan(site, box, dirs, which, how):
+    """One that does not exist holds nothing (the workspace has not written one yet)."""
+    a, _ = box
+    there = dirs[which]
+    if there.exists():
+        there.rmdir()
+    assert a.decided() == ([], True)
+    if how == "no permission":
+        if os.geteuid() == 0:
+            pytest.skip("root opens every directory")
+        there.mkdir(parents=True, mode=0)
+    else:
+        there.write_text("")
+    try:
+        assert a.decided() == ([], False)
+        assert "some may be missing here" in site[0].get("/approvals").text
+    finally:
+        there.chmod(0o700)

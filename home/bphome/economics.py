@@ -53,14 +53,17 @@ STALE_FIX = ("The cost events have not been refreshed. Run docker compose logs b
              "docker compose restart bphome")
 VALUE = "Estimated value"
 VALUE_NOTE = "API-equivalent value, not a bill"
-BASIS = ("Dollar figures are estimates: the API-equivalent value of the tokens, not a bill. On a "
-         "subscription you do not pay per token. Each event carries its own value, its tokens "
-         "times the price list of the tool that sent it. This page only adds them up. The value "
-         "includes cache reads, which the token figures leave out. It runs low: cache "
-         "writes are priced as plain input, and each event is rounded down to a whole cent. "
-         "Only Claude Code in the dashboard's Terminal is counted, not Claude Code elsewhere. "
-         "Use recorded while event-router is down never reaches this page, also not after it is "
-         "back.")
+COUNTED = "Only Claude Code in the dashboard's Terminal is counted, not Claude Code elsewhere."
+# How the figures come about; the page keeps it folded under its one line (tools.py).
+BASIS = (
+    "Dollar figures are the API-equivalent value of the tokens. On a subscription you do not pay "
+    "per token.",
+    "Each event carries its own value: its tokens times the price list of the tool that sent it. "
+    "This page only adds them up.",
+    "The value includes cache reads, which the token figures leave out.",
+    "It runs low: cache writes are priced as plain input, and each event is rounded down to a "
+    "whole cent.",
+    "Use recorded while event-router is down never reaches this page, also not after it is back.")
 SERVICE = "agent-economics"
 ROUTER = "event-router"  # it passes each event on once; agent-economics does not send it again
 REPORTER = "workspace"  # the light of the container bp-usage-report runs in

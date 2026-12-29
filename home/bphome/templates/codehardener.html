@@ -7,7 +7,6 @@
 {% extends "base.html" %}
 {% block main %}
 {% if message %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
-<p class="lead">Findings across every project, from Code hardener.</p>
 <div class="grid">
 <section class="panel c12" data-panel="ch-summary" data-state="{{ ch.state }}" aria-labelledby="ch-summary-title">
 <header><span class="dot" data-state="{{ ch.dot }}" aria-hidden="true"></span><h2 id="ch-summary-title">Summary</h2></header>

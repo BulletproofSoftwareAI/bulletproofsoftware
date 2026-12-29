@@ -54,6 +54,16 @@ MAX_SCANNED = 2000
 # make each listing (every page load, every STREAM_POLL_S per open stream) read much.
 MAX_LISTING_BYTES = 4 * 1024 * 1024
 SUMMARY_CHARS = 2000
+# The Decided list: the newest decisions made here, and beside them the newest requests that
+# ended without one. Each has its own limit: the workspace writes the second kind and could
+# otherwise push the decisions off the list.
+MAX_DECIDED = 10
+MAX_LAPSED = 5
+MAX_DECISION_BYTES = 4096
+DECIDED_CHARS = 200
+TEXT_GONE = "The request's text is no longer there or has changed since the decision"
+_MCP = re.compile(r"mcp__(.+?)__(.+)")
+_SENDS = re.compile(r"(?:^|_)send(?:_|$)")
 _ID = re.compile(r"[0-9a-f]{32}")
 _SHA = re.compile(r"[0-9a-f]{64}")
 _BY = re.compile(r"[A-Za-z0-9_-]{22}")  # an admin id (store.py)
@@ -86,6 +96,44 @@ class Request:
     summary: str
     requester: str
     request_sha256: str   # of the request file's bytes as read, what a decision binds to
+    raw: str = ""         # the request file's whole text (as_shown), what is decided
+    altered: bool = False  # the summary above is not, character for character, the file's
+    marked: str = ""      # the summary with its line breaks as a visible mark (Decided)
+
+    @property
+    def plain(self) -> str:
+        return in_words(self.tool)
+
+    @property
+    def until(self) -> str:
+        """When it lapses, as the page writes times (pending reads only _ISO)."""
+        return f"{self.expires[:10]} {self.expires[11:19]} UTC"
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """One line of the Decided list. "approve" and "deny" are decisions this app wrote;
+    "expired" is a request past its time without one; "elsewhere" is a request the hook
+    finished without a decision from here (another approver can answer it too)."""
+    id: str
+    outcome: str
+    at: float | None
+    plain: str
+    summary: str = ""
+
+    @property
+    def word(self) -> str:
+        return {"approve": "Approved", "deny": "Denied", "expired": "Expired",
+                "elsewhere": "Not decided here"}[self.outcome]
+
+    @property
+    def when(self) -> str:
+        return "" if self.at is None else \
+            time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(self.at))
+
+
+def shortened(text: str) -> str:
+    return text if len(text) <= DECIDED_CHARS else text[:DECIDED_CHARS - 1].rstrip() + "\u2026"
 
 
 def valid_id(text: object) -> bool:
@@ -106,6 +154,15 @@ def _text(value: object, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join("".join(c if c.isprintable() else " " for c in value).split())[:limit]
+
+
+def _marked(value: object) -> str:
+    """The text as it is, with a mark for each line break in it: the Decided list has no
+    complete request beside the words, so two commands must not read as one, nor two spaces
+    in a file's name as one space."""
+    if not isinstance(value, str):
+        return ""
+    return as_shown(value.strip(" \t\n")).replace("\n", " \u21b5 ")
 
 
 def _read_regular(dir_fd: int, name: str, limit: int) -> bytes | None:
@@ -135,9 +192,82 @@ def _open_dir(path: str) -> int | None:
     return fd
 
 
-def _parse(rid: str, data: bytes, now: float) -> Request | None:
+def _absent(path: str) -> bool:
     try:
-        doc = json.loads(data.decode("utf-8"))
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
+
+
+# Drawn as nothing or as a blank, though isprintable() accepts them. Names in Japanese, emoji,
+# Mongolian and Braille text need some of them, so one variation selector may follow a character
+# that takes it, and an empty Braille cell may stand beside a Braille letter.
+_BLANK = re.compile(
+    "[\u034f\u115f\u1160\u17b4\u17b5\u3164\uffa0]"
+    "|(?<![\u1820-\u18aa])[\u180b-\u180f]"
+    "|(?<![\xa9\xae\u203c\u2049\u2122\u2139\u2190-\u27ff\u2900-\u2bff\u3030\u303d\u3297\u3299"
+    "\u3400-\u9fff\uf900-\ufaff\U0001f000-\U0001faff\U00020000-\U0003ffff])[\ufe00-\ufe0f](?!\u20e3)"
+    "|(?<![\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff])[\U000e0100-\U000e01ef]"
+    "|(?<![\u2801-\u28ff])\u2800(?![\u2801-\u28ff])")
+
+
+def as_shown(data: str) -> str:
+    """The file's text, complete. A character that draws nothing or turns the reading
+    direction is written as its JSON escape, so nothing in a request can hide or reorder what
+    the page shows."""
+    data = _BLANK.sub(lambda m: json.dumps(m[0])[1:-1], data)
+    return "".join(c if c.isprintable() or c in "\n\t" else
+                   json.dumps(c)[1:-1] if ord(c) != 0x7f else "\\u007f" for c in data)
+
+
+def in_words(tool: str) -> str:
+    """What the agent wants to do, as one sentence made from the tool's name alone. It never
+    names a recipient or quotes the content: the summary is flat text in which a message's body
+    can hold a false "to=", so those are read in the request itself, shown beside it."""
+    if tool == "Bash":
+        return "An agent wants to run a command"
+    found = _MCP.fullmatch(tool)
+    if not found:
+        return f"An agent wants to use {tool}" if tool else "An agent asks for an approval"
+    service = found[1].removeprefix("claude_ai_").replace("_", " ").strip()
+    action = found[2].casefold()
+    if _SENDS.search(action) and ("mail" in action or "mail" in service.casefold()):
+        return f"An agent wants to send an email with {service}"
+    return f"An agent wants to use {service}: {found[2].replace('_', ' ').strip()}"
+
+
+def _json(data: bytes | None) -> dict:
+    """A small file's JSON object; empty for anything else."""
+    try:
+        doc = json.loads(data.decode("utf-8")) if data is not None else None
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        doc = None
+    return doc if isinstance(doc, dict) else {}
+
+
+def _newest(dir_fd: int) -> tuple[list[str], bool]:
+    """The names of the open directory, last written first, and whether all were looked at."""
+    found, whole = [], True
+    with os.scandir(dir_fd) as entries:
+        for n, entry in enumerate(entries):
+            if n >= MAX_SCANNED:
+                whole = False
+                break
+            try:
+                found.append((entry.stat(follow_symlinks=False).st_mtime_ns, entry.name))
+            except OSError:
+                continue
+    return [name for _, name in sorted(found, reverse=True)], whole
+
+
+def _parse(rid: str, data: bytes, now: float | None) -> Request | None:
+    """The request in ``data``, when it still waits at ``now`` (None: whenever it lapses)."""
+    try:
+        text = data.decode("utf-8")
+        doc = json.loads(text)
     except (UnicodeDecodeError, ValueError, RecursionError):
         # RecursionError: 64 KiB of "[" is deeper than the parser goes. The file is the
         # workspace's, so nothing it holds may escape as an error (every page lists it).
@@ -145,11 +275,13 @@ def _parse(rid: str, data: bytes, now: float) -> Request | None:
     if not isinstance(doc, dict) or doc.get("id") != rid:
         return None
     expires = _when(doc.get("expires"))
-    if expires is None or expires <= now:
+    if expires is None or (now is not None and expires <= now):
         return None
+    summary = _text(doc.get("summary"), SUMMARY_CHARS)
     return Request(id=rid, created=_text(doc.get("created"), 40),
                    expires=_text(doc.get("expires"), 40), tool=_text(doc.get("tool"), 200),
-                   summary=_text(doc.get("summary"), SUMMARY_CHARS),
+                   summary=summary, altered=summary != doc.get("summary"), raw=as_shown(text),
+                   marked=_marked(doc.get("summary")),
                    requester=_text(doc.get("requester"), 80),
                    request_sha256=hashlib.sha256(data).hexdigest())
 
@@ -233,6 +365,81 @@ class Approvals:
         finally:
             os.close(dfd)
         return _parse(rid, data, self.clock()) if data is not None else None
+
+    def decided(self) -> tuple[list[Outcome], bool]:
+        """The newest requests that no longer wait, newest first, and whether the limits on
+        entries and bytes left room to look at every stored file (a full list needs no more).
+        A directory that is there but cannot be opened was not looked at.
+        Read from the same two directories as pending(), within its limits. A decision names
+        the bytes it was made for: only a request file that still has them lends its words to
+        the line. The rest of what is said comes from the workspace's own files, so it is a
+        record, not evidence."""
+        rfd, dfd = _open_dir(self.requests_dir), _open_dir(self.decisions_dir)
+        try:
+            made, whole = self._made(dfd, rfd) if dfd is not None \
+                else ([], _absent(self.decisions_dir))
+            ended, all_seen = self._ended(rfd) if rfd is not None \
+                else ([], _absent(self.requests_dir))
+        finally:
+            for fd in (rfd, dfd):
+                if fd is not None:
+                    os.close(fd)
+        rows = sorted(made + ended, key=lambda o: (o.at or 0, o.id), reverse=True)
+        return rows, whole and all_seen
+
+    @staticmethod
+    def _made(dfd: int, rfd: int | None) -> tuple[list[Outcome], bool]:
+        names, whole = _newest(dfd)
+        out: list[Outcome] = []
+        for name in names:
+            rid = name[:-5] if name.endswith(".json") else ""
+            if len(out) >= MAX_DECIDED:
+                break
+            if not valid_id(rid):
+                continue
+            doc = _json(_read_regular(dfd, name, MAX_DECISION_BYTES))
+            at = _when(doc.get("decided"))
+            if doc.get("id") != rid or doc.get("decision") not in ("approve", "deny") or at is None:
+                continue
+            data = _read_regular(rfd, name, MAX_REQUEST_BYTES) if rfd is not None else None
+            request = _parse(rid, data, None) if data is not None else None
+            if request is None or request.request_sha256 != doc.get("request_sha256"):
+                out.append(Outcome(rid, doc["decision"], at, TEXT_GONE))
+            else:
+                out.append(Outcome(rid, doc["decision"], at, request.plain,
+                                   shortened(request.marked)))
+        return out, whole
+
+    def _ended(self, rfd: int) -> tuple[list[Outcome], bool]:
+        names, whole = _newest(rfd)
+        out: list[Outcome] = []
+        now, budget = self.clock(), MAX_LISTING_BYTES
+        for name in names:
+            rid = name[:-5] if name.endswith(".json") else ""
+            if len(out) >= MAX_LAPSED:
+                break
+            if not valid_id(rid) or self._decided(rid):
+                continue
+            if budget < MAX_REQUEST_BYTES:   # the next file may not fit: not looked at
+                whole = False
+                break
+            data = _read_regular(rfd, name, MAX_REQUEST_BYTES)
+            if data is None:
+                continue
+            budget -= len(data)
+            request = _parse(rid, data, None)
+            if request is None:
+                continue
+            at, outcome = _when(request.expires), "expired"
+            if self._finished(rfd, rid):
+                result = _json(_read_regular(rfd, f"{rid}.result.json", MAX_REQUEST_BYTES))
+                if result.get("outcome") != "expired":
+                    at, outcome = _when(result.get("finished")), "elsewhere"
+            elif at > now:
+                continue  # it waits
+            out.append(Outcome(rid, outcome, min(at, now) if at is not None else None,
+                               request.plain, shortened(request.marked)))
+        return out, whole
 
     # -- deciding --------------------------------------------------------------------------
 
@@ -323,7 +530,8 @@ class Approvals:
 
 def as_event(requests: list[Request]) -> str:
     """The list as one server-sent event: what the page's script renders, as text only."""
-    rows = [{"id": r.id, "created": r.created, "expires": r.expires, "tool": r.tool,
-             "summary": r.summary, "requester": r.requester, "sha": r.request_sha256}
+    rows = [{"id": r.id, "created": r.created, "until": r.until, "tool": r.tool,
+             "plain": r.plain, "summary": r.summary, "raw": r.raw, "altered": r.altered,
+             "requester": r.requester, "sha": r.request_sha256}
             for r in requests]
     return "event: pending\ndata: " + json.dumps(rows, separators=(",", ":")) + "\n\n"

@@ -1,17 +1,18 @@
-/* Task 5.2: keeps the governance approvals list live (the overview's "Needs you" panel and
-   the Approvals view). The server sends the list as server-sent events from
+/* Task 5.2: keeps the governance approvals live: the list on the Approvals view, and their
+   number and light in the overview's row. The server sends the list as server-sent events from
    /approvals/events, on this origin, with the session cookie; each change replaces the
-   list. Every field is the workspace's text: it is set with textContent, and the rows are
+   list, or the number. Every field is the workspace's text: it is set with textContent, and the rows are
    built with DOM calls, never from markup. Without this script the page still shows the
    list as it was when it loaded. */
 (function () {
   "use strict";
   var list = document.querySelector("[data-approvals]");
-  if (!list || typeof window.EventSource !== "function") {
+  var entry = document.querySelector("[data-approvals-row]");
+  if ((!list && !entry) || typeof window.EventSource !== "function") {
     return;
   }
   var none = document.querySelector("[data-approvals-none]");
-  var token = list.getAttribute("data-approvals") === "decide" ? list.getAttribute("data-csrf") : null;
+  var token = list && list.getAttribute("data-approvals") === "decide" ? list.getAttribute("data-csrf") : null;
 
   function el(tag, cls, text) {
     var node = document.createElement(tag);
@@ -40,14 +41,17 @@
     form.appendChild(b);
   }
 
-  function row(r) {
+  function row(r, opened) {
     var li = el("li");
     li.setAttribute("data-id", String(r.id));
-    li.appendChild(el("b", null, r.tool));
-    li.appendChild(document.createTextNode(" "));
-    li.appendChild(el("span", "sub", r.requester));
-    li.appendChild(el("p", null, r.summary));
-    li.appendChild(el("span", "sub", "Waits until " + r.expires));
+    li.appendChild(el("b", null, r.plain));
+    li.appendChild(el("p", "asked", r.summary));
+    var raw = el("details", "raw");
+    raw.open = r.altered || opened.indexOf(String(r.id)) !== -1;
+    raw.appendChild(el("summary", null, "The complete request"));
+    raw.appendChild(el("pre", null, r.raw));
+    li.appendChild(raw);
+    li.appendChild(el("span", "sub", "Asked by " + r.requester + ". Waits until " + r.until));
     if (token) {
       var form = el("form", "decide");
       form.method = "post";
@@ -62,15 +66,31 @@
     return li;
   }
 
+  function count(n) {
+    var led = n > 0 ? "hold" : "ok";
+    entry.setAttribute("data-led", led);
+    entry.querySelector(".fact b").textContent = String(n);
+    entry.querySelector(".says").textContent = entry.getAttribute("data-" + led) + ".";
+  }
+
   function render(rows) {
     if (!Array.isArray(rows)) {
       return;
     }
+    if (entry) {
+      count(rows.length);
+    }
+    if (!list) {
+      return;
+    }
+    /* a request being read stays open when another one arrives */
+    var opened = Array.prototype.map.call(list.querySelectorAll("li details[open]"),
+      function (d) { return d.parentNode.getAttribute("data-id"); });
     while (list.firstChild) {
       list.removeChild(list.firstChild);
     }
     rows.forEach(function (r) {
-      list.appendChild(row(r));
+      list.appendChild(row(r, opened));
     });
     list.hidden = rows.length === 0;
     if (none) {

@@ -2,11 +2,10 @@
    and how one becomes a build. The titles and folders are typed text, shown as text. #}
 {% extends "base.html" %}
 {% block main %}
-<div class="prd-lead"><p class="lead">Write what should be built, approve one version, and let the Conductor build from it.</p>
-<nav class="picks" aria-label="Start a PRD"><a href="/prd?new=import">Import a Markdown file</a><a class="action" href="/prd?new=template">New PRD</a></nav></div>
+<nav class="picks start" aria-label="Start a PRD"><a href="/prd?new=import">Import a Markdown file</a><a class="action" href="/prd?new=template">New PRD</a></nav>
 <div class="grid status">
 <section class="panel c8" aria-labelledby="prd-list-title">
-<header><h2 id="prd-list-title">Documents</h2>{% if docs %}<span class="sub push">{{ docs|length }}</span>{% endif %}</header>
+<header><h2 id="prd-list-title">Requirements documents</h2>{% if docs %}<span class="sub push">{{ docs|length }}</span>{% endif %}</header>
 {% if damaged %}<p class="alert" role="alert">{{ damaged }} PRD{{ '' if damaged == 1 else 's' }} cannot be read: the record is damaged. Restore the dashboard's data from a backup.</p>{% endif %}
 {% if docs %}
 <ul class="prd-list">
@@ -29,9 +28,9 @@
 <section class="panel c4" aria-labelledby="prd-how-title">
 <header><h2 id="prd-how-title">From a PRD to a build</h2></header>
 <ol class="prd-steps">
-<li><b>Write.</b> Every save is a version, and a version never changes.</li>
-<li><b>Approve.</b> You approve one version, bound to its SHA-256. A later edit is a new version that is not approved.</li>
-<li><b>Build.</b> In the Terminal, <code>bp-prd</code> places the approved version in the project, and the Conductor starts from that file.</li>
+<li><b>Write.</b> Every save is a new version.</li>
+<li><b>Approve.</b> You approve one version. A later edit needs a new approval.</li>
+<li><b>Build.</b> The Conductor starts from the approved version.</li>
 </ol>
 </section>
 </div>

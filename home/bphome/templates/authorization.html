@@ -1,0 +1,9 @@
+{# Agent authorization (the owner's decision DEC-17): the broker's own light, and its read-only
+   console, which opens on its own because it refuses to be framed. #}
+{% extends "base.html" %}
+{% block main %}
+{% include "service_panel.html" %}
+{% if not (lights|selectattr("name", "equalto", service[1])|first).add %}
+<p class="onward"><a class="action" href="{{ console }}">Open the broker's console</a></p>
+{% endif %}
+{% endblock %}

@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% block main %}
-<section class="panel entry" data-view="/login">
-<header><span class="dot" data-state="none" aria-hidden="true"></span><h2>Sign in to BPS.ai</h2></header>
+<section class="panel entry" data-view="/login" aria-label="Sign in">
 {% if message %}
 <p class="alert" role="alert">{{ message }}</p>
 {% endif %}

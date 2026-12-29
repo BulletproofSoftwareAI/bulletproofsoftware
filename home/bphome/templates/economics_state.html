@@ -1,4 +1,4 @@
-{# Why no recorded cost event is shown (economics.cost_view), on the view and its panel. #}
+{# Why no recorded cost event is shown (economics.cost_view). #}
 {% if cost.state == "checking" %}
 <div class="live" data-state="checking"><p><span class="word" data-state="checking">{{ cost.word }}</span> <span class="reason">Asking metrics-engine for the cost events.</span></p></div>
 {% elif cost.state == "absent" %}

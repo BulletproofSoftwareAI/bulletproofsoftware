@@ -83,6 +83,12 @@ def test_lights_all_green_after_setup(set_up_stack):
     for path in ("/", "/system"):
         status, page = stack.http(path)
         assert status == 200, path
+        # The bar counts the stack's lights only (bphome app.page): the Ollama's and Code
+        # hardener's are not counted, so "not installed" leaves it as it is.
+        total = len(LIGHT_NAMES)
+        assert f"{total - len(EXPECTED_AMBER)} of {total} healthy" in page, path
+        if path == "/":
+            continue  # the overview has a row for each tool; the lights are on /system
         lights = parse_lights(page)
         assert sorted(lights) == sorted([*LIGHT_NAMES, OLLAMA_LIGHT,
                                          *EXPECTED_OUTSIDE_ABSENT]), path
@@ -96,11 +102,6 @@ def test_lights_all_green_after_setup(set_up_stack):
             assert '<span class="fix">' not in light["body"], (path, name)
         assert html.unescape(lights[OLLAMA_LIGHT]["reason"]) == GREEN, lights[OLLAMA_LIGHT]
         assert '<span class="name">Ollama</span>' in lights[OLLAMA_LIGHT]["body"]
-        # The bar counts the stack's lights only (bphome app.page): the Ollama's and Code
-        # hardener's are shown above and not counted, so "not installed" leaves it as it is.
-        total = len(LIGHT_NAMES)
-        healthy = total - len(EXPECTED_AMBER)
-        assert f"{healthy} of {total} healthy" in page, path
     assert stack.http("/healthz") == HEALTHZ_OK
     # No model name is in a file the browser loads.
     status, css = stack.http("/static/bphome.css")

@@ -2,10 +2,10 @@
 {% block main %}
 <section class="panel" data-panel="system">
 <header><span class="dot" data-state="{{ overall }}" aria-hidden="true"></span><h2>Every service</h2><span class="sub">{{ healthy }} of {{ total }} healthy</span></header>
-<p class="lead">One light for first start and one per service, from a live check every few seconds. A light that is not healthy says why, when it was last good, and what to run. A service that names its version shows it; for the others, <code>docker compose images</code> lists what runs.</p>
-{% set compact = false %}
 {% include "lights.html" %}
+<p class="hint">Not every service names its version; <code>docker compose images</code> lists what runs.</p>
 </section>
 {% include "outcomes.html" %}
-{% include "activity.html" %}
+{# /system#activity was the feed's address before it had its own page. #}
+<p class="onward" id="activity"><a href="/activity">The activity feed has its own page</a></p>
 {% endblock %}

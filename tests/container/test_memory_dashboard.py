@@ -44,7 +44,7 @@ OK = ("memory-dashboard: ok: Qdrant, memory's Postgres and the decisions pool co
       "read token held; Memgraph probe off")
 LIGHT = re.compile(r'<li class="light" data-light="memory-dashboard" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
-PANEL = re.compile(r'<section class="panel [a-z0-9]+" data-panel="memory" data-state="([a-z]+)">'
+PANEL = re.compile(r'<section class="grid" data-panel="memory" data-state="([a-z]+)">'
                    r'(.*?)</section>', re.S)
 
 
@@ -339,10 +339,10 @@ def wait_light_state(stack, want: str, timeout_s: float = 60) -> str:
 
 
 def panel(stack) -> tuple[str, str]:
-    status, html = stack.http("/")
+    status, html = stack.http("/memory")
     assert status == 200, status
     m = PANEL.search(html)
-    assert m, "no Memory panel on the overview"
+    assert m, "no summary on the Memory page"
     return m.group(1), m.group(2)
 
 
@@ -364,7 +364,7 @@ NOTES = ['<li class="note" data-state="green">Rekor publication: off. Proofs sta
 
 def test_home_shows_memory_dashboard(ollama_stack):
     """M11 and M12: the System panel's Memory dashboard light is green with the dashboard's
-    own check line; the overview's Memory panel is live with its two off lines. Frozen
+    own check line; the Memory page's summary is live with its two off lines. Frozen
     (SIGSTOP), the light turns red with a fix line and the panel turns to its error state
     with a fixed line and the dashboard's fix, never the dashboard's text, while memory's
     light stays green; both recover. memory needs a model from the user's Ollama
@@ -376,12 +376,13 @@ def test_home_shows_memory_dashboard(ollama_stack):
     assert '<span class="name">Memory dashboard</span>' in body, body
     assert f'<span class="reason">{OK.replace(chr(39), "&#39;")}</span>' in body, body
     live = wait_panel(stack, "live")
-    assert re.search(r'<p class="counts">\d+ memor(y|ies) · \d+ added today · \d+ conflicts?</p>',
-                     live), live
+    assert re.search(r'<p class="total"><b>[\d,]+</b> memor(y|ies)</p>', live), live
+    for row in ("Added today", "Disagreements to look at"):
+        assert re.search(rf"<span>{row}</span> <b>[\d,]+</b>", live), live
     for note in NOTES:
         assert note in live, live
     token = read_secret(stack, "bphome", "memory-dashboard-read-token")
-    assert token not in stack.http("/")[1]
+    assert token not in stack.http("/")[1] and token not in stack.http("/memory")[1]
     wait_light(stack, OLLAMA_LIGHT, "Healthy")
     assert signal_service(stack, SERVICE, "STOP")
     try:

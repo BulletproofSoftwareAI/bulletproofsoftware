@@ -447,13 +447,13 @@ def test_console_through_the_front_door_needs_the_sign_in(stack):
     # without a token, never the console's directory.
     assert stack.http("/authz/console/../v1/whoami")[0] == 401
     assert stack.http("/authz/console/a/b.js")[0] == 404
-    # The overview's Agent authorization panel: the broker's light, green, Open is this route,
+    # The Agent authorization page: the broker's light, green, its link is this route,
     # and it names the read-only console token, never the operator's.
-    status, home = stack.http("/")
-    m = re.search(r'<section class="panel [a-z0-9 -]+" data-panel="authz"[^>]*>(.*?)</section>',
+    status, home = stack.http("/authorization")
+    m = re.search(r'<section class="panel" data-panel="authz"[^>]*>(.*?)</section>',
                   home, re.S)
     assert status == 200 and m, status
-    assert '<a class="open" href="/authz/console/"' in m.group(1), m.group(1)[:500]
+    assert '<a class="action" href="/authz/console/"' in home, home[-1500:]
     assert '<span class="dot" data-state="green"' in m.group(1), m.group(1)[:500]
     assert "console token" in m.group(1) and "operator token" not in m.group(1), m.group(1)[:500]
 

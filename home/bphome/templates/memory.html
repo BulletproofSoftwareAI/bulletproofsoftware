@@ -1,39 +1,72 @@
-{# The Memory panel (Task 2.2, M11): counts, kinds and titles from memory's dashboard, or
-   truthfully why none are shown. Titles and labels are untrusted text: autoescaped, never a
+{# The Memory page's own reading (Task 2.2, M11): "Store" (counts) and "Recent" (kinds, projects,
+   ages and decision titles) from memory's dashboard, or truthfully why none are shown. The
+   memories' text is not asked for. Titles and labels are untrusted text: autoescaped, never a
    link, class or request. #}
-<section class="panel {{ span }}" data-panel="memory" data-state="{{ mem.state }}">
-<header><span class="dot" data-state="{{ mem.dot }}" aria-hidden="true"></span><h2>{{ heading }}</h2><a class="open" href="{{ opens['memory'] }}" aria-label="Open {{ heading }}">Open</a></header>
-<p class="mem-state"><span class="word" data-state="{{ mem.state }}">{{ mem.word }}</span></p>
-{% if mem.state == "live" %}
-<p class="counts">{{ mem.totals|join(" · ") }}</p>
-<ul class="tiers" aria-label="Memories by tier">
-{% for label, n in mem.tiers %}
-<li>{{ label }} {{ n }}</li>
+{% macro notes() %}
+{% if mem.notes %}
+<details class="more"><summary>More</summary>
+<ul class="notes">
+{% for note in mem.notes %}
+<li class="note" data-state="{{ note.state }}">{{ note.text }}</li>
 {% endfor %}
 </ul>
-<h3>Newest memories</h3>
-{% if mem.recent %}
-<ul class="recents">
-{% for line in mem.recent %}
-<li class="recent">{{ line }}</li>
-{% endfor %}
-</ul>
-{% else %}
-<p>No memory stored yet.</p>
+</details>
 {% endif %}
-<h3>Recent decisions</h3>
+{% endmacro %}
+<section class="grid" data-panel="memory" data-state="{{ mem.state }}" aria-label="Memory in short">
+{% if mem.state == "live" %}
+<div class="panel c4">
+<header><h2>Store</h2><p class="mem-state"><span class="word" data-state="{{ mem.state }}">{{ mem.word }}</span></p></header>
+{% if mem.total_unread %}
+<p class="total">Total {{ mem.total }}</p>
+{% else %}
+<p class="total"><b>{{ mem.total }}</b> {{ mem.total_word }}</p>
+{% endif %}
+{% if mem.bar %}
+<svg class="tier-bar" aria-hidden="true">{% for part in mem.bar %}<rect data-tier="{{ part.key }}" x="{{ part.x }}%" y="0" width="{{ part.width }}%" height="100%"/>{% endfor %}</svg>
+{% endif %}
+<ul class="tiers" aria-label="Memories by tier">
+{% for key, label, n in mem.tiers %}
+<li><i data-tier="{{ key }}" aria-hidden="true"></i><span>{{ label }}</span> <b>{{ n }}</b></li>
+{% endfor %}
+</ul>
+<ul class="facts">
+{% for label, n, look in mem.facts %}
+<li{% if look %} data-look="true"{% endif %}><span>{{ label }}</span> <b>{{ n }}</b></li>
+{% endfor %}
+</ul>
+{{ notes() }}
+</div>
+<div class="panel c8">
+<header><h2>Recent</h2></header>
+<h3>Decisions</h3>
 {% if mem.decisions %}
 <ul class="decisions">
-{% for title in mem.decisions %}
-<li class="decision">{{ title }}</li>
+{% for row in mem.decisions %}
+<li class="decision"><span class="txt">{{ row.title }}</span> <span class="age">{{ row.age }}</span></li>
 {% endfor %}
 </ul>
 <p class="cap">{{ mem.decisions_total }}</p>
 {% else %}
 <p>No decision recorded yet.</p>
 {% endif %}
-{% elif mem.state == "absent" %}
+<h3>Newest memories</h3>
+{% if mem.recent %}
+<ul class="recents">
+{% for row in mem.recent %}
+<li class="recent"><span class="kind">{{ row.kind }}</span> <span class="txt">{{ row.project or "No project" }}</span> <span class="age">{{ row.age }}</span></li>
+{% endfor %}
+</ul>
+{% else %}
+<p>No memory stored yet.</p>
+{% endif %}
+</div>
+{% else %}
+<div class="panel c12">
+<header><h2>Store</h2><p class="mem-state"><span class="word" data-state="{{ mem.state }}">{{ mem.word }}</span></p></header>
+{% if mem.state == "absent" %}
 <p><span class="add">{{ mem.add.lead }} <code>{{ mem.add.command }}</code></span></p>
+{% elif mem.state == "none" %}
 {% elif mem.state in ("down", "stale") %}
 <p>{{ mem.line }}</p>
 <p class="cap">Last good answer: {{ mem.last_good }}</p>
@@ -41,11 +74,7 @@
 {% else %}
 <p>Asking the memory dashboard for its totals.</p>
 {% endif %}
-{% if mem.notes %}
-<ul class="notes">
-{% for note in mem.notes %}
-<li class="note" data-state="{{ note.state }}">{{ note.text }}</li>
-{% endfor %}
-</ul>
+{{ notes() }}
+</div>
 {% endif %}
 </section>

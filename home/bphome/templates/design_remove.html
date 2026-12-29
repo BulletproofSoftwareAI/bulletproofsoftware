@@ -1,6 +1,8 @@
 {# The question before a design is deleted (never approved) or archived. The form names the newest
    version, so a design that changed meanwhile is asked about again. #}
 {% extends "base.html" %}
+{% set heading = doc.title %}
+{% block job %}Project folder /work/{{ doc.folder }}{% endblock %}
 {% block main %}
 {% set at = "remove" %}
 {% include "design_head.html" %}

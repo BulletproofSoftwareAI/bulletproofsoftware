@@ -430,13 +430,13 @@ def test_the_page_shows_the_fix_line_under_an_amber_ollama_light(home):
     spec = lights_module.BY_NAME["ollama"]
     assert (spec.label, spec.source, spec.stack) == ("Ollama", "ollama", False)
     run_round(collector)
-    for path in ("/", "/system"):
+    for path in ("/system",):
         shown = lights_of(client.get(path).text)["ollama"]
         assert (shown["state"], shown["word"]) == ("green", "Healthy"), path
         assert "Fix: " not in shown["body"]
     fakes["ollama"].answer = amber_ollama()
     run_round(collector)
-    for path in ("/", "/system"):
+    for path in ("/system",):
         page = client.get(path).text
         shown = lights_of(page)["ollama"]
         assert (shown["state"], shown["word"]) == ("amber", "Degraded"), path
@@ -507,12 +507,12 @@ def test_dependent_lights_turn_amber_with_the_ollama_fix_line(home, monkeypatch)
                                                  "event-router": ("ollama",),
                                                  "memory": ("ollama",)})
     run_round(collector)
-    assert {v["word"] for v in lights_of(client.get("/").text).values()} == {"Healthy"}
+    assert {v["word"] for v in lights_of(client.get("/system").text).values()} == {"Healthy"}
     fakes["ollama"].answer = amber_ollama()
     down = "event-router: not running: exited with code 1"
     fakes["event-router"].answer = {"event-router": Result("red", down)}
     run_round(collector)
-    for path in ("/", "/system"):
+    for path in ("/system",):
         page = client.get(path).text
         shown = lights_of(page)
         valkey = shown["valkey"]
@@ -565,7 +565,7 @@ def test_a_dependent_light_follows_only_an_amber_ollama_light(home, monkeypatch)
     monkeypatch.setattr(lights_module, "NEEDS", {"valkey": ("ollama",)})
     collector.sources = [s for s in collector.sources if s.key != "ollama"]
     run_round(collector)
-    shown = lights_of(client.get("/").text)
+    shown = lights_of(client.get("/system").text)
     assert (shown["ollama"]["state"], shown["valkey"]["state"]) == ("checking", "green")
 
 
