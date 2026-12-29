@@ -62,6 +62,7 @@ CONDUCTOR_PERMISSIONS = ["projects:read", "projects:write", "scans:read", "scans
 # projects:write, so it can neither add a folder nor alter a project's settings.
 SCANS = "/api/v1/scans"
 START_SCANS = "scans:write"
+SCAN_LIMIT = "Monthly scan limit reached"  # Code Hardener's own words (0.2.2)
 READER_PERMISSIONS = ["projects:read", "scans:read", START_SCANS, "findings:read",
                       "reports:read", "dashboard:read"]
 # (BPS service, file name, key name in Code Hardener, permissions, a GET the key must pass)
@@ -226,14 +227,19 @@ def revoke_others(bearer: str, label: str, keep_id: str) -> None:
                 say(f"warning: could not revoke an older {label} key (HTTP {gone})")
 
 
-def may_start_scans(key: str) -> bool:
-    """False only when Code Hardener says the key lacks scans:write. An empty body starts
-    nothing: the permission is checked first, and what passes it fails on its missing fields.
-    The monthly limit is a 403 too, so the refusal must name the permission."""
+def may_start_scans(key: str) -> tuple[bool | None, int]:
+    """(Whether it may, None when the answer does not show it; the HTTP status). An empty body
+    starts nothing: the permission is checked first, and what passes it fails on its missing
+    fields (400 or 422). The monthly limit is a 403 too, so a 403 counts only when it names the
+    permission or that limit."""
     status, doc = call("POST", SCANS, {}, auth=f"ApiKey {key}")
     error = doc.get("error")
-    message = error.get("message") if isinstance(error, dict) else None
-    return not (status == 403 and isinstance(message, str) and START_SCANS in message)
+    said = (error.get("message") if isinstance(error, dict) else error, doc.get("message"))
+    message = " ".join(s for s in said if isinstance(s, str))
+    if status == 403:
+        may = False if START_SCANS in message else True if SCAN_LIMIT in message else None
+        return may, status
+    return (True if status in (400, 422) else None), status
 
 
 def pair() -> int:
@@ -244,7 +250,13 @@ def pair() -> int:
         if current is not None:
             status = call("GET", probe, auth=f"ApiKey {current}")[0]
             if status == 200:
-                if permissions is not READER_PERMISSIONS or may_start_scans(current):
+                may, asked = (may_start_scans(current) if permissions is READER_PERMISSIONS
+                              else (True, 200))
+                if may is None:
+                    say(f"kept {service}/{name} (it reads; whether it may start scans could not "
+                        f"be checked, HTTP {asked}: run codehardener-setup.sh again)")
+                    continue
+                if may:
                     say(f"kept {service}/{name} (it still works)")
                     continue
                 say(f"{service}/{name} may not start scans: replacing it")

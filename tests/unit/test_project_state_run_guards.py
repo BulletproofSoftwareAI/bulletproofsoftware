@@ -199,6 +199,12 @@ def test_findings_that_stopped_the_run_are_marked_so(ps):
     assert out["stopped"] is True and out["total"] == 1
 
 
+@pytest.mark.parametrize("value", [None, False, "", {}])
+def test_an_empty_stopped_field_is_not_a_stopped_run(ps, value):
+    out = ps.summarize({"review_budget": {"stopped": value, "open_items": [OPEN]}})["must_fix"]
+    assert out["stopped"] is False
+
+
 def test_none_open_is_not_the_same_as_not_recorded(ps):
     assert ps.summarize({"review_budget": {"open_items": []}})["must_fix"] == \
         {"stopped": False, "total": 0, "items": []}

@@ -369,7 +369,7 @@ def glance_of(live: dict, unit: str, now: float) -> dict:
     done, recent, blocked = live["complete"], live["recent"], live["blockers"]
     tasks = f"{number(done['tasks_done'])} of {plural(done['tasks_total'], 'task')}"
     if not done["tasks_total"]:
-        note = no_tasks_text(live)
+        note = f"{unread_text(live)}." if done["partial"] else no_tasks_text(live)
     elif unit == "hour":
         note = (f"{number(done['hours_done'])} of {number(done['hours_total'])} estimated hours, "
                 f"{tasks}")

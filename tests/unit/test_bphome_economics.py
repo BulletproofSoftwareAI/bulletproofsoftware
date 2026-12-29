@@ -247,11 +247,12 @@ def test_connected_is_said_only_when_the_recorder_was_asked_and_answered():
     cache = economics.CostCache({"events": [], "skipped": 0, "full": False}, NOW)
     source = Entry("green", "ok", None, NOW, None)
     fine = Entry("green", "ok", None, NOW, None)
-    def view(service, reporter=fine, router=fine):
+    def view(service, reporter=fine, router=fine, engine=fine):
         return economics.cost_view(source, cache, NOW, str, service=service, reporter=reporter,
-                                   router=router)
+                                   router=router, engine=engine)
     assert view(fine, None)["word"] == "Checking"
     assert view(fine, router=None)["word"] == "Checking"
+    assert view(fine, engine=None)["word"] == "Checking"
     assert view(None)["word"] == "Checking"
     assert view(Entry("green", "ok", None, NOW, None))["word"] == "Connected"
     old = view(Entry("green", "ok", None, NOW - economics.STALE_AFTER_S - 1, None))
@@ -402,6 +403,24 @@ def test_an_event_router_that_is_not_green_is_never_called_connected(home, state
     for part in (section(home.main(), "econ-total"), home.panel()):
         assert '<span class="word" data-state="none">Not connected</span>' in part
         assert reason in words(part) and "Nothing recorded yet" not in part
+
+
+def test_a_metrics_engine_that_takes_no_new_events_is_said_with_and_without_events(home):
+    """It still answers with what it has, but reads nothing new from event-router."""
+    reason = "metrics-engine: degraded: cannot pull events"
+    home.lights["metrics-engine"] = Result("amber", reason)
+    home.round()
+    for part in (words(section(home.main(), "econ-total")), words(home.panel())):
+        assert "$10.72" in part and "New token use does not reach this page now" in part
+        assert reason in part and "docker compose logs metrics-engine" in part
+    home.answer = {"events": []}
+    home.round()
+    for part in (section(home.main(), "econ-total"), home.panel()):
+        assert '<span class="word" data-state="none">Not connected</span>' in part
+        assert reason in words(part) and "Nothing recorded yet" not in part
+    home.lights["metrics-engine"] = Result("green", "metrics-engine: ok: fake")
+    home.round()
+    assert "Connected" in home.panel() and "Not connected" not in home.panel()
 
 
 def test_conductors_own_count_is_named_with_its_command(home):

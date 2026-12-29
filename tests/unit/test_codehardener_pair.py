@@ -309,6 +309,34 @@ def test_only_the_missing_permission_replaces_a_key_that_reads(run, api, answer)
     assert stored(run, "bphome", "codehardener-read-key") == before
 
 
+NO_WORD = {"success": False}
+OTHER_REASON = {"success": False, "error": {"code": "FORBIDDEN", "message": "Forbidden"}}
+# As its middleware/tierEnforcement words it (0.2.2).
+LIMIT = {"error": "Monthly scan limit reached",
+         "message": "Your free plan allows 20 scans/month. You've used 20. Upgrade for unlimited "
+                    "scans."}
+
+
+@pytest.mark.parametrize("status, doc, unsure", [
+    (400, NO_WORD, False), (422, NO_WORD, False), (403, LIMIT, False), (403, OTHER_REASON, True),
+    (403, {"message": "Forbidden"}, True), (403, NO_WORD, True),
+    (403, {"error": {"message": " "}}, True), (200, NO_WORD, True), (401, NO_WORD, True),
+    (404, NO_WORD, True), (405, OTHER_REASON, True), (429, NO_WORD, True),
+    (500, NO_WORD, True), (503, NO_WORD, True)])
+def test_a_kept_key_is_said_to_work_only_when_the_answer_shows_its_right(run, api, status, doc,
+                                                                         unsure):
+    """Past the permission: the missing fields (400, 422), or a 403 that names the monthly
+    limit. A 403 with any other reason shows nothing."""
+    assert run().returncode == 0
+    api.scan_answer = (status, doc)
+    proc = run()
+    assert proc.returncode == 0, proc.stdout
+    line = next(x for x in proc.stdout.splitlines() if "kept bphome/codehardener-read-key" in x)
+    assert ("(it still works)" in line) is not unsure
+    assert (f"HTTP {status}" in line and "run codehardener-setup.sh again" in line) is unsure
+    assert "kept workspace/codehardener-api-key (it still works)" in proc.stdout
+
+
 def test_no_answer_is_exit_1_not_a_storage_failure(run, api, tmp_path):
     text = run.runner.read_text().replace(repr(api.url), repr("http://127.0.0.1:9"))
     text = text.replace("m.READY_S = 5.0", "m.READY_S = 0.5")

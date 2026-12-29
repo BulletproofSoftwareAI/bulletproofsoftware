@@ -448,11 +448,9 @@ def scan_row(item: dict, secrets) -> dict:
     counts = item.get("findingsCount")
     counts = {key: count(counts.get(key)) if isinstance(counts, dict) else None
               for key, _, _ in SEVERITIES}
-    if status != "completed":
+    if status != "completed" or not looked(item):
         # What it kept so far is a number; what it did not reach is not 0.
         counts = {key: n or None for key, n in counts.items()}
-    elif not any(counts.values()) and not looked(item):
-        counts = dict.fromkeys(counts)
     measured = None not in counts.values()
     return {"id": ident, "href": address(ident), "project": line(item.get("projectName"), secrets)
             or "(no name)", "status": label, "look": look, "active": status in ACTIVE,

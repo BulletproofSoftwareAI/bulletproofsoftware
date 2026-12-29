@@ -155,6 +155,14 @@ jobs:
           image: tonistiigi/binfmt@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
           platforms: arm64
           cache-image: 'false'
+      - name: Pull the browser tests' Playwright image, by its digest
+        # tests/container/test_browser.py runs it with --pull never, the script does not fetch it
+        # (docs/release.md), and a new runner has none (the hosted run 52408080362: "No such
+        # image"). The reference is read from that file, as in amd64-suite.yml.
+        run: |
+          image=$(sed -n 's|^PLAYWRIGHT_IMAGE = "\(mcr\.microsoft\.com/playwright/python:[^"@]*@sha256:[0-9a-f]\{64\}\)"$|\1|p' tests/container/test_browser.py)
+          test -n "$image"
+          docker pull "$image"
       - name: Build and check, all but the steps that need the personal-data patterns
         env:
           BP_GIT_TOKEN: ${{ secrets.BP_COMPONENT_READ_TOKEN }}

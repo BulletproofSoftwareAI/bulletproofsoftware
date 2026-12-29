@@ -65,7 +65,12 @@ TABLE_RIGHTS = "SELECT, INSERT, UPDATE"
 SEQUENCE_RIGHTS = "USAGE, SELECT"
 # In database economics, as the superuser.
 GRANTS = (
-    "REVOKE CREATE ON SCHEMA public FROM PUBLIC",
+    f"REVOKE CREATE ON SCHEMA public FROM PUBLIC, {API}",
+    f"REVOKE DELETE, TRUNCATE, REFERENCES, TRIGGER ON ALL TABLES IN SCHEMA public "
+    f"FROM PUBLIC, {API}",
+    f"REVOKE UPDATE ON ALL SEQUENCES IN SCHEMA public FROM PUBLIC, {API}",
+    *(f"ALTER DEFAULT PRIVILEGES FOR ROLE {OWNER} {where}REVOKE ALL ON {kind} FROM PUBLIC, {API}"
+      for where in ("", "IN SCHEMA public ") for kind in ("TABLES", "SEQUENCES")),
     f"GRANT USAGE ON SCHEMA public TO {API}",
     f"GRANT {TABLE_RIGHTS} ON ALL TABLES IN SCHEMA public TO {API}",
     f"GRANT {SEQUENCE_RIGHTS} ON ALL SEQUENCES IN SCHEMA public TO {API}",
@@ -81,19 +86,22 @@ TOO_MUCH_SQL = (
     "OR has_schema_privilege('public', 'CREATE') "
     "OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace "
     "AND c.relkind IN ('r', 'p', 'v', 'm') "
-    "AND has_table_privilege(c.oid, 'DELETE, TRUNCATE'))")
+    "AND has_table_privilege(c.oid, 'DELETE, TRUNCATE, REFERENCES, TRIGGER'))")
 TOO_LITTLE_SQL = (
     "SELECT NOT has_schema_privilege('public', 'USAGE') "
     "OR EXISTS (SELECT 1 FROM pg_class c WHERE c.relnamespace = 'public'::regnamespace "
     "AND c.relkind IN ('r', 'p', 'v', 'm') AND NOT (has_table_privilege(c.oid, 'SELECT') "
     "AND has_table_privilege(c.oid, 'INSERT') AND has_table_privilege(c.oid, 'UPDATE')))")
-# One default entry for tables ('r') and one for sequences ('S'), made by economics_owner.
+# The rights economics will have, itself or through PUBLIC, on the tables ('r') and sequences
+# ('S') economics_owner makes later in public: the defaults for that schema and for every one.
 DEFAULTS_SQL = (
-    "SELECT count(DISTINCT d.defaclobjtype) FROM pg_default_acl d "
+    "SELECT DISTINCT d.defaclobjtype::text, a.privilege_type FROM pg_default_acl d "
     "CROSS JOIN LATERAL aclexplode(d.defaclacl) a "
     f"WHERE pg_get_userbyid(d.defaclrole) = '{OWNER}' "
-    "AND d.defaclnamespace = 'public'::regnamespace AND d.defaclobjtype IN ('r', 'S') "
-    f"AND pg_get_userbyid(a.grantee) = '{API}'")
+    "AND d.defaclnamespace IN (0, 'public'::regnamespace) AND d.defaclobjtype IN ('r', 'S') "
+    f"AND (a.grantee = 0 OR pg_get_userbyid(a.grantee) = '{API}')")
+DEFAULTS = {(kind, right) for kind, rights in (("r", TABLE_RIGHTS), ("S", SEQUENCE_RIGHTS))
+            for right in rights.split(", ")}
 
 
 def memberships_sql(role: str) -> str:
@@ -196,8 +204,8 @@ def drift(conn, role: str) -> str | None:
         return f"{API} may do more than read, add and update rows"
     if conn.run(TOO_LITTLE_SQL) != [[False]]:
         return f"{API} may not read, add and update rows in every table"
-    if conn.run(DEFAULTS_SQL) != [[2]]:
-        return f"{API} would get no rights on a new table"
+    if {tuple(row) for row in conn.run(DEFAULTS_SQL)} != DEFAULTS:
+        return f"{API} would get more or less than its rights on a new table or sequence"
     return None
 
 

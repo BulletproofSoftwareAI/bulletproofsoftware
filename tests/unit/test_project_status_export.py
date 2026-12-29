@@ -625,6 +625,34 @@ def test_the_day_a_question_was_raised_is_not_the_day_it_was_decided(ps, tmp_pat
     assert out["decisions"][0]["open"] is False and "date" not in out["decisions"][0]
 
 
+def test_a_taken_record_keeps_no_open_status_and_no_raised_date(ps, tmp_path):
+    """The same decision in both lists: the record of the choice has neither field."""
+    asked = {"id": "D-1", "question": "A?", "status": "open", "raised_at": "2026-11-01",
+             "owner": "Ann"}
+    taken = {"id": "D-1", "question": "A?", "choice": "The second"}
+    out = progress(ps, tmp_path, {"open_decisions": [asked], "decisions": [taken]})
+    assert out["decisions_total"] == 1
+    decision = out["decisions"][0]
+    assert (decision["open"], decision["choice"], decision["owner"]) == (False, "The second", "Ann")
+    assert "status" not in decision and "date" not in decision
+    told = {**taken, "status": "decided", "date": "2026-11-08"}
+    decision = progress(ps, tmp_path, {"open_decisions": [asked], "decisions": [told]})[
+        "decisions"][0]
+    assert (decision["status"], decision["date"]) == ("decided", ps.moment("2026-11-08"))
+
+
+def test_an_open_record_after_the_choice_adds_no_status_and_no_raised_date(ps, tmp_path):
+    """The other order: the first list has the choice, the second still has the question."""
+    out = progress(ps, tmp_path, {
+        "open_decisions": [{"id": "D-1", "question": "A?", "choice": "Blue"}],
+        "decisions": [{"id": "D-1", "question": "A?", "status": "pending", "owner": "Ann",
+                       "raised_at": "2026-11-01"}]})
+    assert out["decisions_total"] == 1
+    decision = out["decisions"][0]
+    assert (decision["open"], decision["choice"], decision["owner"]) == (False, "Blue", "Ann")
+    assert "status" not in decision and "date" not in decision
+
+
 @pytest.mark.parametrize("status", ["open", "largely resolved", "escalated"])
 def test_a_time_or_a_choice_does_not_settle_what_the_status_leaves_open(ps, tmp_path, status):
     out = progress(ps, tmp_path, {"open_decisions": [
