@@ -856,9 +856,10 @@ def live_of(run: dict, rows: list[dict], total: dict, history: dict | None, appr
     ended = progress["ended"]
     phase = None if ended else open_phase(progress["phases"])
     # Without phases a recorded end is all there is, so it stands.
-    gates = 0 if ended == "stopped" or ended and not progress["phases"] else waiting_gates(run)
+    over = ended == "stopped" or ended and not progress["phases"]
+    gates = 0 if over else waiting_gates(run)
     planned = plan_open(run)
-    if ended == "stopped" or ended and planned == "no_end":
+    if over or ended and planned == "no_end":
         planned = None  # but an end with planned phases still ahead is not the end of the plan
     goes_on = phase is not None or gates > 0 or planned is not None or ended == "stopped"
     end = forecast(total, per_day, span, partial is not None, now, goes_on,
