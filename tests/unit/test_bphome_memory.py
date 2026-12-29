@@ -247,6 +247,22 @@ def test_a_time_in_the_future_is_a_date_not_just_now(panel, dashboard):
     assert f'<span class="txt">Later</span> <span class="age">{at(86400)[:10]}</span>' in html
 
 
+def test_the_newest_decisions_are_chosen_by_time_not_by_its_text(panel, dashboard):
+    _, answers = dashboard
+    times = ["someday"] + ["2026-11-17T10:00:00+05:00"] * 4 + [
+        "2026-11-17T06:00:00Z", "2026-11-17T06:00:00.5Z"]
+    answers["/api/decisions"] = (200, {"total": 7, "decisions": [
+        {"id": i, "title": f"D{i}", "decided_at": t} for i, t in enumerate(times)]})
+
+    def titles() -> list[str]:
+        panel.ask()
+        return re.findall(r'<li class="decision"><span class="txt">([^<]*)<', panel.html())
+
+    assert titles() == ["D6", "D5", "D1", "D2", "D3"]
+    del answers["/api/decisions"][1]["decisions"][2:]
+    assert titles() == ["D1", "D0"]
+
+
 def test_the_two_notes_are_under_a_closed_more(panel):
     panel.ask()
     page = panel.html()

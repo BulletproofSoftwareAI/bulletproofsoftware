@@ -430,9 +430,14 @@ def test_the_gates_leave_the_right_column_at_900_px():
     assert "border-left:1px solid var(--band-line)" in wide
 
 
-def test_a_long_word_of_a_request_wraps_inside_its_card():
-    """A tool's or an account's name can be one long word (approvals_list.html, approvals.html)."""
-    for part in (".approvals li > b", ".approvals li > .sub", ".decided li p"):
+def test_a_long_word_wraps_inside_its_card():
+    """A tool's, an account's or a step's name can be one long word (approvals_list.html,
+    approvals.html, band.html)."""
+    for part in (".approvals li > b", ".approvals li > .sub", ".decided li p", ".band .now"):
         rules = [body for names, body in re.findall(r"([^{}]+)\{([^{}]*)\}", CSS)
                  if part in [n.strip() for n in names.split(",")]]
         assert any("overflow-wrap:anywhere" in body for body in rules), part
+
+
+def test_the_spaces_of_a_decided_request_are_drawn():
+    assert re.search(r"(?m)^\.decided \.asked\{[^}]*white-space:pre-wrap", CSS)

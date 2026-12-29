@@ -20,7 +20,7 @@
 {% else %}
 <div class="empty"><span class="word" data-state="empty">Nothing decided yet</span><p>What you approve or deny is listed here, and what expired without an answer.</p></div>
 {% endif %}
-{% if not decided_whole %}<p class="cap">There are more stored requests than this page reads, so some may be missing here.</p>{% endif %}
+{% if not decided_whole %}<p class="cap">Not every stored request could be read, so some may be missing here.</p>{% endif %}
 </section>
 </div>
 {% endblock %}

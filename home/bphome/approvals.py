@@ -157,10 +157,11 @@ def _text(value: object, limit: int) -> str:
 
 
 def _marked(value: object) -> str:
-    """The same with a mark where a line ends: the Decided list has no complete request beside
-    the words, and two commands must not read as one."""
+    """The text as it is, with a mark where a line ends (empty lines are left out): the Decided
+    list has no complete request beside the words, so two commands must not read as one, nor
+    two spaces in a file's name as one space."""
     lines = value.splitlines() if isinstance(value, str) else []
-    return " \u21b5 ".join(filter(None, (_text(line, SUMMARY_CHARS) for line in lines)))
+    return " \u21b5 ".join(as_shown(line) for line in lines if line.strip())
 
 
 def _read_regular(dir_fd: int, name: str, limit: int) -> bytes | None:
@@ -188,6 +189,16 @@ def _open_dir(path: str) -> int | None:
     except OSError:
         return None
     return fd
+
+
+def _absent(path: str) -> bool:
+    try:
+        os.lstat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        pass
+    return False
 
 
 def as_shown(data: str) -> str:
@@ -344,14 +355,17 @@ class Approvals:
     def decided(self) -> tuple[list[Outcome], bool]:
         """The newest requests that no longer wait, newest first, and whether the limits on
         entries and bytes left room to look at every stored file (a full list needs no more).
+        A directory that is there but cannot be opened was not looked at.
         Read from the same two directories as pending(), within its limits. A decision names
         the bytes it was made for: only a request file that still has them lends its words to
         the line. The rest of what is said comes from the workspace's own files, so it is a
         record, not evidence."""
         rfd, dfd = _open_dir(self.requests_dir), _open_dir(self.decisions_dir)
         try:
-            made, whole = self._made(dfd, rfd) if dfd is not None else ([], True)
-            ended, all_seen = self._ended(rfd) if rfd is not None else ([], True)
+            made, whole = self._made(dfd, rfd) if dfd is not None \
+                else ([], _absent(self.decisions_dir))
+            ended, all_seen = self._ended(rfd) if rfd is not None \
+                else ([], _absent(self.requests_dir))
         finally:
             for fd in (rfd, dfd):
                 if fd is not None:

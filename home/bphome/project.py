@@ -524,7 +524,8 @@ MAX_GATES_BESIDE = 12
 
 
 def gate_words(value: str) -> str:
-    """A gate's status in plain words; one the page has no words for as it is recorded."""
+    """A gate's status in plain words; one the page has no words for as the
+    summary has it (in small letters), underscores as spaces."""
     known = value.casefold().replace("-", "_")
     return GATE_WORDS.get(STATUS_FORMS.get(known, known), value.replace("_", " "))
 

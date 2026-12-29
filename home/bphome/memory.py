@@ -194,7 +194,8 @@ def normalize_decisions(doc, secrets: list[str]) -> dict:
             raise Shape
         kept.append((when, {"title": clean_text(item["title"], secrets),
                             **time_of(when, secrets)}))
-    kept.sort(key=lambda k: k[0], reverse=True)
+    # By the time, whatever offset it is written with; one that is not a time comes last.
+    kept.sort(key=lambda k: (-1 if k[1]["at"] is None else k[1]["at"], k[0]), reverse=True)
     total = count(doc.get("total", len(kept)))
     return {"total": total, "recent": [row for _, row in kept[:MAX_DECISIONS]]}
 

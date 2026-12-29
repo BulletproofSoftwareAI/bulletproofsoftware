@@ -690,7 +690,7 @@ def test_a_decided_request_of_several_lines_does_not_read_as_one_command(site, d
     else:
         clock.t += 400
     [(_, body)] = decided_of(client.get("/approvals").text)
-    assert ('<p class="asked">echo ONE \u21b5 echo &lt;b&gt;TWO&lt;/b&gt; \u21b5 echo 3</p>'
+    assert ('<p class="asked">echo ONE \u21b5   echo &lt;b&gt;TWO&lt;/b&gt; \u21b5 echo 3</p>'
             in body)
 
 
@@ -753,3 +753,34 @@ def test_a_request_that_lapses_while_the_page_is_made_stands_in_one_list(site, d
     page = client.get("/approvals").text
     assert f'<li data-id="{RID}">' not in page
     assert [o for o, _ in decided_of(page)] == ["expired"]
+
+
+def test_the_spaces_of_a_decided_command_stay_as_they_were(box, dirs):
+    """Two spaces in a file's name are another file. What draws nothing is shown as its code."""
+    a, _ = box
+    put_request(dirs[0], tool="Bash", summary='cat "July  report.txt"\tx\u200b\nrm  -r  "a  b"')
+    a.decide(RID, True, ADMIN)
+    [row], _ = a.decided()
+    assert row.summary == 'cat "July  report.txt"\tx\\u200b \u21b5 rm  -r  "a  b"'
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["requests", "decisions"])
+@pytest.mark.parametrize("how", ["not a directory", "no permission"])
+def test_a_directory_that_cannot_be_opened_is_an_incomplete_scan(site, box, dirs, which, how):
+    """One that does not exist holds nothing (the workspace has not written one yet)."""
+    a, _ = box
+    there = dirs[which]
+    if there.exists():
+        there.rmdir()
+    assert a.decided() == ([], True)
+    if how == "no permission":
+        if os.geteuid() == 0:
+            pytest.skip("root opens every directory")
+        there.mkdir(parents=True, mode=0)
+    else:
+        there.write_text("")
+    try:
+        assert a.decided() == ([], False)
+        assert "some may be missing here" in site[0].get("/approvals").text
+    finally:
+        there.chmod(0o700)
