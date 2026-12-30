@@ -170,7 +170,8 @@ def test_the_live_collector_is_the_one_the_app_serves_with(secrets_dir, monkeypa
     assert ("collector = Collector(default_sources(store, project, outcomes=outcomes, "
             "memory=memory_cache,\n                                          "
             "codehardener=codehardener, agentxdr=agentxdr,\n"
-            "                                          history=history, costs=costs),") in source
+            "                                          history=history, costs=costs, figures=figures,\n"
+            "                                          alerts=alerts),") in source
     assert "return Collector(default_sources(store, ProjectCache()), store)" in (
         REPO_ROOT / "home" / "bphome" / "status.py").read_text()
     assert 'SecretStore(os.environ.get("BP_HOME_SECRETS", "/secrets/bphome"))' in source

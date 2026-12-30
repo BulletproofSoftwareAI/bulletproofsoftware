@@ -633,8 +633,9 @@ def test_no_service_token_in_browser(stack_factory):
     # memory-dashboard read token for the Memory panel, Task 3.4's docs-portal token for the
     # front door's /auth/docs-portal answer), the derived Qdrant token and its own session
     # key (Task 3.2), and (W12) compliance's identity key, which signs /auth/compliance's
-    # assertion.
-    assert listing.stdout.split() == ["compliance-identity-key", "docs-portal-token",
+    # assertion, and its read-only summary token.
+    assert listing.stdout.split() == ["compliance-identity-key", "compliance-summary-token",
+                                      "docs-portal-token",
                                       "memory-dashboard-read-token",
                                       "metrics-engine-api-token", "postgres-bp-health", "project-state-token",
                                       "qdrant-token", "session-key", "valkey-health"], \
@@ -659,6 +660,11 @@ def test_no_service_token_in_browser(stack_factory):
     assert proc.returncode == 0, f"secret compliance identity-key: exit {proc.returncode}"
     values["compliance/identity-key"] = proc.stdout.strip()
     assert values["bphome/compliance-identity-key"] == values["compliance/identity-key"], \
+        "copy differs"
+    proc = stack.run("init", ["compliance", "summary-token"], entrypoint=SECRET)
+    assert proc.returncode == 0, f"secret compliance summary-token: exit {proc.returncode}"
+    values["compliance/summary-token"] = proc.stdout.strip()
+    assert values["bphome/compliance-summary-token"] == values["compliance/summary-token"], \
         "copy differs"
     assert values["bphome/postgres-bp-health"] == seeded["postgres/bp-health"], "copy differs"
     assert values["bphome/valkey-health"] == seeded["valkey/health"], "copy differs"

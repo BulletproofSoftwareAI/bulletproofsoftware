@@ -1017,9 +1017,11 @@ def test_secrets_table_covers_every_secret_group():
     assert all(len(r) == 3 for r in shared), shared
     assert len({tuple(r) for r in shared}) == len(shared), "duplicate line in shared-secrets"
     for service, name, to in shared:
-        # A copy's source is a generated secret, its target another secret group, and
-        # the copy's own name (<service>-<name>) fits the helper's name rules.
-        assert [service, name] in rows, (service, name)
+        # A copy's source is a generated secret or a token step 15 makes from one (before
+        # step 20 copies), its target another secret group, and the copy's own name
+        # (<service>-<name>) fits the helper's name rules.
+        assert [service, name] in rows + [r[:2] for r in read_table("prefixed-secrets")], (
+            service, name)
         assert to in groups and to != service, (service, name, to)
         assert re.fullmatch(name_re, f"{service}-{name}"), (service, name)
     derived = read_table("derived-secrets")
@@ -1055,7 +1057,9 @@ def test_bphome_holds_only_its_credentials():
     # W12 (2026-11-23): plus the copy of compliance's identity key, which signs the
     # X-Bp-Identity assertion of its /auth/compliance answer (identity.py).
     assert sorted(tuple(r) for r in read_table("shared-secrets") if r[2] == "bphome") == [
-        ("compliance", "identity-key", "bphome"), ("docs-portal", "token", "bphome"),
+        ("compliance", "identity-key", "bphome"),
+        # Its read-only summary token: the figures on the Compliance page.
+        ("compliance", "summary-token", "bphome"), ("docs-portal", "token", "bphome"),
         ("memory-dashboard", "read-token", "bphome"), ("metrics-engine", "api-token", "bphome"),
         ("postgres", "bp-health", "bphome"), ("project-state", "token", "bphome"),
         ("valkey", "health", "bphome")]
@@ -1296,8 +1300,8 @@ def test_compliance_secrets_stay_in_its_own_directory():
     and the two token files bpcd reads, derived from the seeds with bpcd's prefixes (bpci_
     ingest, bpcr_ read-only summary; prefixed-secrets). The compliance container (plan
     Revision 8) mounts that one directory, read-only, with only that group. Nothing is
-    copied in or out: the home app's panel shows the light and holds no summary token in
-    this build, and who else gets the TOTP secret (its QR) is Milestone 3's. Each later
+    copied in; the home app gets two copies: the identity key, and the summary token for
+    the figures on its Compliance page. Who else gets the TOTP secret (its QR) is Milestone 3's. Each later
     reader is one shared-secrets row."""
     # W12 (2026-11-23): plus identity-key, which bpcd verifies X-Bp-Identity with.
     assert sorted(r[1] for r in read_table("secrets") if r[0] == "compliance") == [
@@ -1307,9 +1311,10 @@ def test_compliance_secrets_stay_in_its_own_directory():
     assert [tuple(r) for r in read_table("prefixed-secrets")] == [
         ("compliance", "ingest-token", "ingest-seed", "bpci"),
         ("compliance", "summary-token", "summary-seed", "bpcr")]
-    # The one copy (W12): its identity key, to bphome, which signs; nothing is copied in.
+    # Its identity key, to bphome, which signs (W12), and its read-only summary token.
     assert [r for r in read_table("shared-secrets") if "compliance" in (r[0], r[2])] == [
-        ["compliance", "identity-key", "bphome"]]
+        ["compliance", "identity-key", "bphome"],
+        ["compliance", "summary-token", "bphome"]]
     assert dict(read_table("secret-groups"))["compliance"] == "7011"
     for cfg in (base(), merged()):
         spec = services(cfg)["compliance"]

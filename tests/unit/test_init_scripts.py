@@ -296,11 +296,12 @@ def test_an_upgrade_gets_memory_s_audit_key_and_keeps_every_other_secret(env):
     secret, and gives the terminal none. The start after that changes nothing."""
     secrets, shared = shipped_rows("secrets"), shipped_rows("shared-secrets")
     env.groups.write_text("".join(f"{s} {env.gid}\n" for s, _ in shipped_rows("secret-groups")))
+    env.prefixed.write_text("".join(" ".join(r) + "\n" for r in shipped_rows("prefixed-secrets")))
 
     def start(own: list[list[str]], copies: list[list[str]]) -> dict[str, str]:
         env.list.write_text("".join(" ".join(r) + "\n" for r in own))
         env.shared.write_text("".join(" ".join(r) + "\n" for r in copies))
-        for step in (STEP, SHARED_STEP):
+        for step in (STEP, PREFIX_STEP, SHARED_STEP):
             proc = env.run(step)
             assert proc.returncode == 0, proc.stderr
         return {str(p.relative_to(env.root)): p.read_text()
@@ -883,6 +884,8 @@ def test_shipped_tables_name_the_bphome_credentials():
                                       # W12: the copy of compliance's identity key, which
                                       # signs its /auth/compliance answer.
                                       ["compliance", "identity-key", "bphome"],
+                                      # Its read-only summary token, for the figures.
+                                      ["compliance", "summary-token", "bphome"],
                                       # F3: memory-mcp starts memory per session as role
                                       # memory (its two store copies), and the terminal holds
                                       # a copy of memory-mcp's token.

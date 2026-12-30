@@ -3,6 +3,11 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
+## Unreleased
+
+- **The Compliance page starts with its own figures**: controls with current evidence, gates that wait for you, evidence records, and one row per project. The Overview shows the gates that wait.
+- **The AgentXDR page shows AgentXDR's alerts**, and each one opens with what happened and what AgentXDR suggests. It needs a read-only token you make once; `docs/dashboard.md` has the steps, and until then the page says "Not connected".
+
 ## 1.1.0 - 2026-12-29
 
 ### Added

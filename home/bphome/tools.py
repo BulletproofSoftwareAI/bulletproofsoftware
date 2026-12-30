@@ -146,8 +146,24 @@ def _service(path: str, light: dict) -> dict:
     return _row(path, LIGHT_LEDS.get(light["state"], "off"), light["word"])
 
 
-def _agentxdr(ax: dict) -> dict:
+def _compliance(light: dict, fig: dict | None) -> dict:
+    """The figures while the service is well and sent them; its light otherwise."""
+    if fig is None or fig["state"] != "live" or light["state"] != "green":
+        return _service("/compliance", light)
+    if fig["wrong"]:
+        return _row("/compliance", "bad", "Ledger problem")
+    if fig["gates"]:
+        return _row("/compliance", "hold", fig["gates_said"],
+                    "gate waiting on you" if fig["gates"] == 1 else "gates waiting on you")
+    return _figure("/compliance", "ok", fig["have"], "controls with evidence")
+
+
+def _agentxdr(ax: dict, alerts: dict | None = None) -> dict:
     led = LIGHT_LEDS.get(ax["dot"], "off")
+    # Alerts nobody has reviewed come before its own checks, unless those need a fix.
+    if led == "ok" and alerts is not None and alerts["state"] == "live" and alerts["count"]:
+        return _row("/agentxdr", "hold", alerts["waiting_said"],
+                    "alert to review" if alerts["waiting_said"] == "1" else "alerts to review")
     if ax["state"] != "live" or not ax["checks"]:
         return _row("/agentxdr", led, ax["word"])
     # A check that is switched off is not counted: it is no fault.
@@ -175,13 +191,15 @@ def approvals_row(waiting: int) -> dict:
 
 def overview_rows(*, band: dict, mem: dict | None, memories: int | None, unread: str,
                   lights: dict[str, dict], ax: dict, ch: dict, cost: dict,
-                  waiting: int) -> list[dict]:
+                  waiting: int, compliance: dict | None = None,
+                  alerts: dict | None = None) -> list[dict]:
     """One row for each tool, in the menu's order."""
     rows = {row["path"]: row for row in (
         _conductor(band), _memory(mem, memories, unread),
         _service("/docs", lights["docs-portal"]), approvals_row(waiting),
-        _service("/compliance", lights["compliance"]),
-        _service("/authorization", lights["authz-broker"]), _agentxdr(ax), _codehardener(ch),
+        _compliance(lights["compliance"], compliance),
+        _service("/authorization", lights["authz-broker"]), _agentxdr(ax, alerts),
+        _codehardener(ch),
         _economics(cost))}
     return [rows[tool.path] for tool in TOOLS]
 
