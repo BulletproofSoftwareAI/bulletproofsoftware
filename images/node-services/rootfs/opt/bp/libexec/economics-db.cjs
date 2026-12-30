@@ -1,6 +1,6 @@
 #!/usr/bin/node
 /*
- * economics-db: the two things the suite itself asks of agent-economics' database (v1.0.8).
+ * economics-db: the three things the suite itself asks of agent-economics' database (v1.0.8).
  *
  * The component writes a row and gives it a random name of its own, so on its own it cannot
  * tell a record that is sent again from a new one. economics-serve therefore puts the record's
@@ -9,11 +9,12 @@
  *   once      (economics-setup, as economics_owner, after the migrations) a unique index over
  *             those names: a second row for one record is refused by the database itself,
  *             whatever failed or was restarted in between;
- *   recorded  (economics-serve, as economics) is the row there? The name is on standard input.
+ *   recorded  (economics-serve, as economics) is the row there? The name is on standard input;
+ *   answers   (the service's data/check, as economics) does the database answer a query at all?
  *
  * It uses the component's own copy of the pg module. DATABASE_URL is the one variable read; it
- * is never printed, and of an error only its code is. Exit status: 0 done, or the row is there;
- * 3 it is not; 1 the database did not answer; 2 not called as above.
+ * is never printed, and of an error only its code is. Exit status: 0 done, answered, or the row
+ * is there; 3 it is not; 1 the database did not answer; 2 not called as above.
  */
 'use strict';
 
@@ -28,8 +29,8 @@ const RECORDED = "SELECT 1 FROM cost_events WHERE override_by = $1 AND override_
 
 async function main(mode) {
   const name = mode === 'recorded' ? readFileSync(0, 'utf8') : null;
-  if (mode !== 'once' && (mode !== 'recorded' || !NAME.test(name))) {
-    console.error('economics-db: usage: economics-db once | recorded (the name on standard input)');
+  if (!['once', 'answers'].includes(mode) && (mode !== 'recorded' || !NAME.test(name))) {
+    console.error('economics-db: usage: economics-db once | answers | recorded (the name on standard input)');
     return 2;
   }
   const limit = mode === 'once' ? 60000 : 1500;
@@ -43,8 +44,8 @@ async function main(mode) {
   if (client.on) client.on('error', () => {});
   try {
     await client.connect();
-    if (mode === 'once') {
-      await client.query({ text: ONCE });
+    if (mode !== 'recorded') {
+      await client.query({ text: mode === 'once' ? ONCE : 'SELECT 1' });
       return 0;
     }
     return (await client.query({ text: RECORDED, values: [name] })).rows.length > 0 ? 0 : 3;
