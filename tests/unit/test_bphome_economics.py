@@ -40,7 +40,7 @@ NOW = 1_800_000_000.0  # 2027-01-15T08:00:00Z
 
 def event(at="2027-01-15T07:00:00+00:00", agent="backend-builder", put=1000, out=500, cents=12.5,
           **more) -> dict:
-    """Shaped like one event of metrics-engine 1.3.1's GET /api/cost-events."""
+    """Shaped like one event of metrics-engine 1.4.0's GET /api/cost-events."""
     return {"event_id": "e-1", "correlation_id": None, "agent_id": agent, "session_id": "s-1",
             "timestamp": at, "cost_cents": cents, "input_tokens": put, "output_tokens": out,
             **more}

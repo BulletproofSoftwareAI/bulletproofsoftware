@@ -381,10 +381,16 @@ containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
 [components.metrics-engine]
+# 2026-12-30: v1.4.0 (health/v1). GET /health is 503 when its store fails, and the service's
+# data/check is red for that. It says "degraded" only with the router token in its environment,
+# which metrics-engine-serve never puts there (it hands the token to each pull), so the check's
+# own test of the pull stays the source of amber. requirements.txt is unchanged from v1.3.1, so the venv lock,
+# the wheel record and the overrides stand. main b0e24f109cf7 is 4 commits ahead of the tag
+# (git ls-remote).
 # 2026-11-28: v1.3.1 (standalone compose); main a5ac524b377d is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-metrics-engine"
-tag = "v1.3.1"
-commit = "a91adeda3a105ee33f15d68281a3727917f777f2"
+tag = "v1.4.0"
+commit = "d3d963a4530e9969444766dd97cbaf2c9a31315b"
 containers = ["python-services"]
 build = "build/components/metrics-engine.sh"
 

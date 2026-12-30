@@ -84,7 +84,7 @@ RUN --mount=type=bind,from=bpcomponents,source=authz-broker,target=/tmp/bp-src/a
 
 # metrics-engine at the components.lock commit (tests/build/test_metrics_engine_build.py
 # ties this pin to the lock; metrics-engine.sh refuses any other staged commit).
-ARG METRICS_ENGINE_COMMIT=a91adeda3a105ee33f15d68281a3727917f777f2
+ARG METRICS_ENGINE_COMMIT=d3d963a4530e9969444766dd97cbaf2c9a31315b
 RUN --mount=type=bind,from=bpcomponents,source=metrics-engine,target=/tmp/bp-src/metrics-engine \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/metrics-engine.sh /tmp/bp-src/metrics-engine /opt/bp/metrics-engine \
