@@ -762,7 +762,7 @@ The review passed. These Low findings stay open:
 
 ## Known limitations (Go modules of the front image's Caddy)
 
-Dependabot's open alerts on `build/caddy/go.mod` were cleared on 2026-11-21 with patch or minor bumps of modules published at least 14 days before (docs/base-images.md, decision D2). On 2026-11-29 `go.opentelemetry.io/otel/sdk/log` moved from v0.22.0 to v1.47.0 (Dependabot alert 6, GHSA-q7gw-24fr-5p69; published 2026-10-02), the v0 to v1 move outside the patch-or-minor rule, taken on the owner's ruling. One module stays at an affected version, because no fix is inside those rules.
+Dependabot's open alerts on `build/caddy/go.mod` were cleared on 2026-11-21 with patch or minor bumps of modules published at least 14 days before (docs/base-images.md, decision D2). On 2026-11-29 `go.opentelemetry.io/otel/sdk/log` moved from v0.22.0 to v1.47.0 (Dependabot alert 6, GHSA-q7gw-24fr-5p69; published 2026-10-02), the v0 to v1 move outside the patch-or-minor rule, taken on the owner's ruling. On 2026-12-30 the alerts on the OTLP exporters (11 to 29) were fixed with v1.48.0 and v0.24.0, published 2026-12-03. One module stays at an affected version, because no fix is inside those rules.
 
 **go-jose v3 v3.0.5 stays in the Caddy binary.** (Dependabot alerts 2 (High), 3 and 4: GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4.)
 

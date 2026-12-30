@@ -553,7 +553,7 @@ downloads on 2026-12-18: amd64 `625e6b3fâ€¦` (67114759 bytes), arm64 `f9d17b1aâ€
 go1.26.12.
 
 **x/net v0.64.0: the owner's exception.** Published 2026-12-08T21:49:24Z, it is cooled only from
-2026-12-22. `build/check_go_published.py` now accepts, in the form of `check_npm_cooldown.py`'s
+2026-12-22 (since 2026-12-30 the record has no exception line: decision D2, below). `build/check_go_published.py` now accepts, in the form of `check_npm_cooldown.py`'s
 exceptions, one exception line right after the record's cutoff line that must equal its
 `EXCEPTIONS` entry character for character:
 
@@ -698,6 +698,17 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   (published 2026-10-12), the same way (`go get`, then `go mod tidy`, under Go 1.27.0 with
   `GOTOOLCHAIN=local`; the `go` line stayed `1.26.10` and `go mod verify` passed), and nothing
   else moved. v1.20.4 (2026-11-09) was still inside the cooldown.
+  On 2026-12-30 the seven OTLP exporters with open Dependabot alerts (11 to 29:
+  GHSA-49pp-h3pg-v763, GHSA-fjhj-hvgg-j937, GHSA-g3pw-h497-xqr9) moved together with the
+  other otel modules (`go get`, then `go mod tidy`, under Go 1.26.12, checksum database on;
+  `go mod verify` passed): the trace and metric exporters v1.46.0 to v1.48.0, the two log
+  exporters v0.22.0 to v0.24.0, and `otel`, `log`, `metric`, `sdk`, `sdk/log`, `sdk/metric` and
+  `trace` v1.47.0 to v1.48.0 (all 2026-12-03). They bring `cenkalti/backoff/v7` v7.0.3 (in
+  place of v5), `proto/slim/otlp` v1.11.1, `auto/sdk` v1.2.2, `grpc-gateway/v2` v2.34.0,
+  grpc v1.85.0, `yaml/v3` v3.0.6 and newer `x/exp` and `genproto` commits. The log exporters are
+  still v0, as upstream publishes them. The record was run again with the cutoff 2026-12-16:
+  165 modules, 161 of them in the binary, none younger, so x/net v0.64.0 no longer needs its
+  exception line. The shipped Caddyfile sets no `tracing`, so none of these exporters runs.
 - Every module the build can compile (164, every `require` of the tidy `go.mod`; the binary
   compiles 160 of them) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,

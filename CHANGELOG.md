@@ -12,6 +12,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **metrics-engine 1.4.0.** Its light turns red when it cannot use its own database; before, it could stay green.
 - **docs-portal 0.2.11.** Newer versions of the libraries it is built on; its pages work as before.
 - **memory 3.5.1.** Memories that are held back, retired or deleted no longer turn up in answers, and a delete says so when it could not read everything. Your memories are kept as they are.
+- **The front door is built with fixed versions of its OpenTelemetry libraries.** The suite does not use the parts that had the reported weaknesses.
 
 ## 1.1.0 - 2026-12-29
 
