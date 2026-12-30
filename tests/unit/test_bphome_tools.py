@@ -52,6 +52,12 @@ def test_the_menu_is_an_overview_ten_tools_and_the_stack():
     assert all(tools.line_at(path) for path in paths)
 
 
+def test_conductors_line_does_not_say_that_every_gate_can_stop_a_run():
+    """In small and STANDARD tasks the critic's first gates only advise."""
+    job = next(tool.job for tool in tools.TOOLS if tool.label == "Conductor")
+    assert "every phase" not in job and "in larger tasks, more of the checks can stop it" in job
+
+
 def test_a_row_shows_one_figure_and_whether_it_waits_on_you():
     assert rows() == {
         "/project": ("ok", "1 of 3", "milestones done"), "/memory": ("ok", "1,234", "memories"),

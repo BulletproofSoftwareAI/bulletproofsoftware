@@ -36,8 +36,8 @@ class Tool(NamedTuple):
 OVERVIEW = Tool("Overview", "Open a tool to see its page, one at a time.",
                 (Page("/", "Overview"),))
 TOOLS = (
-    Tool("Conductor", "Runs each project phase by phase; every phase passes its gates before "
-                      "the next.", (
+    Tool("Conductor", "Runs each project phase by phase; in larger tasks, more of the "
+                      "checks can stop it.", (
         Page("/project", "Project", "The current run: its milestones, tasks and gates, and what "
                                     "it waits for."),
         Page("/prd", "PRD", "What a project must do: written, compared and approved here."),
