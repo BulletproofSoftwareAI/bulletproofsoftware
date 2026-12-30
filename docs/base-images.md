@@ -709,13 +709,12 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   still v0, as upstream publishes them. The record was run again with the cutoff 2026-12-16:
   165 modules, 161 of them in the binary, none younger, so x/net v0.64.0 no longer needs its
   exception line. The shipped Caddyfile sets no `tracing`, so none of these exporters runs.
-- Every module the build can compile (164, every `require` of the tidy `go.mod`; the binary
-  compiles 160 of them) was published on or
+- Every module the build can compile (165, every `require` of the tidy `go.mod`; the binary
+  compiles 161 of them) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,
-  `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-31`, 14 days
-  before re-pinning on 2026-11-14, kept on 2026-11-21 and 2026-11-29). The newest are x/net v0.62.0
-  (2026-10-27T19:00:16Z), go-jose v4.1.6 (2026-10-14T22:46:21Z) and chi v5.4.0
-  (2026-10-12T11:22:20Z).
+  `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-12-16`, 14 days
+  before re-pinning on 2026-12-30). The newest are x/net v0.64.0 (2026-12-08T21:49:24Z), x/crypto
+  v0.60.0 (2026-12-04T22:11:39Z) and the OpenTelemetry modules (2026-12-03).
   `tests/build/test_caddy_build.py` fails if the record and `go.mod` differ or a date is past
   the cutoff.
 - The Go toolchain comes through `fetch_verified.py` (`build/third-party.lock`, SHA-256 per arch).
@@ -734,7 +733,7 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   `modules.published` records, with no `=>` replacement; the record's cutoff is at least 14 days
   before the build; and for every compiled module the `.info` that `proxy.golang.org` served this
   build (in the module cache) names the version, dates it exactly as recorded, and dates it at
-  least 14 days before the build. A real build logs `check_go_published: caddy: 160 compiled
+  least 14 days before the build. A real build logs `check_go_published: caddy: 161 compiled
   modules, all in modules.published, dated by the module proxy as recorded and at least 14 days
   before this build`. The resulting
   `caddy version` is `v2.11.7 h1:yj0Y4fYZGPkSvibBJ1sTWE33xC0fxztVyXEW5iIdUT4=`, the same module
