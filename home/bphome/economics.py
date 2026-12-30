@@ -34,7 +34,7 @@ import time
 from dataclasses import dataclass
 
 from .collector import ProbeError, Result, Source
-from .lights import LIGHTS
+from .lights import ABSENT, LIGHTS
 from .outcomes import (DEGRADED_PREFIX, FIX, HOST, PORT, STALE_AFTER_S, TOKEN_FIX,
                        TOKEN_REFUSED)
 from .project import MAX_FIGURE, Redactions, iso_seconds
@@ -285,8 +285,9 @@ def not_reported(reporter, now: float) -> dict | None:
 
 def not_arriving(router, now: float) -> dict | None:
     """Why recorded use does not reach this page now, from event-router's light; None while it
-    does or was not asked yet."""
-    if router is None:
+    does or was not asked yet, or is not installed: its container runs then too, and nobody asks
+    it, so its light's age says nothing. ENGINE's light tells when it cannot pull from it."""
+    if router is None or router.state == ABSENT:
         return None
     if now - router.checked_at > STALE_AFTER_S:
         return {"line": f"{ROUTER}: no answer for {int(now - router.checked_at)} s",

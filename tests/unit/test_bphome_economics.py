@@ -22,6 +22,7 @@ sys.path.insert(0, str(REPO_ROOT / "home"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from bphome import app as home_app  # noqa: E402
+from bphome import probes, tools  # noqa: E402
 from bphome.collector import Collector, Entry, Result, Source  # noqa: E402
 from bphome.lights import ABSENT, LIGHTS  # noqa: E402
 from bphome.project import BAND_ENTRY, ProjectCache, normalize  # noqa: E402
@@ -251,6 +252,24 @@ def test_connected_is_said_only_when_the_recorder_was_asked_and_answered():
     assert old["broken"] and not view(fine).get("broken")  # the overview's light reads it
 
 
+@pytest.mark.parametrize("age", [0, economics.STALE_AFTER_S + 1 if economics else 31])
+@pytest.mark.parametrize("count, led, word", [(0, "off", "Connected"), (1, "ok", "Live")])
+def test_event_router_not_installed_is_no_fault(tmp_path, count, led, word, age):
+    """Left out at the install, its container still runs and passes token use on."""
+    name = economics.ROUTER
+    source = probes.absent_source(name, probes.not_installed_reason(name, name))
+    collector = Collector([source], SecretStore(tmp_path), clock=lambda: NOW - age)
+    asyncio.run(collector.run_round())
+    router, fine = collector.entries[name], Entry("green", "ok", None, NOW, None)
+    assert router.state == ABSENT
+    doc = economics.normalize({"events": [event()] * count}, [])
+    cost = economics.cost_view(fine, economics.CostCache(doc, NOW), NOW, str, service=fine,
+                               reporter=fine, router=router, engine=fine)
+    assert cost["word"] == word and not cost.get("broken")
+    assert economics.NOT_ARRIVING not in str(cost)
+    assert tools._economics(cost)["led"] == led
+
+
 def test_a_figure_nobody_sent_is_not_measured_and_never_zero(home):
     home.answer = {"events": [event(cents=None), event(put=None, cents=None)]}
     home.round()
@@ -387,7 +406,7 @@ def test_an_event_router_that_is_down_is_said_with_and_without_events(home):
 
 
 @pytest.mark.parametrize("state, reason", [
-    (ABSENT, "event-router: not installed"), ("amber", "event-router: answers late")])
+    ("amber", "event-router: answers late")])
 def test_an_event_router_that_is_not_green_is_never_called_connected(home, state, reason):
     home.lights["event-router"] = Result(state, reason)
     home.answer = {"events": []}
