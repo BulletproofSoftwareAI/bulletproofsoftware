@@ -364,18 +364,13 @@ def test_the_probe_and_the_check_name_the_door_s_refusal(door):
 def test_the_check_needs_valkey_s_answer_not_only_its_port(monkeypatch, capsys, valkey, mode, why):
     check = load("economics_check", BP / "services/agent-economics/data/check")
     valkey.mode = mode
-    postgres = socket.create_server(("127.0.0.1", 0))
     answers = iter([(401, check.REFUSED), (200, b'{"service": "agent-economics"}')])
     monkeypatch.setattr(check, "get", lambda *a: next(answers))
-    monkeypatch.setattr(check, "STORES", (("Postgres", postgres.getsockname()),
-                                          ("Valkey", valkey.address)))
+    monkeypatch.setattr(check, "postgres_problem", lambda key: None)
     monkeypatch.setattr(check, "VALKEY", valkey.address, raising=False)
     monkeypatch.setattr(check, "usable", lambda name: None)
     monkeypatch.setattr(check, "secret", lambda name: (STORE_KEY, None), raising=False)
-    try:
-        assert check.main() == (0 if why is None else 1)
-    finally:
-        postgres.close()
+    assert check.main() == (0 if why is None else 1)
     out = capsys.readouterr().out
     assert STORE_KEY not in out and ("ok:" in out if why is None else why in out)
 
@@ -400,17 +395,21 @@ exports.Client = class {
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 @pytest.mark.parametrize(("status", "body", "postgres_says", "why"), [
+    (200, b'{"service": "agent-economics", "status": "ok"}', b"ready", None),
+    (200, b'{"service": "agent-economics", "status": "ok"}', b"too many clients", "Postgres"),
+    (200, b'{"service": "agent-economics", "status": "ok"}', b"", "Postgres"),
+    (200, b'{"service": "agent-economics", "status": "ok"}', None, "Postgres"),
     (503, b'{"service": "agent-economics", "status": "down"}', b"ready", None),
     (503, b'{"service": "agent-economics", "status": "down"}', b"too many clients", "Postgres"),
     (503, b'{"service": "agent-economics", "status": "down"}', b"", "Postgres"),
     (503, b'{"service": "agent-economics", "status": "down"}', None, "Postgres"),
     (503, b'{"service": "other"}', b"ready", "the API behind it"),
     (500, b'{"service": "agent-economics"}', b"ready", "the API behind it")])
-def test_the_light_recovers_when_postgres_does(tmp_path, monkeypatch, capsys, valkey, status,
-                                               body, postgres_says, why):
-    """v1.2.0 answers 503 from a lost database connection until its next query works; an idle
-    stack makes none, so the check asks Postgres itself, and needs its answer: one that hangs
-    (b"" here) or has no session left still takes connections. None is a closed port."""
+def test_the_light_is_postgres_own_answer(tmp_path, monkeypatch, capsys, valkey, status, body,
+                                          postgres_says, why):
+    """v1.2.0's health answer repeats how its last query went, and an idle stack makes none, so
+    the check asks Postgres itself whatever it says, and needs the answer: one that hangs (b""
+    here) or has no session left still takes connections. None is a closed port."""
     check = load("economics_check", BP / "services/agent-economics/data/check")
     postgres = socket.create_server(("127.0.0.1", 0))
     address = postgres.getsockname()
@@ -421,7 +420,7 @@ def test_the_light_recovers_when_postgres_does(tmp_path, monkeypatch, capsys, va
         while postgres_says:
             try:
                 conn = postgres.accept()[0]
-                if conn.recv(64):  # the check's first look at the port sends nothing
+                if conn.recv(64):
                     conn.sendall(postgres_says)
             except OSError:
                 return
@@ -435,7 +434,7 @@ def test_the_light_recovers_when_postgres_does(tmp_path, monkeypatch, capsys, va
     monkeypatch.setattr(check, "DATABASE", str(program), raising=False)
     answers = iter([(401, check.REFUSED), (status, body)])
     monkeypatch.setattr(check, "get", lambda *a: next(answers))
-    monkeypatch.setattr(check, "STORES", (("Postgres", address),))
+    monkeypatch.setattr(check, "STORES", (("Postgres", address),), raising=False)
     monkeypatch.setattr(check, "VALKEY", valkey.address)
     monkeypatch.setattr(check, "usable", lambda name: None)
     monkeypatch.setattr(check, "secret", lambda name: (STORE_KEY, None))

@@ -6,18 +6,18 @@ of reason on stdout. It exercises the service, not a port:
   1. a request to ENDPOINT with a wrong token (random, of the stack key's shape) gets
      economics-serve's one refusal: the token gate is on;
   2. the component's API behind it answers its health request as agent-economics;
-  3. Postgres takes a connection, and Valkey signs this service's user in and answers a PING
-     (one that hangs still takes connections): a record needs both. The API's health answer
-     (health/v1 since v1.2.0) asks neither: it says 503 from a lost database connection until
-     its next query works, and an idle stack makes none. So a 503 alone is no failure here,
-     but then Postgres must answer a query of this service's own role (economics-db.cjs);
+  3. Postgres answers a query of this service's own role (economics-db.cjs), and Valkey signs
+     its user in and answers a PING (one that hangs still takes connections): a record needs
+     both. The API's health answer (health/v1 since v1.2.0) asks neither: it repeats how the
+     API's last query went, and an idle stack makes none. So its 200 does not show that
+     Postgres works, and its 503 alone is no failure here;
   4. every secret agent-economics holds is usable through /opt/bp/lib/secret.
 No value is printed, each store is sent only this service's own password, and nothing is
 recorded: a check must not add to the totals.
 
 Fixed destinations: the reader, ENDPOINT, API and the two stores are constants. The one
 variable read is the time limit, BP_CHECK_REQUEST_TIMEOUT (seconds per request, default 0.8;
-the gateway gives the whole check 4 s, the query of Postgres at most 2 of them); RESOLVER is
+the gateway gives the whole check 4 s, the query of Postgres at most 1.5 of them); RESOLVER is
 removed before the first lookup.
 """
 
@@ -38,7 +38,6 @@ DATABASE = "/opt/bp/libexec/economics-db.cjs"
 SERVICE = "agent-economics"
 ENDPOINT = ("127.0.0.1", 5683)
 API = ("127.0.0.1", 8097)
-STORES = (("Postgres", ("postgres", 5432)),)
 VALKEY = ("valkey", 6379)
 KEY_SHAPE = re.compile(r"[A-Za-z0-9_-]{43,}")
 HELPER_ENV = {"PATH": "/usr/bin:/bin"}
@@ -89,9 +88,9 @@ def postgres_problem(key: str) -> str | None:
     try:
         code = subprocess.run([NODE, DATABASE, "answers"], stdin=subprocess.DEVNULL,
                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd="/",
-                              timeout=2, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
-                                              "NODE_ENV": "production",
-                                              "DATABASE_URL": url}).returncode
+                              timeout=1.5, env={"PATH": "/usr/bin:/bin", "HOME": "/nonexistent",
+                                                "NODE_ENV": "production",
+                                                "DATABASE_URL": url}).returncode
     except (OSError, subprocess.TimeoutExpired) as exc:
         return f"Postgres does not answer a query: {exc.__class__.__name__}"
     return None if code == 0 else "Postgres does not answer a query"
@@ -134,16 +133,10 @@ def main() -> int:
         return fail(f"the API behind it does not answer: {exc.__class__.__name__}")
     if status not in (200, 503) or not isinstance(answer, dict) or answer.get("service") != SERVICE:
         return fail("the API behind it does not answer as agent-economics")
-    for name, address in STORES:
-        try:
-            socket.create_connection(address, timeout=timeout).close()
-        except OSError as exc:
-            return fail(f"{name} takes no connection: {exc.__class__.__name__}")
-    if status == 503:
-        key, reason = secret("pg-password")
-        reason = reason or postgres_problem(key)
-        if reason is not None:
-            return fail(reason)
+    key, reason = secret("pg-password")
+    reason = reason or postgres_problem(key)
+    if reason is not None:
+        return fail(reason)
     for name in HELD:
         reason = usable(name)
         if reason is not None:
@@ -152,8 +145,7 @@ def main() -> int:
     reason = reason or valkey_problem(key, timeout)
     if reason is not None:
         return fail(reason)
-    print(f"{SERVICE}: ok: the token is enforced, the API answers, Postgres takes a connection "
-          "and Valkey answers")
+    print(f"{SERVICE}: ok: the token is enforced, the API, Postgres and Valkey answer")
     return 0
 
 
