@@ -90,7 +90,7 @@ class FakeRouter(http.server.BaseHTTPRequestHandler):
         elif self.path == "/health":
             health = {"status": b.get("status", "ok"), "version": "1.1.2",
                       "taxonomy_loaded": b.get("taxonomy", True), "routes_loaded": True,
-                      "dlq_pending": 0}
+                      "dlq_pending": b.get("waiting", 0)}
             if b.get("v1"):
                 health.update({"contract": "health/v1", "name": "event-router",
                                "checks": [{"name": "taxonomy", "status": health["status"],
@@ -173,11 +173,25 @@ def test_router_check_green_with_a_health_v1_body(router, secret_helper, tmp_pat
     assert TOKEN not in proc.stdout + proc.stderr
 
 
+def test_router_check_stays_green_while_deliveries_wait(router, secret_helper, tmp_path):
+    """v1.3.0 answers "degraded" while a delivery waits to be sent again. The router works, and
+    metrics-engine and agent-economics start only when this check is green."""
+    port, b = router
+    b.update({"v1": True, "status": "degraded", "waiting": 2})
+    proc = run_check(router_check_at(tmp_path, port), {"BP_SECRET": str(secret_helper())})
+    assert (proc.returncode, proc.stdout) == (
+        0, "event-router: ok: version 1.1.2, token enforced, routing log readable, "
+           "2 DLQ entries pending\n")
+
+
 @pytest.mark.parametrize("behaviour, needle", [
     ({"health_status": 500}, "GET /health answered 500"),
     ({"status": "degraded"}, "GET /health reports status 'degraded'"),
-    # health/v1: degraded answers 200, down 503; neither is healthy
+    # health/v1: degraded answers 200, down 503; neither is healthy, except degraded only
+    # because deliveries wait (above)
     ({"v1": True, "status": "degraded"}, "GET /health reports status 'degraded'"),
+    ({"v1": True, "status": "degraded", "waiting": True}, "GET /health reports status 'degraded'"),
+    ({"v1": True, "status": "down", "waiting": 2}, "GET /health reports status 'down'"),
     ({"v1": True, "status": "down", "health_status": 503}, "GET /health answered 503"),
     ({"v1": True, "status": "down"}, "GET /health reports status 'down'"),
     ({"taxonomy": False}, "GET /health reports taxonomy_loaded = False"),

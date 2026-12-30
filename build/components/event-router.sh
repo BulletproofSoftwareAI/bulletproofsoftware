@@ -18,7 +18,8 @@
 #   3. A venv on the stack's Python, filled with pip --require-hashes
 #      --only-binary=:all: --no-deps from that file (every wheel pinned by
 #      SHA-256), then `pip check`, then pip itself is uninstalled from the venv.
-#   4. The app, the component's taxonomy.yaml, LICENSE and NOTICE are copied in,
+#   4. The app, the component's taxonomy.yaml, its events/v1 contract (GET
+#      /contracts/events/v1 serves it), LICENSE and NOTICE are copied in,
 #      app/static is created (the app creates it at import otherwise, which fails
 #      on the read-only root), and the code is byte-compiled.
 #   5. The app must import with the venv's Python.
@@ -63,6 +64,8 @@ cp -R "$SRC/app" "$DEST/app"
 mkdir "$DEST/app/static"
 mkdir "$DEST/config"
 cp "$SRC/config.example/taxonomy.yaml" "$DEST/config/taxonomy.yaml"
+mkdir "$DEST/contracts"
+cp "$SRC/contracts/events-v1.schema.json" "$DEST/contracts/"
 cp "$SRC/LICENSE" "$SRC/NOTICE" "$DEST/"
 printf '%s\n' "$COMMIT" > "$DEST/COMMIT"
 "$PY" -I -m compileall -q "$DEST/app" "$DEST/venv/lib" >/dev/null

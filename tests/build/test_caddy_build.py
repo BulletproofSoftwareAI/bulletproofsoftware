@@ -29,7 +29,7 @@ import check_go_cooldown as cgc  # noqa: E402
 import check_go_published as cgp  # noqa: E402
 import fetch_verified as fv  # noqa: E402
 
-CUTOFF = dt.datetime(2026, 12, 4, 23, 59, 59, tzinfo=dt.timezone.utc)
+CUTOFF = dt.datetime(2026, 12, 16, 23, 59, 59, tzinfo=dt.timezone.utc)
 
 
 def semver(v: str) -> tuple[int, ...]:
@@ -49,6 +49,14 @@ def test_go_mod_pins_caddy_the_fixed_modules_and_the_locked_toolchain():
     assert semver(mods["go.opentelemetry.io/otel/trace"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
     # Dependabot alert 6, 2026-11-29: the v0 to v1 move (docs/base-images.md, decision D2).
     assert semver(mods["go.opentelemetry.io/otel/sdk/log"]) >= (1, 47, 0)  # GHSA-q7gw-24fr-5p69
+    # Dependabot alerts 11 to 29, 2026-12-30: GHSA-49pp-h3pg-v763, GHSA-fjhj-hvgg-j937,
+    # GHSA-g3pw-h497-xqr9 (docs/base-images.md, decision D2).
+    otlp = "go.opentelemetry.io/otel/exporters/otlp/"
+    for name in ("otlptrace", "otlptrace/otlptracegrpc", "otlptrace/otlptracehttp",
+                 "otlpmetric/otlpmetricgrpc", "otlpmetric/otlpmetrichttp"):
+        assert semver(mods[otlp + name]) >= (1, 48, 0), name
+    for name in ("otlplog/otlploggrpc", "otlplog/otlploghttp"):
+        assert semver(mods[otlp + name]) >= (0, 24, 0), name
     # The Code Hardener scan of main 158194e, 2026-11-23 (docs/base-images.md).
     assert semver(mods["github.com/klauspost/compress"]) >= (1, 20, 2)  # CVE-2026-116591
     go = re.search(r"^go (\S+)$", text, re.M)[1]
@@ -80,15 +88,11 @@ def test_every_module_is_recorded_and_cooled():
     required = cgc.requires((CADDY / "go.mod").read_text())
     header, *lines = (CADDY / "modules.published").read_text().splitlines()
     assert header == f"cutoff={CUTOFF.date()}", header
-    # The owner's one exception (2026-12-18): x/net v0.64.0, exactly as check_go_published.py
-    # rules it, right after the cutoff line.
-    exceptions = [line for line in lines if line.startswith("exception=")]
-    assert exceptions == lines[:1] == [
-        "exception=golang.org/x/net v0.64.0 ruling=owner-2026-12-18 "
-        "fixes=CVE-2026-97044,CVE-2026-97047"]
+    # No exception line: x/net v0.64.0, the owner's one exception (2026-12-18), has cooled.
+    assert not [line for line in lines if line.startswith("exception=")]
     assert cgp.EXCEPTIONS == {("golang.org/x/net", "v0.64.0"):
                               "ruling=owner-2026-12-18 fixes=CVE-2026-97044,CVE-2026-97047"}
-    rows = [line.split() for line in lines[len(exceptions):]]
+    rows = [line.split() for line in lines]
     assert [(m, v) for m, v, _ in rows] == required, \
         "modules.published is stale: re-run build/check_go_cooldown.py"
     young = []
@@ -96,7 +100,7 @@ def test_every_module_is_recorded_and_cooled():
         t = dt.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=dt.timezone.utc)
         if t > CUTOFF:
             young.append((mod, ver, when))
-    assert young == [("golang.org/x/net", "v0.64.0", "2026-12-08T21:49:24Z")], young
+    assert young == []
 
 
 @pytest.mark.parametrize("text, want", [

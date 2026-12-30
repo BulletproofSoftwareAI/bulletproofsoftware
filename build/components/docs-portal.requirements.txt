@@ -3,19 +3,17 @@
 # names the wheel each architecture gets). build/components/docs-portal.sh installs it with
 # pip --require-hashes --only-binary=:all: --no-deps in the builder stage only.
 #
-# Generated 2026-11-15 from the component's requirements.txt at the components.lock commit
-# (no override, build/components/docs-portal.overrides):
+# Generated 2026-12-30 from the component's requirements.txt at the components.lock commit
+# (v0.2.12; no override, build/components/docs-portal.overrides), starting from the versions
+# already locked, so only what the new pins need moved:
 #   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \
-#     --exclude-newer 2026-11-02T00:00:00Z --only-binary :all: requirements.in
-#   python3 build/lock_pypi.py resolved.txt --cutoff 2026-11-01
+#     --exclude-newer 2026-12-17T00:00:00Z --only-binary :all: -o resolved.txt requirements.in
+#   python3 build/lock_pypi.py resolved.txt --cutoff 2026-12-16
 # Both architectures resolve to the same versions. Every wheel was uploaded on or before
-# 2026-11-01 (the 14-day cooldown; lock_pypi.py refuses a younger one).
+# 2026-12-16 (the 14-day cooldown; lock_pypi.py refuses a younger one). Since v0.2.10: fastapi
+# 0.140.7 -> 0.166.0, starlette 1.3.1 -> 1.10.0, uvicorn 0.32.0 -> 0.56.0, markdown 3.8.1 ->
+# 3.11.4 and pygments 2.20.0 -> 2.21.0; this fastapi needs opentelemetry-api, which is new here.
 # build/check_component_pins.py checks this file against the component's own pins at build time.
-# v0.2.7 (locked 2026-11-20) has v0.2.6's requirements.txt byte for byte (git blob a97a888 at
-# both tags), so nothing here changed: check_component_pins.py on v0.2.7's file reports
-# "6 component pins match the lock (0 reviewed overrides, 34 locked packages)". v0.2.8
-# (locked 2026-11-23) has the same file, with the same report, and so does v0.2.9 (W12, locked
-# the same day).
 
 # annotated-doc: aarch64 annotated_doc-0.0.5-py3-none-any.whl; x86_64 annotated_doc-0.0.5-py3-none-any.whl
 annotated-doc==0.0.5 \
@@ -40,9 +38,9 @@ click==8.5.0 \
 # cssselect2: aarch64 cssselect2-0.10.1-py3-none-any.whl; x86_64 cssselect2-0.10.1-py3-none-any.whl
 cssselect2==0.10.1 \
     --hash=sha256:25cc4494d55985d6a6da359be48da6ce98c28dcbafa2314c383ace3fc32ec868
-# fastapi: aarch64 fastapi-0.140.7-py3-none-any.whl; x86_64 fastapi-0.140.7-py3-none-any.whl
-fastapi==0.140.7 \
-    --hash=sha256:960bb9696d8fd19dff488aa4f67f276364542cfcce9f7e68a82fe49dce126626
+# fastapi: aarch64 fastapi-0.166.0-py3-none-any.whl; x86_64 fastapi-0.166.0-py3-none-any.whl
+fastapi==0.166.0 \
+    --hash=sha256:1fe7c83e328de6931066ac4c46eb442a5591ea4aa7232373d61cc61e606b0011
 # fonttools: aarch64 fonttools-4.68.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 fonttools-4.68.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
 fonttools==4.68.0 \
     --hash=sha256:a6837def5de49772b82683dadd836df214def04b307cb98d0e7723d49e7e15bb \
@@ -58,9 +56,12 @@ httptools==0.9.0 \
 # idna: aarch64 idna-3.20-py3-none-any.whl; x86_64 idna-3.20-py3-none-any.whl
 idna==3.20 \
     --hash=sha256:ab7ae7122974553370f0bdb919e1a960b2cd1bc1ef0276416d896db81c14582c
-# markdown: aarch64 markdown-3.8.1-py3-none-any.whl; x86_64 markdown-3.8.1-py3-none-any.whl
-markdown==3.8.1 \
-    --hash=sha256:46cc0c0f1e5211ab2e9d453582f0b28a1bfaf058a9f7d5c50386b99b588d8811
+# markdown: aarch64 markdown-3.11.4-py3-none-any.whl; x86_64 markdown-3.11.4-py3-none-any.whl
+markdown==3.11.4 \
+    --hash=sha256:2e30b19cead1968f391206e184ca67dfe6805c2eb8f383fb07b4dc90f8288075
+# opentelemetry-api: aarch64 opentelemetry_api-1.46.1-py3-none-any.whl; x86_64 opentelemetry_api-1.46.1-py3-none-any.whl
+opentelemetry-api==1.46.1 \
+    --hash=sha256:d1250d198381c8e55dc42239e073a9c413cd4149281419971ab766f9e8e2e4b5
 # pillow: aarch64 pillow-13.0.0-cp314-cp314-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl; x86_64 pillow-13.0.0-cp314-cp314-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl
 pillow==13.0.0 \
     --hash=sha256:5933fcea5a5ba64c686f55c886a115cbfd92f2900460784a1e79909fdbafd7b6 \
@@ -78,9 +79,9 @@ pydantic-core==2.50.2 \
 # pydyf: aarch64 pydyf-0.13.0-py3-none-any.whl; x86_64 pydyf-0.13.0-py3-none-any.whl
 pydyf==0.13.0 \
     --hash=sha256:85b28a3af8c35e6fe1415f2b3f1d6851cb3b52f53592c2cda4db9a00a8979677
-# pygments: aarch64 pygments-2.20.0-py3-none-any.whl; x86_64 pygments-2.20.0-py3-none-any.whl
-pygments==2.20.0 \
-    --hash=sha256:81a9e26dd42fd28a23a2d169d86d7ac03b46e2f8b59ed4698fb4785f946d0176
+# pygments: aarch64 pygments-2.21.0-py3-none-any.whl; x86_64 pygments-2.21.0-py3-none-any.whl
+pygments==2.21.0 \
+    --hash=sha256:2363c69b61c4a97c838da3b130dcd6468f4848992b21a82f2a63ec34377137d9
 # pyphen: aarch64 pyphen-0.18.1-py3-none-any.whl; x86_64 pyphen-0.18.1-py3-none-any.whl
 pyphen==0.18.1 \
     --hash=sha256:0aa9051e15928cecadd4c632cea0258ba57215b2a197a39baa46abcdb0f47e84
@@ -91,9 +92,9 @@ python-dotenv==1.2.4 \
 pyyaml==6.0.3 \
     --hash=sha256:501a031947e3a9025ed4405a168e6ef5ae3126c59f90ce0cd6f2bfc477be31b7 \
     --hash=sha256:c458b6d084f9b935061bc36216e8a69a7e293a2f1e68bf956dcd9e6cbcd143f5
-# starlette: aarch64 starlette-1.3.1-py3-none-any.whl; x86_64 starlette-1.3.1-py3-none-any.whl
-starlette==1.3.1 \
-    --hash=sha256:c7372aae11c3c3f26a42df7bd626cec2f47d03483d261d369516a615a53714c6
+# starlette: aarch64 starlette-1.10.0-py3-none-any.whl; x86_64 starlette-1.10.0-py3-none-any.whl
+starlette==1.10.0 \
+    --hash=sha256:478c0ab3b4ced6e82719849c118fa406f0278a3499c1a898cd15cd31bdc38ce4
 # tinycss2: aarch64 tinycss2-1.5.1-py3-none-any.whl; x86_64 tinycss2-1.5.1-py3-none-any.whl
 tinycss2==1.5.1 \
     --hash=sha256:3415ba0f5839c062696996998176c4a3751d18b7edaaeeb658c9ce21ec150661
@@ -106,9 +107,9 @@ typing-extensions==4.16.0 \
 # typing-inspection: aarch64 typing_inspection-0.4.4-py3-none-any.whl; x86_64 typing_inspection-0.4.4-py3-none-any.whl
 typing-inspection==0.4.4 \
     --hash=sha256:65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147
-# uvicorn: aarch64 uvicorn-0.32.0-py3-none-any.whl; x86_64 uvicorn-0.32.0-py3-none-any.whl
-uvicorn==0.32.0 \
-    --hash=sha256:60b8f3a5ac027dcd31448f411ced12b5ef452c646f76f02f8cc3f25d8d26fd82
+# uvicorn: aarch64 uvicorn-0.56.0-py3-none-any.whl; x86_64 uvicorn-0.56.0-py3-none-any.whl
+uvicorn==0.56.0 \
+    --hash=sha256:978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d
 # uvloop: aarch64 uvloop-0.23.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 uvloop-0.23.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
 uvloop==0.23.0 \
     --hash=sha256:31e0cf90bc8fd88784f6802cdba968a51fb1aec1cc3feec74d862b2d371d1330 \

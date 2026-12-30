@@ -110,7 +110,7 @@ PROGRAMS: dict[str, object] = {
     f"{NODE}/libexec/economics-serve": CLEARS,
     f"{NODE}/libexec/economics-setup": BUILDS_ENV,
     f"{NODE}/libexec/economics-db.cjs": via(f"{NODE}/libexec/economics-serve",
-                                            "both launchers give it an environment of constants"),
+                                            "every caller gives it an environment of constants"),
     f"{NODE}/services/agent-economics/data/check": CLEARS,
     f"{NODE}/services/agent-economics/run": via(GATEWAY, "it execs economics-serve"),
     f"{INIT}/libexec/codehardener-pair": CLEARS,
