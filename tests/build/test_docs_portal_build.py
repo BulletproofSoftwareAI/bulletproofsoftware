@@ -39,17 +39,16 @@ SCRIPT = BUILD / "components" / "docs-portal.sh"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
 WEASY_LOCK = BUILD / "wolfi-weasyprint.lock"
 PY_LOCK = BUILD / "wolfi-python.lock"
-# docs-portal's own pins at the components.lock commit (requirements.txt of v0.2.10, which is
-# v0.2.6's unchanged).
-COMPONENT_PINS = {"fastapi": "0.140.7", "starlette": "1.3.1", "uvicorn": "0.32.0",
-                  "markdown": "3.8.1", "pygments": "2.20.0", "weasyprint": "70.0"}
+# docs-portal's own pins at the components.lock commit (requirements.txt of v0.2.11).
+COMPONENT_PINS = {"fastapi": "0.165.0", "starlette": "1.10.0", "uvicorn": "0.55.0",
+                  "markdown": "3.11.4", "pygments": "2.21.0", "weasyprint": "70.0"}
 
 
 def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)["docs-portal"]
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG DOCS_PORTAL_COMMIT=([0-9a-f]{40})$", text, re.M)
-    assert pins == [comp.commit] == ["93858ba5c27344b68b823e56e65a3549fbdcc0f2"]
+    assert pins == [comp.commit] == ["58ccd7d3ba7e5280c092990eafa452ab15b07a5a"]
     assert comp.build == "build/components/docs-portal.sh"
     assert comp.containers == ("python-services",)
     assert "sh /tmp/bp-build/components/docs-portal.sh /tmp/bp-src/docs-portal /opt/bp/docs-portal" \
@@ -62,12 +61,12 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
     blocks = re.findall(r"^([a-z0-9-]+)==(\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}(?: \\)?\n)+)",
                         text, re.M)
     pins = ccp.locked_pins(REQS)
-    assert len(blocks) == len(pins) == 34
+    assert len(blocks) == len(pins) == 35
     assert {name: ver for name, ver, _ in blocks} == pins
     for name in pins:
         assert re.search(rf"^# {name}: aarch64 \S+\.whl; x86_64 \S+\.whl$", text, re.M), name
-    # The cooldown the file records: 14 days before it was locked on 2026-11-15.
-    assert "python3 build/lock_pypi.py resolved.txt --cutoff 2026-11-01" in text
+    # The cooldown the file records: 14 days before it was locked on 2026-12-30.
+    assert "python3 build/lock_pypi.py resolved.txt --cutoff 2026-12-16" in text
 
 
 def test_the_component_pins_need_no_override(tmp_path):
@@ -83,7 +82,7 @@ def test_the_component_pins_need_no_override(tmp_path):
     proc = subprocess.run([sys.executable, "-I", str(BUILD / "check_component_pins.py"), str(req),
                            str(REQS), str(OVERRIDES)], capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
-    assert "6 component pins match the lock (0 reviewed overrides, 34 locked packages)" in proc.stdout
+    assert "6 component pins match the lock (0 reviewed overrides, 35 locked packages)" in proc.stdout
 
 
 def test_the_shipped_file_list():

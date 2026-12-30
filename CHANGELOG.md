@@ -10,6 +10,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **agent-economics 1.2.0.** A call that costs less than one cent now counts in its ledger and budgets; before, it counted as zero. The update adds to the database and keeps every recorded figure.
 - **event-router 1.3.0.** It publishes the format of its events, and answers malformed input with a clear refusal instead of an error. Its light stays green, with the number, while deliveries wait to be sent again.
 - **metrics-engine 1.4.0.** Its light turns red when it cannot use its own database; before, it could stay green.
+- **docs-portal 0.2.11.** Newer versions of the libraries it is built on; its pages work as before.
 
 ## 1.1.0 - 2026-12-29
 
