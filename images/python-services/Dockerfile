@@ -49,7 +49,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 
 # event-router at the components.lock commit (tests/build/test_event_router_build.py
 # ties this pin to the lock; event-router.sh refuses any other staged commit).
-ARG EVENT_ROUTER_COMMIT=c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d
+ARG EVENT_ROUTER_COMMIT=48202d34f4fb5323149da93492d020b1b6f91ee1
 RUN --mount=type=bind,from=bpcomponents,source=event-router,target=/tmp/bp-src/event-router \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/event-router.sh /tmp/bp-src/event-router /opt/bp/event-router \

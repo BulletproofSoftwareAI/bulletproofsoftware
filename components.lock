@@ -232,11 +232,16 @@ containers = ["python-services"]
 build = "build/components/docs-portal.sh"
 
 [components.event-router]
+# 2026-12-30: v1.3.0 (health/v1; the events/v1 contract, served from contracts/, which the image
+# now carries; input that cannot be encoded is a 422). GET /health is "degraded", still 200,
+# while deliveries wait, and the service's data/check stays green for that. requirements.txt is
+# unchanged from v1.1.4, so the venv lock, the wheel record and the overrides stand. main
+# b6c3e8772c86 is 4 commits ahead of the tag (git ls-remote).
 # 2026-11-28: v1.1.4 (example config routes without n8n, compose quick start); main
 # 12a2889043fd is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-event-router"
-tag = "v1.1.4"
-commit = "c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d"
+tag = "v1.3.0"
+commit = "48202d34f4fb5323149da93492d020b1b6f91ee1"
 containers = ["python-services"]
 build = "build/components/event-router.sh"
 

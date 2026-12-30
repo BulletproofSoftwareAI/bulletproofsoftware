@@ -76,7 +76,7 @@ def test_event_router_health(stack):
     assert status == 200, body
     health = json.loads(body)
     assert health["status"] == "ok", health
-    assert health["version"] == "1.1.4", health  # components.lock tag v1.1.4
+    assert health["version"] == "1.3.0", health  # components.lock tag v1.3.0
     assert health["taxonomy_loaded"] is True and health["routes_loaded"] is True, health
     status, body = stack.http("/healthz")
     assert (status, body) == healthz_answer(LIGHTS)
@@ -202,7 +202,7 @@ def test_healthz_services_reports_the_one_service_to_the_home_app(stack):
     assert report["schema"] == "bp-service-health/1"
     assert [(s["name"], s["state"], s["restarts"], s["last_exit"])
             for s in report["services"]] == [("event-router", "green", 0, None)], report
-    assert report["services"][0]["reason"].startswith("event-router: ok: version 1.1.4"), report
+    assert report["services"][0]["reason"].startswith("event-router: ok: version 1.3.0"), report
 
 
 def test_gateway_restarts_event_router_and_reports_it(stack):

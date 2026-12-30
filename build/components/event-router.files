@@ -3,5 +3,6 @@
 app
 requirements.txt
 config.example/taxonomy.yaml
+contracts/events-v1.schema.json
 LICENSE
 NOTICE

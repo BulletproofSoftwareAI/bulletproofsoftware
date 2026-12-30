@@ -4,7 +4,9 @@
 The plan's health contract: exit 0 when the function works, 1 when it is
 broken, one line of reason on stdout. It exercises the service, not a port:
   1. GET /health answers 200 with status "ok" and the taxonomy and routing
-     rules loaded;
+     rules loaded; "degraded" only because deliveries wait to be sent again counts as
+     ok, with their number in the line: the router works and retries them itself, and
+     metrics-engine and agent-economics start only when this check is green;
   2. GET /events without a token is refused with 401 (the token gate is on);
   3. GET /events?limit=1 with the token from /opt/bp/lib/secret answers 200
      with the routing log, which reads the database on the data volume.
@@ -109,7 +111,9 @@ def main() -> int:
         health = json.loads(body)
     except ValueError:
         return fail("GET /health did not answer JSON")
-    if health.get("status") != "ok":
+    waiting = health.get("dlq_pending")
+    retrying = (health.get("status") == "degraded" and type(waiting) is int and waiting > 0)
+    if health.get("status") != "ok" and not retrying:
         return fail(f"GET /health reports status {shown(health.get('status'), STATUSES)}")
     for key in ("taxonomy_loaded", "routes_loaded"):
         if health.get(key) is not True:
