@@ -213,9 +213,10 @@ commit = "c7369357d0ee2306fc5e5e32fdae42c0dac410dc"
 containers = ["workspace"]
 
 [components.docs-portal]
-# 2026-12-30: v0.2.11 (five dependency updates; app.py changes only its version). The venv is
-# locked again, with cutoff 2026-12-16. The tag is annotated: refs/tags/v0.2.11^{} is this
-# commit; main 66725cff5ca5 is 12 commits ahead of it (git ls-remote).
+# 2026-12-30: v0.2.12 (v0.2.11's five dependency updates, then fastapi 0.166.0 and uvicorn
+# 0.56.0; a dark theme; a public GET /health in the health/v1 shape beside the unchanged
+# /healthz, which the stack keeps reading). The venv is locked again, with cutoff 2026-12-16.
+# refs/tags/v0.2.12 is this commit, and so is main (git ls-remote).
 # 2026-11-28: v0.2.10 (documented port 8094, Dockerfile + compose; no app change); main
 # 614400c8d68e is ahead of the tag (git ls-remote).
 # main is at the tag commit (2026-11-23). v0.2.9 (W12): its pages and "View Raw" send
@@ -229,8 +230,8 @@ containers = ["workspace"]
 # docs-portal-serve sets to /api/docs-portal). Read with git ls-remote on 2026-11-23:
 # refs/tags/v0.2.8^{} is this commit.
 repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
-tag = "v0.2.11"
-commit = "58ccd7d3ba7e5280c092990eafa452ab15b07a5a"
+tag = "v0.2.12"
+commit = "65bf61ecb7bfb1780a46e1b585c93e6ed384da5f"
 containers = ["python-services"]
 build = "build/components/docs-portal.sh"
 

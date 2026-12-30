@@ -4,4 +4,4 @@
 # override goes stale. None: every pin of v0.2.6 has CPython 3.14 wheels and was uploaded
 # before the cutoff (Task 2.0 ran the component's 148 tests on Python 3.14 unchanged). v0.2.7's
 # requirements.txt is v0.2.6's, byte for byte (checked 2026-11-20), so this still holds. v0.2.11
-# moves five pins, all uploaded on or before the lock's cutoff, 2026-12-16: still none.
+# moved five pins and v0.2.12 two of them again, all uploaded on or before the lock's cutoff, 2026-12-16: still none.

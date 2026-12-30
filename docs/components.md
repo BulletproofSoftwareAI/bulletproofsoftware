@@ -30,7 +30,7 @@ pin.
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.13.0` | `45104c2` | workspace | at the pin (2026-12-29) |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.7.1` | `0373c29` | workspace | at the pin (2026-12-29) |
 | context-guard | bulletproof-context-guard | `context-guard--v3.10.1` | `c736935` | workspace | at the pin (2026-12-27) |
-| docs-portal | bulletproof-docs-portal | `v0.2.11` | `58ccd7d` | python-services | 12 commits ahead (2026-12-30) |
+| docs-portal | bulletproof-docs-portal | `v0.2.12` | `65bf61e` | python-services | at the pin (2026-12-30) |
 | event-router | bulletproof-event-router | `v1.3.0` | `48202d3` | python-services | 4 commits ahead (2026-12-30) |
 | governance | bulletproof-governance-plugin | `governance--v0.8.0` | `2b7c623` | workspace | at the pin (2026-12-29) |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |

@@ -4,14 +4,14 @@
 # pip --require-hashes --only-binary=:all: --no-deps in the builder stage only.
 #
 # Generated 2026-12-30 from the component's requirements.txt at the components.lock commit
-# (v0.2.11; no override, build/components/docs-portal.overrides), starting from the versions
+# (v0.2.12; no override, build/components/docs-portal.overrides), starting from the versions
 # already locked, so only what the new pins need moved:
 #   uv pip compile --python-version 3.14 --python-platform {aarch64,x86_64}-manylinux_2_28 \
 #     --exclude-newer 2026-12-17T00:00:00Z --only-binary :all: -o resolved.txt requirements.in
 #   python3 build/lock_pypi.py resolved.txt --cutoff 2026-12-16
 # Both architectures resolve to the same versions. Every wheel was uploaded on or before
-# 2026-12-16 (the 14-day cooldown; lock_pypi.py refuses a younger one). v0.2.11 moves fastapi
-# 0.140.7 -> 0.165.0, starlette 1.3.1 -> 1.10.0, uvicorn 0.32.0 -> 0.55.0, markdown 3.8.1 ->
+# 2026-12-16 (the 14-day cooldown; lock_pypi.py refuses a younger one). Since v0.2.10: fastapi
+# 0.140.7 -> 0.166.0, starlette 1.3.1 -> 1.10.0, uvicorn 0.32.0 -> 0.56.0, markdown 3.8.1 ->
 # 3.11.4 and pygments 2.20.0 -> 2.21.0; this fastapi needs opentelemetry-api, which is new here.
 # build/check_component_pins.py checks this file against the component's own pins at build time.
 
@@ -38,9 +38,9 @@ click==8.5.0 \
 # cssselect2: aarch64 cssselect2-0.10.1-py3-none-any.whl; x86_64 cssselect2-0.10.1-py3-none-any.whl
 cssselect2==0.10.1 \
     --hash=sha256:25cc4494d55985d6a6da359be48da6ce98c28dcbafa2314c383ace3fc32ec868
-# fastapi: aarch64 fastapi-0.165.0-py3-none-any.whl; x86_64 fastapi-0.165.0-py3-none-any.whl
-fastapi==0.165.0 \
-    --hash=sha256:896f48462042bb4f162147eb8fac7e858753dc1f486765709baf105d70e4fc5b
+# fastapi: aarch64 fastapi-0.166.0-py3-none-any.whl; x86_64 fastapi-0.166.0-py3-none-any.whl
+fastapi==0.166.0 \
+    --hash=sha256:1fe7c83e328de6931066ac4c46eb442a5591ea4aa7232373d61cc61e606b0011
 # fonttools: aarch64 fonttools-4.68.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 fonttools-4.68.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.whl
 fonttools==4.68.0 \
     --hash=sha256:a6837def5de49772b82683dadd836df214def04b307cb98d0e7723d49e7e15bb \
@@ -107,9 +107,9 @@ typing-extensions==4.16.0 \
 # typing-inspection: aarch64 typing_inspection-0.4.4-py3-none-any.whl; x86_64 typing_inspection-0.4.4-py3-none-any.whl
 typing-inspection==0.4.4 \
     --hash=sha256:65b8397ba37ccbce054456aaccddfc91e6e3083c92824df348d96ca832f3f147
-# uvicorn: aarch64 uvicorn-0.55.0-py3-none-any.whl; x86_64 uvicorn-0.55.0-py3-none-any.whl
-uvicorn==0.55.0 \
-    --hash=sha256:bee604c5af6e15fb0584913c632b222c09db1048c26fc05053203207c4b9e37d
+# uvicorn: aarch64 uvicorn-0.56.0-py3-none-any.whl; x86_64 uvicorn-0.56.0-py3-none-any.whl
+uvicorn==0.56.0 \
+    --hash=sha256:978b4f27e7959078085df9213cc290aa1e3eb03de47dbee9dc3522dbd861827d
 # uvloop: aarch64 uvloop-0.23.0-cp314-cp314-manylinux2014_aarch64.manylinux_2_17_aarch64.manylinux_2_28_aarch64.whl; x86_64 uvloop-0.23.0-cp314-cp314-manylinux2014_x86_64.manylinux_2_17_x86_64.manylinux_2_28_x86_64.whl
 uvloop==0.23.0 \
     --hash=sha256:31e0cf90bc8fd88784f6802cdba968a51fb1aec1cc3feec74d862b2d371d1330 \
