@@ -6,6 +6,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 ## Unreleased
 
 - **The Overview's lights for Memory and Economics tell the truth when a service behind them has a problem.** Memory's light stayed green while its dashboard still answered. Economics' light stayed green, or grey, while new token use was not being recorded.
+- **The Docs page follows the dashboard's light and dark switch.** The documents stayed white in the dark theme. This needs Docs Portal 0.2.12.
 
 ## 1.1.0 - 2026-12-29
 
