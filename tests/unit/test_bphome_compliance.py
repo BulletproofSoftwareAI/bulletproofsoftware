@@ -8,8 +8,8 @@ signature valid, the summary gate on, timestamping off) and the relay probe.
 The overview's Compliance panel is live the way the Documentation panel is: it shows that
 light, in full (its reason carries the project and record counts), and says where controls
 with current evidence and open gates will appear. The figures behind them come from
-bpcd's read-only GET /v1/summary, and the home app holds no summary token in this build (no
-shared-secrets row gives it one), so it shows no figure of its own and no sample data. The
+bpcd's read-only GET /v1/summary and stand in a panel of their own
+(test_bphome_compliance_figures.py); the light's panel shows no figure. The
 view at /compliance stays the home app's page: bpcd's portal refuses to be framed
 (frame-ancestors 'none', X-Frame-Options: DENY at v0.1.0.dev11), so it says so, not
 "not installed".
@@ -155,7 +155,7 @@ def test_compliance_view_frames_bpcd_s_portal(home):
 
 
 def test_no_compliance_value_reaches_the_home_app_or_a_page(home, secrets_dir):
-    """The home app's directory holds no compliance value (compose rules pin that), and with
+    """This fixture's directory holds no compliance value, and with
     bpcd live no value under /secrets/bphome appears on the panel or the view."""
     assert not [p for p in secrets_dir.iterdir() if "compliance" in p.name]
     client, collector, _, fakes = home

@@ -499,7 +499,8 @@ def markdown_for_agents_source(store, host: str = MFA_HEALTH[0],
 
 def default_sources(store, project, outcomes=None, memory=None,
                     codehardener=None, environ: Mapping[str, str] | None = None,
-                    agentxdr=None, history=None, costs=None) -> list[Source]:
+                    agentxdr=None, history=None, costs=None, figures=None,
+                    alerts=None) -> list[Source]:
     """One source per light: the stores' and the front door's own probes, the Ollama check
     on the stored address (health.py), Code Hardener's own API (codehardener.py, which fills
     ``codehardener``, a CodeHardenerCache), AgentXDR's own health document (agentxdr.py, which
@@ -510,7 +511,9 @@ def default_sources(store, project, outcomes=None, memory=None,
     sources that are no light's: the band's summary request to the exporter (project.py), the
     System view's task-outcomes panel (outcomes.py), the cost events (economics.py) and, with ``memory`` (a MemoryCache), the
     Memory panel's source (Task 2.2, M11); the last three only while the tool of the container
-    they read (metrics-engine, memory-dashboard) is installed. ``environ`` is the home app's
+    they read (metrics-engine, memory-dashboard) is installed. Last, with ``figures`` (a
+    ComplianceCache) and ``alerts`` (an AlertsCache), and while the tool is installed, the
+    Compliance figures (compliance.py) and AgentXDR's alerts (agentxdr_alerts.py). ``environ`` is the home app's
     environment unless one is given."""
     from . import health
     from .agentxdr import AgentXDRCache, agentxdr_source
@@ -557,4 +560,11 @@ def default_sources(store, project, outcomes=None, memory=None,
     if memory is not None and MEMORY_LIGHT not in absent:
         from .memory import memory_source
         sources.append(memory_source(store, memory))
+    if figures is not None and "compliance" not in absent:
+        from .compliance import compliance_source
+        sources.append(compliance_source(store, figures))
+    if alerts is not None:
+        from . import agentxdr_alerts
+        if agentxdr_alerts.installed(env):
+            sources.append(agentxdr_alerts.alerts_source(store, alerts))
     return sources

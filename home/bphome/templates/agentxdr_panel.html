@@ -1,6 +1,6 @@
 {# The AgentXDR panel (C5.3): AgentXDR's own health document, its version, overall
    status, mode and one row per check, or truthfully why none is shown (agentxdr.py). Its alerts
-   need a reader token and are not shown. Every value from AgentXDR is untrusted text:
+   are agentxdr_alerts.html's. Every value from AgentXDR is untrusted text:
    autoescaped, never a link, class or request; a check's status is one of four known words. #}
 <section class="panel" data-panel="agentxdr" data-state="{{ ax.state }}">
 <header><span class="dot" data-state="{{ ax.dot }}" aria-hidden="true"></span><h2>Its own checks</h2></header>

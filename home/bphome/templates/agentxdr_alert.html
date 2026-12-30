@@ -1,0 +1,45 @@
+{# One of AgentXDR's alerts (agentxdr_alerts.alert_view), or that it cannot be shown. Every value
+   from AgentXDR is untrusted text: autoescaped, never a link, class or request. #}
+{% extends "base.html" %}
+{% block main %}
+<p class="crumb"><a href="/agentxdr">All alerts</a></p>
+{% if a.trouble %}
+<section class="panel" data-panel="xdr-gone" aria-labelledby="gone-title">
+<header><h2 id="gone-title">This alert cannot be shown now</h2></header>
+<div class="live" data-state="none"><p><span class="word" data-state="none">{{ a.trouble.word }}</span>{% if a.trouble.line %} <span class="reason">{{ a.trouble.line }}</span>{% endif %}</p>{% if a.trouble.fix %}<p class="fix">Fix: {{ a.trouble.fix }}</p>{% endif %}</div>
+</section>
+{% elif a.gone %}
+<section class="panel" data-panel="xdr-gone" aria-labelledby="gone-title">
+<header><h2 id="gone-title">No such alert</h2></header>
+<p>It is not among the newest {{ a.limit }} alerts this page reads, or the address is not complete. Open it from the list, or look for it in AgentXDR's console.</p>
+</section>
+{% else %}
+<article class="panel one-finding" data-panel="xdr-alert" aria-labelledby="alert-title">
+<header><h2 id="alert-title">{{ a.title }}</h2></header>
+<p class="tags"><span class="tag" data-kind="{{ a.kind }}"><span class="vh">Severity: </span>{{ a.severity }}</span> <span class="tag" data-kind="{{ a.review_kind }}">{{ a.review }}</span></p>
+{% if not a.signals %}<p class="cap">AgentXDR names no signal for this alert.</p>{% endif %}
+{% for s in a.signals %}
+<h3>{% if a.signals|length == 1 %}What happened{% else %}{{ s.name }}{% endif %}</h3>
+<p class="prose">{{ s.note or "AgentXDR gives no note for this signal." }}</p>
+{% if s.what %}<p class="prose cap">{{ s.what }}</p>{% endif %}
+<dl class="facts">
+{% if a.signals|length > 1 %}<div><dt>Severity</dt><dd>{{ s.severity }}</dd></div>{% endif %}
+{% if s.hint %}<div><dt>AgentXDR suggests</dt><dd>{{ s.hint }}</dd></div>{% endif %}
+{% if s.found %}<div><dt>How it was found</dt><dd>{{ s.found }}</dd></div>{% endif %}
+{% if s.maps_to %}<div><dt>Relates to</dt><dd>{{ s.maps_to }}</dd></div>{% endif %}
+</dl>
+{% endfor %}
+{% if a.more %}<p class="hint">{{ a.more }} more signal{{ "" if a.more == 1 else "s" }} in AgentXDR's console.</p>{% endif %}
+<h3>Review</h3>
+{% if a.waits %}<p>Nobody has reviewed this alert.</p>{% else %}<p>{{ a.review }}{% if a.reviewer %} by {{ a.reviewer }}{% endif %}{% if a.reviewed %}, {{ a.reviewed }}{% endif %}.</p>{% endif %}
+{% if a.note %}<p class="prose">{{ a.note.text }}</p>{% if a.note.cut %}<p class="hint">The note is longer; it is cut here.</p>{% endif %}{% endif %}
+<p class="hint">This page only reads. To review an alert, open AgentXDR's console on the machine it runs on: <code>{{ a.console }}</code></p>
+<h3>Details</h3>
+<dl class="facts">
+{% for name, value in a.facts %}
+<div><dt>{{ name }}</dt><dd>{{ value }}</dd></div>
+{% endfor %}
+</dl>
+</article>
+{% endif %}
+{% endblock %}

@@ -14,8 +14,8 @@ constants, no setting). One request goes out, with no credential:
                 "degraded" | "down" | "off", "detail"}], "ok", "mode"}; HTTP 200 while ok or
                 degraded, 503 when down.
 
-The alerts (/v1/alerts) need a reader token, which this app does not hold: the panel shows
-health only. The request goes through probes.http_get, one plain socket to the constant
+The alerts (/v1/alerts) need a reader token and have a source of their own
+(agentxdr_alerts.py): this panel shows health only. The request goes through probes.http_get, one plain socket to the constant
 address: no proxy setting (HTTP_PROXY and the rest) is ever read. It is cut off after CALL_S
 seconds. The collector asks every 10 s like any source and the page renders from its cache;
 nothing is written to disk.

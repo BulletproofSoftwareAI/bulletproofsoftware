@@ -1,0 +1,43 @@
+{# The Compliance figures (compliance.figures_view), above Compliance's own pages. A project's
+   name is untrusted text: autoescaped, never a link, class or request. #}
+{% if fig.state == "live" %}
+<div class="grid status own-figures">
+<section class="panel tiles three" data-panel="comp-total" data-state="live" aria-label="Compliance figures">
+<div class="tile"><h2 class="lab">Controls with current evidence</h2><p class="val">{{ fig.have }}</p>{% if fig.measured %}<svg class="meter-line" aria-hidden="true" focusable="false"><rect class="back" width="100%" height="8"/><rect class="fill" width="{{ fig.percent }}%" height="8" rx="4"/></svg>{% endif %}<p class="note">{% if fig.count == 1 %}In one project{% else %}In {{ fig.count }} projects, a control counted once for each{% endif %}</p></div>
+<div class="tile"><h2 class="lab">Gates waiting for a decision</h2><p class="val"{% if fig.gates %} data-waits{% endif %}>{{ fig.gates_said }}</p>{% if fig.gates is not none %}<p class="note">{% if fig.gates %}Decide {{ "it" if fig.gates == 1 else "them" }} in Compliance's own pages, below{% else %}Nothing waits on you{% endif %}</p>{% endif %}</div>
+<div class="tile"><h2 class="lab">Evidence records</h2><p class="val">{{ fig.records }}</p><p class="note">Entries in the evidence ledger</p></div>
+{% if fig.wrong %}<p class="asof"><b>{{ fig.ledger }}</b> Run docker compose logs compliance to see why.</p>{% endif %}
+<p class="asof">{% if not fig.wrong %}{{ fig.ledger }} {% endif %}{% if fig.old %}Compliance is counting anew; these are its figures from {{ fig.as_of }}.{% else %}Counted: {{ fig.as_of }}.{% endif %} Checked: {{ fig.checked }}</p>
+</section>
+<section class="panel c5" data-panel="comp-status" aria-labelledby="comp-status-title">
+<header><h2 id="comp-status-title">Controls by status</h2></header>
+<ul class="ledger counted">
+{% for s in fig.statuses %}
+<li><span class="tag" data-kind="{{ s.kind }}">{{ s.value }}</span><div><strong>{{ s.label }}</strong><p class="cap">{{ s.means }}</p></div></li>
+{% endfor %}
+</ul>
+</section>
+<section class="panel c7" data-panel="comp-projects" aria-labelledby="comp-projects-title">
+<header><h2 id="comp-projects-title">By project</h2>{% if fig.more %}<span class="sub">{{ fig.projects|length }} of {{ fig.count }}</span>{% endif %}</header>
+<div class="scroll whole"><table class="bars">
+<thead><tr><th scope="col">Project</th><th scope="col" class="share"><span class="vh">Share with current evidence</span></th><th scope="col" class="num">Current evidence</th><th scope="col" class="num">Gates</th><th scope="col" class="num">Records</th></tr></thead>
+<tbody>
+{% for p in fig.projects %}
+<tr><th scope="row">{{ p.name }}</th><td class="share"><svg class="meter-line" aria-hidden="true" focusable="false"><rect class="back" width="100%" height="8"/><rect class="fill" width="{{ p.percent }}%" height="8" rx="4"/></svg></td><td class="num" data-label="Current evidence">{{ p.have }}</td><td class="num" data-label="Gates"{% if p.waits %} data-waits{% endif %}>{{ p.gates }}</td><td class="num" data-label="Records">{{ p.records }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% if fig.more %}<p class="cap">Projects with a gate that waits come first, then those with the least current evidence. The other {{ fig.more }} are in Compliance's own pages, below.</p>{% endif %}
+</section>
+</div>
+{% else %}
+<section class="panel own-figures" data-panel="comp-total" data-state="{{ fig.state }}" aria-labelledby="comp-total-title">
+<header><h2 id="comp-total-title">Compliance figures</h2></header>
+{% if fig.state == "checking" %}
+<div class="live" data-state="checking"><p><span class="word" data-state="checking">{{ fig.word }}</span> <span class="reason">Asking Compliance for its figures.</span></p></div>
+{% elif fig.state in ("empty", "counting") %}
+<div class="live" data-state="none"><p><span class="word" data-state="none">{{ fig.word }}</span></p><p>{{ fig.line }}</p></div>
+{% else %}
+<div class="live" data-state="red"><p><span class="word" data-state="{{ 'stale' if fig.state == 'stale' else 'red' }}">{{ fig.word }}</span> <span class="reason">{{ fig.line }}</span></p><p class="last-good">Last good: {{ fig.last_good }}</p><p class="fix">Fix: {{ fig.fix }}</p></div>
+{% endif %}
+</section>
+{% endif %}
