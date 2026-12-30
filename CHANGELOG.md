@@ -11,6 +11,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **event-router 1.3.0.** It publishes the format of its events, and answers malformed input with a clear refusal instead of an error. Its light stays green, with the number, while deliveries wait to be sent again.
 - **metrics-engine 1.4.0.** Its light turns red when it cannot use its own database; before, it could stay green.
 - **docs-portal 0.2.11.** Newer versions of the libraries it is built on; its pages work as before.
+- **memory 3.5.1.** Memories that are held back, retired or deleted no longer turn up in answers, and a delete says so when it could not read everything. Your memories are kept as they are.
 
 ## 1.1.0 - 2026-12-29
 

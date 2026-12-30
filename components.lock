@@ -318,6 +318,12 @@ commit = "ccd383f1aececb9d6efd6b09e7439a7325a42b80"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-30: v3.5.1. From v3.4.2: 3.5.0 (private memories on the person's own computer and a team server that
+# takes shared ones only, both off unless BPM_SHARED_ONLY or BPM_TEAM_SERVER_URL is set; the stack sets neither)
+# and 3.5.1 (moves, merges and deletes use the memory as it is now; held, retired and deleted memories stay out
+# of answers). No database step; the tools of a default install are the same. Of the npm packages only the dev
+# dependency tsx moved (4.23.16, 2026-12-12); no Python requirement changed. main 76b9d1eb9c6c is 2 commits
+# ahead (git ls-remote).
 # 2026-12-27, for v1.0.8: v3.4.2. From v3.4.0: 3.4.1 (moves of held memories, team mode, workflows) and 3.4.2
 # (compaction and the clean-up of expired memories, both workflows that the stack does not run; no automatic
 # step brings an expiry date forward). No database step, no npm or Python requirement changed. main is 2
@@ -378,8 +384,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v3.4.2"
-commit = "8580245cb3ab0468c27b70e4c2d6d3b91a1e4d55"
+tag = "v3.5.1"
+commit = "9c9705f314d628541be58276fd7d0a7f123fc9f4"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
