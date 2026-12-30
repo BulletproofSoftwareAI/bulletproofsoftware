@@ -28,7 +28,7 @@ The menu has eleven entries.
 | Entry | What it is for |
 |---|---|
 | Overview | One row for each tool: what it is for, its light and one figure. |
-| Conductor | Runs each project phase by phase; every phase passes its gates before the next. Tabs: Project, PRD, Design. |
+| Conductor | Runs each project phase by phase, with gates between the phases. Some gates only advise. Tabs: Project, PRD, Design. |
 | Memory | What your agents remember, by tier and by project. |
 | Documentation | Every project's documents in one place, readable and exportable as PDF. |
 | Approvals | The actions an agent may not take alone, waiting for your answer. |
@@ -43,7 +43,7 @@ AgentXDR and Code Hardener run as stacks of their own beside this one. Until you
 
 ### What the lights mean
 
-On the Overview, a tool's light says whether it needs you: running and nothing needs you, waiting on you, needs a fix, or not installed yet.
+On the Overview, a tool's light says whether it needs you: running and nothing needs you, waiting on you, needs a fix, or not installed or nothing to show yet.
 
 On the Services page, every service has a light with a word next to it, so color is never the only signal:
 
