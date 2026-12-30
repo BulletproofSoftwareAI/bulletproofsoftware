@@ -248,6 +248,7 @@ def test_connected_is_said_only_when_the_recorder_was_asked_and_answered():
     assert view(Entry("green", "ok", None, NOW, None))["word"] == "Connected"
     old = view(Entry("green", "ok", None, NOW - economics.STALE_AFTER_S - 1, None))
     assert old["word"] == "Not connected" and "no answer for 31 s" in old["line"]
+    assert old["broken"] and not view(fine).get("broken")  # the overview's light reads it
 
 
 def test_a_figure_nobody_sent_is_not_measured_and_never_zero(home):

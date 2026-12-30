@@ -133,12 +133,19 @@ def _conductor(band: dict) -> dict:
     return _row("/project", led, f"{done} of {len(steps)}", "milestones done")
 
 
-def _memory(mem: dict | None, total: int | None, unread: str) -> dict:
+def _memory(mem: dict | None, total: int | None, unread: str, light: dict) -> dict:
+    """The dashboard's figures and the light of the memory service itself: the dashboard runs in
+    its own container and still answers while that service is down."""
     if mem is None:
         return _row("/memory", "off", unread)
-    if mem["state"] == "live" and total is not None:
-        return _row("/memory", "ok", f"{total:,}", "memory" if total == 1 else "memories")
-    led = {"live": "ok", "down": "bad", "stale": "bad"}.get(mem["state"], "off")
+    service = LIGHT_LEDS.get(light["state"], "off")
+    if mem["state"] == "live" and light["state"] in ("green", "amber"):
+        if total is None:
+            return _row("/memory", service, mem["word"] if service == "ok" else light["word"])
+        return _row("/memory", service, f"{total:,}", "memory" if total == 1 else "memories")
+    led = {"down": "bad", "stale": "bad"}.get(mem["state"], "off")
+    if mem["state"] == "live" or (led == "off" and service == "bad"):
+        return _row("/memory", service, light["word"])
     return _row("/memory", led, mem["word"])
 
 
@@ -163,10 +170,12 @@ def _codehardener(ch: dict) -> dict:
 
 
 def _economics(cost: dict) -> dict:
+    """``broken``: the light of a service that new token use passes through is not well."""
     if cost["state"] == "live":
-        return _figure("/economics", "ok", str(cost["tiles"][0][1]), "API-equivalent value")
-    return _row("/economics", {"down": "bad", "stale": "bad"}.get(cost["state"], "off"),
-                cost["word"])
+        return _figure("/economics", "bad" if cost.get("broken") else "ok",
+                       str(cost["tiles"][0][1]), "API-equivalent value")
+    led = "bad" if cost.get("broken") or cost["state"] in ("down", "stale") else "off"
+    return _row("/economics", led, cost["word"])
 
 
 def approvals_row(waiting: int) -> dict:
@@ -178,7 +187,7 @@ def overview_rows(*, band: dict, mem: dict | None, memories: int | None, unread:
                   waiting: int) -> list[dict]:
     """One row for each tool, in the menu's order."""
     rows = {row["path"]: row for row in (
-        _conductor(band), _memory(mem, memories, unread),
+        _conductor(band), _memory(mem, memories, unread, lights["memory"]),
         _service("/docs", lights["docs-portal"]), approvals_row(waiting),
         _service("/compliance", lights["compliance"]),
         _service("/authorization", lights["authz-broker"]), _agentxdr(ax), _codehardener(ch),

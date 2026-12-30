@@ -350,6 +350,7 @@ def cost_view(entry, cache: CostCache, now: float, when, service=None, reporter=
     lead = broken and broken.get("lead", NOT_RECORDING)
     if not events and broken is not None:
         return {"state": "empty", "word": "Not connected", "left_out": left_out,
+                "broken": True,
                 "line": f"{lead}: {broken['line']}.", "fix": f"Fix: {broken['fix']}",
                 "checked": checked}
     if not events:

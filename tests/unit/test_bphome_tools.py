@@ -25,7 +25,7 @@ BAND = {"state": "run", "word": "Live", "paused": False, "gates": [], "decisions
         "milestones": [{"state": "done"}, {"state": "current"}, {"state": "upcoming"}],
         "milestones_more": 0}
 GREEN = {"state": "green", "word": "Healthy"}
-LIGHTS = {"docs-portal": GREEN, "compliance": GREEN, "authz-broker": GREEN}
+LIGHTS = {"docs-portal": GREEN, "compliance": GREEN, "authz-broker": GREEN, "memory": GREEN}
 AX = {"state": "live", "dot": "green", "word": "Healthy",
       "checks": [{"word": "green"}, {"word": "green"}, {"word": "none"}]}
 CH = {"state": "live", "dot": "green", "word": "Live", "score": "842"}
@@ -66,6 +66,19 @@ def test_a_row_shows_one_figure_and_whether_it_waits_on_you():
     ({"mem": None}, "/memory", ("off", "Not read", "")),
     ({"mem": {"state": "down", "word": "Not reachable"}}, "/memory", ("bad", "Not reachable", "")),
     ({"memories": None}, "/memory", ("ok", "Live", "")),
+    # The memory service's own light, while its dashboard still answers.
+    ({"lights": {**LIGHTS, "memory": {"state": "red", "word": "Down"}}}, "/memory",
+     ("bad", "Down", "")),
+    ({"lights": {**LIGHTS, "memory": {"state": "stale", "word": "Stale"}}}, "/memory",
+     ("bad", "Stale", "")),
+    ({"lights": {**LIGHTS, "memory": {"state": "amber", "word": "Degraded"}}}, "/memory",
+     ("bad", "1,234", "memories")),
+    ({"lights": {**LIGHTS, "memory": {"state": "amber", "word": "Degraded"}}, "memories": None},
+     "/memory", ("bad", "Degraded", "")),
+    ({"lights": {**LIGHTS, "memory": {"state": "checking", "word": "Checking"}}}, "/memory",
+     ("off", "Checking", "")),
+    ({"lights": {**LIGHTS, "memory": {"state": "red", "word": "Down"}},
+      "mem": {"state": "checking", "word": "Checking"}}, "/memory", ("bad", "Down", "")),
     ({"band": {**BAND, "state": "empty", "word": "No run yet"}}, "/project",
      ("off", "No run yet", "")),
     ({"band": {**BAND, "state": "down", "word": "Not reachable"}}, "/project",
@@ -90,6 +103,11 @@ def test_a_row_shows_one_figure_and_whether_it_waits_on_you():
     ({"ch": {**CH, "score": "not assessed"}}, "/codehardener", ("ok", "Not assessed", "")),
     ({"cost": {"state": "empty", "word": "Nothing yet"}}, "/economics",
      ("off", "Nothing yet", "")),
+    # A service that new token use passes through is down: the figures stay, the light says so.
+    ({"cost": {**COST, "broken": "New token use is not being recorded now"}}, "/economics",
+     ("bad", "$10.72", "API-equivalent value")),
+    ({"cost": {"state": "empty", "word": "Not connected", "broken": True}}, "/economics",
+     ("bad", "Not connected", "")),
 ])
 def test_a_figure_that_is_not_known_is_a_word_never_a_number(change, path, want):
     assert rows(**change)[path] == want
