@@ -36,6 +36,7 @@ SEED = "/opt/bp/claude-seed/marketplace/plugins/governance"
 HOOK = ["/bin/bash", "-p", f"{SEED}/hooks/approval_gate_run.sh",
         f"{SEED}/hooks/approval_gate_hook.py"]
 TOOL = "mcp__claude_ai_Gmail__send_message"
+IN_WORDS = "An agent wants to send an email with Gmail"
 LISTED_WITHIN_S = 60
 ANSWERED_WITHIN_S = 60
 ITEM_RE = re.compile(r'<li data-id="([^"]+)">(.*?)</li>', re.S)
@@ -75,18 +76,20 @@ class Hook:
 
 
 def pending(stack) -> dict[str, dict[str, str]]:
-    """The requests /approvals lists: {id: {tool, sha, csrf, text}}."""
+    """The requests /approvals lists: {id: {words, sha, csrf, raw, text}}."""
     status, page = stack.http("/approvals")
     assert status == 200, status
     items = {}
     for rid, body in ITEM_RE.findall(page):
         sha = re.search(r'name="sha" value="([^"]*)"', body)
         token = re.search(r'name="csrf" value="([^"]*)"', body)
-        tool = re.search(r"<b>([^<]*)</b>", body)
+        words = re.search(r"<b>([^<]*)</b>", body)
+        raw = re.search(r"<pre>([^<]*)</pre>", body)
         items[html.unescape(rid)] = {
-            "tool": html.unescape(tool.group(1)) if tool else "",
+            "words": html.unescape(words.group(1)) if words else "",
             "sha": html.unescape(sha.group(1)) if sha else "",
             "csrf": html.unescape(token.group(1)) if token else "",
+            "raw": html.unescape(raw.group(1)) if raw else "",
             "text": html.unescape(body)}
     return items
 
@@ -126,7 +129,8 @@ def run_round(stack, decision: str) -> tuple[dict, str]:
     hook = Hook(stack, marker)
     rid, item = wait_listed(stack, hook, before)
     # Messages name the tool and the hash only: never the form token or the item's markup.
-    assert item["tool"] == TOOL, item["tool"]
+    assert item["words"] == IN_WORDS, item["words"]
+    assert json.loads(item["raw"])["tool"] == TOOL, "the complete request names another tool"
     assert re.fullmatch(r"[0-9a-f]{64}", item["sha"]), item["sha"]
     assert item["csrf"], "the page offered no decision form"
     assert hook.running(), "the hook stopped waiting before the decision"
