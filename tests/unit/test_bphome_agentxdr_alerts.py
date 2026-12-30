@@ -185,7 +185,7 @@ def test_an_unknown_alert_and_one_that_cannot_be_shown(secrets_dir, api):
     for ident in ("al-99", "", "%3Cscript%3E"):
         page = w.page(f"/agentxdr?alert={ident}", 404)
         assert "No such alert" in page and "<script>" not in page.split("<main", 1)[1]
-    w.clock.t += 31
+    w.clock.t += xa.STALE_AFTER_S + 1
     page = text_of(w.page("/agentxdr?alert=al-2", 503))
     assert "This alert cannot be shown now" in page and "No such alert" not in page
 
@@ -236,7 +236,7 @@ def test_no_answer_and_stale(secrets_dir, api, monkeypatch):
     assert "Checking" in text_of(w.panel())
     says_no_count(w)
     w.round()
-    w.clock.t += 31
+    w.clock.t += xa.STALE_AFTER_S + 1
     assert "Stale" in text_of(w.panel())
     says_no_count(w)
     monkeypatch.setattr(xa, "CALL_S", 0.2)
@@ -251,6 +251,7 @@ def test_none_is_said_when_agentxdr_said_so(secrets_dir, api):
     w = World(secrets_dir, api).round()
     assert "No alerts. AgentXDR answered and has raised none." in text_of(w.panel())
     FakeAPI.alerts = [alert(1, status="false_positive")]
+    w.clock.t += xa.ASK_EVERY_S
     w.round()
     text = text_of(w.page())
     assert "No alert waits for a review." in text and "Not reviewed 0" in text
@@ -262,8 +263,59 @@ def test_a_full_list_is_that_many_or_more(secrets_dir, api):
     w = World(secrets_dir, api).round()
     text = text_of(w.page())
     assert "Not reviewed 100 or more" in text and "high severity 0 or more" in text
-    assert "it shows the newest 100" in text and "Show 80 more" in text
+    assert "this page reads the newest 100 of them" in text and "Show 80 more" in text
     assert "100 or more alerts to review" in w.row()
+
+
+def test_exactly_a_full_list_claims_no_more_than_that(secrets_dir, api):
+    FakeAPI.alerts = [alert(n) for n in range(1, xa.LIMIT + 1)]
+    text = text_of(World(secrets_dir, api).round().page())
+    assert "100 or more alerts are not reviewed" in text and "More than" not in text
+
+
+def test_a_full_list_of_reviewed_ones_names_its_limit(secrets_dir, api):
+    FakeAPI.alerts = [alert(n, status="acknowledged") for n in range(1, 251)] \
+        + [alert(n) for n in range(251, 254)]
+    text = text_of(World(secrets_dir, api).round().page())
+    assert "Not reviewed 3 Review" in text
+    assert "Reviewed lately (97 among the newest 100 alerts; there may be older ones)" in text
+
+
+def test_the_alerts_are_read_once_a_minute_and_the_health_every_round(secrets_dir, api):
+    w = World(secrets_dir, api).round()
+    first = home_app.when(w.clock.t)
+    for _ in range(5):
+        w.clock.t += 10
+        w.round()
+    assert [FakeAPI.seen.count(p) for p in (NEW, xa.ALERTS, "/health")] == [1, 1, 6]
+    assert f"Checked: {first}" in text_of(w.page())
+    FakeAPI.answer = (500, {})
+    for _ in range(6):  # one that fails is not repeated sooner, and stays named
+        w.clock.t += 10
+        w.round()
+        assert "Not readable" in text_of(w.panel())
+    assert FakeAPI.seen.count(NEW) == 2
+
+
+def test_a_token_stored_now_is_used_in_the_next_round(secrets_dir, api):
+    w = World(secrets_dir, api).round()
+    (secrets_dir / xa.TOKEN_FILE).unlink()
+    w.clock.t += 10
+    assert "Not connected" in text_of(w.round().panel())
+    (secrets_dir / xa.TOKEN_FILE).write_text(TOKEN + "\n")
+    (secrets_dir / xa.TOKEN_FILE).chmod(0o640)
+    w.clock.t += 10
+    assert "note number 3" in text_of(w.round().panel())
+
+
+def test_the_steps_work_again_after_a_lost_token(secrets_dir, api):
+    """AgentXDR refuses a name it has (auth.add_token), and has no command to revoke one."""
+    assert re.search(r"--name dashboard-\$\(date \+%Y%m%d-%H%M%S\) ", xa.CONNECT[0][1])
+    assert "under a new name" in xa.REFUSED_FIX
+    page = text_of(World(secrets_dir, api, token=None).round().panel())
+    assert "do the three steps again" in page and "The old token stays valid" in page
+    guide = (Path(__file__).resolve().parents[2] / "docs/dashboard.md").read_text()
+    assert "no command to revoke one" in guide and "/data/tokens.yaml" in guide
 
 
 def test_one_alert_that_cannot_be_read_hides_no_other_and_no_zero(secrets_dir, api):
@@ -272,6 +324,7 @@ def test_one_alert_that_cannot_be_read_hides_no_other_and_no_zero(secrets_dir, a
     text = text_of(w.panel())
     assert "1 alert from AgentXDR could not be read" in text and "note number 3" in text
     FakeAPI.alerts = [{**alert(4), "alert_id": None}]
+    w.clock.t += xa.ASK_EVERY_S
     w.round()
     text = text_of(w.page())
     assert "raised none" not in text and "Every alert read here" not in text
@@ -307,7 +360,7 @@ def test_the_catalog_is_asked_seldom_and_may_be_missing(secrets_dir, api):
     assert "Secret egress" in w.panel()
     FakeAPI.catalog = (200, CATALOG)
     for _ in range(3):
-        w.clock.t += 10
+        w.clock.t += xa.ASK_EVERY_S
         w.round()
     assert "Secret leaves the machine" in w.panel()
     assert FakeAPI.seen.count(xa.CATALOG) == 2

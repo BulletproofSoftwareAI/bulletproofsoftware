@@ -13,7 +13,7 @@
 <div class="tile"><h2 class="lab">Not reviewed</h2><p class="val"{% if al.count %} data-waits{% endif %}>{{ al.waiting_said }}</p><p class="note">{% if al.count %}Review {{ "it" if al.count == 1 and not al.full else "them" }} in AgentXDR's console{% elif al.unreadable %}Of the alerts this page could read{% else %}Every alert read here has been reviewed{% endif %}</p></div>
 <div class="tile"><h2 class="lab">Of these, high severity</h2><p class="val">{{ al.high_said }}</p></div>
 <div class="tile"><h2 class="lab">Newest alert</h2><p class="val when">{{ al.newest or "Time not given" }}</p></div>
-<p class="asof">{% if al.full %}More than this page reads: it shows the newest {{ al.limit }}. {% endif %}Checked: {{ al.checked }}</p>
+<p class="asof">{% if al.full %}{{ al.limit }} or more alerts are not reviewed; this page reads the newest {{ al.limit }} of them. {% endif %}Checked: {{ al.checked }}</p>
 </section>
 {% endif %}
 <section class="panel" data-panel="xdr-alerts" data-state="{{ al.state }}" aria-labelledby="xdr-alerts-title">
@@ -31,7 +31,7 @@
 {% elif al.reviewed %}
 <p>No alert waits for a review.</p>
 {% endif %}
-{% if al.reviewed %}<details class="more"><summary>Reviewed lately ({{ al.reviewed|length }})</summary>
+{% if al.reviewed %}<details class="more"><summary>Reviewed lately ({{ al.reviewed|length }}{% if al.latest_full %} among the newest {{ al.limit }} alerts; there may be older ones{% endif %})</summary>
 {{ rows(al.reviewed) }}
 </details>{% endif %}
 {% elif al.state == "checking" %}
@@ -44,6 +44,7 @@
 <li>{{ where }}<pre>{{ command }}</pre></li>
 {% endfor %}
 </ol>
+<p>If a token was lost or pasted wrongly, do the three steps again. The old token stays valid in AgentXDR, for reading only, until its entry is taken out of AgentXDR's tokens file and AgentXDR restarts: docs/dashboard.md says how.</p>
 {% else %}
 <div class="live" data-state="red"><p><span class="word" data-state="{{ 'stale' if al.state == 'stale' else 'red' }}">{{ al.word }}</span> <span class="reason">{{ al.line }}</span></p><p class="last-good">Last good: {{ al.last_good }}</p><p class="fix">Fix: {{ al.fix }}</p></div>
 {% endif %}

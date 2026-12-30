@@ -6,8 +6,10 @@ round of the collector, through the compliance container's gateway relay:
 
   GET /v1/summary  with the read-only summary token (init's copy, ``TOKEN_FILE``): for each
                    project and in total the records, the open gates and the controls by status.
-                   bpcd answers 503 while it counts for the first time, and marks an answer that
-                   it could not count anew ``"stale": true``.
+                   bpcd answers 503 while it counts for the first time, and the same 503 when
+                   the count failed or took over 120 s: 503s for longer than COUNTING_S are
+                   named as a failure. An answer that it could not count anew it marks
+                   ``"stale": true``.
   GET /readyz      without a credential: the newest signed checkpoint, whether its signature
                    holds, and whether timestamping is on. It fills one line; without it that line
                    says "not measured" and the figures stay.
@@ -38,6 +40,7 @@ READY = "/readyz"
 CALL_S = 3.0  # each request's limit
 ASK_S = 3.5   # the whole round's, inside the collector's 4 s cap
 STALE_AFTER_S = 30
+COUNTING_S = 130  # bpcd gives a count up after 120 s; then a round to see it
 MAX_ANSWER = 512 * 1024
 MAX_PROJECTS = 12
 MAX_NAME = 60
@@ -54,6 +57,8 @@ STATUSES = (
 DOWN_FIX = "Run docker compose logs compliance to see why, then docker compose up -d compliance"
 TOKEN_FIX = ("The home app's copy of the summary token is missing or does not match. Run docker "
              "compose up -d init, then docker compose restart compliance bphome")
+COUNT_FIX = ("Run docker compose logs compliance and look for the lines with \"summary:\"; they "
+             "say whether the count failed or ran too long")
 STALE_FIX = ("The figures have not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
 
@@ -65,6 +70,8 @@ class ComplianceCache:
     fetched_at: float | None = None
     trouble: dict | None = None  # {"state", "word", "line", "fix"}
     trouble_at: float | None = None
+    counting_since: float | None = None  # the first of the 503s without a figure in between
+    counting_at: float | None = None     # the newest of them
 
 
 def figure(value) -> int | None:
@@ -181,7 +188,19 @@ def compliance_source(store, cache: ComplianceCache, clock=time.time, host: str 
         except OSError as exc:
             failed("Not reachable", f"Compliance is not reachable: {describe(exc)}.")
             return
-        if status == 503:
+        if status != 503:
+            cache.counting_since = None
+        else:
+            # A long silence between two 503s (Compliance was down) begins a new count.
+            if cache.counting_since is None or clock() - cache.counting_at > STALE_AFTER_S:
+                cache.counting_since = clock()
+            cache.counting_at = clock()
+            waited = int(clock() - cache.counting_since)
+            if waited > COUNTING_S:
+                failed("No figures", f"Compliance has given no figures for {waited // 60} min: "
+                                     "counting them fails or takes too long, so they are not "
+                                     "coming by themselves.", COUNT_FIX)
+                return
             failed("Counting", "Compliance is working out its figures. They appear here in a "
                                "moment.", "", state="counting")
             return

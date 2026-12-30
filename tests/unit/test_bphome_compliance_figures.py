@@ -243,6 +243,25 @@ def test_counting_keeps_fresh_figures_and_says_so_without_them(tmp_path, bpcd):
     assert "46 of 80" in text_of(w.figures())
 
 
+def test_counting_without_an_end_is_named_and_a_new_count_waits_again(tmp_path, bpcd):
+    FakeBpcd.answers["/v1/summary"] = (503, {})
+    w = World(tmp_path, bpcd)
+    for _ in range(14):  # up to 130 s: bpcd may still be at it
+        w.round()
+        assert "They appear here in a moment" in text_of(w.figures())
+        w.clock.t += 10
+    w.round()
+    text = text_of(w.figures())
+    assert "No figures" in text and "not coming by themselves" in text and "moment" not in text
+    assert "Run docker compose logs compliance" in text
+    w.clock.t += 60  # Compliance was away, and counts from the start
+    w.round()
+    assert "They appear here in a moment" in text_of(w.figures())
+    FakeBpcd.answers["/v1/summary"] = (200, SUMMARY)
+    w.round()
+    assert "46 of 80" in text_of(w.figures()) and w.cache.counting_since is None
+
+
 def test_old_figures_are_stale_never_live(world):
     world.clock.t += 31
     text = text_of(world.figures())

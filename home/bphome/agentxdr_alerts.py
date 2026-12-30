@@ -5,7 +5,8 @@ holds one only when the owner stored it (``TOKEN_FILE``, made in AgentXDR with t
 docs/dashboard.md). Without it the page says "Not connected" and how to connect, never that
 there are no alerts; when AgentXDR refuses, fails or does not answer, it says that.
 
-Every round of the collector, while AgentXDR is installed, three reads at once:
+While AgentXDR is installed, three reads at once, at most every ASK_EVERY_S: for each list
+AgentXDR reads its whole ledger. The rounds in between only look whether the token is there.
 
   GET /v1/alerts?limit=N&status=new  what nobody has reviewed, the newest N;
   GET /v1/alerts?limit=N             the newest N of any status, for the ones reviewed lately;
@@ -43,7 +44,8 @@ CATALOG = "/v1/catalog"
 CATALOG_S = 600
 CALL_S = 3.0  # each request's limit
 ASK_S = 3.5   # the whole round's, inside the collector's 4 s cap
-STALE_AFTER_S = 30
+ASK_EVERY_S = 60
+STALE_AFTER_S = 90  # one reading, the rounds around it and a slow answer
 MAX_ANSWER = 1024 * 1024
 MAX_SIGNALS = 8   # of one alert
 MAX_NAME = 80
@@ -58,10 +60,13 @@ REVIEWS = {"new": ("Not reviewed", "wait"), "acknowledged": ("Acknowledged", "ok
 MODES = {"shadow": "Shadow: it only watched", "enforce": "Enforce: it may stop a step"}
 TIERS = {1: "A fixed rule on one step", 2: "A pattern over the session",
          3: "A local model's judgement"}
-# How to connect, as the page and docs/dashboard.md give it: (where, command).
+# How to connect, as the page and docs/dashboard.md give it: (where, command). AgentXDR refuses
+# a token name it already has, so the name carries the time: the same steps work again after a
+# token was lost or pasted wrongly.
 CONNECT = (
     ("In AgentXDR's folder, make a token that can only read. It is shown once.",
-     "docker compose exec agentxdr agentxdr token create --name dashboard --role auditor"),
+     "docker compose exec agentxdr agentxdr token create --name dashboard-$(date +%Y%m%d-%H%M%S) "
+     "--role auditor"),
     ("In the folder of this stack, store it: run this, paste the token, press Enter, then "
      "Ctrl-D.",
      "docker compose --env-file images.lock --env-file tools.env run --rm -T --no-deps "
@@ -70,10 +75,11 @@ CONNECT = (
      "docker compose restart agentxdr"),
 )
 REFUSED_FIX = ("Restart AgentXDR if the token is new (docker compose restart agentxdr, in its "
-               "folder). Otherwise make a new token with the role auditor and store it: "
-               "docs/dashboard.md, \"AgentXDR's alerts\", has the commands")
+               "folder) and wait a minute. Otherwise do the three steps of docs/dashboard.md, "
+               "\"AgentXDR's alerts\", again: they make a new token under a new name and store "
+               "it in place of the old one")
 DOWN_FIX = ("Run docker compose logs agentxdr in the folder the installer put AgentXDR in; this "
-            "page asks again every few seconds")
+            "page asks again every minute")
 STALE_FIX = ("The alerts have not been refreshed. Run docker compose logs bphome, then docker "
              "compose restart bphome")
 
@@ -82,7 +88,9 @@ STALE_FIX = ("The alerts have not been refreshed. Run docker compose logs bphome
 class AlertsCache:
     """The last alerts AgentXDR answered, checked, and when; and why the newest ask gave none."""
     alerts: list[dict] | None = None
+    asked_at: float | None = None  # answered or not; None: ask in the next round
     full: bool = False         # the list of what is not reviewed came back full
+    latest_full: bool = False  # so did the list of any status
     unreadable: int = 0
     fetched_at: float | None = None
     catalog: dict[str, dict] = field(default_factory=dict)
@@ -201,13 +209,18 @@ def alerts_source(store, cache: AlertsCache, clock=time.time, host: str = HOST,
         try:
             bearer = store.read(TOKEN_FILE)
         except Absent:
+            cache.asked_at = None  # a token stored now is used in the next round
             failed("Not connected", "The dashboard has no token to read AgentXDR's alerts with, "
                                     "so it cannot say whether there are any.", "",
                    state="unconnected")
             return
         except ProbeError as exc:
+            cache.asked_at = None
             failed("Not connected", f"The home app {exc}.", REFUSED_FIX)
             return
+        if cache.asked_at is not None and 0 <= clock() - cache.asked_at < ASK_EVERY_S:
+            return
+        cache.asked_at = clock()
         secrets = store.values()
         try:
             fresh, newest, _ = await asyncio.gather(
@@ -234,14 +247,15 @@ def alerts_source(store, cache: AlertsCache, clock=time.time, host: str = HOST,
                 return
         try:
             waiting, bad, sent = alerts_of(fresh[1], secrets)
-            latest, bad_latest, _ = alerts_of(newest[1], secrets)
+            latest, bad_latest, sent_latest = alerts_of(newest[1], secrets)
         except (ValueError, RecursionError):
             failed("Not readable", "GET /v1/alerts did not answer the list of alerts.")
             return
         # An alert reviewed between the two answers is in both: its newest word counts.
         merged = {a["id"]: a for a in (*waiting, *latest)}
         cache.alerts = sorted(merged.values(), key=lambda a: a["at"] or 0, reverse=True)
-        cache.full, cache.unreadable = sent >= LIMIT, max(bad, bad_latest)
+        cache.full, cache.latest_full = sent >= LIMIT, sent_latest >= LIMIT
+        cache.unreadable = max(bad, bad_latest)
         cache.fetched_at = clock()
         cache.trouble = cache.trouble_at = None
 
@@ -322,7 +336,8 @@ def alerts_view(cache: AlertsCache, now: float, when) -> dict:
             if cache.alerts and cache.alerts[0]["at"] is not None else None,
             "waiting": [row(a, cache.catalog, when) for a in waiting],
             "reviewed": [row(a, cache.catalog, when) for a in reviewed],
-            "shown": SHOWN, "full": cache.full, "limit": LIMIT, "unreadable": cache.unreadable,
+            "shown": SHOWN, "full": cache.full, "latest_full": cache.latest_full, "limit": LIMIT,
+            "unreadable": cache.unreadable,
             "checked": when(cache.fetched_at)}
 
 
