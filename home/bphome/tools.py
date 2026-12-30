@@ -48,7 +48,8 @@ TOOLS = (
     Tool("Documentation", "Every project's documents in one place, readable and exportable as "
                           "PDF.", (Page("/docs", "Documentation"),)),
     Tool("Approvals", "The actions an agent may not take alone, waiting for your answer.",
-         (Page("/approvals", "Approvals"),)),
+         (Page("/approvals", "Approvals"),
+          Page("/gates", "Gate records", "Which gate allowed or refused what, when and why."))),
     Tool("Compliance", "Controls, the evidence behind them, and the gates waiting on people.",
          (Page("/compliance", "Compliance"),)),
     Tool("Agent authorization", "Every decision an agent asks for, who has to approve it, and "
@@ -61,6 +62,8 @@ TOOLS = (
     Tool("Economics", "The tokens used, and what they would have cost.",
          (Page("/economics", "Economics", "The tokens used and their API-equivalent value. An "
                                           "estimate, not a bill."),)),
+    Tool("Context Guard", "How full each session's context is, and what was saved before it was "
+                          "compacted.", (Page("/context", "Context Guard"),)),
 )
 STACK = Tool("Stack", "Services, a terminal with Claude Code, and one activity feed.", (
     Page("/system", "Services", "Every service the tools run on, from a live check every few "
@@ -194,13 +197,25 @@ def _economics(cost: dict) -> dict:
     return _row("/economics", led, cost["word"])
 
 
+def _context(context: dict) -> dict:
+    """How far the newest session is from its compaction; a session that is not at work now has no figure."""
+    if context["state"] != "live":
+        return _row("/context", {"down": "bad", "stale": "bad"}.get(context["state"], "off"),
+                    context["word"])
+    if not context["active"]:
+        return _row("/context", "ok", "No session at work")
+    left = context["left"]
+    return (_row("/context", "ok", "Not measured") if left is None else
+            _row("/context", "ok", f"{left}%", "to compaction"))
+
+
 def approvals_row(waiting: int) -> dict:
     return _row("/approvals", "hold" if waiting else "ok", str(waiting), "waiting on you")
 
 
 def overview_rows(*, band: dict, mem: dict | None, memories: int | None, unread: str,
                   lights: dict[str, dict], ax: dict, ch: dict, cost: dict,
-                  waiting: int, compliance: dict | None = None,
+                  waiting: int, context: dict, compliance: dict | None = None,
                   alerts: dict | None = None) -> list[dict]:
     """One row for each tool, in the menu's order."""
     rows = {row["path"]: row for row in (
@@ -209,7 +224,7 @@ def overview_rows(*, band: dict, mem: dict | None, memories: int | None, unread:
         _compliance(lights["compliance"], compliance),
         _service("/authorization", lights["authz-broker"]), _agentxdr(ax, alerts),
         _codehardener(ch),
-        _economics(cost))}
+        _economics(cost), _context(context))}
     return [rows[tool.path] for tool in TOOLS]
 
 

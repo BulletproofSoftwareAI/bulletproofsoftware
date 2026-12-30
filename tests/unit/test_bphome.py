@@ -775,13 +775,15 @@ def test_every_page_tells_the_truth(home):
             ("/agentxdr", '<span class="word" data-state="checking">Checking</span>'),
             ("/activity", '<span class="word" data-state="none">Nothing yet</span>'),
             ("/economics", '<span class="word" data-state="checking">Checking</span>'),
+            ("/context", '<span class="word" data-state="none">Nothing yet</span>'),
+            ("/gates", '<span class="word" data-state="none">Nothing yet</span>'),
             ("/approvals", '<span class="word" data-state="empty">Nothing waits on you</span>')):
         assert said in htmllib.unescape(client.get(path).text), (path, said)
     assert {path for path, _ in home_app.NAV} == {
         "/", "/system", home_app.TERMINAL_PATH, "/approvals", "/project", *home_app.FRAMES,
         home_app.CODEHARDENER_PATH, home_app.ECONOMICS_PATH, home_app.PRD_PATH,
         home_app.DESIGN_PATH, home_app.AGENTXDR_PATH, home_app.AUTHORIZATION_PATH,
-        home_app.ACTIVITY_PATH}
+        home_app.ACTIVITY_PATH, "/context", "/gates"}
     for path, label in home_app.NAV:
         view = client.get(path)
         assert view.status_code == 200, path

@@ -1,0 +1,9 @@
+{# A list of records (agentrecord.py): the first MOST rows, and any others behind a line that says how
+   many. No list scrolls in itself, so none ends in the middle of a row. #}
+{% macro listed(rows, row, name, most) %}
+<ul class="{{ name }}">{% for r in rows[:most] %}{{ row(r) }}{% endfor %}</ul>
+{% if rows|length > most %}
+<details class="more"><summary>Show {{ rows|length - most }} older</summary>
+<ul class="{{ name }}">{% for r in rows[most:] %}{{ row(r) }}{% endfor %}</ul></details>
+{% endif %}
+{% endmacro %}

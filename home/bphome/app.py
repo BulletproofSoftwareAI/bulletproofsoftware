@@ -21,8 +21,9 @@ knows of the component above them (for Compliance its figures, compliance.py), o
 tool is not installed (FRAME_LIGHTS), say so with the one command that adds it and frame
 nothing. /authorization shows the broker's light and leads to its console. The Economics view
 shows the cost events metrics-engine recorded and the current run's own figures
-(economics.py), and /activity the records this app reads (activity.py); what is not measured
-or not connected says so. The overview is one row for each tool, made from those same views
+(economics.py), /context and /gates what context-guard and the governance gates recorded in
+the workspace (agentrecord.py), and /activity the records this app reads (activity.py);
+what is not measured or not connected says so. The overview is one row for each tool, made from those same views
 (tools.py, which also holds the menu and the tabs). No page shows sample data. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly the paths of
 gate.FORM_PATHS take a form post. Pages carry no inline script and no style of their own, and
@@ -113,7 +114,7 @@ from . import codehardener_scans as ch_scans
 from . import compliance as compliance_figures
 from . import (audit, csrf, designpage, identity, ollama, prdpage, setupform, shares,
                totp)
-from . import activity, economics
+from . import activity, agentrecord, economics
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
@@ -800,6 +801,13 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
         return (None if agentxdr_now()["state"] == "absent"
                 else xdr_alerts.alerts_view(alerts, clock(), when))
 
+    def record_now() -> tuple[dict, dict]:
+        """What context-guard and the gates recorded, as (context, gates) (agentrecord.py)."""
+        now, hidden = clock(), collector.store.values()
+        record = agentrecord.read(approvals.requests_dir, now)
+        return (agentrecord.context_view(record, now, when, hidden),
+                agentrecord.gates_view(record, now, when, hidden))
+
     async def feed_now(waiting) -> dict:
         """The activity feed, from files and caches only (activity.py)."""
         mem = memory_now() or {"state": "down", "word": MEMORY_UNREAD, "line": "It has no reader.",
@@ -810,20 +818,21 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return activity.feed(now, approval_log(store), waiting,
                                  history.view(None, now) if history else None, mem,
                                  memory.feed if memory is not None else [], codehardener_now(),
-                                 view(collector, now))
+                                 view(collector, now), *record_now())
         return await asyncio.to_thread(read)
 
     @route("/")
     async def overview(request: Request) -> HTMLResponse:
         # A tool that is not installed: its row says so and its page how to add it, never red.
         waiting = await asyncio.to_thread(approvals.pending)
+        context, _ = await asyncio.to_thread(record_now)
         mem, shown = memory_now(), view(collector, clock())
         rows = overview_rows(
             band=band_now(), mem=mem, unread=MEMORY_UNREAD, ax=agentxdr_now(),
             memories=memory.view["stats"]["total"] if mem and mem["state"] == "live" else None,
             lights={light["name"]: light for light in shown}, ch=codehardener_now(),
             cost=cost_now(), waiting=len(waiting), compliance=compliance_now(),
-            alerts=alerts_now())
+            alerts=alerts_now(), context=context)
         return page("overview.html", "/", "Overview", request=request, heading="Tools",
                     rows=rows, leds=LEDS)
 
@@ -962,6 +971,20 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                     cost=cost_now(), run=economics.run_view(band_now()), basis=economics.BASIS,
                     counted=economics.COUNTED,
                     command=economics.COUNT_COMMAND)
+
+    @route(agentrecord.CONTEXT_PATH)
+    async def context_page(request: Request) -> HTMLResponse:
+        context, _ = await asyncio.to_thread(record_now)
+        return page("context.html", agentrecord.CONTEXT_PATH, "Context Guard", request=request,
+                    cg=context, basis=agentrecord.CONTEXT_BASIS,
+                    open_rows=agentrecord.OPEN_ROWS)
+
+    @route(agentrecord.GATES_PATH)
+    async def gates_page(request: Request) -> HTMLResponse:
+        _, verdicts = await asyncio.to_thread(record_now)
+        return page("gates.html", agentrecord.GATES_PATH, "Gate records", request=request,
+                    gates=verdicts, basis=agentrecord.GATES_BASIS,
+                    open_rows=agentrecord.OPEN_ROWS)
 
     def frame_view(path: str, label: str):
         async def framed(request: Request) -> HTMLResponse:

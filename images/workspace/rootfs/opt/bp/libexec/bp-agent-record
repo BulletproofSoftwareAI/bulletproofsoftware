@@ -1,0 +1,597 @@
+#!/usr/bin/python3 -I
+"""bp-agent-record: what context-guard and the governance gates recorded, for the dashboard.
+
+services/workspace/run starts it in the background, as bp. Every INTERVAL_S it reads the two
+plugins' own records and replaces one small file, RECORD, which the home app reads
+(home/bphome/agentrecord.py) on the volume it already mounts read-only for the approval
+requests. Nothing is sent over a network, and no container gets a right or a mount for it.
+
+What it reads, and nothing else:
+- CONTEXT, context-guard's state: each session's figures (effective), the model's name and
+  project folder (raw), its warning level and whether a state was saved, and the logs of
+  warnings and compactions;
+- GOVERNANCE, governance's audit store: which gate allowed or refused which tool, and the
+  install gate's log;
+- ASKED, the web approver's own log: which requests ended when, and for which tool.
+
+What the file holds: times, counts, percentages, the names of models, tools, packages and
+gates, the first folder under /work of a session, a short hash of the session's id, and for a
+gate's reason one of the sentences in REASONS. Never a prompt, a command, a tool's input, a saved
+state's text, a path or an id of a session or a person. The approval gate keeps its reason in a
+store of its own, because it can quote what was to be sent: that store is not read.
+
+Limits: regular files only, never a link, the last TAIL bytes of a log, MAX_SESSIONS folders,
+the newest ROWS rows of the audit store within QUERY_S. A part that cannot be read says so in
+the file ("unreadable"), one that does not exist is "none": a figure is never made up.
+
+These are the plugins' own records in files the terminal's user can change: a record, not proof.
+Everything is a constant of the image: no argument, no setting from the environment.
+"""
+
+from __future__ import annotations
+
+import bisect
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import secrets
+import sqlite3
+import stat
+import sys
+import time
+from datetime import datetime, timezone
+
+PROG = "bp-agent-record"
+FORMAT = "bp-agent-record/1"
+CONTEXT = "/data/claude/context-guard/state"
+GOVERNANCE = "/data/claude/governance"
+WORK = "/work"
+RECORD = "/data/approvals/requests/agent-record.json"
+ASKED = "/data/approvals/requests/audit.jsonl"
+LOCK = "/tmp/bp-agent-record.lock"
+INTERVAL_S = 30
+RESTART_S = 60
+VERDICT_S = 15              # from a request's end to the row of its verdict, at most
+RUNNING = 3                 # the worker's status when another one holds the lock
+MODE = 0o640                # as the approval requests: the home app reads through bp's group
+MAX_SESSIONS = 400          # session folders looked at
+SHOWN_SESSIONS = 12
+SHOWN_EVENTS = 40           # warnings, compactions, refusals: the newest of each
+SHOWN_ALLOWED = 20
+MAX_GATES = 12
+MAX_RAW = 256 * 1024
+MAX_SMALL = 4096
+TAIL = 256 * 1024
+ROWS = 50_000
+QUERY_S = 3.0
+DAY_S = 86_400
+MAX_DETAIL = 16_384
+MAX_NAME = 120
+MAX_FIGURE = 10**12
+
+_LEAD = r"\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \[([A-Za-z0-9_-]*)\] "
+WARNING = re.compile(_LEAD + r"tier=(\d) trigger=([a-z-]{1,40}) chars=\d+ call=(\d{1,12})(.*)")
+INUSE = re.compile(r" ctx=(\d{1,12})\b")    # tokens in the context; 0 when not known
+MODEL = re.compile(r" model=(.{1,200}?)(?= \([^()]{0,40}window\)| [a-z_]+=|$)")
+SAVED = re.compile(r" saved=(yes|no)\b")
+COMPACTION = re.compile(_LEAD + r"remaining=(\d{1,3}|unknown)%? model=(.{0,200}?)"
+                                r" window=(\S{1,20})(?: |$)")
+# context-guard's own rule for the point where Claude Code compacts (scripts/statusline.sh,
+# v3.10.1, with its default settings).
+MAIN = re.compile(r"(?=.* thread=main).*?remaining=([0-9]{0,9})")
+WINDOW = re.compile(r" window=([0-9]+[KM]?)")
+RESERVE = 33_000            # tokens below the window: where it is when nothing is recorded yet
+SAMPLES, MAX_SAMPLE = 10, 30
+
+# A gate's reason can quote the command or what a call was given, so none is repeated: one that
+# begins as a known kind is said in these words, with its numbers.
+OTHER = "Not repeated here: the gate's words can quote the command or what the tool was given."
+_PACKAGE = r"(?:pypi|npm):\S+ "
+REASONS = tuple((re.compile(pattern, re.ASCII), words) for pattern, words in (
+    (r"the command mentions `", "It names an install tool, and only the exact form of pip install "
+                                "passes without a person."),
+    (r"this gate cannot read the command plainly", "The gate could not read the command plainly."),
+    (_PACKAGE + r"(?:was|has a version) published (\d{1,6}\.\d) days ago; the gate lets through "
+                r"only what is at least (\d{1,4}) days old",
+     "Published {} days ago; the gate waits until {} days have passed."),
+    (_PACKAGE + "does not exist in the registry", "The registry does not have it."),
+    (r"\S+ was unpublished from the registry", "It was taken out of the registry."),
+    (_PACKAGE + "is yanked", "Its publisher has withdrawn this version."),
+    (_PACKAGE + "is neither in the gate's lock nor on its allow-list",
+     "It is neither in the gate's lock nor on its allow-list."),
+    (r"the registry (?:dates|gave no publication date)", "Its age could not be checked."),
+    (r"the registry(?:'s)? ", "The registry gave no answer the gate could check."),
+    (r"the install gate has no policy directory|install-gate policy refused",
+     "The gate's own policy could not be used."),
+    (r"verified$", "The registry's record of it passed the gate's checks."),
+    (r"approved in the home app by ", "Approved on the dashboard."),
+    (r"Tool not in agent's permitted_tools$", "The agent's manifest does not permit this tool."),
+    (r"Autonomy depth exhausted", "The agent has used up what it may do without a person."),
+    (r"Agent manifest requires human approval$", "The agent's manifest asks for a person."),
+    (r"MAJOR task \+ elevated tool requires human approval$",
+     "In a MAJOR task this tool needs a person."),
+    (r"unresolvable_target$", "The call does not say which agent gets the task."),
+    (r"The number of delegations so far could not be read",
+     "The number of tasks handed on so far could not be read."),
+    (r"Delegation breadth limit reached \((\d{1,6})/(\d{1,6})\)$",
+     "The limit of tasks handed on is reached ({} of {})."),
+    (r"Target classification '", "The other agent may see more than this one."),
+    (r"Trust level escalation denied$", "The other agent is trusted more than this one."),
+    (r"Agent '", "This agent may not hand a task to that one.")))
+_NAME = {"pypi": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}"),
+         "npm": re.compile(r"(?:@[a-z0-9~-][a-z0-9._~-]{0,59}/)?[A-Za-z0-9~-][A-Za-z0-9._~-]{0,79}")}
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+!_-]{0,39}")
+
+
+def say(text: str) -> None:
+    print(f"{PROG}: {text}", file=sys.stderr, flush=True)
+
+
+# --- small reads --------------------------------------------------------------------------
+
+
+def read(path: str, limit: int, tail: bool = False) -> bytes:
+    """A regular file of at most LIMIT bytes, or with TAIL its last LIMIT; OSError else."""
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, "rb") as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or (st.st_size > limit and not tail):
+            raise OSError("not a regular file of the expected size")
+        if st.st_size > limit:
+            f.seek(-limit, os.SEEK_END)
+            f.readline(limit)       # the line the cut went through
+        return f.read(limit)
+
+
+def small(path: str) -> str:
+    try:
+        return read(path, MAX_SMALL).decode("utf-8", "replace").strip()
+    except OSError:
+        return ""
+
+
+def document(path: str, limit: int) -> dict:
+    try:
+        doc = json.loads(read(path, limit))
+    except (OSError, ValueError, RecursionError):
+        return {}
+    return doc if isinstance(doc, dict) else {}
+
+
+def regular(path: str) -> os.stat_result | None:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return None
+    return st if stat.S_ISREG(st.st_mode) else None
+
+
+def lines(path: str, rotated: bool = True) -> tuple[list[str], bool]:
+    """The last lines of a log and, with ROTATED, of the one rotated before it, oldest first; and
+    whether a file that exists could not be read."""
+    out, failed = [], False
+    for name in (path + ".1", path) if rotated else (path,):
+        try:
+            out += read(name, TAIL, tail=True).decode("utf-8", "replace").splitlines()
+        except FileNotFoundError:
+            continue
+        except OSError:
+            failed = True
+    return out, failed
+
+
+# --- what a value may be ------------------------------------------------------------------
+
+
+def label(value, limit: int = MAX_NAME) -> str | None:
+    """One line of plain text, cut; None when there is none."""
+    if not isinstance(value, str):
+        return None
+    text = " ".join("".join(c if c.isprintable() else " " for c in value[:limit * 4]).split())
+    return (text if len(text) <= limit else text[:limit - 1] + "…") or None
+
+
+def reason(value) -> str | None:
+    """A gate's reason in this program's words; None when the gate gave none."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    for pattern, words in REASONS:
+        found = pattern.match(value)
+        if found:
+            return words.format(*found.groups())
+    return OTHER
+
+
+def package(doc: dict) -> str | None:
+    """The package a line of the install log is about, when its parts are what they should be."""
+    kind, name, version = (doc.get(k) for k in ("ecosystem", "name", "version"))
+    if not (isinstance(kind, str) and kind in _NAME and isinstance(name, str)
+            and _NAME[kind].fullmatch(name)):
+        return None
+    sound = isinstance(version, str) and _VERSION.fullmatch(version)
+    return f"{kind} {name} {version}" if sound else f"{kind} {name}"
+
+
+def figure(value, most: int = MAX_FIGURE) -> int | None:
+    return value if type(value) is int and 0 <= value <= most else None
+
+
+def iso(t: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(t))
+
+
+def seconds(value) -> float | None:
+    if not isinstance(value, str) or len(value) > 64:
+        return None
+    try:
+        t = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        t = (t if t.tzinfo else t.replace(tzinfo=timezone.utc)).timestamp()
+    except (ValueError, OverflowError):
+        return None
+    return t if 0 <= t < 10**11 else None
+
+
+def local(value: str) -> float | None:
+    """A time as context-guard writes it: the container's own clock, with no offset."""
+    try:
+        return max(0.0, time.mktime(time.strptime(value, "%Y-%m-%d %H:%M:%S")))
+    except (ValueError, OverflowError):
+        return None
+
+
+def short(session: str) -> str | None:
+    return hashlib.sha256(f"{PROG}:{session}".encode()).hexdigest()[:8] if session else None
+
+
+def folder(raw: dict) -> str | None:
+    """The first folder under /work the session works in; no other path is named."""
+    place = raw.get("workspace")
+    place = place if isinstance(place, dict) else {}
+    for path in (place.get("project_dir"), place.get("current_dir"), raw.get("cwd")):
+        if isinstance(path, str) and path.startswith(WORK + "/"):
+            return label(path[len(WORK) + 1:].split("/", 1)[0], 80)
+    return None
+
+
+# --- context-guard ------------------------------------------------------------------------
+
+
+def to_compaction(left: int | None, window: int | None, log: list[str]) -> int | None:
+    """How many percent of the window are left before Claude Code compacts, as context-guard
+    counts it: what is left, less what was left at the last automatic compactions of the main
+    thread in a window of this size, or less RESERVE when none is recorded."""
+    if left is None:
+        return None
+    usual, size = 16, ""
+    if window:
+        usual = min(50, (RESERVE * 100 + window // 2) // window)
+        size = (f"{window // 10**6}M" if window >= 10**6 else
+                f"{window // 1000}K" if window >= 1000 else str(window))
+    most = max(MAX_SAMPLE, usual + 2)
+    seen = [int(m[1] or 0) for line in log if (m := MAIN.match(line))
+            and not (size and (w := WINDOW.search(line)) and w[1] != size)][-SAMPLES:]
+    seen = [n for n in seen if 0 < n <= most]
+    return max(0, left - (sum(seen) // len(seen) if seen else usual))
+
+
+def session(path: str, name: str, log: list[str]) -> dict | None:
+    """One session's figures, or None for a folder without any."""
+    seen = [st for st in (regular(f"{path}/effective"), regular(f"{path}/raw")) if st]
+    if not seen:
+        return None
+    raw, now = document(f"{path}/raw", MAX_RAW), document(f"{path}/effective", MAX_SMALL)
+    model = raw.get("model")
+    left = figure(now.get("remaining_percentage"), 100)
+    window = figure(now.get("effective_window")) or None
+    level = small(f"{path}/notified")
+    calls = regular(f"{path}/calls")
+    saved = regular(f"{path}/session-state.md")
+    saved = saved if saved and saved.st_size else None
+    mark = regular(f"{path}/state_saved")
+    when = [st.st_mtime for st in (saved, mark) if st]
+    return {"id": short(name), "at": iso(max(st.st_mtime for st in seen)),
+            "folder": folder(raw),
+            "model": label(model.get("display_name") if isinstance(model, dict) else None),
+            "used": figure(now.get("used_percentage"), 100),
+            "left": left, "to_compaction": to_compaction(left, window, log), "window": window,
+            "tokens": figure(now.get("tokens")),
+            "level": int(level) if level in ("1", "2", "3", "4") else 0,
+            "calls": calls.st_size if calls else None,   # one byte for each call
+            "saved": iso(max(when)) if when else None}
+
+
+def sessions(root: str) -> list[dict]:
+    found = []
+    try:
+        with os.scandir(f"{root}/sessions") as entries:
+            for n, entry in enumerate(entries):
+                if n >= 20_000:
+                    break
+                if entry.is_dir(follow_symlinks=False):
+                    found.append((entry.stat(follow_symlinks=False).st_mtime, entry.name))
+    except FileNotFoundError:
+        return []
+    log = lines(f"{root}/compaction.log", rotated=False)[0]
+    out = [s for _, name in sorted(found, reverse=True)[:MAX_SESSIONS]
+           if (s := session(f"{root}/sessions/{name}", name, log))]
+    return sorted(out, key=lambda s: s["at"], reverse=True)[:SHOWN_SESSIONS]
+
+
+def newest(rows: list[tuple[float, dict]], most: int) -> list[dict]:
+    rows.sort(key=lambda r: r[0], reverse=True)
+    return [{"at": iso(t), **row} for t, row in rows[:most]]
+
+
+def percent(text: str | None) -> int | None:
+    return figure(int(text), 100) if text and text.isdigit() else None
+
+
+def context(root: str = CONTEXT) -> dict:
+    """context-guard's part of the record. A compaction stands in two of its logs: the line of
+    the warnings' log only adds whether a state had been saved."""
+    if not os.path.isdir(root):
+        return {"state": "none"}
+    try:
+        known = sessions(root)
+    except OSError:
+        return {"state": "unreadable"}
+    warnings, saved, compactions = [], {}, []
+    found, partly = lines(f"{root}/warnings.log")
+    for line in found:
+        m = WARNING.match(line)
+        at = local(m[1]) if m else None
+        if at is None:
+            continue
+        if m[4] == "compaction":
+            kept = SAVED.search(m[6])
+            if kept:
+                saved[(m[2], at)] = kept[1] == "yes"
+        elif m[3] in "1234":
+            used, model = INUSE.search(m[6]), MODEL.search(m[6])
+            warnings.append((at, {"id": short(m[2]), "level": int(m[3]), "trigger": m[4],
+                                  "tokens": figure(int(used[1])) or None if used else None,
+                                  "model": label(model[1]) if model else None}))
+    for name, kind in (("compaction.log", "auto"), ("compaction-skipped.log", "other")):
+        found, failed = lines(f"{root}/{name}")
+        partly = partly or failed
+        for line in found:
+            m = COMPACTION.match(line)
+            at = local(m[1]) if m else None
+            if at is None:
+                continue
+            # The two lines are written one after the other: a second can lie between them.
+            kept = next((saved[key] for d in (0, 1, -1, 2, -2)
+                         if (key := (m[2], at + d)) in saved), None)
+            compactions.append((at, {
+                "id": short(m[2]), "kind": kind, "model": label(m[4]), "window": label(m[5], 20),
+                "left": percent(m[3]), "saved": kept}))
+    return {"state": "partly" if partly else "read", "sessions": known,
+            "warnings": newest(warnings, SHOWN_EVENTS),
+            "compactions": newest(compactions, SHOWN_EVENTS)}
+
+
+# --- the gates ----------------------------------------------------------------------------
+
+
+OLDEST = """SELECT timestamp FROM audit_events WHERE id >
+ (SELECT max(id) FROM audit_events) - ? ORDER BY id LIMIT 1"""
+MORE = "SELECT 1 FROM audit_events WHERE id <= (SELECT max(id) FROM audit_events) - ? LIMIT 1"
+VERDICTS = """SELECT timestamp, event_type, tool_name, outcome,
+ CASE WHEN length(detail) <= ? THEN detail END FROM audit_events NOT INDEXED
+ WHERE id > (SELECT max(id) FROM audit_events) - ? AND event_type IN
+ ('decision', 'refusal', 'gate_verdict') ORDER BY id DESC"""
+
+
+def asked(path: str) -> list[tuple[float, str, bool]]:
+    """The approval requests that have ended: when, for which tool, and whether approved."""
+    out = []
+    for line in lines(path, rotated=False)[0]:
+        try:
+            doc = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(doc, dict) and doc.get("outcome") in ("approved", "denied", "expired"):
+            at, tool = seconds(doc.get("finished")), doc.get("tool")
+            if at is not None and isinstance(tool, str):
+                out.append((at, tool, doc["outcome"] == "approved"))
+    return out
+
+
+def mark(verdicts: list[tuple[float, str, bool, dict]], ended: list) -> None:
+    """Mark those of the approval gate's verdicts that end a request. The row of a verdict names
+    no request, but the gate writes it right after the request's end: the first one with the same
+    tool and answer is the request's own."""
+    verdicts.sort(key=lambda v: v[0])
+    for at, *what in sorted(ended):
+        for n in range(bisect.bisect_left(verdicts, at, key=lambda v: v[0]), len(verdicts)):
+            then, tool, allowed, row = verdicts[n]
+            if then - at > VERDICT_S:
+                break
+            if [tool, allowed] == what:
+                row["request"] = True
+                del verdicts[n]
+                break
+
+
+def audit(path: str, requests: str = ASKED) -> dict:
+    """The verdicts in governance's audit store: a decision, a refusal or the approval gate's
+    verdict. The other rows of the same call (policy_deny, human_gate, ...) say it again."""
+    if regular(path) is None:
+        return {"state": "none", "rows": [], "since": None}
+    rows: list[tuple[float, dict]] = []
+    verdicts: list[tuple[float, str, bool, dict]] = []
+    until = time.monotonic() + QUERY_S
+    try:
+        db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1.0)
+        try:
+            db.set_progress_handler(lambda: time.monotonic() > until, 10_000)
+            # When older rows are left out, what is counted begins at the oldest one looked at.
+            since = (seconds(db.execute(OLDEST, (ROWS,)).fetchone()[0])
+                     if db.execute(MORE, (ROWS,)).fetchone() else None)
+            for stamp, kind, tool, outcome, detail in db.execute(VERDICTS, (MAX_DETAIL, ROWS)):
+                at = seconds(stamp)
+                if at is None or outcome not in ("allow", "deny"):
+                    continue
+                try:
+                    doc = json.loads(detail) if isinstance(detail, str) else {}
+                except (ValueError, RecursionError):
+                    doc = {}
+                doc = doc if isinstance(doc, dict) else {}
+                gate = label(doc.get("hook"), 60) or label(doc.get("gate"), 60)
+                if gate is None and doc.get("hook_event") == "PermissionDenied":
+                    gate = "claude_code"
+                row = {
+                    "gate": gate, "tool": label(tool), "allowed": outcome == "allow",
+                    "action": label(doc.get("action"), 40),
+                    "reason": None if kind == "gate_verdict" else reason(doc.get("reason")),
+                    "request": False}
+                rows.append((at, row))
+                if kind == "gate_verdict":
+                    verdicts.append((at, tool, outcome == "allow", row))
+        finally:
+            db.close()
+    except sqlite3.Error:
+        return {"state": "unreadable", "rows": [], "since": None}
+    mark(verdicts, asked(requests))
+    return {"state": "read", "rows": rows, "since": since}
+
+
+INSTALL = {"allowed": True, "approved": True, "refused": False, "registry-miss": False,
+           "approver-denied": False}
+DENIED = "A person refused it on the dashboard."
+
+
+def installs(path: str) -> dict:
+    """The install gate's log. A request that still waits is no verdict: Approvals shows it."""
+    found, failed = lines(path)
+    rows, first = [], None
+    for line in found:
+        try:
+            doc = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        at = seconds(doc.get("at")) if isinstance(doc, dict) else None
+        if at is None:
+            continue
+        first = at if first is None else first
+        verdict = doc.get("event")
+        if not isinstance(verdict, str) or verdict not in INSTALL:
+            continue
+        rows.append((at, {"gate": "install_gate", "tool": package(doc),
+                          "allowed": INSTALL[verdict], "action": verdict,
+                          "reason": (DENIED if verdict == "approver-denied"
+                                     else reason(doc.get("reason"))),
+                          "request": bool(doc.get("request"))}))
+    sizes = [st.st_size for st in (regular(path), regular(path + ".1")) if st]
+    return {"state": "unreadable" if failed else "read" if sizes else "none", "rows": rows,
+            "since": first if any(size > TAIL for size in sizes) else None}
+
+
+def gates(now: float, root: str = GOVERNANCE, requests: str = ASKED) -> dict:
+    stores = {"audit": audit(f"{root}/audit.db", requests),
+              "installs": installs(f"{root}/logs/install-gate.log")}
+    rows = [r for store in stores.values() for r in store["rows"]]
+    counts: dict[str, list[int]] = {}
+    for at, row in rows:
+        if now - DAY_S <= at <= now + 60:
+            counts.setdefault(row["gate"] or "", [0, 0])[0 if row["allowed"] else 1] += 1
+    ranked = sorted(counts.items(), key=lambda kv: (-sum(kv[1]), kv[0]))[:MAX_GATES]
+    since = max((s["since"] for s in stores.values() if s["since"]), default=None)
+    return {"audit": stores["audit"]["state"], "installs": stores["installs"]["state"],
+            # The day is whole unless older rows of it were left out.
+            "whole": since is None or since <= now - DAY_S,
+            "day": [{"gate": gate or None, "allowed": n[0], "refused": n[1]}
+                    for gate, n in ranked],
+            "allowed": newest([r for r in rows if r[1]["allowed"]], SHOWN_ALLOWED),
+            "refused": newest([r for r in rows if not r[1]["allowed"]], SHOWN_EVENTS)}
+
+
+# --- the program --------------------------------------------------------------------------
+
+
+def replace(path: str, data: bytes) -> None:
+    """Replace the record whole, by a new file: nothing that is there already is opened. Not
+    forced to the disk: the next one follows in seconds."""
+    temp = f"{path}.{secrets.token_hex(8)}.new"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), MODE)
+        os.replace(temp, path)
+    except OSError:
+        os.unlink(temp)
+        raise
+
+
+def sweep(path: str) -> None:
+    """Remove what a writer that was killed left beside PATH; only one runs at a time (LOCK)."""
+    place, name = os.path.split(path)
+    left = re.compile(re.escape(name) + r"\.[0-9a-f]{16}\.new")
+    with contextlib.suppress(OSError):
+        for entry in filter(left.fullmatch, os.listdir(place)):
+            with contextlib.suppress(OSError):
+                os.unlink(f"{place}/{entry}")
+
+
+def record(now: float) -> bytes:
+    return json.dumps({"format": FORMAT, "written": iso(now), "context": context(),
+                       "gates": gates(now)}, ensure_ascii=False,
+                      separators=(",", ":")).encode("utf-8", "replace")
+
+
+def supervise(work, pause: float) -> int:
+    """Run WORK in a child process, and again PAUSE seconds after it ends for any reason but
+    RUNNING, as bp-usage-report does."""
+    while True:
+        child = os.fork()
+        if child == 0:
+            code = 1
+            try:
+                code = work()
+            except Exception as exc:
+                say(f"failed: {exc.__class__.__name__}")
+            finally:
+                os._exit(code)
+        code = os.waitstatus_to_exitcode(os.waitpid(child, 0)[1])
+        if code == RUNNING:
+            return 1
+        say(f"the reader ended (status {code}); starting it again in {pause:g} s")
+        time.sleep(pause)
+
+
+def work() -> int:
+    try:
+        lock = os.open(LOCK, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        say("already running")
+        return RUNNING
+    sweep(RECORD)
+    trouble = None
+    while True:
+        try:
+            replace(RECORD, record(time.time()))
+            now = None
+        except OSError as exc:
+            now = f"cannot write its record: {exc.__class__.__name__}"
+        if now != trouble:      # one line when it changes, not one in each round
+            say(f"{now}; trying again" if now else "the record is being written again")
+        trouble = now
+        time.sleep(INTERVAL_S)
+
+
+def main(argv: list[str]) -> int:
+    if argv:
+        say("takes no argument: everything it uses is a constant of the image")
+        return 2
+    os.umask(0o077)
+    return supervise(work, RESTART_S)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
