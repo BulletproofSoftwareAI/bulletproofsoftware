@@ -7,7 +7,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Added
 
-- **A Context Guard page** shows how much context each session in the Terminal has left, the warnings it got, whether its state was saved, and when it was compacted.
+- **A Context Guard page** shows how far each session in the Terminal is from its next compaction, the warnings it got, whether its state was saved, and when it was compacted.
 - **Gate records**, a tab of Approvals, lists which gate allowed or refused which tool, when and why, with the counts of the last 24 hours. Compactions and refusals also appear in Activity.
 
 ## 1.1.0 - 2026-12-29

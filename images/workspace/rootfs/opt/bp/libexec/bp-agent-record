@@ -11,14 +11,14 @@ What it reads, and nothing else:
   project folder (raw), its warning level and whether a state was saved, and the logs of
   warnings and compactions;
 - GOVERNANCE, governance's audit store: which gate allowed or refused which tool, and the
-  install gate's log.
+  install gate's log;
+- ASKED, the web approver's own log: which requests ended when, and for which tool.
 
 What the file holds: times, counts, percentages, the names of models, tools, packages and
-gates, the first folder under /work of a session, a short hash of the session's id, and a
-gate's reason, cut to MAX_TEXT with what looks like a credential taken out. Never a prompt, a
-command, a tool's input, a saved state's text, a path or an id of a session or a person. The
-approval gate keeps its reason in a store of its own, because it can quote what was to be sent:
-that store is not read.
+gates, the first folder under /work of a session, a short hash of the session's id, and for a
+gate's reason one of the sentences in REASONS. Never a prompt, a command, a tool's input, a saved
+state's text, a path or an id of a session or a person. The approval gate keeps its reason in a
+store of its own, because it can quote what was to be sent: that store is not read.
 
 Limits: regular files only, never a link, the last TAIL bytes of a log, MAX_SESSIONS folders,
 the newest ROWS rows of the audit store within QUERY_S. A part that cannot be read says so in
@@ -30,11 +30,14 @@ Everything is a constant of the image: no argument, no setting from the environm
 
 from __future__ import annotations
 
+import bisect
+import contextlib
 import fcntl
 import hashlib
 import json
 import os
 import re
+import secrets
 import sqlite3
 import stat
 import sys
@@ -47,9 +50,11 @@ CONTEXT = "/data/claude/context-guard/state"
 GOVERNANCE = "/data/claude/governance"
 WORK = "/work"
 RECORD = "/data/approvals/requests/agent-record.json"
+ASKED = "/data/approvals/requests/audit.jsonl"
 LOCK = "/tmp/bp-agent-record.lock"
 INTERVAL_S = 30
 RESTART_S = 60
+VERDICT_S = 15              # from a request's end to the row of its verdict, at most
 RUNNING = 3                 # the worker's status when another one holds the lock
 MODE = 0o640                # as the approval requests: the home app reads through bp's group
 MAX_SESSIONS = 400          # session folders looked at
@@ -64,7 +69,6 @@ ROWS = 50_000
 QUERY_S = 3.0
 DAY_S = 86_400
 MAX_DETAIL = 16_384
-MAX_TEXT = 300
 MAX_NAME = 120
 MAX_FIGURE = 10**12
 
@@ -75,17 +79,51 @@ MODEL = re.compile(r" model=(.{1,200}?)(?= \([^()]{0,40}window\)| [a-z_]+=|$)")
 SAVED = re.compile(r" saved=(yes|no)\b")
 COMPACTION = re.compile(_LEAD + r"remaining=(\d{1,3}|unknown)%? model=(.{0,200}?)"
                                 r" window=(\S{1,20})(?: |$)")
-_BY = re.compile(r"\s*\bby [A-Za-z0-9_-]{22}(?![A-Za-z0-9_-])")
-# What looks like a credential in a reason; governance has taken out the ones it knows.
-_SECRETS = (
-    (re.compile(r"([A-Za-z][A-Za-z0-9+.-]{0,30}://)[^\s/@]{1,512}@"), r"\1[hidden]@"),
-    (re.compile(r"(?i)\b((?:proxy-)?authorization\s*[:=]\s*|bearer\s+|basic\s+)\S.{0,400}"),
-     r"\1[hidden]"),
-    (re.compile(r"(?i)((?:passw(?:or)?d|passphrase|secret|token|api[_-]?key|access[_-]?key|"
-                r"private[_-]?key|credential)[a-z0-9_.-]{0,40}[\"']?\s*[=:]\s*)"
-                r"(?:\"[^\"]*\"?|'[^']*'?|\S+)"), r"\1[hidden]"),
-    (re.compile(r"(?<![A-Za-z0-9+_-])(?=[A-Za-z+_-]*[0-9])(?=[0-9+_-]*[A-Za-z])"
-                r"[A-Za-z0-9+_-]{24,}={0,2}"), "[hidden]"))
+# context-guard's own rule for the point where Claude Code compacts (scripts/statusline.sh,
+# v3.10.1, with its default settings).
+MAIN = re.compile(r"(?=.* thread=main).*?remaining=([0-9]{0,9})")
+WINDOW = re.compile(r" window=([0-9]+[KM]?)")
+RESERVE = 33_000            # tokens below the window: where it is when nothing is recorded yet
+SAMPLES, MAX_SAMPLE = 10, 30
+
+# A gate's reason can quote the command or what a call was given, so none is repeated: one that
+# begins as a known kind is said in these words, with its numbers.
+OTHER = "Not repeated here: the gate's words can quote the command or what the tool was given."
+_PACKAGE = r"(?:pypi|npm):\S+ "
+REASONS = tuple((re.compile(pattern, re.ASCII), words) for pattern, words in (
+    (r"the command mentions `", "It names an install tool, and only the exact form of pip install "
+                                "passes without a person."),
+    (r"this gate cannot read the command plainly", "The gate could not read the command plainly."),
+    (_PACKAGE + r"(?:was|has a version) published (\d{1,6}\.\d) days ago; the gate lets through "
+                r"only what is at least (\d{1,4}) days old",
+     "Published {} days ago; the gate waits until {} days have passed."),
+    (_PACKAGE + "does not exist in the registry", "The registry does not have it."),
+    (r"\S+ was unpublished from the registry", "It was taken out of the registry."),
+    (_PACKAGE + "is yanked", "Its publisher has withdrawn this version."),
+    (_PACKAGE + "is neither in the gate's lock nor on its allow-list",
+     "It is neither in the gate's lock nor on its allow-list."),
+    (r"the registry (?:dates|gave no publication date)", "Its age could not be checked."),
+    (r"the registry(?:'s)? ", "The registry gave no answer the gate could check."),
+    (r"the install gate has no policy directory|install-gate policy refused",
+     "The gate's own policy could not be used."),
+    (r"verified$", "The registry's record of it passed the gate's checks."),
+    (r"approved in the home app by ", "Approved on the dashboard."),
+    (r"Tool not in agent's permitted_tools$", "The agent's manifest does not permit this tool."),
+    (r"Autonomy depth exhausted", "The agent has used up what it may do without a person."),
+    (r"Agent manifest requires human approval$", "The agent's manifest asks for a person."),
+    (r"MAJOR task \+ elevated tool requires human approval$",
+     "In a MAJOR task this tool needs a person."),
+    (r"unresolvable_target$", "The call does not say which agent gets the task."),
+    (r"The number of delegations so far could not be read",
+     "The number of tasks handed on so far could not be read."),
+    (r"Delegation breadth limit reached \((\d{1,6})/(\d{1,6})\)$",
+     "The limit of tasks handed on is reached ({} of {})."),
+    (r"Target classification '", "The other agent may see more than this one."),
+    (r"Trust level escalation denied$", "The other agent is trusted more than this one."),
+    (r"Agent '", "This agent may not hand a task to that one.")))
+_NAME = {"pypi": re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,79}"),
+         "npm": re.compile(r"(?:@[a-z0-9~-][a-z0-9._~-]{0,59}/)?[A-Za-z0-9~-][A-Za-z0-9._~-]{0,79}")}
+_VERSION = re.compile(r"[A-Za-z0-9][A-Za-z0-9.+!_-]{0,39}")
 
 
 def say(text: str) -> None:
@@ -131,11 +169,11 @@ def regular(path: str) -> os.stat_result | None:
     return st if stat.S_ISREG(st.st_mode) else None
 
 
-def lines(path: str) -> tuple[list[str], bool]:
-    """The last lines of a log and of the one rotated before it, oldest first; and whether a
-    file that exists could not be read."""
+def lines(path: str, rotated: bool = True) -> tuple[list[str], bool]:
+    """The last lines of a log and, with ROTATED, of the one rotated before it, oldest first; and
+    whether a file that exists could not be read."""
     out, failed = [], False
-    for name in (path + ".1", path):
+    for name in (path + ".1", path) if rotated else (path,):
         try:
             out += read(name, TAIL, tail=True).decode("utf-8", "replace").splitlines()
         except FileNotFoundError:
@@ -157,15 +195,24 @@ def label(value, limit: int = MAX_NAME) -> str | None:
 
 
 def reason(value) -> str | None:
-    """A gate's reason without what looks like a credential. The text is looked at before it is
-    cut, so that no half of one is left."""
-    text = label(value, 4096)
-    if text is None:
+    """A gate's reason in this program's words; None when the gate gave none."""
+    if not isinstance(value, str) or not value.strip():
         return None
-    text = _BY.sub("", text)
-    for pattern, put in _SECRETS:
-        text = pattern.sub(put, text)
-    return label(text, MAX_TEXT)
+    for pattern, words in REASONS:
+        found = pattern.match(value)
+        if found:
+            return words.format(*found.groups())
+    return OTHER
+
+
+def package(doc: dict) -> str | None:
+    """The package a line of the install log is about, when its parts are what they should be."""
+    kind, name, version = (doc.get(k) for k in ("ecosystem", "name", "version"))
+    if not (isinstance(kind, str) and kind in _NAME and isinstance(name, str)
+            and _NAME[kind].fullmatch(name)):
+        return None
+    sound = isinstance(version, str) and _VERSION.fullmatch(version)
+    return f"{kind} {name} {version}" if sound else f"{kind} {name}"
 
 
 def figure(value, most: int = MAX_FIGURE) -> int | None:
@@ -212,13 +259,33 @@ def folder(raw: dict) -> str | None:
 # --- context-guard ------------------------------------------------------------------------
 
 
-def session(path: str, name: str) -> dict | None:
+def to_compaction(left: int | None, window: int | None, log: list[str]) -> int | None:
+    """How many percent of the window are left before Claude Code compacts, as context-guard
+    counts it: what is left, less what was left at the last automatic compactions of the main
+    thread in a window of this size, or less RESERVE when none is recorded."""
+    if left is None:
+        return None
+    usual, size = 16, ""
+    if window:
+        usual = min(50, (RESERVE * 100 + window // 2) // window)
+        size = (f"{window // 10**6}M" if window >= 10**6 else
+                f"{window // 1000}K" if window >= 1000 else str(window))
+    most = max(MAX_SAMPLE, usual + 2)
+    seen = [int(m[1] or 0) for line in log if (m := MAIN.match(line))
+            and not (size and (w := WINDOW.search(line)) and w[1] != size)][-SAMPLES:]
+    seen = [n for n in seen if 0 < n <= most]
+    return max(0, left - (sum(seen) // len(seen) if seen else usual))
+
+
+def session(path: str, name: str, log: list[str]) -> dict | None:
     """One session's figures, or None for a folder without any."""
     seen = [st for st in (regular(f"{path}/effective"), regular(f"{path}/raw")) if st]
     if not seen:
         return None
     raw, now = document(f"{path}/raw", MAX_RAW), document(f"{path}/effective", MAX_SMALL)
     model = raw.get("model")
+    left = figure(now.get("remaining_percentage"), 100)
+    window = figure(now.get("effective_window")) or None
     level = small(f"{path}/notified")
     calls = regular(f"{path}/calls")
     saved = regular(f"{path}/session-state.md")
@@ -229,8 +296,7 @@ def session(path: str, name: str) -> dict | None:
             "folder": folder(raw),
             "model": label(model.get("display_name") if isinstance(model, dict) else None),
             "used": figure(now.get("used_percentage"), 100),
-            "left": figure(now.get("remaining_percentage"), 100),
-            "window": figure(now.get("effective_window")) or None,
+            "left": left, "to_compaction": to_compaction(left, window, log), "window": window,
             "tokens": figure(now.get("tokens")),
             "level": int(level) if level in ("1", "2", "3", "4") else 0,
             "calls": calls.st_size if calls else None,   # one byte for each call
@@ -248,8 +314,9 @@ def sessions(root: str) -> list[dict]:
                     found.append((entry.stat(follow_symlinks=False).st_mtime, entry.name))
     except FileNotFoundError:
         return []
+    log = lines(f"{root}/compaction.log", rotated=False)[0]
     out = [s for _, name in sorted(found, reverse=True)[:MAX_SESSIONS]
-           if (s := session(f"{root}/sessions/{name}", name))]
+           if (s := session(f"{root}/sessions/{name}", name, log))]
     return sorted(out, key=lambda s: s["at"], reverse=True)[:SHOWN_SESSIONS]
 
 
@@ -318,12 +385,44 @@ VERDICTS = """SELECT timestamp, event_type, tool_name, outcome,
  ('decision', 'refusal', 'gate_verdict') ORDER BY id DESC"""
 
 
-def audit(path: str) -> dict:
+def asked(path: str) -> list[tuple[float, str, bool]]:
+    """The approval requests that have ended: when, for which tool, and whether approved."""
+    out = []
+    for line in lines(path, rotated=False)[0]:
+        try:
+            doc = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(doc, dict) and doc.get("outcome") in ("approved", "denied", "expired"):
+            at, tool = seconds(doc.get("finished")), doc.get("tool")
+            if at is not None and isinstance(tool, str):
+                out.append((at, tool, doc["outcome"] == "approved"))
+    return out
+
+
+def mark(verdicts: list[tuple[float, str, bool, dict]], ended: list) -> None:
+    """Mark those of the approval gate's verdicts that end a request. The row of a verdict names
+    no request, but the gate writes it right after the request's end: the first one with the same
+    tool and answer is the request's own."""
+    verdicts.sort(key=lambda v: v[0])
+    for at, *what in sorted(ended):
+        for n in range(bisect.bisect_left(verdicts, at, key=lambda v: v[0]), len(verdicts)):
+            then, tool, allowed, row = verdicts[n]
+            if then - at > VERDICT_S:
+                break
+            if [tool, allowed] == what:
+                row["request"] = True
+                del verdicts[n]
+                break
+
+
+def audit(path: str, requests: str = ASKED) -> dict:
     """The verdicts in governance's audit store: a decision, a refusal or the approval gate's
     verdict. The other rows of the same call (policy_deny, human_gate, ...) say it again."""
     if regular(path) is None:
         return {"state": "none", "rows": [], "since": None}
     rows: list[tuple[float, dict]] = []
+    verdicts: list[tuple[float, str, bool, dict]] = []
     until = time.monotonic() + QUERY_S
     try:
         db = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1.0)
@@ -344,20 +443,25 @@ def audit(path: str) -> dict:
                 gate = label(doc.get("hook"), 60) or label(doc.get("gate"), 60)
                 if gate is None and doc.get("hook_event") == "PermissionDenied":
                     gate = "claude_code"
-                rows.append((at, {
+                row = {
                     "gate": gate, "tool": label(tool), "allowed": outcome == "allow",
                     "action": label(doc.get("action"), 40),
                     "reason": None if kind == "gate_verdict" else reason(doc.get("reason")),
-                    "request": kind == "gate_verdict"}))
+                    "request": False}
+                rows.append((at, row))
+                if kind == "gate_verdict":
+                    verdicts.append((at, tool, outcome == "allow", row))
         finally:
             db.close()
     except sqlite3.Error:
         return {"state": "unreadable", "rows": [], "since": None}
+    mark(verdicts, asked(requests))
     return {"state": "read", "rows": rows, "since": since}
 
 
 INSTALL = {"allowed": True, "approved": True, "refused": False, "registry-miss": False,
            "approver-denied": False}
+DENIED = "A person refused it on the dashboard."
 
 
 def installs(path: str) -> dict:
@@ -376,19 +480,18 @@ def installs(path: str) -> dict:
         verdict = doc.get("event")
         if not isinstance(verdict, str) or verdict not in INSTALL:
             continue
-        what = " ".join(p for p in (label(doc.get("ecosystem"), 30), label(doc.get("name"), 80),
-                                    label(doc.get("version"), 40)) if p)
-        rows.append((at, {"gate": "install_gate", "tool": what or None,
+        rows.append((at, {"gate": "install_gate", "tool": package(doc),
                           "allowed": INSTALL[verdict], "action": verdict,
-                          "reason": reason(doc.get("reason")),
+                          "reason": (DENIED if verdict == "approver-denied"
+                                     else reason(doc.get("reason"))),
                           "request": bool(doc.get("request"))}))
     sizes = [st.st_size for st in (regular(path), regular(path + ".1")) if st]
     return {"state": "unreadable" if failed else "read" if sizes else "none", "rows": rows,
             "since": first if any(size > TAIL for size in sizes) else None}
 
 
-def gates(now: float, root: str = GOVERNANCE) -> dict:
-    stores = {"audit": audit(f"{root}/audit.db"),
+def gates(now: float, root: str = GOVERNANCE, requests: str = ASKED) -> dict:
+    stores = {"audit": audit(f"{root}/audit.db", requests),
               "installs": installs(f"{root}/logs/install-gate.log")}
     rows = [r for store in stores.values() for r in store["rows"]]
     counts: dict[str, list[int]] = {}
@@ -410,14 +513,29 @@ def gates(now: float, root: str = GOVERNANCE) -> dict:
 
 
 def replace(path: str, data: bytes) -> None:
-    """Replace the record whole. Not forced to the disk: the next one follows in seconds."""
-    temp = path + ".new"
-    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(fd, "wb") as f:
-        f.write(data)
-        f.flush()
-        os.fchmod(f.fileno(), MODE)
-    os.replace(temp, path)
+    """Replace the record whole, by a new file: nothing that is there already is opened. Not
+    forced to the disk: the next one follows in seconds."""
+    temp = f"{path}.{secrets.token_hex(8)}.new"
+    fd = os.open(temp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fchmod(f.fileno(), MODE)
+        os.replace(temp, path)
+    except OSError:
+        os.unlink(temp)
+        raise
+
+
+def sweep(path: str) -> None:
+    """Remove what a writer that was killed left beside PATH; only one runs at a time (LOCK)."""
+    place, name = os.path.split(path)
+    left = re.compile(re.escape(name) + r"\.[0-9a-f]{16}\.new")
+    with contextlib.suppress(OSError):
+        for entry in filter(left.fullmatch, os.listdir(place)):
+            with contextlib.suppress(OSError):
+                os.unlink(f"{place}/{entry}")
 
 
 def record(now: float) -> bytes:
@@ -453,6 +571,7 @@ def work() -> int:
     except BlockingIOError:
         say("already running")
         return RUNNING
+    sweep(RECORD)
     trouble = None
     while True:
         try:

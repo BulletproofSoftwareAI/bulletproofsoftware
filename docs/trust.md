@@ -144,14 +144,15 @@ dashboard: `agent-record.json`, on the `approval-requests` volume, which the das
 mounts read-only. No service, port, token, mount or right was added for it.
 
 - **What it holds:** for the newest 12 sessions a hashed id, the project folder's name under
-  `/work`, the model, how full the context is, the warning level and when a state was saved; the
-  newest warnings and compactions; the gates' verdicts of the last 24 hours as counts; and the
-  newest 40 refusals and 20 verdicts that allowed, each with the gate, the tool or package, the
-  time and the gate's own reason.
+  `/work`, the model, how full the context is, how far it is from compaction, the warning level
+  and when a state was saved; the newest warnings and compactions; the gates' verdicts of the last
+  24 hours as counts; and the newest 40 refusals and 20 verdicts that allowed, each with the gate,
+  the tool or package, the time, a reason, and whether a person was asked (from the web approver's
+  log beside the requests).
 - **What it leaves out:** a tool's input, a prompt, what a session saved, a session's real id and
-  the approval gate's reason, which can quote what was to be sent. In a reason, what looks like a
-  credential is hidden; a pattern can miss one, and the dashboard hides its own credentials once
-  more.
+  the approval gate's reason, which can quote what was to be sent. The other gates' reasons can
+  quote a command or what a tool was given, so their text is not kept either: a known kind of
+  reason is said in a fixed sentence, with its numbers, and any other one as "not repeated here".
 - **What it proves:** nothing. The plugins' records and this file belong to the terminal's user,
   who can change them. The dashboard treats the file as untrusted text and decides nothing by it.
 - **Backups:** the volume is not in a backup. The file is written again within 30 seconds.

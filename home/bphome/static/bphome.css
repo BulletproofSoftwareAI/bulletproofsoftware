@@ -903,9 +903,10 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
 .agent-sessions .who{grid-area:1 / 1}
 .agent-sessions .when{grid-area:1 / 2}
 .agent-sessions .when,.verdicts .when{font-size:12.5px;color:var(--ink-3);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
-.agent-log,.verdicts{max-height:460px;overflow:auto;position:relative}
+.meter-line[data-kind="hold"] .back,.meter-line[data-kind="hold"] .fill{fill:var(--hold)}
 .verdicts li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;align-items:baseline;padding:11px 0;border-top:1px solid var(--line-2)}
 .verdicts p{grid-column:1 / -1;font-size:13px;color:var(--ink-2);overflow-wrap:anywhere}
+.verdicts .exact{display:block;font-size:12px;font-weight:400;color:var(--ink-3)}
 .verdicts .by{color:var(--ink-3);font-weight:600}
 @media (min-width:821px){
   .agent-sessions li{grid-template-columns:minmax(0,1.1fr) minmax(0,1.4fr) 236px 84px;align-items:center}
@@ -914,8 +915,6 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
   .agent-sessions .when{grid-area:1 / 4}
 }
 @media (max-width:640px){
-  /* the page scrolls, not a list in it */
-  .agent-log,.verdicts{max-height:none}
   /* a tool's name has the whole line: the time stands beside the gate */
   .verdicts strong{grid-column:1 / -1}
   .verdicts .by{grid-area:2 / 1}

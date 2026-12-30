@@ -60,7 +60,7 @@ def test_a_row_shows_one_figure_and_whether_it_waits_on_you():
         "/agentxdr": ("ok", "2 of 2", "checks healthy"),
         "/codehardener": ("ok", "842", "quality score"),
         "/economics": ("ok", "$10.72", "API-equivalent value"),
-        "/context": ("ok", "38%", "of the context left")}
+        "/context": ("ok", "38%", "to compaction")}
 
 
 @pytest.mark.parametrize("change, path, want", [

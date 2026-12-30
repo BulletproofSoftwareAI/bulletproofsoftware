@@ -21,6 +21,7 @@ measured". A record older than STALE_AFTER_S is not shown as live: its figures a
 from __future__ import annotations
 
 import os
+import re
 import time
 
 from .approvals import _absent, _json, _open_dir, _read_regular
@@ -35,6 +36,7 @@ STALE_AFTER_S = 120
 CLOCKS_S = 60
 ACTIVE_S = 15 * 60      # a session whose figures are older is not at work now
 MAX_ROWS = 40
+OPEN_ROWS = 12          # of a longer list the page shows these, and the rest behind a line
 MAX_SESSIONS = 12
 MAX_FIGURE = 10**12
 CONTEXT_PATH, GATES_PATH = "/context", "/gates"
@@ -48,9 +50,15 @@ LEVELS = {0: "None", 1: "Level 1 of 4", 2: "Level 2 of 4", 3: "Level 3 of 4", 4:
 UNSAID = "The gate recorded no reason."
 APART = "The approval gate keeps its reason apart, because it can quote what was to be sent."
 
+# A tool of a connector, by the two shapes known here; a name of another shape stays as it is.
+_WORDS = "[A-Za-z0-9]+(?:[_-][A-Za-z0-9]+)*"
+_MCP = re.compile(f"mcp__(?!plugin_)(?:claude_ai_)?({_WORDS})__({_WORDS})")
+
 CONTEXT_BASIS = (
-    "Left is what remains before Claude Code compacts the session by itself, not before the "
-    "model's own limit.",
+    "To compaction is how many percent of the window are left before Claude Code compacts the "
+    "session by itself. That happens before the window is full, by about 33,000 tokens; once "
+    "compactions are recorded for a window of this size, context-guard goes by those, and so does "
+    "this page. The bar is the share of the whole window that is used.",
     "context-guard warns at four levels, the last when almost nothing is left. The level starts "
     "again after a compaction.",
     "Saved means the session wrote down where it was, so that it can go on after a compaction. "
@@ -155,7 +163,8 @@ def _session(row: dict, now: float, secrets) -> dict | None:
     return {**_time(at, now), "id": _text(row.get("id"), secrets) or "unknown",
             "folder": _text(row.get("folder"), secrets) or "No project folder",
             "model": _text(row.get("model"), secrets) or "Model not recorded",
-            "left": left, "used": None if left is None else 100 - left,
+            "left": _figure(row.get("to_compaction"), 100),
+            "used": None if left is None else 100 - left,
             "tokens_word": _of_window(_figure(row.get("tokens")), _figure(row.get("window"))),
             "level": level, "level_word": LEVELS[level],
             "calls": None if calls is None else _s(calls, "tool call"),
@@ -194,7 +203,7 @@ def _compaction(row: dict, now: float, secrets) -> dict | None:
     left, saved = _figure(row.get("left"), 100), row.get("saved")
     kind = ("Automatic compaction" if row.get("kind") == "auto" else
             "Compaction by hand" if left is not None else "Compaction")
-    about = [f"{left}% left" if left is not None else "Left: not measured",
+    about = [f"{left}% of the window left" if left is not None else "Left: not measured",
              _text(row.get("model"), secrets), _named(row, secrets)]
     word, tone = {True: ("State saved", "ok"), False: ("Not saved", "hold")}.get(
         saved if isinstance(saved, bool) else None, ("Not recorded", "idle"))
@@ -234,8 +243,9 @@ def context_view(record: dict, now: float, when, secrets=()) -> dict:
                          f"last seen {s['age']}"
                          + (f", {s['calls']} since its last compaction." if s["calls"] else "."))
         out["tiles"] = [
-            {"label": "Context left", "value": MISSING if s["left"] is None else f"{s['left']}%",
-             "note": s["tokens_word"][:1].upper() + s["tokens_word"][1:], "used": s["used"]},
+            {"label": "To compaction", "value": MISSING if s["left"] is None else f"{s['left']}%",
+             "note": s["tokens_word"][:1].upper() + s["tokens_word"][1:], "used": s["used"],
+             "level": s["level"]},
             {"label": "Warning level", "value": s["level_word"],
              "note": "Since its last compaction"},
             {"label": "State saved", "value": s["saved"]["age"].capitalize() if s["saved"]
@@ -252,13 +262,22 @@ def _gate(value, secrets) -> str:
         _text(value, secrets) or "No gate named")
 
 
+def _tool(name: str | None) -> tuple[str | None, str | None]:
+    """A tool's name in words, and the exact name when that is another."""
+    found = _MCP.fullmatch(name) if name else None
+    return (": ".join(w.replace("_", " ") for w in found.groups()), name) if found else (name, None)
+
+
 def _verdict(row: dict, now: float, secrets) -> dict | None:
     at = _at(row, now)
     if at is None or not isinstance(row.get("allowed"), bool):
         return None
     apart = row.get("gate") == "approval_gate"
+    tool, exact = _tool(_text(row.get("tool"), secrets))
     return {**_time(at, now), "gate": _gate(row.get("gate"), secrets),
-            "tool": _text(row.get("tool"), secrets) or "No tool named",
+            "tool": tool or ("A command" if row.get("gate") == "install_gate" else
+                             "No tool named"),
+            "exact": exact,
             "allowed": row["allowed"],
             "reason": _text(row.get("reason"), secrets) or (
                 APART if apart else None if row["allowed"] else UNSAID),
@@ -306,7 +325,7 @@ def gates_view(record: dict, now: float, when, secrets=()) -> dict:
                 {"label": "Allowed", "value": total("allowed"), "note": "In the last 24 hours"},
                 {"label": "Newest refusal",
                  "value": refused[0]["age"].capitalize() if refused else "None recorded",
-                 "note": f"{refused[0]['gate']}: {refused[0]['tool']}" if refused else
+                 "note": f"{refused[0]['gate']} · {refused[0]['tool']}" if refused else
                  "No gate has refused anything"}]}
 
 
@@ -322,5 +341,5 @@ def feed_rows(context: dict, gates: dict) -> list[dict]:
              "text": f"{c['text']}, {said[c['tone']]} ({c['about']})"}
             for c in context.get("compactions", ())]
     return rows + [{"at": r["at"], "source": GATES_SOURCE,
-                    "text": f"{r['gate']} refused {r['tool']}: {r['reason']}"}
+                    "text": f"{r['gate']} refused {r['tool']}. {r['reason']}"}
                    for r in gates.get("refused", ()) if not r["asked"]]

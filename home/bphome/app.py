@@ -952,13 +952,15 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     async def context_page(request: Request) -> HTMLResponse:
         context, _ = await asyncio.to_thread(record_now)
         return page("context.html", agentrecord.CONTEXT_PATH, "Context Guard", request=request,
-                    cg=context, basis=agentrecord.CONTEXT_BASIS)
+                    cg=context, basis=agentrecord.CONTEXT_BASIS,
+                    open_rows=agentrecord.OPEN_ROWS)
 
     @route(agentrecord.GATES_PATH)
     async def gates_page(request: Request) -> HTMLResponse:
         _, verdicts = await asyncio.to_thread(record_now)
         return page("gates.html", agentrecord.GATES_PATH, "Gate records", request=request,
-                    gates=verdicts, basis=agentrecord.GATES_BASIS)
+                    gates=verdicts, basis=agentrecord.GATES_BASIS,
+                    open_rows=agentrecord.OPEN_ROWS)
 
     def frame_view(path: str, label: str):
         async def framed(request: Request) -> HTMLResponse:

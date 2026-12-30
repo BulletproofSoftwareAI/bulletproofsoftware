@@ -1,6 +1,10 @@
 {# The gate records (agentrecord.py): which gate allowed or refused what, when and why. Every text
    is the workspace's: autoescaped, never a link, class or request. #}
 {% extends "base.html" %}
+{% macro verdict(v) %}
+<li><strong>{{ v.tool }}{% if v.exact %} <span class="exact">{{ v.exact }}</span>{% endif %}</strong><time class="when" datetime="{{ v.iso }}">{{ v.when }}</time><p class="by">{{ v.gate }}</p>{% if v.reason %}<p class="reason">{{ v.reason }}</p>{% endif %}</li>
+{% endmacro %}
+{% from "record_list.html" import listed %}
 {% block main %}
 <div class="grid status">
 {% if gates.state != "live" %}
@@ -19,11 +23,7 @@
 <section class="panel c7" data-panel="gates-refused" aria-labelledby="gates-refused-title">
 <header><h2 id="gates-refused-title">Refused</h2><span class="sub">Newest first</span></header>
 {% if gates.refused %}
-<ul class="verdicts" tabindex="0" aria-labelledby="gates-refused-title">
-{% for v in gates.refused %}
-<li><strong>{{ v.tool }}</strong><time class="when" datetime="{{ v.iso }}">{{ v.when }}</time><p class="by">{{ v.gate }}</p><p class="reason">{{ v.reason }}</p></li>
-{% endfor %}
-</ul>
+{{ listed(gates.refused, verdict, "verdicts", open_rows) }}
 {% else %}
 <p class="none">No refusal is recorded.</p>
 {% endif %}
@@ -47,11 +47,8 @@
 <header><h2 id="gates-allowed-title">Allowed</h2><span class="sub">The newest {{ gates.allowed|length }}</span></header>
 {% if gates.allowed %}
 <details class="more"><summary>Show what was allowed</summary>
-<ul class="verdicts" tabindex="0" aria-labelledby="gates-allowed-title">
-{% for v in gates.allowed %}
-<li><strong>{{ v.tool }}</strong><time class="when" datetime="{{ v.iso }}">{{ v.when }}</time><p class="by">{{ v.gate }}</p>{% if v.reason %}<p class="reason">{{ v.reason }}</p>{% endif %}</li>
-{% endfor %}
-</ul></details>
+{{ listed(gates.allowed, verdict, "verdicts", gates.allowed|length) }}
+</details>
 {% else %}
 <p class="none">Nothing allowed is recorded.</p>
 {% endif %}

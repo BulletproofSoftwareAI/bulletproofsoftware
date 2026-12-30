@@ -173,7 +173,7 @@ def _economics(cost: dict) -> dict:
 
 
 def _context(context: dict) -> dict:
-    """What the newest session has left; a session that is not at work now has no figure."""
+    """How far the newest session is from its compaction; a session that is not at work now has no figure."""
     if context["state"] != "live":
         return _row("/context", {"down": "bad", "stale": "bad"}.get(context["state"], "off"),
                     context["word"])
@@ -181,7 +181,7 @@ def _context(context: dict) -> dict:
         return _row("/context", "ok", "No session at work")
     left = context["left"]
     return (_row("/context", "ok", "Not measured") if left is None else
-            _row("/context", "ok", f"{left}%", "of the context left"))
+            _row("/context", "ok", f"{left}%", "to compaction"))
 
 
 def approvals_row(waiting: int) -> dict:
