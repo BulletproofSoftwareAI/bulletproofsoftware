@@ -51,7 +51,7 @@
 {% if tool.pages|length > 1 %}
 <nav class="tabs" aria-label="{{ tool.label }}">
 <ul>
-<li class="of" aria-hidden="true">{{ tool.label }}</li>
+{% if tool.label != tool.pages[0].label %}<li class="of" aria-hidden="true">{{ tool.label }}</li>{% endif %}
 {% for p in tool.pages %}
 <li><a href="{{ p.path }}"{% if p.path == current %} aria-current="page"{% endif %}>{{ p.label }}</a></li>
 {% endfor %}

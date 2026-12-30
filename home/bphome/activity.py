@@ -16,6 +16,8 @@ reads, with the record's own time:
   gates, decisions, releases.
 - Memory: the newest memories and decisions of memory's dashboard (memory.feed_of).
 - Code hardener: its newest scans (codehardener.py).
+- Context Guard and Governance: compactions, and what a gate refused without asking anybody
+  (agentrecord.py). A refusal of a request is the approvals' line, not a second one.
 
 A source that is not installed, does not answer or that this app cannot read is named under
 the feed with what to do, so a quiet feed is never mistaken for a quiet suite. A source whose
@@ -30,6 +32,7 @@ from __future__ import annotations
 import re
 import time
 
+from . import agentrecord
 from .audit import DESIGN_NOT_SAVED, PRD_NOT_SAVED, SERVICE, VERSIONED
 from .lights import ABSENT
 from .project import age, iso_seconds
@@ -181,9 +184,11 @@ def grouped(rows: list[dict]) -> list[dict]:
 
 
 def feed(now: float, audit_log: str, waiting, history: dict | None, memory: dict,
-         memory_rows: list[dict], codehardener: dict, lights: list[dict]) -> dict:
+         memory_rows: list[dict], codehardener: dict, lights: list[dict],
+         context: dict | None = None, gates: dict | None = None) -> dict:
     """The feed: {"rows", "more", "notes"}. ``memory`` and ``codehardener`` are those panels'
-    own views, ``lights`` the page's, ``history`` what is recorded of the newest project."""
+    own views, ``lights`` the page's, ``history`` what is recorded of the newest project,
+    ``context`` and ``gates`` those two pages' views."""
     rows = [*audit_rows(audit_log), *request_rows(waiting),
             *({**e, "source": APPROVALS} for e in approval_events(audit_log)),
             *({**e, "source": PROJECT} for e in (history or {}).get("events", []))]
@@ -191,6 +196,7 @@ def feed(now: float, audit_log: str, waiting, history: dict | None, memory: dict
         rows += [{**e, "source": MEMORY} for e in memory_rows]
     if codehardener["state"] == "live":
         rows += scan_rows(codehardener)
+    rows += agentrecord.feed_rows(context or {}, gates or {})
     # A time ahead of this clock is not something that happened.
     rows = sorted((r for r in rows if r["at"] <= now + CLOCKS_S), key=lambda r: r["at"],
                   reverse=True)
@@ -201,6 +207,11 @@ def feed(now: float, audit_log: str, waiting, history: dict | None, memory: dict
         notes.append({"name": PROJECT, "word": "Nothing yet", "command": None,
                       "line": "Changes of a Conductor run appear from the second look on; start "
                               "one in the Terminal."})
+    notes += [{"name": name, "word": state["word"], "command": None,
+               "line": f"{state['line']} {state['fix']}."}
+              for name, state in ((agentrecord.CONTEXT_SOURCE, context),
+                                  (agentrecord.GATES_SOURCE, gates))
+              if state and state["state"] != "live"]
     for name, word, line in UNREAD:
         add = absent.get(UNREAD_LIGHTS[name])
         notes.append({"name": name, "word": "Not installed", "line": add["lead"],

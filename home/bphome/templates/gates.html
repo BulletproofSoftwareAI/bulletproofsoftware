@@ -1,0 +1,64 @@
+{# The gate records (agentrecord.py): which gate allowed or refused what, when and why. Every text
+   is the workspace's: autoescaped, never a link, class or request. #}
+{% extends "base.html" %}
+{% block main %}
+<div class="grid status">
+{% if gates.state != "live" %}
+<section class="panel c12" data-panel="gates-day" data-state="{{ gates.state }}" aria-labelledby="gates-day-title">
+<header><h2 id="gates-day-title">Verdicts</h2></header>
+{% set shown = gates %}{% include "record_state.html" %}
+</section>
+{% else %}
+<section class="panel tiles three" data-panel="gates-day" data-state="live" aria-label="The gates' verdicts">
+{% for t in gates.tiles %}
+<div class="tile"><h2 class="lab">{{ t.label }}</h2><p class="val">{{ t.value }}</p><p class="note">{{ t.note }}</p></div>
+{% endfor %}
+{% for text in gates.missing %}<p class="asof"><b>{{ text }}</b></p>{% endfor %}
+<p class="asof">Checked: {{ gates.checked }}. What waits for you, and what you answered, is under <a href="/approvals">Approvals</a>.</p>
+</section>
+<section class="panel c7" data-panel="gates-refused" aria-labelledby="gates-refused-title">
+<header><h2 id="gates-refused-title">Refused</h2><span class="sub">Newest first</span></header>
+{% if gates.refused %}
+<ul class="verdicts" tabindex="0" aria-labelledby="gates-refused-title">
+{% for v in gates.refused %}
+<li><strong>{{ v.tool }}</strong><time class="when" datetime="{{ v.iso }}">{{ v.when }}</time><p class="by">{{ v.gate }}</p><p class="reason">{{ v.reason }}</p></li>
+{% endfor %}
+</ul>
+{% else %}
+<p class="none">No refusal is recorded.</p>
+{% endif %}
+</section>
+<div class="col c5">
+<section class="panel" data-panel="gates-each" aria-labelledby="gates-each-title">
+<header><h2 id="gates-each-title">By gate</h2><span class="sub">The last 24 hours</span></header>
+{% if gates.day %}
+<div class="scroll whole"><table class="bars">
+<thead><tr><th scope="col">Gate</th><th scope="col" class="num">Refused</th><th scope="col" class="num">Allowed</th></tr></thead>
+<tbody>
+{% for r in gates.day %}
+<tr><th scope="row">{{ r.name }}</th><td class="num">{{ "{:,}".format(r.refused) }}</td><td class="num">{{ "{:,}".format(r.allowed) }}</td></tr>
+{% endfor %}
+</tbody></table></div>
+{% else %}
+<p class="none">No verdict in the last 24 hours.</p>
+{% endif %}
+</section>
+<section class="panel" data-panel="gates-allowed" aria-labelledby="gates-allowed-title">
+<header><h2 id="gates-allowed-title">Allowed</h2><span class="sub">The newest {{ gates.allowed|length }}</span></header>
+{% if gates.allowed %}
+<details class="more"><summary>Show what was allowed</summary>
+<ul class="verdicts" tabindex="0" aria-labelledby="gates-allowed-title">
+{% for v in gates.allowed %}
+<li><strong>{{ v.tool }}</strong><time class="when" datetime="{{ v.iso }}">{{ v.when }}</time><p class="by">{{ v.gate }}</p>{% if v.reason %}<p class="reason">{{ v.reason }}</p>{% endif %}</li>
+{% endfor %}
+</ul></details>
+{% else %}
+<p class="none">Nothing allowed is recorded.</p>
+{% endif %}
+</section>
+</div>
+{% endif %}
+</div>
+<details class="more about" data-panel="gates-basis"><summary>What is recorded, and what is not</summary>
+<ul>{% for text in basis %}<li>{{ text }}</li>{% endfor %}</ul></details>
+{% endblock %}

@@ -974,7 +974,8 @@ services:
     # 7108 and accepts only a file this uid owns (bphome/approvals.py). The only other files
     # in it are the approved PRDs, prd-<id>.json, and designs, design-<id>.json
     # (bphome/prd.py, design.py; bp-prd and bp-design in the workspace read them).
-    # approval-requests (Task 4.5): the requests the hook writes as bp,
+    # approval-requests (Task 4.5): the requests the hook writes as bp, and agent-record.json,
+    # bp-agent-record's summary for the Context Guard and Gate records pages, in
     # /data/approvals/requests, 7400:7400 0750, each file 0640 with group 7400; read-only here,
     # through group_add 7400.
     volumes:

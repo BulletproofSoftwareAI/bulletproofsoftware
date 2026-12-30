@@ -136,6 +136,26 @@ The codehardener dashboard is release two (plan Revision 9) and is not in the st
 agent-economics' own dashboard is not included either: the home app's Economics page shows the
 figures.
 
+### Session and gate records
+
+`bp-agent-record` runs in the workspace container beside the terminal. Every 30 seconds it reads
+what context-guard and governance recorded, and replaces one file with a summary for the
+dashboard: `agent-record.json`, on the `approval-requests` volume, which the dashboard already
+mounts read-only. No service, port, token, mount or right was added for it.
+
+- **What it holds:** for the newest 12 sessions a hashed id, the project folder's name under
+  `/work`, the model, how full the context is, the warning level and when a state was saved; the
+  newest warnings and compactions; the gates' verdicts of the last 24 hours as counts; and the
+  newest 40 refusals and 20 verdicts that allowed, each with the gate, the tool or package, the
+  time and the gate's own reason.
+- **What it leaves out:** a tool's input, a prompt, what a session saved, a session's real id and
+  the approval gate's reason, which can quote what was to be sent. In a reason, what looks like a
+  credential is hidden; a pattern can miss one, and the dashboard hides its own credentials once
+  more.
+- **What it proves:** nothing. The plugins' records and this file belong to the terminal's user,
+  who can change them. The dashboard treats the file as untrusted text and decides nothing by it.
+- **Backups:** the volume is not in a backup. The file is written again within 30 seconds.
+
 ### Token use records (1.0.8)
 
 `bp-usage-report` runs in the workspace container beside the terminal. Every five minutes it

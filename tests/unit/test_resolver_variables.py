@@ -103,6 +103,9 @@ PROGRAMS: dict[str, object] = {
     f"{WORKSPACE}/libexec/bp-memory-mcp": CLEARS,
     # v1.0.8: it sends the terminal's token counts to the cost service by name.
     f"{WORKSPACE}/libexec/bp-usage-report": CLEARS,
+    # The dashboard's record of context-guard and the gates: files in, one file out.
+    f"{WORKSPACE}/libexec/bp-agent-record": NO_CREDENTIAL,
+    "home/bphome/agentrecord.py": NO_CREDENTIAL,
     # v1.0.8: the cost service. The launcher signs in to Valkey by name after clearing the
     # variables, and gives its children environments of constants, as the migrations' launcher
     # does; the check asks the two stores by name after clearing the variables.
