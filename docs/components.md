@@ -24,7 +24,7 @@ pin.
 | Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-28 |
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.4.1` | `58fa32d` | python-services | at the pin (2026-12-21) |
-| agent-economics | bulletproof-agent-economics | `v1.1.8` | `2d5baff` | node-services | 18 commits ahead (2026-12-25) |
+| agent-economics | bulletproof-agent-economics | `v1.2.0` | `95a1157` | node-services | 2 commits ahead (2026-12-30) |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
 | compliance | bulletproof-compliance | `v0.4.2` | `4ef38fb` | python-services, workspace | 2 commits ahead (2026-12-29) |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.13.0` | `45104c2` | workspace | at the pin (2026-12-29) |

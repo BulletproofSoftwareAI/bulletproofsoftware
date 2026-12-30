@@ -3,7 +3,7 @@
 
 Started by /opt/bp/services/agent-economics/run, which stack-gateway runs as the container's
 own non-root user, agent-economics (7503). It starts the component's API,
-`node /opt/bp/agent-economics/dist/api/server.js` (v1.1.8), on API, 127.0.0.1:8097, which
+`node /opt/bp/agent-economics/dist/api/server.js` (v1.2.0), on API, 127.0.0.1:8097, which
 nothing outside this container can reach, and listens itself on ENDPOINT, 127.0.0.1:5683,
 which the gateway relays from :8180 for the peers its BP_GATEWAY_ALLOW names (workspace, and
 bphome for the light).

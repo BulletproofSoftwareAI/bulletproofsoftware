@@ -380,6 +380,34 @@ def test_the_check_needs_valkey_s_answer_not_only_its_port(monkeypatch, capsys, 
     assert STORE_KEY not in out and ("ok:" in out if why is None else why in out)
 
 
+@pytest.mark.parametrize(("status", "body", "postgres_up", "why"), [
+    (503, b'{"service": "agent-economics", "status": "down"}', True, None),
+    (503, b'{"service": "agent-economics", "status": "down"}', False, "Postgres"),
+    (503, b'{"service": "other"}', True, "the API behind it"),
+    (500, b'{"service": "agent-economics"}', True, "the API behind it")])
+def test_the_light_recovers_when_postgres_does(monkeypatch, capsys, valkey, status, body,
+                                               postgres_up, why):
+    """v1.2.0 answers 503 from a lost database connection until its next query works; an idle
+    stack makes none, so the check asks Postgres itself."""
+    check = load("economics_check", BP / "services/agent-economics/data/check")
+    postgres = socket.create_server(("127.0.0.1", 0))
+    address = postgres.getsockname()
+    if not postgres_up:
+        postgres.close()
+    answers = iter([(401, check.REFUSED), (status, body)])
+    monkeypatch.setattr(check, "get", lambda *a: next(answers))
+    monkeypatch.setattr(check, "STORES", (("Postgres", address),))
+    monkeypatch.setattr(check, "VALKEY", valkey.address)
+    monkeypatch.setattr(check, "usable", lambda name: None)
+    monkeypatch.setattr(check, "secret", lambda name: (STORE_KEY, None))
+    try:
+        assert check.main() == (0 if why is None else 1)
+    finally:
+        postgres.close()
+    out = capsys.readouterr().out
+    assert "ok:" in out if why is None else why in out
+
+
 # --- economics-setup -----------------------------------------------------------------------
 
 

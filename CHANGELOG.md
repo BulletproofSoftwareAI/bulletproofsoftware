@@ -3,6 +3,12 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
+## Unreleased
+
+### Changed
+
+- **agent-economics 1.2.0.** A call that costs less than one cent now counts in its ledger and budgets; before, it counted as zero. The update adds to the database and keeps every recorded figure.
+
 ## 1.1.0 - 2026-12-29
 
 ### Added
