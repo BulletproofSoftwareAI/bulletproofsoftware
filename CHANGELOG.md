@@ -3,6 +3,12 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
+## Unreleased
+
+### Changed
+
+- The README shows the dashboard of 1.1.0 in three screenshots. The overview picture, the slide deck and the briefing are new and describe 1.1.0; the deck's text can be searched now.
+
 ## 1.1.0 - 2026-12-29
 
 ### Added

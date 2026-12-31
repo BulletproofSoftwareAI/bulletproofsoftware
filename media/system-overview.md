@@ -1,277 +1,129 @@
-# bulletproofsoftware: System Overview Briefing
+# bulletproofsoftware: system overview
 
-## Executive Summary
+This briefing describes suite release **1.1.0**. It is the source text for the infographic and the slide deck beside it. The [README](../README.md) and [docs/install.md](../docs/install.md) have the full detail; where they differ from this page, they are right.
 
-The **bulletproofsoftware** stack (first release `v1.0.0`, published on `2026-11-28`) provides a single Docker Compose execution model for the complete Bulletproof Software toolset. Delivered via public images on `ghcr.io` signed with `cosign` (incorporating `cosign.pub`), the platform installs and orchestrates memory, compliance, governance, event router, metrics, agent-to-agent gateway (`a2a-gateway`), authorization broker (`authz-broker`), runtime security, documentation services, and an embedded browser terminal running Claude Code with Bulletproof plugins.
+## In short
 
-The deployment exposes a single external entrance published strictly on `127.0.0.1:8080` (customizable via `BP_FRONT_PORT`). Access is secured by a single-admin authentication flow combining a minimum 12-character password with time-based one-time password (TOTP) multi-factor authentication. Internal components run in isolated containers named `bulletproofsoftware-*`. The system features native memory integration via Model Context Protocol (MCP), structured approval workflows for governance, embedded documentation management, and automated platform state and health monitoring.
+`bulletproofsoftware` installs the Bulletproof Software toolset from one `compose.yaml`: memory, compliance, governance, agent authorization, runtime security, documents, metrics, token economics, and a browser terminal with Claude Code and the Bulletproof plugins.
 
----
+- One address: `http://localhost:8080`. By default only the front door is published, on `127.0.0.1`. `BP_FRONT_PORT` moves it.
+- One admin, who signs in with a password of at least 12 characters and a code from an authenticator app.
+- Five images of its own on ghcr.io, public and signed with cosign. No registry sign-in is needed.
+- `components.lock` pins the exact release and commit of every component inside the images.
 
-## Detailed Analysis of Key Themes
+## What you need
 
-### System Purpose and Architecture
+- A 64-bit machine, amd64 or arm64.
+- Docker with Compose, given 8 GB of memory, and eight free Docker networks.
+- Ollama, at an address the containers can reach. It can run on the same machine or another one.
+- An authenticator app on your phone.
+- Your own Claude subscription, to sign in to Claude Code in the terminal.
 
-The platform aggregates all core Bulletproof Software tools into a unified microservice stack defined by `compose.yaml`. The exact commit and version of every component compiled into the container images are pinned in `components.lock`. Architectural design and implementation details are documented in `docs/design.md` and `docs/plan.md`.
+Disk and memory use of the full stack have not been measured yet.
 
-```
-+-----------------------------------------------------------------------------------+
-|                            Host Machine (127.0.0.1:8080)                          |
-|                                                                                   |
-|  +-----------------------------------------------------------------------------+  |
-|  |                       bulletproofsoftware-front (Caddy)                     |  |
-|  +-----------------------------------------------------------------------------+  |
-|                                         |                                         |
-|  +-----------------------------------------------------------------------------+  |
-|  |                    bulletproofsoftware-bphome (Home App)                    |  |
-|  +-----------------------------------------------------------------------------+  |
-|         |                     |                     |                     |       |
-|  +--------------+   +-------------------+   +---------------+   +--------------+  |
-|  |   Memory     |   |    Compliance     |   | Documentation |   |   Terminal   |  |
-|  |  Subsystem   |   |   (bpcd Portal)   |   |  (docs-portal)|   | (Workspace)  |  |
-|  +--------------+   +-------------------+   +---------------+   +--------------+  |
-|         |                     |                     |                     |       |
-|  +-----------------------------------------------------------------------------+  |
-|  |  Data & Support Services: Postgres, Qdrant, Valkey, event-router, metrics,  |  |
-|  |  a2a-gateway, authz-broker, runtime-security, bulletproofsoftware-egress    |  |
-|  +-----------------------------------------------------------------------------+  |
-+-----------------------------------------------------------------------------------+
-```
+## The dashboard
 
-#### Container Layout and Infrastructure Services
-The stack deploys each service into its own container on eight Docker networks (`edge`, `internal`, `work`, `install`, `agent`, `xdr`, `web` and `web-health`):
+The menu has eleven entries.
 
-* **Front Door and Application Server**: The ingress is managed by two dedicated containers—`bulletproofsoftware-front` (running Caddy) and `bulletproofsoftware-bphome` (running the home application from the `python-services` image).
-* **Execution Workspace**: `bulletproofsoftware-workspace` hosts the in-browser terminal using the `ghostty-web` engine. It runs bash as non-root user `bp` (UID `7400`) within the `/work` working directory. Outbound network traffic from the workspace container is restricted via `bulletproofsoftware-egress`, which whitelist-filters traffic to Anthropic hosts, Claude Code endpoints, and `pypi.org`. Git host network access is blocked in this release.
-* **State Exporter**: `bulletproofsoftware-project-state` handles project state exporting from the workspace image environment.
-* **Core Microservices**: Dedicated containers include `bulletproofsoftware-event-router` (running python-services), `bulletproofsoftware-metrics-engine`, `bulletproofsoftware-a2a-gateway`, `bulletproofsoftware-authz-broker`, and `bulletproofsoftware-runtime-security`.
-* **Data Stores**: Data persistence is driven by containerized Postgres, Qdrant (which initializes the `process-knowledge` collection upon first start), and Valkey. Host-accessible ports for Postgres and Qdrant are disabled by default; when enabled via optional host-stores profiles, they bind to `127.0.0.1` while continuing to enforce authentication.
-* **Initialization Containers**: One-shot execution containers `bulletproofsoftware-init` and `bulletproofsoftware-firststart` execute startup verification, database provisioning, and secret verification before exiting.
+| Entry | What it is for |
+|---|---|
+| Overview | One row for each tool: what it is for, its light and one figure. |
+| Conductor | Runs each project phase by phase, with gates between the phases. Some gates only advise. Tabs: Project, PRD, Design. |
+| Memory | What your agents remember, by tier and by project. |
+| Documentation | Every project's documents in one place, readable and exportable as PDF. |
+| Approvals | The actions an agent may not take alone, waiting for your answer. |
+| Compliance | Controls, the evidence behind them, and the gates waiting on people. |
+| Agent authorization | Every decision an agent asks for, who has to approve it, and the signed ledger behind it. |
+| AgentXDR | Watches what agent sessions do, for risky behavior. |
+| Code hardener | Findings across every project, with a quality score. |
+| Economics | The tokens used, and what they would have cost. |
+| Stack | Tabs: Services, Terminal, Activity. |
 
----
+AgentXDR and Code Hardener run as stacks of their own beside this one. Until you add them, their pages say "Not installed" and give the command that adds them.
 
-### Key Capabilities and Functional Modules
+### What the lights mean
 
-```
-+-----------------------------------------------------------------------------------+
-|                              Home Application UI                                  |
-+--------------+---------------+---------------+------------------+-----------------+
-|   Overview   |    Project    |    System     |     Terminal     |    Approvals    |
-| (Memory panel| (Milestones,  | (Service status|  (Claude Code in |   (Governance   |
-| read token)  | task counts)  |    lights)    |     browser)     |   decisions)    |
-+--------------+---------------+---------------+------------------+-----------------+
-|                       Framed Component Portals & Tools                            |
-+------------------------------+----------------------------------+-----------------+
-|      Memory Subsystem        |        Compliance Portal         |   Docs Portal   |
-|  (/memory/ & MCP server)     |     (/compliance/ via bpcd)      |    (/docs/)     |
-+------------------------------+----------------------------------+-----------------+
-```
+On the Overview, a tool's light says whether it needs you: running and nothing needs you, waiting on you, needs a fix, or not installed or nothing to show yet.
 
-#### Home Interface and Integrated Views
-The home application acts as an administrative dashboard behind single sign-in, delivering the following core views:
+On the Services page, every service has a light with a word next to it, so color is never the only signal:
 
-* **Overview**: Provides high-level operational status, including an embedded Memory panel that accesses the memory dashboard using an internal read-only token.
-* **Project**: Tracks conductor execution details, including milestones, active steps, total task counts, system gates, and open decisions.
-* **System**: Displays real-time operational status lights for every system container, installed component, and external dependency.
-* **Terminal**: Embedded web browser shell executing Claude Code with pre-configured Bulletproof plugins.
-* **Approvals**: Centralized governance decision interface displaying pending human-in-the-loop review items.
+- **Healthy**: the service answers its check.
+- **Degraded**: it answers, and something it needs is missing. One line says what to do. Your own Ollama also shows Degraded, never Down, when it does not answer.
+- **Down**: it is installed and does not answer.
+- **Not installed**: you left this tool out. It does not count as a fault.
 
-#### Component Integrations
-* **Memory System**: Framed at `/memory/`. Claude Code connects natively to the memory engine through an integrated MCP server (`bulletproof-memory`) executing at path `/opt/bp/libexec/bp-memory-mcp`. The terminal container communicates exclusively via the `memory-mcp` gateway container using a stack-generated security token.
-* **Compliance Portal**: Framed at `/compliance/` (powered by `bpcd`). It exposes API endpoints `/api/compliance/readyz` and `/api/compliance/v1/summary`. Step-up authentication requests within compliance share the administrator's primary TOTP authenticator entry.
-* **Documentation Portal**: Framed at `/docs/`. The portal reads directly from `/work/docs/` to display artifacts produced during conductor runs, including compliance overviews, adversarial reviews, hardening reports, and retrospective documents.
-* **Code Hardener**: Deploys as an independent container stack alongside the primary stack. Provisioned via `sh codehardener-setup.sh` (or `sh bulletproof-install.sh --add codehardener`), it bridges directly to both the terminal conductor and the home dashboard.
+## From an idea to a build
 
----
+1. **Write.** The PRD page holds what a project must do. Start from the template or import a Markdown file. Every save is a new version.
+2. **Design.** The Design page holds how the project will do it: text and reference images. It shows which of the PRD's requirements the design does not name yet.
+3. **Approve.** You approve one version. A later edit needs a new approval.
+4. **Build.** The Conductor starts from the approved version, in the terminal.
+5. **Follow.** The Project page shows the milestone, the step, task counts, gates and open decisions. It also shows a run that paused at its token cap.
+6. **Read.** Documents the run writes into the project's `docs/` folder appear under Documentation.
 
-### Installation, Initialization, and Authentication Workflows
+## Who decides
 
-#### Deployment Commands
-Deploying the release stack from source or container artifacts requires specific Compose commands using pinned environment configuration files:
+- When the governance plugin asks for approval before an outward-facing action, such as an email or a published page, the request appears on the Approvals page. You approve or deny it. A request nobody answers is denied when it expires.
+- Every agent invocation and page read through a2a-gateway needs a signed decision from authz-broker. No agent is registered in this release. The broker's console in the dashboard is read-only; changes are made with a command in its container.
+- validation-gate checks Claude's claims that work is done. Its judge is a model from your own Ollama, or Claude Code on your own login.
+
+## Token use
+
+While Claude Code works in the dashboard's Terminal, its token counts reach the Economics page every five minutes. Only numbers, the model's name and hashed ids are sent: no text, no file name, no project name. Dollar figures are an estimate of what the tokens would have cost through the API. They are not a bill. Claude Code used outside this terminal is not counted.
+
+## How it is built
+
+- **Front door.** Caddy, in its own container, is the only service that publishes a port by default. The home app behind it handles setup, sign-in and the dashboard's pages.
+- **Terminal.** Claude Code runs in the `workspace` container as an ordinary user. It reaches the internet only through an outbound proxy, which allows Claude Code's and Anthropic's hosts and `pypi.org`, and no git host.
+- **Services.** Each runs in its own container: memory, memory-mcp, memory's dashboard, compliance, docs-portal, event-router, metrics-engine, a2a-gateway, authz-broker, runtime-security, agent-economics, markdown-for-agents and the Ollama relay.
+- **Stores.** Postgres, Qdrant and Valkey sit on an internal network. An optional profile, off by default, publishes Postgres and Qdrant on `127.0.0.1`; both still ask for their credentials.
+- **Networks.** Eight: edge, internal, work, install, agent, xdr, web and web-health.
+
+## Install
+
+[docs/install.md](../docs/install.md) has every step, with the checks of the files and the images. There are two ways.
+
+The whole stack, from the folder with the release files:
 
 ```sh
-# Development stack build and deployment
-docker compose --env-file dev.env build
-docker compose --env-file dev.env up -d --remove-orphans
-
-# Standard release stack execution
 docker compose --env-file images.lock up -d
 ```
 
-#### Initial Setup Procedure
-When accessing `http://localhost:8080` prior to setup completion, all requests route automatically to `/setup`. Startup monitoring presents a page titled **"Setting up BPS.ai"** that refreshes every 5 seconds until `bulletproofsoftware-firststart` completes. Once complete, the setup form titled **"Set up BPS.ai"** executes a two-step initialization process:
+Only the tools you want, from a checklist:
 
-```
-+-----------------------------------------------------------------------------------+
-|                           Initial Setup Workflow (/setup)                         |
-+-----------------------------------------------------------------------------------+
-| Step 1: Admin Password & Ollama Endpoint Entry                                    |
-|   - Provide admin password twice (minimum 12 characters; defaults rejected).       |
-|   - Enter reachable Ollama URL (e.g., http://host.docker.internal:11434).         |
-|   - System verifies connection and retrieves available models within 5 seconds.   |
-+-----------------------------------------------------------------------------------+
-                                         |
-                                         v
-+-----------------------------------------------------------------------------------+
-| Step 2: MFA Provisioning, Model Selection & Finalization                          |
-|   - Scan displayed QR code or copy text secret into authenticator app.            |
-|   - Review missing required models (provides ollama pull <model> instructions).   |
-|   - Select Judge model (or choose "None: the judge uses claude -p").             |
-|   - Enter 6-digit TOTP code and submit via "Finish setup".                        |
-+-----------------------------------------------------------------------------------+
-```
-
-The initial secret key and QR code are displayed exactly once. If the setup session encounters 5 incorrect codes or exceeds 10 minutes without completion, the setup session expires with the message `"Setup timed out. Start again."` or `"Setup was interrupted."`, requiring a total restart of the setup flow.
-
-#### Authentication and Security Controls
-* **Session Lifecycle**: Authenticated sessions persist for 12 hours. Session termination occurs immediately upon selecting **"Sign out"**.
-* **Rate Limiting**: Entering incorrect credentials triggers the error `"That password or code is not right."` Experiencing 5 failed sign-in attempts within a 15-minute window locks authentication globally across the installation, yielding: `"Too many failed sign-ins. Try again in N minutes."`
-* **Audit Logging**: Sign-ins, failed attempts, logouts, and governance approvals write immutable entries containing timestamp, event type, and client address to `audit.log` on the `bphome-data` volume and to `docker compose logs bphome`. Passwords and TOTP credentials are strictly excluded from logs.
-
----
-
-### Configuration and Status Monitoring
-
-#### Status Light Classifications
-The System interface evaluates components and renders standard status states:
-* **Healthy (Green)**: Component operational and fully functional.
-* **Degraded (Amber)**: Component reachable but experiencing partial functionality issues (e.g., missing specific Ollama models, unauthenticated Claude Code session).
-* **Down (Red)**: Installed component or service container failing health checks or failing to answer.
-* **Not Installed (Grey)**: Optional component deliberately omitted during installation. Displays message: `"Not installed — add it with bulletproof-install.sh --add <tool>"`.
-
-#### Ollama Integration Light Management
-The System panel includes a dedicated status indicator for external Ollama instances. The home app polls the configured endpoint every 10 seconds.
-* **Degraded Reasons**:
-  * Unreachable endpoint within 5 seconds, connection refusal, or HTTP 404 response.
-  * Absence of required models (explicitly listing required `ollama pull <model>` shell commands).
-  * Address missing or specified as an invalid/prohibited address (such as loopback, link-local, or internal stack container addresses).
-
-#### System Administrative CLI Operations
-
-##### Updating the Ollama Endpoint
 ```sh
-echo http://host.docker.internal:11434 | docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bphome-admin ollama-url
+sh bulletproof-install.sh
 ```
 
-##### Performing Administrative Credential Reset
-```sh
-echo reset | docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bphome-admin reset
-```
-Executing the reset command removes `admin.json`, `totp-last-step`, and `login-failures.json` from the system data volume, immediately terminating all active sessions and redirecting incoming browser requests to `/setup`.
+Scripts can use `--tools a,b,c` or `--profile recommended|all`. `--add` and `--remove` change an install later. The checklist starts with the recommended set ticked. `--profile all` also leaves out four entries: the guard rules of bulletproof-core for Codex, LangGraph and the OpenAI Agents SDK, which you add by name, and Process knowledge, which cannot be installed yet.
 
-##### Disabling Optional Tools via Environment Settings
-Optional microservices can be deactivated by populating `BP_TOOLS_NOT_INSTALLED` within a custom `tools.env` configuration file:
-```env
-BP_TOOLS_NOT_INSTALLED=memory,event-router
-```
-```sh
-docker compose --env-file images.lock --env-file tools.env up -d
-```
+Then open `http://localhost:8080`. Setup is one form in two steps:
 
-##### File Ingestion into Workspace
-Projects are imported into the workspace container over standard input using tar:
+1. An admin password, twice, and the address of your Ollama.
+2. A QR code for your authenticator app, a choice of judge model, and the six-digit code.
+
+The key is shown once. After 10 minutes or 5 wrong codes, setup starts again. After setup, open the Terminal, run `claude`, then `/login`.
+
+## Day to day
+
+| Task | Command |
+|---|---|
+| Print every light | `docker compose --env-file images.lock exec -T bphome /opt/bp/libexec/bp status` |
+| Check volumes and memory | `docker compose --env-file images.lock --profile tools run --rm doctor` |
+| Back up | `docker compose --env-file images.lock --profile tools run --rm backup` |
+
+To put a project into `/work`, stream it in from the folder that holds it:
+
 ```sh
 tar -c myproject | docker compose --env-file images.lock exec -T -u 7400 workspace tar -x -C /work
 ```
 
----
+A backup holds every secret of the install and is not encrypted: keep it somewhere safe. A restore goes only into empty volumes. A session lasts 12 hours. Five failed sign-ins within 15 minutes lock sign-in for the whole install until the oldest of them is 15 minutes old.
 
-### Administrative Maintenance Tasks
+## Limits in this release
 
-The platform provides standardized administrative utilities exposed via dedicated Compose runner profiles documented in `docs/backup.md`:
-
-```
-+-----------------------------------------------------------------------------------+
-|                        Administrative Operations Matrix                           |
-+-----------+-----------------------------------------------------------------------+
-| Task      | Execution Command                                                     |
-+-----------+-----------------------------------------------------------------------+
-| Backup    | docker compose --env-file images.lock --profile tools run --rm backup |
-| Export    | docker compose --env-file images.lock --profile tools run --rm -T \   |
-|           |   archive get <filename> > <filename>                                 |
-| Import    | docker compose --env-file images.lock --profile tools run --rm -T \   |
-|           |   archive put <filename> < <filename>                                 |
-| Restore   | BP_RESTORE_FILE=<filename> docker compose --env-file images.lock \    |
-|           |   --profile tools run --rm restore                                    |
-| Store-Sync| docker compose --env-file images.lock --profile tools run --rm \      |
-|           |   restore-stores                                                      |
-| Status    | docker compose --env-file images.lock exec -T bphome \                |
-|           |   /opt/bp/libexec/bp status                                           |
-| Doctor    | docker compose --env-file images.lock --profile tools run --rm doctor |
-+-----------+-----------------------------------------------------------------------+
-```
-
-* **Backups**: The `backup` command packages all system configuration and internal store secrets into an unencrypted compressed archive matching the naming syntax `bp-<version>-<UTC time>.tar.zst` (e.g., `bp-1.4.0-20261118T110640Z.tar.zst`) stored directly inside the `backups` volume.
-* **Restores**: Archives can only be restored into environments with entirely empty data volumes. The system explicitly halts and refuses restoration if existing target volumes contain data.
-* **Health Validation**: The `bp status` command outputs single-line status descriptions per service (e.g., `postgres: green (ok: bp_health logged in and ran SELECT 1)`). The `doctor` container assesses host system memory allocations, volume mount integrity, and container resource limits.
-
----
-
-### Known Limitations and Developmental Roadmap
-
-#### Release Limits
-* **Absence of Scheduler**: Release one does not ship with an active scheduling engine. Automated background maintenance workflows native to standalone memory deployments (e.g., consolidation, memory decay, and automated database backups typically managed via n8n) are omitted from this stack release.
-* **Host Binding Restrictions for Ollama**: On Linux hosts, utilizing `host.docker.internal` requires binding host Ollama instances to accessible interfaces (`OLLAMA_HOST=0.0.0.0`) rather than loopback (`127.0.0.1`).
-* **Strict Ingress Host Validation**: Internal UI frame security enforces strict host validation. Browsers must access the platform exclusively via `http://localhost:<port>`.
-
-#### Developmental Roadmap
-* **Immediate Next Features**: Integration of dedicated **PRD** and **Design** tools. Current menu items function as functional placeholders displaying fictional data tagged explicitly as `"Preview · sample data"`.
-* **Release Two Capabilities**: Full release of the **Economics** suite and the background system **scheduler** to re-enable automated memory maintenance tasks.
-
----
-
-## Important Quotes with Context
-
-### 1. Release Identification and Integrity
-> "the first, v1.0.0, was published on 2026-11-28"
-> — *README, Header Section*
-
-**Context**: Gives the date of the first release; the Releases page has the current one. Establishes that all container images hosted on `ghcr.io` are publicly accessible and cryptographically verified using `cosign` key `cosign.pub`.
-
-### 2. Model Context Protocol (MCP) Integration
-> "bulletproof-memory: /opt/bp/libexec/bp-memory-mcp - ✔ Connected"
-> — *README, "What works today" Section*
-
-**Context**: Direct terminal output generated by executing `claude mcp list` within the browser terminal environment. Confirms that Claude Code is connected to the internal memory subsystem via the designated binary path.
-
-### 3. Authentication Enforcement
-> "That password or code is not right."
-> — *README, "Signing in" Section*
-
-**Context**: The standardized, non-specific error message returned by the `/login` handler whenever an administrator enters an invalid password, incorrect TOTP code, or both, preventing user-enumeration attacks.
-
-### 4. Authentication Rate Limiting
-> "Too many failed sign-ins. Try again in N minutes."
-> — *README, "Signing in" Section*
-
-**Context**: The rate-limiting response returned by the home application after 5 consecutive failed authentication attempts within a 15-minute window. Applies globally across the single-host installation address.
-
-### 5. Modular Tool Indicator
-> "Not installed — add it with bulletproof-install.sh --add <tool>"
-> — *README, "A tool that is not installed" Section*
-
-**Context**: The explanatory text displayed on system lights and dashboard panels when an optional Bulletproof tool has been excluded from the current installation stack.
-
-### 6. Administrative Reset Execution
-> "bphome-admin: removed admin.json, totp-last-step, login-failures.json. Every session has ended. Open /setup to set up again."
-> — *README, "Changing the Ollama address, and a lost authenticator" Section*
-
-**Context**: Output message produced after piping `reset` into the `bphome-admin` administrative utility, confirming the total removal of existing administrator credentials and returning the stack to its initial `/setup` state.
-
----
-
-## Actionable Insights
-
-### Operational Deployment Checklist
-* Verify that Docker's default address pools have eight free networks before launching setup (`edge`, `internal`, `work`, `install`, `agent`, `xdr`, `web`, `web-health`).
-* When running on a Linux host, ensure local Ollama instances are started with `OLLAMA_HOST=0.0.0.0` before setting the endpoint address during configuration.
-* Utilize `docker compose --env-file dev.env up -d --remove-orphans` when upgrading or reconfiguring development stacks to prune deprecated orphan containers (such as legacy `bulletproofsoftware-python-services` or pre-slice workspace containers).
-
-### System Administration Protocols
-* Perform administrative resetting of TOTP and password credentials by piping the text string `reset` directly to `/opt/bp/libexec/bphome-admin reset` inside the `bphome` container without introducing custom user flags (`-u`).
-* Avoid modifying `images.lock` manually when managing system settings; declare optional component exclusions in a separate `tools.env` file using `BP_TOOLS_NOT_INSTALLED` and pass both files during Compose execution.
-* Stream external code repositories into the working directory (`/work`) using piped `tar` commands under UID `7400` (`bp`), adhering to outbound egress network filters that restrict standard `git clone` connections.
-
-### Backup and Disaster Recovery Rules
-* Execute backups prior to system maintenance using the `--profile tools run --rm backup` runner. Ensure backup files (`bp-<version>-<UTC time>.tar.zst`) are securely extracted and encrypted off-host, as raw archives contain unencrypted internal secrets.
-* Confirm target volume infrastructure is completely unpopulated prior to triggering `restore` and `restore-stores` operations, as recovery tools automatically refuse execution if existing data volumes contain pre-existing files.
+- There is no scheduler yet, so memory's scheduled maintenance does not run. It comes with release two.
+- `git clone` does not work in the terminal. Stream projects in with `tar`.
+- The page-read route of a2a-gateway has no way out to the internet, so reading an outside page fails.
+- Open the stack only as `http://localhost:<port>`.
+- On Linux, an Ollama that listens only on `127.0.0.1` cannot be reached from the containers.
