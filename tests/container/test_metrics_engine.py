@@ -48,7 +48,7 @@ GID = "7012"
 API = "/api/metrics-engine"
 JSON = {"Content-Type": "application/json"}
 CADDY_404 = (404, "Not found")
-OK = re.compile(r"metrics-engine: ok: version 1\.3\.1, token enforced, outcomes readable "
+OK = re.compile(r"metrics-engine: ok: version 1\.4\.0, token enforced, outcomes readable "
                 r"\(\d+ tasks? finished in 24 h\), pulling from event-router")
 LIGHT = re.compile(r'<li class="light" data-light="metrics-engine" data-state="([a-z]+)">(.*?)</li>',
                    re.S)
