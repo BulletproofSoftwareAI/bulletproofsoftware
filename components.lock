@@ -150,8 +150,8 @@ build = "build/components/authz-broker.sh"
 # stored only when the server confirms it). pyproject.toml changes only the version.
 # 2026-12-30: v0.5.0 (the portal's data-theme on <html>, which the home app sets on the page in its frame, wins
 # over the system's setting; bpc prints whole requirement texts and reads only regular files of the project).
-# pyproject.toml changes only the version; deploy/constraints.txt is unchanged. main is 1 commit ahead: compliance's
-# own deploy files and install instructions.
+# pyproject.toml changes only the version; deploy/constraints.txt is unchanged. main is 2 commits ahead: compliance's
+# own deploy files and install instructions, and a text about the suite.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
 tag = "v0.5.0"
 commit = "5fa8eb40457c1b3e1b073f264a183ac70983f89b"
