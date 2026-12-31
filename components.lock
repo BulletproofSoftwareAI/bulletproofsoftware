@@ -76,11 +76,17 @@ containers = ["python-services"]
 build = "build/components/a2a-gateway.sh"
 
 [components.agent-economics]
+# 2026-12-30: v1.2.0. Migrations 011 to 013 (economics-setup) add a column to cost_ledger, make
+# the view daily_cost_summary again and widen roi_ratio; no recorded row changes. Costs below a
+# cent count toward a project's budget, through Valkey scripts whose commands the user economics
+# already has (compose.yaml). GET /economics/health is health/v1 and can answer 503, which the
+# service's data/check allows for. The npm packages are recorded again at cutoff 2026-12-16,
+# none younger. main 0c26297ba090 is 2 commits ahead of the tag (git ls-remote).
 # 2026-12-25, for v1.0.8: v1.1.8, the first release the suite runs. The API listens on loopback
 # unless told otherwise; the npm packages are in agent-economics.npm-cooldown.
 repo = "BulletproofSoftwareAI/bulletproof-agent-economics"
-tag = "v1.1.8"
-commit = "2d5baff0e1653c5e3cef4c899932ba9a529b05ea"
+tag = "v1.2.0"
+commit = "95a11575e3fdac2f845ac296b8907f670148732a"
 containers = ["node-services"]
 build = "build/components/agent-economics.sh"
 
@@ -142,9 +148,13 @@ build = "build/components/authz-broker.sh"
 # bpcd runs in python-services; bpc runs in workspace, for the terminal, the conductor and the plugin.
 # 2026-12-29: v0.4.2 (evidence that arrives late counts from the time its sender gave; a delivery counts as
 # stored only when the server confirms it). pyproject.toml changes only the version.
+# 2026-12-30: v0.5.0 (the portal's data-theme on <html>, which the home app sets on the page in its frame, wins
+# over the system's setting; bpc prints whole requirement texts and reads only regular files of the project).
+# pyproject.toml changes only the version; deploy/constraints.txt is unchanged. main is 2 commits ahead: compliance's
+# own deploy files and install instructions, and a text about the suite.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.4.2"
-commit = "4ef38fb3a87edbcc92e971b02648f94e069ef4da"
+tag = "v0.5.0"
+commit = "5fa8eb40457c1b3e1b073f264a183ac70983f89b"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
@@ -207,6 +217,10 @@ commit = "c7369357d0ee2306fc5e5e32fdae42c0dac410dc"
 containers = ["workspace"]
 
 [components.docs-portal]
+# 2026-12-30: v0.2.12 (v0.2.11's five dependency updates, then fastapi 0.166.0 and uvicorn
+# 0.56.0; a dark theme; a public GET /health in the health/v1 shape beside the unchanged
+# /healthz, which the stack keeps reading). The venv is locked again, with cutoff 2026-12-16.
+# refs/tags/v0.2.12 is this commit, and so is main (git ls-remote).
 # 2026-11-28: v0.2.10 (documented port 8094, Dockerfile + compose; no app change); main
 # 614400c8d68e is ahead of the tag (git ls-remote).
 # main is at the tag commit (2026-11-23). v0.2.9 (W12): its pages and "View Raw" send
@@ -220,17 +234,22 @@ containers = ["workspace"]
 # docs-portal-serve sets to /api/docs-portal). Read with git ls-remote on 2026-11-23:
 # refs/tags/v0.2.8^{} is this commit.
 repo = "BulletproofSoftwareAI/bulletproof-docs-portal"
-tag = "v0.2.10"
-commit = "93858ba5c27344b68b823e56e65a3549fbdcc0f2"
+tag = "v0.2.12"
+commit = "65bf61ecb7bfb1780a46e1b585c93e6ed384da5f"
 containers = ["python-services"]
 build = "build/components/docs-portal.sh"
 
 [components.event-router]
+# 2026-12-30: v1.3.0 (health/v1; the events/v1 contract, served from contracts/, which the image
+# now carries; input that cannot be encoded is a 422). GET /health is "degraded", still 200,
+# while deliveries wait, and the service's data/check stays green for that. requirements.txt is
+# unchanged from v1.1.4, so the venv lock, the wheel record and the overrides stand. main
+# b6c3e8772c86 is 4 commits ahead of the tag (git ls-remote).
 # 2026-11-28: v1.1.4 (example config routes without n8n, compose quick start); main
 # 12a2889043fd is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-event-router"
-tag = "v1.1.4"
-commit = "c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d"
+tag = "v1.3.0"
+commit = "48202d34f4fb5323149da93492d020b1b6f91ee1"
 containers = ["python-services"]
 build = "build/components/event-router.sh"
 
@@ -278,6 +297,7 @@ commit = "384e4abdaed714610d282f28a46157e91a2b6112"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-30: main after the catalog pin merge (marketplace #83, a7c60df: compliance v0.5.0); still no release tag.
 # 2026-12-29: main after the catalog pin merge (marketplace #81, ccd383f: conductor-kernel--v0.7.1,
 # conductor-dev--v1.13.0, governance--v0.8.0, compliance v0.4.2); still no release tag.
 # 2026-12-27, for v1.0.8: main at the catalogue that lists the releases of 2026-12-26 and 2026-12-27.
@@ -300,10 +320,21 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "ccd383f1aececb9d6efd6b09e7439a7325a42b80"
+commit = "a7c60df3a52f91ae3b149d7bec94b14a9674f46b"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-30: v3.6.0. The dashboard has a dark theme: it follows the system's setting, and data-theme on <html>,
+# which the home app sets on the page in its frame, wins. Small faults in answers and pages are corrected; the
+# workflow files changed too, and the stack does not run them. No database step, no new setting; package.json and
+# package-lock.json change only the version, and no Python requirement changed. main is 2 commits past
+# the tag: its compose file names the 3.6.0 images, and a text about the suite.
+# 2026-12-30: v3.5.1. From v3.4.2: 3.5.0 (private memories on the person's own computer and a team server that
+# takes shared ones only, both off unless BPM_SHARED_ONLY or BPM_TEAM_SERVER_URL is set; the stack sets neither)
+# and 3.5.1 (moves, merges and deletes use the memory as it is now; held, retired and deleted memories stay out
+# of answers). No database step; the tools of a default install are the same. Of the npm packages only the dev
+# dependency tsx moved (4.23.16, 2026-12-12); no Python requirement changed. main 76b9d1eb9c6c is 2 commits
+# ahead (git ls-remote).
 # 2026-12-27, for v1.0.8: v3.4.2. From v3.4.0: 3.4.1 (moves of held memories, team mode, workflows) and 3.4.2
 # (compaction and the clean-up of expired memories, both workflows that the stack does not run; no automatic
 # step brings an expiry date forward). No database step, no npm or Python requirement changed. main is 2
@@ -364,16 +395,22 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v3.4.2"
-commit = "8580245cb3ab0468c27b70e4c2d6d3b91a1e4d55"
+tag = "v3.6.0"
+commit = "20ed1602e7fff16470af59bb7f6be33fd474ef39"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 
 [components.metrics-engine]
+# 2026-12-30: v1.4.0 (health/v1). GET /health is 503 when its store fails, and the service's
+# data/check is red for that. It says "degraded" only with the router token in its environment,
+# which metrics-engine-serve never puts there (it hands the token to each pull), so the check's
+# own test of the pull stays the source of amber. requirements.txt is unchanged from v1.3.1, so the venv lock,
+# the wheel record and the overrides stand. main b0e24f109cf7 is 4 commits ahead of the tag
+# (git ls-remote).
 # 2026-11-28: v1.3.1 (standalone compose); main a5ac524b377d is ahead of the tag (git ls-remote).
 repo = "BulletproofSoftwareAI/bulletproof-metrics-engine"
-tag = "v1.3.1"
-commit = "a91adeda3a105ee33f15d68281a3727917f777f2"
+tag = "v1.4.0"
+commit = "d3d963a4530e9969444766dd97cbaf2c9a31315b"
 containers = ["python-services"]
 build = "build/components/metrics-engine.sh"
 

@@ -41,7 +41,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 # memory's server package at the components.lock commit (Task 2.2, M3;
 # tests/build/test_memory_build.py ties this pin to the lock; memory.sh refuses any other staged
 # commit and checks the npm cooldown record offline before npm ci --ignore-scripts).
-ARG MEMORY_COMMIT=8580245cb3ab0468c27b70e4c2d6d3b91a1e4d55
+ARG MEMORY_COMMIT=20ed1602e7fff16470af59bb7f6be33fd474ef39
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory.sh /tmp/bp-src/memory /opt/bp/memory \
@@ -49,7 +49,7 @@ RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory 
 
 # agent-economics' API and migrations at the components.lock commit
 # (tests/build/test_agent_economics_build.py ties this pin to the lock).
-ARG AGENT_ECONOMICS_COMMIT=2d5baff0e1653c5e3cef4c899932ba9a529b05ea
+ARG AGENT_ECONOMICS_COMMIT=95a11575e3fdac2f845ac296b8907f670148732a
 RUN --mount=type=bind,from=bpcomponents,source=agent-economics,target=/tmp/bp-src/agent-economics \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/agent-economics.sh /tmp/bp-src/agent-economics \

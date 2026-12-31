@@ -7,6 +7,10 @@
  * applied before the page is drawn, so a reload keeps it. Without this script the button
  * stays hidden and the system setting applies.
  *
+ * A component's page in a frame cannot see that choice: it is handed over as data-theme on
+ * the framed page, each time a page loads in the frame and on each switch. A page of another
+ * origin, or a sandboxed one, gives no contentDocument and is left alone.
+ *
  * Where a tool's tabs have no room they scroll sideways inside their bar. data-more on the bar
  * names the side or sides where tabs are hidden ("start", "end") and bphome.css fades that
  * edge; with nothing hidden it is removed. The
@@ -38,6 +42,14 @@
     button.textContent = isDark() ? "Light theme" : "Dark theme";
   }
 
+  function handOver(frame) {
+    var chosen = root.getAttribute("data-theme");
+    var page = frame.contentDocument;
+    if (chosen && page && page.documentElement) {
+      page.documentElement.setAttribute("data-theme", chosen);
+    }
+  }
+
   function markNav(nav) {
     var room = nav.scrollWidth - nav.clientWidth;
     var hidden = [];
@@ -60,6 +72,13 @@
   if (choice) {
     root.setAttribute("data-theme", choice);
   }
+
+  // "load" does not bubble, so it is caught on its way down to the frame.
+  document.addEventListener("load", function (event) {
+    if (event.target.tagName === "IFRAME") {
+      handOver(event.target);
+    }
+  }, true);
 
   document.addEventListener("DOMContentLoaded", function () {
     var nav = document.querySelector("nav.tabs");
@@ -117,6 +136,7 @@
     button.addEventListener("click", function () {
       var next = isDark() ? "light" : "dark";
       root.setAttribute("data-theme", next);
+      document.querySelectorAll("iframe").forEach(handOver);
       try {
         window.localStorage.setItem(KEY, next);
       } catch (err) {

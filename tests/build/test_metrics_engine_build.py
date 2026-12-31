@@ -35,7 +35,7 @@ OVERRIDES = COMPONENTS / "metrics-engine.overrides"
 SCRIPT = COMPONENTS / "metrics-engine.sh"
 ROUTER_REQS = COMPONENTS / "event-router.requirements.txt"
 DOCKERFILE = REPO_ROOT / "images" / "python-services" / "Dockerfile"
-# metrics-engine v1.3.1's requirements.txt at the lock commit a91aded (v1.3.0's, a29de4d,
+# metrics-engine v1.4.0's requirements.txt at the lock commit d3d963a (v1.3.0's, a29de4d,
 # byte for byte: read from the fetched source on 2026-11-15 and again on 2026-11-28); the
 # build checks the real file, this pins the review.
 COMPONENT_PINS = ("fastapi==0.140.7\nstarlette==1.3.1\nuvicorn[standard]==0.34.0\n"
@@ -53,8 +53,8 @@ def test_dockerfile_pins_the_lock_commit_and_the_lock_names_the_script():
     comp = fc.load_lock(REPO_ROOT / "components.lock", REPO_ROOT)["metrics-engine"]
     text = DOCKERFILE.read_text()
     pins = re.findall(r"^ARG METRICS_ENGINE_COMMIT=([0-9a-f]{40})$", text, re.M)
-    assert pins == [comp.commit] == ["a91adeda3a105ee33f15d68281a3727917f777f2"]
-    assert (comp.tag, comp.containers) == ("v1.3.1", ("python-services",))
+    assert pins == [comp.commit] == ["d3d963a4530e9969444766dd97cbaf2c9a31315b"]
+    assert (comp.tag, comp.containers) == ("v1.4.0", ("python-services",))
     assert comp.build == "build/components/metrics-engine.sh"
     assert ("sh /tmp/bp-build/components/metrics-engine.sh /tmp/bp-src/metrics-engine "
             "/opt/bp/metrics-engine \\\n      \"$METRICS_ENGINE_COMMIT\" /tmp/bp-build") in text

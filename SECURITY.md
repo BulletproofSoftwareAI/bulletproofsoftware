@@ -1,6 +1,6 @@
 # Security
 
-This file is kept current with `main` (release 1.1.0); entries that say "release one" were written for the 1.0 line, whose first release, v1.0.0, was published on 2026-11-28. It records what the stack's sign-in and setup do not protect against, so that nobody has to find it by reading the code. The design is in [docs/design.md](docs/design.md); the test rules of Milestone 3 are in [docs/m3-test-rules.md](docs/m3-test-rules.md).
+This file is kept current with `main` (release 1.2.0); entries that say "release one" were written for the 1.0 line, whose first release, v1.0.0, was published on 2026-11-28. It records what the stack's sign-in and setup do not protect against, so that nobody has to find it by reading the code. The design is in [docs/design.md](docs/design.md); the test rules of Milestone 3 are in [docs/m3-test-rules.md](docs/m3-test-rules.md).
 
 ## Known limitations (Milestone 3)
 
@@ -209,7 +209,7 @@ Two findings were looked at again and left as they are, each for the reason give
 
 - File: `build/components/event-router.overrides`, `build/components/metrics-engine.overrides`, `build/components/runtime-security.overrides`, `build/components/authz-broker.overrides` (each override's line gives its reason); `build/check_component_pins.py`; `components.lock`.
 - The limit: the stack installs these components at their locked tags with pins of its own instead of the pins in their `requirements.txt`:
-  - event-router (v1.1.4) and metrics-engine (v1.3.1): pydantic 2.10.4 -> 2.14.1, pyyaml 6.0.2 -> 6.0.3;
+  - event-router (v1.3.0) and metrics-engine (v1.4.0): pydantic 2.10.4 -> 2.14.1, pyyaml 6.0.2 -> 6.0.3;
   - runtime-security (v2.1.0): the same two, plus numpy 2.2.1 -> 2.5.4, and qdrant-client dropped (the app never imports it, and its closure brings in setuptools, which the `-python-services` image refuses);
   - authz-broker (v0.2.2; its requirements.txt is v0.2.1's): eleven pins moved down to a2a-gateway's cooled set (the same lock for both). v0.1.0 and v0.2.0 pinned six releases uploaded inside the 14-day cooldown; v0.2.1 moved its own pins past it, and four of them (idna, opentelemetry-api, uvicorn, uvloop) now equal the stack's, so their overrides went. The eleven left (fastapi 0.165.0 and httpx 0.29.0 among them, both cooled) follow so that one set serves both services. Its suite on exactly that set on Python 3.14: at v0.1.0 257 passed, 2 skipped; at v0.2.0 309 passed, 2 skipped; at v0.2.1 331 passed, 2 skipped in 6 of 8 full runs, the other 2 failing only `test_interaction_reconstructable_from_both_ledgers`, an upstream ordering bug independent of the pins (steps sorted by a millisecond timestamp, then by the random part of the decision id), which v0.2.2 fixes: at v0.2.2 334 passed, 2 skipped in 5 of 5 full runs, and that test 30 of 30 alone (`build/components/authz-broker.overrides`).
   So what runs is not exactly what each component's own release was tested with. Task 2.0 asked for component releases carrying these pins; they are not made for release one (docs/plan.md, Task 2.0, deferred-with-record).
@@ -762,7 +762,7 @@ The review passed. These Low findings stay open:
 
 ## Known limitations (Go modules of the front image's Caddy)
 
-Dependabot's open alerts on `build/caddy/go.mod` were cleared on 2026-11-21 with patch or minor bumps of modules published at least 14 days before (docs/base-images.md, decision D2). On 2026-11-29 `go.opentelemetry.io/otel/sdk/log` moved from v0.22.0 to v1.47.0 (Dependabot alert 6, GHSA-q7gw-24fr-5p69; published 2026-10-02), the v0 to v1 move outside the patch-or-minor rule, taken on the owner's ruling. One module stays at an affected version, because no fix is inside those rules.
+Dependabot's open alerts on `build/caddy/go.mod` were cleared on 2026-11-21 with patch or minor bumps of modules published at least 14 days before (docs/base-images.md, decision D2). On 2026-11-29 `go.opentelemetry.io/otel/sdk/log` moved from v0.22.0 to v1.47.0 (Dependabot alert 6, GHSA-q7gw-24fr-5p69; published 2026-10-02), the v0 to v1 move outside the patch-or-minor rule, taken on the owner's ruling. On 2026-12-30 the alerts on the OTLP exporters (11 to 29) were fixed with v1.48.0 and v0.24.0, published 2026-12-03. One module stays at an affected version, because no fix is inside those rules.
 
 **go-jose v3 v3.0.5 stays in the Caddy binary.** (Dependabot alerts 2 (High), 3 and 4: GHSA-mgcc-cww5-fp2q, GHSA-4w3g-jfj2-cw2q, GHSA-vvm8-gf78-28g4.)
 

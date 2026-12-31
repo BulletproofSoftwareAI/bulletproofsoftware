@@ -8,7 +8,7 @@ from the rootfs and run it in process with its Settings pointed at:
   - a fake `claude`: a Python program that records every argv, environment and working
     directory, keeps the marketplaces and installs it was given in a state file, answers the
     documented --json forms (Anthropic's plugins CLI reference: marketplace add and list,
-    install, list with id, version, scope, enabled, installPath, readFromFolder, errors), and
+    install, update, list with id, version, scope, enabled, installPath, readFromFolder, errors), and
     fails, lies or hangs where a test tells it to (a control file beside it).
 The real binary's behaviour is the container suite's (tests/container/test_workspace_plugins.py).
 """
@@ -62,7 +62,7 @@ def save(name, data):
         json.dump(data, f)
 
 ctl = load("control.json", {})
-state = load("state.json", {"markets": [], "installed": []})
+state = load("state.json", {"markets": [], "installed": {}})
 args = sys.argv[1:]
 with open(os.path.join(HERE, "log.jsonl"), "a") as f:
     f.write(json.dumps({"argv": args, "env": dict(os.environ), "cwd": os.getcwd(),
@@ -71,10 +71,16 @@ if args[:2] == ["plugin", "marketplace"]:
     key = "marketplace " + args[2]
 elif args[:2] == ["plugin", "install"]:
     key = "install " + args[2]
+elif args[:2] == ["plugin", "update"]:
+    key = "update " + args[2]
 else:
     key = " ".join(args[:2])
 time.sleep(ctl.get("sleep", {}).get(key, 0))
 COMMAND = {"marketplace add": "marketplace-add"}.get(key, key.split(" ")[0])
+def seed_version(pid):
+    folder = os.path.join(state["markets"][0]["path"], "plugins", pid.split("@")[0])
+    with open(os.path.join(folder, ".claude-plugin", "plugin.json")) as f:
+        return folder, json.load(f)["version"]
 def compact(obj):
     return json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
 if key in ctl.get("fail", {}):
@@ -94,23 +100,29 @@ if key == "marketplace add":
 elif key == "marketplace list":
     out = json.dumps(ctl.get("markets", state["markets"]), indent=2)
 elif key.startswith("install "):
-    if args[2] not in state["installed"]:
-        state["installed"].append(args[2])
+    # As 2.1.317: a plugin that is already installed keeps its recorded version.
+    state["installed"].setdefault(args[2], seed_version(args[2])[1])
     save("state.json", state)
     out = compact({"command": "install", "outcome": "ok", "plugin": args[2], "pluginId": args[2],
                    "scope": "user",
                    "message": "Successfully installed plugin: " + args[2] + " (scope: user)"})
+elif key.startswith("update "):
+    old, new = state["installed"][args[2]], seed_version(args[2])[1]
+    state["installed"][args[2]] = new
+    save("state.json", state)
+    out = compact({"command": "update", "outcome": "ok", "plugin": args[2], "pluginId": args[2],
+                   "scope": "user",
+                   "message": 'Plugin "%s" updated from %s to %s for scope user. Restart to apply '
+                              'changes.' % (args[2].split("@")[0], old, new),
+                   "updateOutcome": "updated", "oldVersion": old, "newVersion": new})
 elif key == "plugin list":
-    market = state["markets"][0]["path"]
     entries = []
-    for pid in state["installed"]:
+    for pid, version in state["installed"].items():
         name = pid.split("@")[0]
-        folder = os.path.join(market, "plugins", name)
-        with open(os.path.join(folder, ".claude-plugin", "plugin.json")) as f:
-            version = json.load(f)["version"]
+        folder, in_seed = seed_version(pid)
         entry = {"id": pid, "version": version, "scope": "user", "enabled": True,
                  "installPath": os.path.join("/data/claude/plugins/cache/bulletproof", name, version),
-                 "readFromFolder": folder, "folderVersion": version}
+                 "readFromFolder": folder, "folderVersion": in_seed}
         entry.update(ctl.get("patch", {}).get(name, {}))
         for drop in ctl.get("drop", {}).get(name, []):
             entry.pop(drop, None)
@@ -162,6 +174,14 @@ class World:
 
     def control(self, **ctl) -> None:
         (self.bindir / "control.json").write_text(json.dumps(ctl))
+
+    def record(self, **versions) -> None:
+        """Another suite version's image recorded these versions (name with _ for -)."""
+        path = self.bindir / "state.json"
+        state = json.loads(path.read_text())
+        for name, version in versions.items():
+            state["installed"][f"{name.replace('_', '-')}@bulletproof"] = version
+        path.write_text(json.dumps(state))
 
     def log(self) -> list[dict]:
         path = self.bindir / "log.jsonl"
@@ -260,6 +280,69 @@ def test_a_repeat_run_succeeds(mod, world):
     assert mod.run(settings(mod, world)) == 0
     assert mod.run(settings(mod, world)) == 0
     assert world.argvs() == expected_argvs(world) * 2
+
+
+def _update(name: str) -> list[str]:
+    return ["plugin", "update", f"{name}@bulletproof", "--scope", "user", "--json"]
+
+
+def test_plugins_recorded_at_another_version_are_updated_and_listed_again(mod, world, capsys):
+    """After a suite upgrade (or a return to an older one) `plugin install` keeps the version
+    recorded before: only those plugins are updated, in the seed's order, then listed again.
+    The next start updates nothing."""
+    assert mod.run(settings(mod, world)) == 0
+    world.record(governance="99.0.0", conductor_dev="0.0.1", conductor_kernel="0.0.1")
+    (world.bindir / "log.jsonl").unlink()
+    capsys.readouterr()
+    assert mod.run(settings(mod, world)) == 0, capsys.readouterr().err
+    changed = ["conductor-kernel", "conductor-dev", "governance"]
+    assert world.argvs() == (expected_argvs(world) + [_update(n) for n in changed]
+                             + [["plugin", "list", "--json"]])
+    out = capsys.readouterr().out
+    versions = {p["name"]: p["version"]
+                for p in json.loads(_manifest(world).read_text())["plugins"]}
+    assert [line for line in out.splitlines() if ": updated " in line] == [
+        f"bp-claude-plugins: updated {n}@bulletproof from {old} to {versions[n]}"
+        for n, old in zip(changed, ["0.0.1", "0.0.1", "99.0.0"])]
+    (world.bindir / "log.jsonl").unlink()
+    assert mod.run(settings(mod, world)) == 0
+    assert world.argvs() == expected_argvs(world)
+
+
+def test_a_disabled_plugin_that_is_updated_is_still_refused(mod, world, capsys):
+    assert mod.run(settings(mod, world)) == 0
+    world.record(governance="0.0.1")
+    world.control(patch={"governance": {"enabled": False}})
+    assert mod.run(settings(mod, world)) == 1
+    out = capsys.readouterr()
+    assert "updated governance@bulletproof from 0.0.1" in out.out
+    assert "governance@bulletproof is installed but not enabled" in out.err
+
+
+@pytest.mark.parametrize("ctl, needle", [
+    ({"fail": {"update conductor-kernel@bulletproof": [1, "Plugin not found"]}},
+     "updating conductor-kernel@bulletproof failed (exit 1): Plugin not found"),
+    ({"stdout": {"update conductor-kernel@bulletproof": "updated\n"}}, "unknown shape: updated"),
+    ({"stdout": {"update conductor-kernel@bulletproof":
+                 (CAPTURED / "update.stdout").read_text().replace("conductor-kernel", "governance")}},
+     "unknown shape"),
+])
+def test_an_update_that_fails_or_answers_oddly_stops_there(mod, world, capsys, ctl, needle):
+    assert mod.run(settings(mod, world)) == 0
+    world.record(conductor_kernel="0.0.1", conductor_dev="0.0.1")
+    (world.bindir / "log.jsonl").unlink()
+    world.control(**ctl)
+    assert mod.run(settings(mod, world)) == 1
+    assert needle in capsys.readouterr().err
+    assert world.argvs() == expected_argvs(world) + [_update("conductor-kernel")]
+
+
+def test_the_captured_update_answer_is_accepted(mod, world, capsys):
+    assert mod.run(settings(mod, world)) == 0
+    world.record(conductor_kernel="0.6.1")
+    world.control(seed=str(world.seed), replay={
+        "update conductor-kernel@bulletproof": str(CAPTURED / "update.stdout")})
+    assert mod.run(settings(mod, world)) == 0, capsys.readouterr().err
 
 
 def test_it_takes_no_argument_and_runs_only_as_bp(mod, world, capsys):
@@ -414,11 +497,11 @@ def captured(name: str) -> str:
 
 
 def test_the_captured_answers_are_one_json_document_each(mod):
-    """2.1.317 prints each --json answer as the whole of stdout: one line for add and install,
-    an indented array for the lists, whose last line alone ("]") is no JSON (what S5's
+    """2.1.317 prints each --json answer as the whole of stdout: one line for add, install
+    and update, an indented array for the lists, whose last line alone ("]") is no JSON (what S5's
     last-line reading stopped at)."""
     for name in ("marketplace-add.stdout", "marketplace-add-again.stdout", "install.stdout",
-                 "install-again.stdout", "install-failed.stdout",
+                 "install-again.stdout", "install-failed.stdout", "update.stdout",
                  "marketplace-add-failed.stdout"):
         text = captured(name)
         assert text.count("\n") == 1 and text.endswith("}\n"), name
