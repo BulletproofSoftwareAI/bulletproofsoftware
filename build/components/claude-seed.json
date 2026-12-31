@@ -1,7 +1,7 @@
 {
   "marketplace": {
     "branch": "main",
-    "commit": "ccd383f1aececb9d6efd6b09e7439a7325a42b80",
+    "commit": "a7c60df3a52f91ae3b149d7bec94b14a9674f46b",
     "component": "marketplace",
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"
@@ -56,13 +56,13 @@
       "version": "0.5.0"
     },
     {
-      "commit": "4ef38fb3a87edbcc92e971b02648f94e069ef4da",
+      "commit": "5fa8eb40457c1b3e1b073f264a183ac70983f89b",
       "component": "compliance",
       "name": "bulletproof-compliance",
       "repo": "BulletproofSoftwareAI/bulletproof-compliance",
       "subdir": "plugin",
-      "tag": "v0.4.2",
-      "version": "0.4.2"
+      "tag": "v0.5.0",
+      "version": "0.5.0"
     }
   ],
   "schema": "bp-claude-seed-plan/1"

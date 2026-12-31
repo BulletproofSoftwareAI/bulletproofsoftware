@@ -148,9 +148,13 @@ build = "build/components/authz-broker.sh"
 # bpcd runs in python-services; bpc runs in workspace, for the terminal, the conductor and the plugin.
 # 2026-12-29: v0.4.2 (evidence that arrives late counts from the time its sender gave; a delivery counts as
 # stored only when the server confirms it). pyproject.toml changes only the version.
+# 2026-12-30: v0.5.0 (the portal's data-theme on <html>, which the home app sets on the page in its frame, wins
+# over the system's setting; bpc prints whole requirement texts and reads only regular files of the project).
+# pyproject.toml changes only the version; deploy/constraints.txt is unchanged. main is 1 commit ahead: compliance's
+# own deploy files and install instructions.
 repo = "BulletproofSoftwareAI/bulletproof-compliance"
-tag = "v0.4.2"
-commit = "4ef38fb3a87edbcc92e971b02648f94e069ef4da"
+tag = "v0.5.0"
+commit = "5fa8eb40457c1b3e1b073f264a183ac70983f89b"
 containers = ["python-services", "workspace"]
 build = "build/components/compliance.sh"
 
@@ -293,6 +297,7 @@ commit = "384e4abdaed714610d282f28a46157e91a2b6112"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-30: main after the catalog pin merge (marketplace #83, a7c60df: compliance v0.5.0); still no release tag.
 # 2026-12-29: main after the catalog pin merge (marketplace #81, ccd383f: conductor-kernel--v0.7.1,
 # conductor-dev--v1.13.0, governance--v0.8.0, compliance v0.4.2); still no release tag.
 # 2026-12-27, for v1.0.8: main at the catalogue that lists the releases of 2026-12-26 and 2026-12-27.
@@ -315,10 +320,15 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "ccd383f1aececb9d6efd6b09e7439a7325a42b80"
+commit = "a7c60df3a52f91ae3b149d7bec94b14a9674f46b"
 containers = ["workspace"]
 
 [components.memory]
+# 2026-12-30: v3.6.0. The dashboard has a dark theme: it follows the system's setting, and data-theme on <html>,
+# which the home app sets on the page in its frame, wins. Small faults in answers and pages are corrected; the
+# workflow files changed too, and the stack does not run them. No database step, no new setting; package.json and
+# package-lock.json change only the version, and no Python requirement changed. main is 2 commits past
+# the tag: its compose file names the 3.6.0 images, and a text about the suite.
 # 2026-12-30: v3.5.1. From v3.4.2: 3.5.0 (private memories on the person's own computer and a team server that
 # takes shared ones only, both off unless BPM_SHARED_ONLY or BPM_TEAM_SERVER_URL is set; the stack sets neither)
 # and 3.5.1 (moves, merges and deletes use the memory as it is now; held, retired and deleted memories stay out
@@ -385,8 +395,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v3.5.1"
-commit = "9c9705f314d628541be58276fd7d0a7f123fc9f4"
+tag = "v3.6.0"
+commit = "20ed1602e7fff16470af59bb7f6be33fd474ef39"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 

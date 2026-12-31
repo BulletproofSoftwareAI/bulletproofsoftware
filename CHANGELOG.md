@@ -11,13 +11,16 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **event-router 1.3.0.** It publishes the format of its events, and answers malformed input with a clear refusal instead of an error. Its light stays green, with the number, while deliveries wait to be sent again.
 - **metrics-engine 1.4.0.** Its light turns red when it cannot use its own database; before, it could stay green.
 - **docs-portal 0.2.12.** Its pages have a dark theme and follow the system's light or dark setting. Print and PDF stay light. The libraries it is built on are newer.
-- **memory 3.5.1.** Memories that are held back, retired or deleted no longer turn up in answers, and a delete says so when it could not read everything. Your memories are kept as they are.
+- **memory 3.6.0.** Memories that are held back, retired or deleted no longer turn up in answers, and a delete says so when it could not read everything. Its dashboard has a dark theme. Your memories are kept as they are.
+- **compliance 0.5.0.** `bpc controls --framework` prints the whole text of each requirement that is not met, and `bpc laws --check` reads only regular files of the project. Its pages accept a light or dark choice.
+- The tool picker takes memory's files from release 3.6.0. The compose file in them still names the 3.5.1 images, so a memory installed on its own runs 3.5.1; the suite's own memory is 3.6.0. The Terminal's Claude Code has the Compliance plugin 0.5.0.
 - **The front door is built with fixed versions of its OpenTelemetry libraries.** The suite does not use the parts that had the reported weaknesses.
 
 ### Fixed
 
 - **The Overview's lights for Memory and Economics tell the truth when a service behind them has a problem.** Memory's light stayed green while its dashboard still answered. Economics' light stayed green, or grey, while new token use was not being recorded.
 - **The Docs page follows the dashboard's light and dark switch.** The documents stayed white in the dark theme. This needs Docs Portal 0.2.12.
+- **Memory's and Compliance's own pages follow the switch too.** Memory's pages were always light, and Compliance's followed only the system's setting. Without a choice in the dashboard, both follow the system. This needs memory 3.6.0 and compliance 0.5.0.
 
 ## 1.1.0 - 2026-12-29
 
