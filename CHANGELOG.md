@@ -3,7 +3,7 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
-## Unreleased
+## 1.2.0 - 2026-12-31
 
 ### Added
 
@@ -22,6 +22,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **compliance 0.5.0.** `bpc controls --framework` prints the whole text of each requirement that is not met, and `bpc laws --check` reads only regular files of the project. Its pages accept a light or dark choice.
 - The tool picker takes memory's files from release 3.6.0. The compose file in them still names the 3.5.1 images, so a memory installed on its own runs 3.5.1; the suite's own memory is 3.6.0. The Terminal's Claude Code has the Compliance plugin 0.5.0.
 - **The front door is built with fixed versions of its OpenTelemetry libraries.** The suite does not use the parts that had the reported weaknesses.
+- The README shows the dashboard of 1.1.0 in three screenshots. The overview picture, the slide deck and the briefing are new and describe 1.1.0; the deck's text can be searched now.
 
 ### Fixed
 
