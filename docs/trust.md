@@ -360,7 +360,7 @@ Memory's agent-to-agent calls (plan task G5). Memory can hand a task to another 
 a2a-gateway. This is **off by default**, and the owner switches it on with the override file
 `compose.delegation.yaml` and one entry in authz-broker's policy
 ([install.md](install.md#memory-hands-tasks-to-other-agents-optional) has the steps). It needs
-memory 3.4.0 or later (the stack has 3.5.1). **No agent can be registered in this release**: the gateway's registry is a file of its
+memory 3.4.0 or later (the stack has 3.6.0). **No agent can be registered in this release**: the gateway's registry is a file of its
 image and lists none, and the gateway's container has no agent runtime. So with everything switched
 on, a delegation still finds no agent. `tests/container/test_memory_delegation.py` drives the whole way
 with an agent that exists only in that test.

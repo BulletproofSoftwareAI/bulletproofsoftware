@@ -368,6 +368,61 @@ def test_six_plugins_installed(offline_install):
     print("\n".join(loads))
 
 
+OLD_RECORD = r"""
+import json, os, subprocess
+env = {"PATH": "/usr/bin:/bin", "HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",
+       "LANG": "C.UTF-8", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"}
+def versions():
+    p = subprocess.run(["/usr/local/bin/claude", "plugin", "list", "--json"], env=env,
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL)
+    return {e["id"].split("@")[0]: e["version"] for e in json.loads(p.stdout)}
+def installer():
+    p = subprocess.run(["/opt/bp/libexec/bp-claude-plugins"], capture_output=True, text=True)
+    return [p.returncode, p.stdout, p.stderr]
+out = {"first": installer()}
+path = "/data/claude/plugins/installed_plugins.json"
+with open(path) as f:
+    record = json.load(f)
+for name, version in OTHER.items():
+    [entry] = record["plugins"][name + "@bulletproof"]
+    # With its cached copy, as an upgrade leaves it: without one `plugin install` records anew.
+    old = entry["installPath"]
+    entry.update(installPath=os.path.join(os.path.dirname(old), version), version=version)
+    os.rename(old, entry["installPath"])
+with open(path, "w") as f:
+    json.dump(record, f)
+out["old"] = versions()
+out["upgrade"] = installer()
+out["new"] = versions()
+out["next"] = installer()
+print(json.dumps(out))
+"""
+
+
+@pytest.mark.live
+def test_plugins_recorded_at_another_version_are_updated(claude_code):
+    """What an upgrade of the suite finds: Claude Code's record (installed_plugins.json, on the
+    kept claude-config volume) names other versions than the image's seed, two older and one
+    newer. bp-claude-plugins updates those three, offline, and exits 0 with the lock's
+    versions; the next start updates nothing."""
+    stack = claude_code
+    other = {"conductor-kernel": "0.0.1", "conductor-dev": "0.0.1", "governance": "99.0.0"}
+    proc = python_in(stack.env["BP_WORKSPACE_IMAGE"], f"OTHER = {other!r}\n" + OLD_RECORD,
+                     volume=f"{stack.project}_claude-code")
+    assert proc.returncode == 0, proc.stdout + proc.stderr
+    found = json.loads(proc.stdout)
+    assert found["first"][0] == 0, found["first"]
+    assert found["old"] == {**locked(), **other}
+    rc, out, err = found["upgrade"]
+    assert rc == 0, out + err
+    assert [line for line in out.splitlines() if ": updated " in line] == [
+        f"bp-claude-plugins: updated {name}@bulletproof from {version} to {locked()[name]}"
+        for name, version in other.items()]
+    assert found["new"] == locked()
+    rc, out, err = found["next"]
+    assert rc == 0 and ": updated " not in out, out + err
+
+
 TAMPER = r"""
 import hashlib, json, os, subprocess
 env = {"PATH": "/usr/bin:/bin", "HOME": "/home/bp", "CLAUDE_CONFIG_DIR": "/data/claude",

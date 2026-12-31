@@ -18,21 +18,27 @@ no network:
      anywhere else (GitHub, say) is refused before anything is installed from it;
   4. CLAUDE plugin install <name>@bulletproof --scope user --json, for each plugin in the
      manifest's order (conductor-kernel first: conductor-dev depends on it; a repeat install
-     exits 0: "already installed");
-  5. CLAUDE plugin list --json: each of them is installed at user scope, enabled, at the
-     manifest's version, with no load error, and loads from the seed: either in place from
-     its seed directory (readFromFolder; Anthropic's docs: a relative-path plugin of a
-     marketplace added from a local directory loads in place), or from a copy whose every
-     file has the seed manifest's SHA-256 and which has no other file.
+     exits 0: "already installed", and keeps the version recorded before);
+  5. CLAUDE plugin list --json, and for each of them that is recorded at user scope at another
+     version than the manifest's (an image of another suite version recorded it):
+     CLAUDE plugin update <name>@bulletproof --scope user --json, in the manifest's order. It
+     records the seed's version, newer or older, and leaves a disabled plugin disabled;
+  6. CLAUDE plugin list --json, again if step 5 updated any: each of them is installed at
+     user scope, enabled, at the manifest's version, with no load error, and loads from the
+     seed: either in place from its seed directory (readFromFolder; Anthropic's docs: a
+     relative-path plugin of a marketplace added from a local directory loads in place), or
+     from a copy whose every file has the seed manifest's SHA-256 and which has no other file.
 Claude Code's answers are read strictly, in the form the pinned version (2.1.317) prints them
 (measured in the -workspace image with no network, docs/m4-test-rules.md): the whole of stdout
-is one JSON document, a one-line object {"command", "outcome", "message", ...} for add and
-install ("command" is "marketplace-add" or "install", "pluginId" the plugin asked for) and an
-indented array of objects for the two lists. Anything else (no JSON, a progress line before it,
-text after it, another command's answer) is a failure, never read as success.
-A plugin that is not what the seed holds is reported and the exit is 1. This program does
-not reinstall or repair anything: whether a reinstall replaces a changed file of an installed
-copy is not documented (S0 facts, claim 5), and in place there is no copy to change.
+is one JSON document, a one-line object {"command", "outcome", "message", ...} for add,
+install and update ("command" is "marketplace-add", "install" or "update", "pluginId" the
+plugin asked for) and an indented array of objects for the two lists. Anything else (no JSON,
+a progress line before it, text after it, another command's answer) is a failure, never read
+as success.
+A plugin that is not what the seed holds is reported and the exit is 1. But for the
+recorded version (step 5) this program does not reinstall or repair anything: whether a
+reinstall replaces a changed file of an installed copy is not documented (S0 facts, claim 5),
+and in place there is no copy to change.
 
 Constants, not settings: the program, the seed and the environment of every command below are
 this file's. No argument is accepted and no environment variable is read; each command runs
@@ -192,7 +198,7 @@ def why(proc: subprocess.CompletedProcess) -> str:
 def checked(settings: Settings, args: list, what: str, command: str,
             plugin_id=None) -> dict:
     """Run a command that answers with one object; its answer when it is ``command``'s "ok"
-    (for an install, of ``plugin_id``), PluginError otherwise."""
+    (for an install or update, of ``plugin_id``), PluginError otherwise."""
     proc = run_claude(settings, args)
     result = json_output(proc.stdout)
     if proc.returncode != 0 or (isinstance(result, dict) and result.get("outcome") == "failed"):
@@ -292,6 +298,24 @@ def check_installed(entries: list, plugin: dict, manifest: dict, settings: Setti
     return f"from a copy at {path} equal to the seed"
 
 
+def update_recorded(entries: list, manifest: dict, settings: Settings) -> bool:
+    """Update each seed plugin that is recorded at user scope at another version than the
+    seed's (`plugin install` keeps the old record); True if there was any."""
+    updated = False
+    for plugin in manifest["plugins"]:
+        pid = f"{plugin['name']}@{MARKETPLACE}"
+        for e in entries:
+            if e.get("id") == pid and e.get("scope") == "user" \
+                    and e.get("version") != plugin["version"]:
+                checked(settings, ["plugin", "update", pid, "--scope", "user", "--json"],
+                        f"updating {pid}", "update", pid)
+                say(f"updated {pid} from {printable(str(e.get('version')))} to "
+                    f"{plugin['version']}")
+                updated = True
+                break
+    return updated
+
+
 def install(settings: Settings) -> int:
     if os.getuid() != settings.uid:
         raise UsageError(f"runs as uid {settings.uid} only, not {os.getuid()}")
@@ -316,6 +340,8 @@ def install(settings: Settings) -> int:
                 f"installing {pid}", "install", pid)
         say(f"installed {plugin['name']}@{MARKETPLACE}")
     entries = listed(settings, ["plugin", "list", "--json"], "listing the plugins")
+    if update_recorded(entries, manifest, settings):
+        entries = listed(settings, ["plugin", "list", "--json"], "listing the plugins")
     for plugin in manifest["plugins"]:
         where = check_installed(entries, plugin, manifest, settings)
         say(f"{plugin['name']}@{MARKETPLACE} {plugin['version']} loads {where}")
