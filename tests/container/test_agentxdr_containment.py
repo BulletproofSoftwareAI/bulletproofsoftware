@@ -151,8 +151,8 @@ def sanitized(test):
     """A test whose failure is reported without a traceback: pytest's long traceback prints
     every frame's arguments, and the helpers below take tokens as arguments (a bearer token,
     a mint's CompletedProcess, the .env values). The failure keeps its type, message (cut of
-    anything shaped like a token) and the lines of this file it passed through."""
-    here = Path(__file__).resolve()
+    anything shaped like a token) and the lines of the test's file it passed through."""
+    here = Path(test.__code__.co_filename).resolve()
 
     @functools.wraps(test)
     def run(*args, **kwargs):
