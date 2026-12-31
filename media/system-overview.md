@@ -95,7 +95,7 @@ Only the tools you want, from a checklist:
 sh bulletproof-install.sh
 ```
 
-Scripts can use `--tools a,b,c` or `--profile recommended|all`. `--add` and `--remove` change an install later. The checklist starts with the recommended set ticked. Three entries are also left out of `--profile all`: the guard rules of bulletproof-core for Codex, LangGraph and the OpenAI Agents SDK.
+Scripts can use `--tools a,b,c` or `--profile recommended|all`. `--add` and `--remove` change an install later. The checklist starts with the recommended set ticked. `--profile all` also leaves out four entries: the guard rules of bulletproof-core for Codex, LangGraph and the OpenAI Agents SDK, which you add by name, and Process knowledge, which cannot be installed yet.
 
 Then open `http://localhost:8080`. Setup is one form in two steps:
 
