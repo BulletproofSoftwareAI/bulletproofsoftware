@@ -54,9 +54,9 @@ STORES = (("qdrant", "Qdrant"), ("claude_memory_pg", "memory's Postgres"),
 # credential back.
 LIMIT = 10 ** 9
 # GET /health's status values in the stack's components (.build/components/): "healthy"
-# a2a-gateway src/main.py:327; "ok" docs-portal app.py:754, event-router app/main.py:889,
-# runtime-security app/main.py:308, metrics-engine app/main.py:219; "ok" or "degraded"
-# memory's dashboard packages/dashboard/app/main.py:775.
+# a2a-gateway's health_check up to 1.2.18; "ok" docs-portal's healthz (GET /healthz); "ok" or
+# "degraded" the health function of memory's dashboard. This check does not read the others,
+# whose health/v1 answer can also be "down".
 STATUSES = ("ok", "healthy", "degraded")
 # /health's store values, memory v1.1.22 packages/dashboard/app/main.py:776-781: "ok",
 # "unreachable", and for memgraph also "disabled".

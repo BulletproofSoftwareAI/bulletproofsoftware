@@ -480,9 +480,9 @@
       "description": "Browse and PDF-export project documentation",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-docs-portal",
-      "ref": "v0.2.11",
-      "commit": "58ccd7d3ba7e5280c092990eafa452ab15b07a5a",
-      "version": "0.2.11",
+      "ref": "v0.2.12",
+      "commit": "65bf61ecb7bfb1780a46e1b585c93e6ed384da5f",
+      "version": "0.2.12",
       "env_file": "{dir}/.env",
       "secrets": [
         "DOCS_PORTAL_TOKEN"

@@ -239,7 +239,7 @@ front image carries no Go toolchain. (Until Milestone 3, slice S1 it also checke
 **event-router's venv** (in `-python-services`) is built in a builder stage from the same Wolfi
 digest and locked Python. pip exists only there, from the venv's own `ensurepip`. The component
 source is fetched with `build/fetch_components.py` at its `components.lock` commit
-(`c093f7a2ba5783d8af69ea6a672dfad4a0bd0e4d`, tag v1.1.4). `build/stage_component.py` exports only
+(`48202d34f4fb5323149da93492d020b1b6f91ee1`, tag v1.3.0). `build/stage_component.py` exports only
 the files in `build/components/event-router.files`. `build/components/event-router.requirements.txt`
 pins 24 packages by version and wheel SHA-256 for aarch64 and x86_64, all uploaded on or before
 the cutoff, and pip installs them with `--require-hashes --only-binary=:all: --no-deps`. pip is
@@ -553,7 +553,7 @@ downloads on 2026-12-18: amd64 `625e6b3fâ€¦` (67114759 bytes), arm64 `f9d17b1aâ€
 go1.26.12.
 
 **x/net v0.64.0: the owner's exception.** Published 2026-12-08T21:49:24Z, it is cooled only from
-2026-12-22. `build/check_go_published.py` now accepts, in the form of `check_npm_cooldown.py`'s
+2026-12-22 (since 2026-12-30 the record has no exception line: decision D2, below). `build/check_go_published.py` now accepts, in the form of `check_npm_cooldown.py`'s
 exceptions, one exception line right after the record's cutoff line that must equal its
 `EXCEPTIONS` entry character for character:
 
@@ -698,13 +698,23 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   (published 2026-10-12), the same way (`go get`, then `go mod tidy`, under Go 1.27.0 with
   `GOTOOLCHAIN=local`; the `go` line stayed `1.26.10` and `go mod verify` passed), and nothing
   else moved. v1.20.4 (2026-11-09) was still inside the cooldown.
-- Every module the build can compile (164, every `require` of the tidy `go.mod`; the binary
-  compiles 160 of them) was published on or
+  On 2026-12-30 the seven OTLP exporters with open Dependabot alerts (11 to 29:
+  GHSA-49pp-h3pg-v763, GHSA-fjhj-hvgg-j937, GHSA-g3pw-h497-xqr9) moved together with the
+  other otel modules (`go get`, then `go mod tidy`, under Go 1.26.12, checksum database on;
+  `go mod verify` passed): the trace and metric exporters v1.46.0 to v1.48.0, the two log
+  exporters v0.22.0 to v0.24.0, and `otel`, `log`, `metric`, `sdk`, `sdk/log`, `sdk/metric` and
+  `trace` v1.47.0 to v1.48.0 (all 2026-12-03). They bring `cenkalti/backoff/v7` v7.0.3 (in
+  place of v5), `proto/slim/otlp` v1.11.1, `auto/sdk` v1.2.2, `grpc-gateway/v2` v2.34.0,
+  grpc v1.85.0, `yaml/v3` v3.0.6 and newer `x/exp` and `genproto` commits. The log exporters are
+  still v0, as upstream publishes them. The record was run again with the cutoff 2026-12-16:
+  165 modules, 161 of them in the binary, none younger, so x/net v0.64.0 no longer needs its
+  exception line. The shipped Caddyfile sets no `tracing`, so none of these exporters runs.
+- Every module the build can compile (165, every `require` of the tidy `go.mod`; the binary
+  compiles 161 of them) was published on or
   before the cutoff, per `proxy.golang.org`. `build/check_go_cooldown.py` writes the record,
-  `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-10-31`, 14 days
-  before re-pinning on 2026-11-14, kept on 2026-11-21 and 2026-11-29). The newest are x/net v0.62.0
-  (2026-10-27T19:00:16Z), go-jose v4.1.6 (2026-10-14T22:46:21Z) and chi v5.4.0
-  (2026-10-12T11:22:20Z).
+  `build/caddy/modules.published`, whose first line is the cutoff (`cutoff=2026-12-16`, 14 days
+  before re-pinning on 2026-12-30). The newest are x/net v0.64.0 (2026-12-08T21:49:24Z), x/crypto
+  v0.60.0 (2026-12-04T22:11:39Z) and the OpenTelemetry modules (2026-12-03).
   `tests/build/test_caddy_build.py` fails if the record and `go.mod` differ or a date is past
   the cutoff.
 - The Go toolchain comes through `fetch_verified.py` (`build/third-party.lock`, SHA-256 per arch).
@@ -723,7 +733,7 @@ cooled inputs, which D2 takes; (2) take 2.11.9 under a wider reading of the ruli
   `modules.published` records, with no `=>` replacement; the record's cutoff is at least 14 days
   before the build; and for every compiled module the `.info` that `proxy.golang.org` served this
   build (in the module cache) names the version, dates it exactly as recorded, and dates it at
-  least 14 days before the build. A real build logs `check_go_published: caddy: 160 compiled
+  least 14 days before the build. A real build logs `check_go_published: caddy: 161 compiled
   modules, all in modules.published, dated by the module proxy as recorded and at least 14 days
   before this build`. The resulting
   `caddy version` is `v2.11.7 h1:yj0Y4fYZGPkSvibBJ1sTWE33xC0fxztVyXEW5iIdUT4=`, the same module

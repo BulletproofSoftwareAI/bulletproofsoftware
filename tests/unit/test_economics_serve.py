@@ -364,14 +364,80 @@ def test_the_probe_and_the_check_name_the_door_s_refusal(door):
 def test_the_check_needs_valkey_s_answer_not_only_its_port(monkeypatch, capsys, valkey, mode, why):
     check = load("economics_check", BP / "services/agent-economics/data/check")
     valkey.mode = mode
-    postgres = socket.create_server(("127.0.0.1", 0))
     answers = iter([(401, check.REFUSED), (200, b'{"service": "agent-economics"}')])
     monkeypatch.setattr(check, "get", lambda *a: next(answers))
-    monkeypatch.setattr(check, "STORES", (("Postgres", postgres.getsockname()),
-                                          ("Valkey", valkey.address)))
+    monkeypatch.setattr(check, "postgres_problem", lambda key: None)
     monkeypatch.setattr(check, "VALKEY", valkey.address, raising=False)
     monkeypatch.setattr(check, "usable", lambda name: None)
     monkeypatch.setattr(check, "secret", lambda name: (STORE_KEY, None), raising=False)
+    assert check.main() == (0 if why is None else 1)
+    out = capsys.readouterr().out
+    assert STORE_KEY not in out and ("ok:" in out if why is None else why in out)
+
+
+# The pg module's client as economics-db.cjs uses it, against the stand-in's port: it connects
+# when the server has said something, and an answer other than "ready" is its refusal.
+PORT_PG = """
+const net = require('node:net');
+exports.Client = class {
+  connect() {
+    return new Promise((done, failed) => {
+      this.socket = net.connect(PORT, '127.0.0.1', () => this.socket.write('hello'));
+      this.socket.on('data', (d) => (String(d) === 'ready' ? done() : failed(new Error('no'))));
+      this.socket.on('error', failed);
+    });
+  }
+  async query(q) { if (q.text !== 'SELECT 1') throw new Error('not the question'); }
+  async end() { this.socket.destroy(); }
+};
+"""
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+@pytest.mark.parametrize(("status", "body", "postgres_says", "why"), [
+    (200, b'{"service": "agent-economics", "status": "ok"}', b"ready", None),
+    (200, b'{"service": "agent-economics", "status": "ok"}', b"too many clients", "Postgres"),
+    (200, b'{"service": "agent-economics", "status": "ok"}', b"", "Postgres"),
+    (200, b'{"service": "agent-economics", "status": "ok"}', None, "Postgres"),
+    (503, b'{"service": "agent-economics", "status": "down"}', b"ready", None),
+    (503, b'{"service": "agent-economics", "status": "down"}', b"too many clients", "Postgres"),
+    (503, b'{"service": "agent-economics", "status": "down"}', b"", "Postgres"),
+    (503, b'{"service": "agent-economics", "status": "down"}', None, "Postgres"),
+    (503, b'{"service": "other"}', b"ready", "the API behind it"),
+    (500, b'{"service": "agent-economics"}', b"ready", "the API behind it")])
+def test_the_light_is_postgres_own_answer(tmp_path, monkeypatch, capsys, valkey, status, body,
+                                          postgres_says, why):
+    """v1.2.0's health answer repeats how its last query went, and an idle stack makes none, so
+    the check asks Postgres itself whatever it says, and needs the answer: one that hangs (b""
+    here) or has no session left still takes connections. None is a closed port."""
+    check = load("economics_check", BP / "services/agent-economics/data/check")
+    postgres = socket.create_server(("127.0.0.1", 0))
+    address = postgres.getsockname()
+    if postgres_says is None:
+        postgres.close()
+
+    def serve():
+        while postgres_says:
+            try:
+                conn = postgres.accept()[0]
+                if conn.recv(64):
+                    conn.sendall(postgres_says)
+            except OSError:
+                return
+
+    threading.Thread(target=serve, daemon=True).start()
+    (tmp_path / "pg.cjs").write_text(PORT_PG.replace("PORT", str(address[1])))
+    program = tmp_path / "economics-db.cjs"
+    program.write_text((BP / "libexec" / "economics-db.cjs").read_text().replace(
+        "/opt/bp/agent-economics/node_modules/pg", str(tmp_path / "pg.cjs")))
+    monkeypatch.setattr(check, "NODE", shutil.which("node"), raising=False)
+    monkeypatch.setattr(check, "DATABASE", str(program), raising=False)
+    answers = iter([(401, check.REFUSED), (status, body)])
+    monkeypatch.setattr(check, "get", lambda *a: next(answers))
+    monkeypatch.setattr(check, "STORES", (("Postgres", address),), raising=False)
+    monkeypatch.setattr(check, "VALKEY", valkey.address)
+    monkeypatch.setattr(check, "usable", lambda name: None)
+    monkeypatch.setattr(check, "secret", lambda name: (STORE_KEY, None))
     try:
         assert check.main() == (0 if why is None else 1)
     finally:
@@ -432,7 +498,7 @@ def test_without_a_usable_password_nothing_runs(setup, monkeypatch):
     assert setup.main() == 1 and seen == []
 
 
-# --- economics-db.cjs: the two things the suite itself asks of the database --------------------
+# --- economics-db.cjs: the three things the suite itself asks of the database --------------------
 
 
 FAKE_PG = """
@@ -452,9 +518,10 @@ exports.Client = class {
 @pytest.mark.parametrize(("mode", "name", "fail", "code"), [
     ("recorded", "bp-usage:" + "a" * 32, "", 0), ("recorded", "bp-usage:" + "b" * 32, "", 3),
     ("recorded", "bp-usage:" + "a" * 32, "1", 1), ("recorded", "other", "", 2),
-    ("once", "", "", 0), ("once", "", "1", 1), ("drop", "", "", 2)])
-def test_the_database_program_does_two_things_and_names_no_password(tmp_path, mode, name, fail,
-                                                                    code):
+    ("once", "", "", 0), ("once", "", "1", 1), ("answers", "", "", 0), ("answers", "", "1", 1),
+    ("drop", "", "", 2)])
+def test_the_database_program_does_three_things_and_names_no_password(tmp_path, mode, name, fail,
+                                                                      code):
     text = (BP / "libexec" / "economics-db.cjs").read_text()
     module = "/opt/bp/agent-economics/node_modules/pg"
     assert text.count(module) == 1
@@ -469,5 +536,7 @@ def test_the_database_program_does_two_things_and_names_no_password(tmp_path, mo
     if mode == "once" and code == 0:
         assert "CREATE UNIQUE INDEX IF NOT EXISTS" in done.stdout
         assert "ON cost_events (override_by) WHERE override_by LIKE 'bp-usage:%'" in done.stdout
+    if mode == "answers" and code == 0:
+        assert json.loads(done.stdout) == {"text": "SELECT 1"}
     if mode == "recorded" and code in (0, 3):
         assert json.loads(done.stdout)["values"] == [name]

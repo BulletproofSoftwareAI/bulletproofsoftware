@@ -444,10 +444,13 @@
       ],
       "health": {
         "path": "/health",
-        "port": 8097
+        "port": 8097,
+        "contract": "health/v1"
       },
       "contracts": {
-        "provides": [],
+        "provides": [
+          "health/v1"
+        ],
         "consumes": []
       },
       "optional_links": [
@@ -466,13 +469,13 @@
       "title": "Docs portal",
       "description": "Browse and PDF-export project documentation.",
       "repo": "BulletproofSoftwareAI/bulletproof-docs-portal",
-      "ref": "v0.2.11",
-      "commit": "58ccd7d3ba7e5280c092990eafa452ab15b07a5a",
-      "version": "0.2.11",
+      "ref": "v0.2.12",
+      "commit": "65bf61ecb7bfb1780a46e1b585c93e6ed384da5f",
+      "version": "0.2.12",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-docs-portal:0.2.11",
-          "digest": "sha256:8a58cb06b06e225cef15a530b0cc783426a465ebfa844d62b4a3009d79e9f445"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-docs-portal:0.2.12",
+          "digest": "sha256:64ee70cd5bbce137bd59113778a1b02ebc7f9cc12485a71070d34edbe4cc90b6"
         }
       ],
       "signer": {
@@ -488,11 +491,14 @@
         }
       ],
       "health": {
-        "path": "/healthz",
-        "port": 8094
+        "path": "/health",
+        "port": 8094,
+        "contract": "health/v1"
       },
       "contracts": {
-        "provides": [],
+        "provides": [
+          "health/v1"
+        ],
         "consumes": []
       }
     },

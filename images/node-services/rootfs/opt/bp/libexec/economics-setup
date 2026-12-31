@@ -9,7 +9,7 @@ database `economics` and its two roles), and before agent-economics. As user eco
 may change its tables. The API never holds it: its own role, economics, reads and adds rows.
 
 It runs the component's own runner, `node /opt/bp/agent-economics/dist/run-migrations.js`
-(v1.1.8): one transaction per file of migrations/, each noted in the table _migrations and
+(v1.2.0): one transaction per file of migrations/, each noted in the table _migrations and
 skipped when it is there. So every `up` may run it, and a run killed at any point is resumed
 by the next. The runner exits 1 for every failure, so each is tried again, up to ATTEMPTS
 times in all with PAUSES_S between them, all within TIMEOUT_S: on a loaded machine Postgres

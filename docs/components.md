@@ -24,19 +24,19 @@ pin.
 | Component | Repository | Pinned release | Commit | Role images | Default branch on 2026-11-28 |
 |---|---|---|---|---|---|
 | a2a-gateway | bulletproof-a2a-gateway | `v1.4.1` | `58fa32d` | python-services | at the pin (2026-12-21) |
-| agent-economics | bulletproof-agent-economics | `v1.1.8` | `2d5baff` | node-services | 18 commits ahead (2026-12-25) |
+| agent-economics | bulletproof-agent-economics | `v1.2.0` | `95a1157` | node-services | 2 commits ahead (2026-12-30) |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
 | compliance | bulletproof-compliance | `v0.4.2` | `4ef38fb` | python-services, workspace | 2 commits ahead (2026-12-29) |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.13.0` | `45104c2` | workspace | at the pin (2026-12-29) |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.7.1` | `0373c29` | workspace | at the pin (2026-12-29) |
 | context-guard | bulletproof-context-guard | `context-guard--v3.10.1` | `c736935` | workspace | at the pin (2026-12-27) |
-| docs-portal | bulletproof-docs-portal | `v0.2.10` | `93858ba` | python-services | 4 commits ahead |
-| event-router | bulletproof-event-router | `v1.1.4` | `c093f7a` | python-services | 4 commits ahead |
+| docs-portal | bulletproof-docs-portal | `v0.2.12` | `65bf61e` | python-services | at the pin (2026-12-30) |
+| event-router | bulletproof-event-router | `v1.3.0` | `48202d3` | python-services | 4 commits ahead (2026-12-30) |
 | governance | bulletproof-governance-plugin | `governance--v0.8.0` | `2b7c623` | workspace | at the pin (2026-12-29) |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |
 | marketplace | bulletproof-marketplace | no tag; `main` | `ccd383f` | workspace | at the pin (2026-12-29) |
-| memory | bulletproof-memory | `v3.4.2` | `8580245` | workspace, node-services, python-services | 2 commits ahead (2026-12-27) |
-| metrics-engine | bulletproof-metrics-engine | `v1.3.1` | `a91aded` | python-services | 4 commits ahead |
+| memory | bulletproof-memory | `v3.5.1` | `9c9705f` | workspace, node-services, python-services | 2 commits ahead (2026-12-30) |
+| metrics-engine | bulletproof-metrics-engine | `v1.4.0` | `d3d963a` | python-services | 4 commits ahead (2026-12-30) |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
 | process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.7` | `0baeea1` | workspace | 2 commits ahead |
 | runtime-security | bulletproof-runtime-security | `v2.1.0` | `ae6be88` | python-services | at the pin (2026-12-22) |

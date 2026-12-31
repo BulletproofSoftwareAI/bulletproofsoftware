@@ -181,6 +181,9 @@ def staged_remote(tmp_path):
     (w / "config.example").mkdir()
     (w / "config.example" / "taxonomy.yaml").write_text("categories: {}\n")
     (w / "config.example" / "routing-rules.yaml").write_text("routes: []\n")
+    (w / "contracts").mkdir()
+    (w / "contracts" / "events-v1.schema.json").write_text("{}\n")
+    (w / "contracts" / "README.md").write_text("contracts\n")
     (w / "media").mkdir()
     (w / "media" / "big.mp4").write_bytes(b"\0" * 1024)
     for name in ("requirements.txt", "LICENSE", "NOTICE"):
@@ -206,7 +209,7 @@ def test_stage_exports_only_the_listed_files_at_the_commit(staged_remote, tmp_pa
     final = sc.stage("event-router", lock, out, str(base), env)
     files = sorted(str(p.relative_to(final)) for p in final.rglob("*") if p.is_file())
     assert files == ["COMMIT", "LICENSE", "NOTICE", "app/main.py", "config.example/taxonomy.yaml",
-                     "requirements.txt"]
+                     "contracts/events-v1.schema.json", "requirements.txt"]
     assert (final / "COMMIT").read_text() == commit + "\n"
     assert [p.name for p in out.iterdir()] == ["event-router"], "a temporary directory was left"
     # Staging again replaces the tree in place.
@@ -357,7 +360,15 @@ def test_file_list_refuses_unsafe_paths(tmp_path, line):
 
 def test_the_shipped_file_list():
     assert sc.read_file_list(BUILD / "components" / "event-router.files") == [
-        "app", "requirements.txt", "config.example/taxonomy.yaml", "LICENSE", "NOTICE"]
+        "app", "requirements.txt", "config.example/taxonomy.yaml",
+        "contracts/events-v1.schema.json", "LICENSE", "NOTICE"]
+
+
+def test_the_events_contract_is_installed_where_the_app_reads_it():
+    """v1.3.0 serves GET /contracts/events/v1 from contracts/ beside app/; without the file the
+    route answers 503."""
+    script = (BUILD / "components" / "event-router.sh").read_text()
+    assert 'cp "$SRC/contracts/events-v1.schema.json" "$DEST/contracts/"\n' in script
 
 
 def test_install_script_is_posix_sh_and_clean_under_shellcheck():
