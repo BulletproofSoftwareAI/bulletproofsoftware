@@ -2242,7 +2242,7 @@ install_tools() {
             if [ -n "$it_ovp" ] || [ -n "$it_mip" ] || [ -n "$it_alp" ]; then
                 [ -z "$it_ovp" ] || say "Nothing to install, but a stack overlay is not up to date (a run before this one stopped there)."
                 [ -z "$it_mip" ] || say "Nothing to install, but a token a link makes is not made yet (a run before this one stopped there, or a tool lost it from its links block)."
-                [ -z "$it_alp" ] || say "Nothing to install, but the dashboard has no token to read AgentXDR's alerts with."
+                [ -z "$it_alp" ] || say "Nothing to install, but the dashboard has no token to read AgentXDR's alerts with, or one that AgentXDR may not know."
                 partners_running ""
                 confirm "Bring it up to date and start its tool again?"
                 [ -z "$it_mip" ] || mint_links
