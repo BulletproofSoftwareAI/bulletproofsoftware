@@ -125,17 +125,17 @@
       "title": "Memory",
       "description": "Tiered agent memory over MCP, with its own dashboard.",
       "repo": "BulletproofSoftwareAI/bulletproof-memory",
-      "ref": "v3.5.1",
-      "commit": "9c9705f314d628541be58276fd7d0a7f123fc9f4",
-      "version": "3.5.1",
+      "ref": "v3.6.0",
+      "commit": "20ed1602e7fff16470af59bb7f6be33fd474ef39",
+      "version": "3.6.0",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.5.1",
-          "digest": "sha256:6fb1ffba8e976baa973b6fceb84205300b32317ee8f2b7209e7d4a820c034489"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-mcp-server:3.6.0",
+          "digest": "sha256:11fa3a1019e9400e96635d9e52af2dccbf8072e9dac4eb44ab918f1c0c30acea"
         },
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.5.1",
-          "digest": "sha256:a36b15a6730b4ceb217cefa5cea64393dc012b1f0b2e48160aae2cdcff311efc"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-memory-dashboard:3.6.0",
+          "digest": "sha256:f63f73d2ee85ce557a957f633004fba6615401d97ed62dd223bc57938aaeb7bc"
         }
       ],
       "signer": {
@@ -508,13 +508,13 @@
       "title": "Compliance server",
       "description": "bpcd, the compliance evidence server that the bulletproof-compliance plugin records to.",
       "repo": "BulletproofSoftwareAI/bulletproof-compliance",
-      "ref": "v0.4.2",
-      "commit": "4ef38fb3a87edbcc92e971b02648f94e069ef4da",
-      "version": "0.4.2",
+      "ref": "v0.5.0",
+      "commit": "5fa8eb40457c1b3e1b073f264a183ac70983f89b",
+      "version": "0.5.0",
       "images": [
         {
-          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-compliance:0.4.2",
-          "digest": "sha256:83666b9495735bdb9eb66a87603551afd33ff2581caada66d1e19f46834155b7"
+          "ref": "ghcr.io/bulletproofsoftwareai/bulletproof-compliance:0.5.0",
+          "digest": "sha256:1bb74ba7fe6fa5bbc464ce32031d48dd3c25ffc34813937677702ffaea37a09a"
         }
       ],
       "signer": {

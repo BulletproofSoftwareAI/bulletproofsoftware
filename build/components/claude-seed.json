@@ -1,7 +1,7 @@
 {
   "marketplace": {
     "branch": "main",
-    "commit": "ccd383f1aececb9d6efd6b09e7439a7325a42b80",
+    "commit": "a7c60df3a52f91ae3b149d7bec94b14a9674f46b",
     "component": "marketplace",
     "name": "bulletproof",
     "repo": "BulletproofSoftwareAI/bulletproof-marketplace"

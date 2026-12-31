@@ -297,6 +297,7 @@ commit = "384e4abdaed714610d282f28a46157e91a2b6112"
 containers = ["browser"]
 
 [components.marketplace]
+# 2026-12-30: main after the catalog pin merge (marketplace #83, a7c60df: compliance v0.5.0); still no release tag.
 # 2026-12-29: main after the catalog pin merge (marketplace #81, ccd383f: conductor-kernel--v0.7.1,
 # conductor-dev--v1.13.0, governance--v0.8.0, compliance v0.4.2); still no release tag.
 # 2026-12-27, for v1.0.8: main at the catalogue that lists the releases of 2026-12-26 and 2026-12-27.
@@ -319,7 +320,7 @@ containers = ["browser"]
 # --verify-only checks that the commit stays in main's history. Replace with a tag once one is cut.
 repo = "BulletproofSoftwareAI/bulletproof-marketplace"
 branch = "main"
-commit = "ccd383f1aececb9d6efd6b09e7439a7325a42b80"
+commit = "a7c60df3a52f91ae3b149d7bec94b14a9674f46b"
 containers = ["workspace"]
 
 [components.memory]

@@ -9,7 +9,7 @@ These tests build seeds from small staged trees made here (each component: COMMI
 manifest, a script, a README, under the plan's "subdir" for compliance's plugin, whose
 component also holds a file outside it that must stay out of the seed; the marketplace: the
 real catalogue of the locked commit,
-tests/unit/fixtures/claude-seed/marketplace-ccd383f.json, a byte copy of git blob 24a8bd5b873b),
+tests/unit/fixtures/claude-seed/marketplace-a7c60df.json, a byte copy of git blob d990efb2cde1),
 then break them one way at a time: a wrong version, an extra or a missing plugin, a catalogue
 that pins another tag, commit, repository or directory, a file writable by the terminal's user, a file
 owned by someone else, a symbolic link escaping the seed, special files and hard links. Every
@@ -35,10 +35,11 @@ BUILD = REPO_ROOT / "build"
 SCRIPT = BUILD / "seed_marketplace.py"
 PLAN_FILE = BUILD / "components" / "claude-seed.json"
 LOCK = REPO_ROOT / "components.lock"
-UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-ccd383f.json"
-# `git ls-tree ccd383f .claude-plugin/marketplace.json` in bulletproof-marketplace
+UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marketplace-a7c60df.json"
+# `git ls-tree a7c60df .claude-plugin/marketplace.json` in bulletproof-marketplace
 # (conductor-kernel 0.7.1, conductor-dev 1.13.0, context-guard 3.10.1, governance 0.8.0,
-# bulletproof-orchestrator 0.3.0, validation-gate 0.5.0, bulletproof-compliance 0.4.2; 38b5e12's,
+# bulletproof-orchestrator 0.3.0, validation-gate 0.5.0, bulletproof-compliance 0.5.0; ccd383f's,
+# the catalogue locked before it, pinned bulletproof-compliance 0.4.2; 38b5e12's,
 # the catalogue locked before it, pinned conductor-kernel 0.6.1, conductor-dev 1.11.1, governance 0.6.2
 # and bulletproof-compliance 0.4.1; 7ce5ccc's,
 # the catalogue locked before it, pinned conductor-kernel 0.2.17 and conductor-dev 1.6.1; 468e199's,
@@ -50,7 +51,7 @@ UPSTREAM = Path(__file__).resolve().parent / "fixtures" / "claude-seed" / "marke
 # conductor-dev 1.2.11; f104e6b's, before that, pinned
 # conductor-kernel 0.2.10, conductor-dev 1.2.10 and governance 0.3.15; 021c5fc's, before that,
 # pinned governance 0.3.14 and had no bulletproof-compliance entry).
-UPSTREAM_BLOB = "24a8bd5b873b4952042348375324146690bd3ed4"
+UPSTREAM_BLOB = "d990efb2cde17004b2771505387ca41fe9b6b3c8"
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(BUILD))
 import fetch_components as fc  # noqa: E402
@@ -58,7 +59,7 @@ import seed_marketplace as sm  # noqa: E402
 
 # The seed's plugins by component and by plugin name, in install order: the six release-one
 # plugins (docs/plan.md, Task 4.2), then compliance's (the owner's ruling of 2026-11-29, "Teach
-# seed builder": marketplace ccd383f lists it as the seventh).
+# seed builder": marketplace a7c60df lists it as the seventh).
 PLUGINS = [("conductor-kernel", "conductor-kernel"), ("conductor-dev", "conductor-dev"),
            ("context-guard", "context-guard"), ("governance", "governance"),
            ("orchestrator", "bulletproof-orchestrator"), ("validation-gate", "validation-gate"),
