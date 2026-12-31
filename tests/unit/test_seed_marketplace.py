@@ -150,14 +150,14 @@ def test_seed_marketplace_pins_equal_components_lock():
         comp = comps[p["component"]]
         assert (p["repo"], p["tag"], p["commit"]) == (comp.repo, comp.tag, comp.commit)
         if p["component"] == "compliance":
-            assert (p["tag"], p["subdir"]) == ("v0.4.2", "plugin")
+            assert (p["tag"], p["subdir"]) == ("v0.5.0", "plugin")
         else:
             assert p["tag"] == f"{p['name']}--v{p['version']}" and "subdir" not in p
         assert "workspace" in comp.containers
     assert {p["name"]: p["version"] for p in the_plan["plugins"]} == {
         "conductor-kernel": "0.7.1", "conductor-dev": "1.13.0", "context-guard": "3.10.1",
         "governance": "0.8.0", "bulletproof-orchestrator": "0.3.0", "validation-gate": "0.5.0",
-        "bulletproof-compliance": "0.4.2"}
+        "bulletproof-compliance": "0.5.0"}
 
 
 @pytest.mark.parametrize("component, tag, want", [
@@ -208,7 +208,7 @@ def test_a_lock_whose_plugin_is_not_on_a_release_tag_is_refused(tmp_path):
 
 
 def test_a_lock_whose_compliance_is_not_on_its_release_tag_is_refused(tmp_path):
-    text = LOCK.read_text().replace('tag = "v0.4.2"', 'branch = "main"')
+    text = LOCK.read_text().replace('tag = "v0.5.0"', 'branch = "main"')
     lock = tmp_path / "components.lock"
     lock.write_text(text)
     shutil.copytree(BUILD, tmp_path / "build")
@@ -318,7 +318,7 @@ CATALOGUE_BREAKS = {
         path=".")), "pins bulletproof-compliance to"),
     "compliance-as-github": (_cat(lambda c: _entry(c, "bulletproof-compliance").update(source={
         "source": "github", "repo": "BulletproofSoftwareAI/bulletproof-compliance",
-        "ref": "v0.4.2", "sha": "4ef38fb3a87edbcc92e971b02648f94e069ef4da"})),
+        "ref": "v0.5.0", "sha": "5fa8eb40457c1b3e1b073f264a183ac70983f89b"})),
         "pins bulletproof-compliance to"),
     "compliance-adds-mcp": (_cat(lambda c: _entry(c, "bulletproof-compliance").update(
         mcpServers={"x": {"command": "sh"}})), "keys the seed does not allow"),
@@ -398,8 +398,8 @@ STAGED_BREAKS = {
     "other-commit": (_commit, "staged commit ffff"),
     "not-staged": (_unstaged, "conductor-kernel is not staged"),
     "compliance-wrong-version": (lambda s: _plugin_json(s, "compliance/plugin", version="0.1.0.dev15"),
-                                 "has version '0.1.0.dev15', the lock's tag v0.4.2 is "
-                                 "version 0.4.2"),
+                                 "has version '0.1.0.dev15', the lock's tag v0.5.0 is "
+                                 "version 0.5.0"),
     "compliance-no-plugin-dir": (_no_subdir, "compliance: plugin is not a directory"),
     "compliance-plugin-dir-link": (_subdir_link, "compliance: plugin is not a directory"),
     "compliance-symlink-escaping": (_subdir_escaping, "hooks/passwd is a symbolic link"),
@@ -591,7 +591,7 @@ def test_the_command_line_builds_verifies_and_refuses(staged, tmp_path):
     proc = cli("verify", str(dest), str(PLAN_FILE), "--owner", str(os.getuid()))
     assert proc.returncode == 0, proc.stderr
     assert "bulletproof-orchestrator 0.3.0" in proc.stdout
-    assert "bulletproof-compliance 0.4.2" in proc.stdout
+    assert "bulletproof-compliance 0.5.0" in proc.stdout
     proc = cli("verify", str(dest), str(PLAN_FILE))  # owner 0: refused here, not root's
     assert proc.returncode == 1 and "refused:" in proc.stderr, proc.stderr
     proc = cli("build", str(staged), str(dest), str(PLAN_FILE))
