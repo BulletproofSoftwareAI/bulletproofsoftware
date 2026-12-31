@@ -6,11 +6,15 @@ the two stores it needs) with the AgentXDR release the catalog pins beside it, j
 installer does it: AgentXDR's own compose.yaml with agentxdr/agentxdr.bps.yaml as
 compose.override.yaml, and BP_TOOLS_JOINED naming it. No host port of AgentXDR is published.
 
-One test, in the owner's order: an alert is raised before the dashboard has a token, and the
+The first test, in the owner's order: an alert is raised before the dashboard has a token, and the
 page says "Not connected", never "no alerts"; the three steps of docs/dashboard.md, which the
 page shows too (run as they are written but for the two env files, which a test stack does not
 have), put that alert on the page and its signal on its own view; a wrong token stored
 over the good one gives the refusal, with no number and no alert left standing.
+
+The second runs bulletproof-install.sh itself, which does the three steps. A `docker` in front of
+the real one (SHIM) puts each of its compose commands into the test's two projects and logs its
+arguments; the installer finds both tools installed and the dashboard without a token.
 
 Tokens stay in this process's memory and go to a container on stdin; a failure is reported
 without a traceback (test_agentxdr_containment.sanitized).
@@ -26,6 +30,7 @@ import os
 import re
 import secrets
 import shlex
+import shutil
 import subprocess
 import time
 
@@ -53,6 +58,21 @@ SECTION = re.compile(r'<section[^>]*data-panel="xdr-(total|alerts)" data-state="
 WAIT_S = 120
 # A reading a minute at most (ASK_EVERY_S), the 10 s round it starts in, and a slow answer.
 READ_S = 100
+
+
+# $1.. as the installer gives them: the stack's commands name its two env files, AgentXDR's none.
+SHIM = """#!/bin/sh
+printf '%s\\n' "$*" >>{log}
+case "$*" in *" token create "*) [ -z "${{BP_TEST_NO_TOKEN-}}" ] || exit 1 ;; esac
+case "$*" in
+    "compose --env-file images.lock --env-file tools.env "*)
+        shift 5; cd {stack_root} && exec {stack} "$@" ;;
+    "compose "*)
+        case $(pwd -P) in {axdr_root}) shift; exec {axdr} "$@" ;; esac ;;
+esac
+exec {docker} "$@"
+"""
+VALUE = re.compile(r"adr_[A-Za-z0-9_-]{20,}")
 
 
 def documented_steps() -> list[str]:
@@ -263,3 +283,81 @@ def test_the_page_shows_agentxdr_s_real_alert_once_connected(beside):
     status, page = beside.stack.http(path)
     assert status == 503 and "This alert cannot be shown now" in page and NOTE not in page, status
     print(f"a wrong token: {said}")
+
+
+class Installer:
+    """bulletproof-install.sh on the two projects of Beside, in an install home of its own."""
+
+    def __init__(self, both: Beside, root):
+        self.both, self.home, self.log = both, root / "home", root / "docker.log"
+        run_dir = self.home / "tools" / "bp-agentxdr" / "run"
+        run_dir.parent.mkdir(parents=True)
+        run_dir.symlink_to(both.axdr.root, target_is_directory=True)
+        (self.home / "installed").write_text("dashboard\nagentxdr\n", encoding="utf-8")
+        self.stack_dir = root / "stack"
+        self.stack_dir.mkdir()
+        for name in ("compose.yaml", "images.lock", "tools.env"):
+            (self.stack_dir / name).write_text("", encoding="utf-8")
+        shutil.copy(REPO_ROOT / "agentxdr" / "agentxdr.bps.yaml", self.stack_dir)
+        self.tmp = root / "tmp"
+        self.tmp.mkdir()
+        self.bin = root / "bin"
+        self.bin.mkdir()
+        shim, docker = self.bin / "docker", shutil.which("docker")
+        shim.write_text(SHIM.format(
+            log=shlex.quote(str(self.log)), docker=shlex.quote(docker),
+            stack_root=shlex.quote(str(both.stack.root)), stack=shlex.join([docker, *both.stack.base_cmd()[1:]]),
+            axdr_root=shlex.quote(str(both.axdr.root.resolve())),
+            axdr=shlex.join([docker, *both.axdr.base_cmd()[1:]])), encoding="utf-8")
+        shim.chmod(0o755)
+
+    def run(self, **extra) -> tuple[subprocess.CompletedProcess, list[str]]:
+        """The installer's run, and the docker commands it gave. No token is in either, nor in a
+        file it left."""
+        self.log.write_text("", encoding="utf-8")
+        env = {**self.both.stack.env, "BP_PROJECT": self.both.stack.project,
+               "PATH": f"{self.bin}:{os.environ['PATH']}", "BP_HOME": str(self.home),
+               "BP_STACK_DIR": str(self.stack_dir), "TMPDIR": str(self.tmp), **extra}
+        proc = subprocess.run(["sh", str(REPO_ROOT / "bulletproof-install.sh"),
+                               "--tools", "dashboard,agentxdr", "--yes"],
+                              env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              timeout=300)
+        calls = self.log.read_text(encoding="utf-8")
+        left = [p.read_text(encoding="utf-8", errors="replace") for d in (self.tmp, self.stack_dir)
+                for p in d.rglob("*") if p.is_file()]
+        assert not any(VALUE.search(text) for text in (proc.stdout, proc.stderr, calls, *left)), (
+            "a token's value is in the output, an argument or a file")
+        assert proc.returncode == 0, (proc.returncode, quiet(proc.stderr))
+        return proc, calls.splitlines()
+
+
+@sanitized
+def test_the_installer_connects_a_real_agentxdr_s_alerts(beside, tmp_path_factory):
+    beside.start_agentxdr()
+    beside.raise_alert()
+    beside.start_dashboard()
+    installer = Installer(beside, tmp_path_factory.mktemp("installer"))
+
+    # 1. AgentXDR makes no token: init's store refuses the empty value, and the page is honest.
+    proc, _ = installer.run(BP_TEST_NO_TOKEN="1")
+    assert "alerts are not connected to the dashboard yet" in proc.stderr, quiet(proc.stderr)
+    said = words(beside.wait_panel("unconnected", "Not connected")["alerts"][1])
+    assert "no alerts" not in said.lower(), said
+
+    # 2. The same command again: the alert is on the page, with nothing done by hand.
+    proc, calls = installer.run()
+    assert "connected to AgentXDR's alerts" in proc.stdout, (proc.stdout, quiet(proc.stderr))
+    made = [c for c in calls if " token create " in c]
+    assert len(made) == 1 and made[0].endswith(" --role auditor"), made
+    beside.wait_agentxdr()
+    beside.wait_panel("live", SIGNAL)
+
+    # 3. And again: the token is there, so nothing is made and AgentXDR is not restarted.
+    proc, calls = installer.run()
+    assert "Nothing to install." in proc.stdout, proc.stdout
+    assert not [c for c in calls if " token create " in c or " restart " in c or " run " in c], calls
+
+    # 4. What --remove agentxdr --purge runs takes the token away again.
+    ran(beside.stack.compose("run", "--rm", "-T", "--no-deps", "--entrypoint", "/bin/rm", "init",
+                             "-f", "/secrets/bphome/agentxdr-read-token"), "removing the token")
+    beside.wait_panel("unconnected", "Not connected")

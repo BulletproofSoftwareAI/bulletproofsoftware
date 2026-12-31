@@ -1,9 +1,10 @@
 """AgentXDR's alerts: the list on its page and one alert's own view (?alert=<id>).
 
 AgentXDR answers them at GET /v1/alerts, which needs a token of a reading role. The home app
-holds one only when the owner stored it (``TOKEN_FILE``, made in AgentXDR with the role auditor:
-docs/dashboard.md). Without it the page says "Not connected" and how to connect, never that
-there are no alerts; when AgentXDR refuses, fails or does not answer, it says that.
+holds one once the installer, or the owner by hand, stored it (``TOKEN_FILE``, made in AgentXDR
+with the role auditor: docs/dashboard.md). Without it the page says "Not connected" and how to
+connect, never that there are no alerts; when AgentXDR refuses, fails or does not answer, it says
+that.
 
 While AgentXDR is installed, three reads at once, at most every ASK_EVERY_S: for each list
 AgentXDR reads its whole ledger. The rounds in between only look whether the token is there.

@@ -191,6 +191,22 @@ case "$*" in
         fi
         echo "$name" >>"$STUB_DIR/agentxdr-tokens"
         if [ -n "${STUB_XDR_MINT_OUTPUT+set}" ]; then printf "$STUB_XDR_MINT_OUTPUT"; else echo "EXAMPLE-minted-$name"; fi ;;
+    # The dashboard's read token for AgentXDR's alerts: whether the home app has the file; what
+    # `agentxdr token create` prints (STUB_ALERTS_OUTPUT replaces it); init's store, which takes
+    # stdin and refuses an empty value; and its removal.
+    *" exec -T bphome sh -c "*)
+        if [ -f "$STUB_DIR/bphome-token" ]; then echo held; else echo none; fi ;;
+    *" exec -T agentxdr agentxdr token create "*)
+        if [ -n "${STUB_ALERTS_OUTPUT+set}" ]; then printf "$STUB_ALERTS_OUTPUT"; exit 0; fi
+        echo "token x ['auditor'] added to /data/tokens.yaml (shown once):"
+        echo "adr_EXAMPLE0123456789012345678901234567890123-_"
+        echo 'restart `agentxdr serve` to load it' ;;
+    *" init --put bphome agentxdr-read-token")
+        v=$(cat)
+        [ -n "$v" ] || { echo "secret: placeholder secret refused" >&2; exit 3; }
+        env >"$STUB_DIR/store-env"
+        printf '%s\n' "$v" >"$STUB_DIR/bphome-token" ;;
+    *" init -f /secrets/bphome/agentxdr-read-token") rm -f "$STUB_DIR/bphome-token" ;;
     # AgentXDR's down -v (--remove agentxdr --purge) deletes its volume, and with it its tokens file.
     *"compose down -v")
         case $(pwd) in */bp-agentxdr | */bp-agentxdr/run) rm -f "$STUB_DIR/agentxdr-tokens" ;; esac ;;
@@ -359,6 +375,7 @@ class World:
                 if ln and not ln.endswith("| compose version")
                 and not (" | compose " in ln and ln.endswith((" config", " config --format json")))
                 and " ps -q --status running" not in ln
+                and " exec -T bphome sh -c " not in ln  # does the dashboard hold a token (alerts_held)
                 and "| network create " not in ln and "| network rm " not in ln
                 and "| network ls " not in ln
                 and "| ps -q --filter label=com.docker.compose.project=" not in ln]
@@ -1790,7 +1807,9 @@ def test_the_same_tools_command_retries_a_failed_restart_with_the_overlay(world)
     world.log.write_text("")
     proc = ok(world.run("--tools", "dashboard", "--yes"))
     assert "a stack overlay is not up to date" in proc.stdout
-    assert overlay(world).is_file() and world.calls() == [up]
+    assert overlay(world).is_file() and world.calls()[0] == up
+    # Joined now, so its alerts are connected too, and nothing else is run.
+    assert len(world.calls()) == 4 and len(alerts_calls(world)) == 3
     # Up to date: nothing to do, and nothing is run.
     world.log.write_text("")
     proc = ok(world.run("--tools", "dashboard", "--yes"))
@@ -1923,6 +1942,180 @@ def test_add_agentxdr_again_starts_it_when_its_overlay_is_already_in_place(world
     world.log.write_text("")
     ok(world.run("--add", "memory", "--yes"))
     assert up not in world.calls()
+
+
+# --- the dashboard's read token for AgentXDR's alerts --------------------------------------------
+
+ALERTS_VALUE = "adr_EXAMPLE0123456789012345678901234567890123-_"
+STORE = ("compose --env-file images.lock --env-file tools.env run --rm -T --no-deps "
+         "--entrypoint /opt/bp/lib/secret init --put bphome agentxdr-read-token")
+ALERTS_RESTART = "compose restart agentxdr"
+NOT_YET = "AgentXDR's alerts are not connected to the dashboard yet: "
+FIXED_DATE = "#!/bin/sh\necho 20270102-030405\n"
+MAKE = "compose exec -T agentxdr agentxdr token create --name dashboard-20270102-030405 --role auditor"
+
+
+def alerts_calls(world) -> list[str]:
+    """The calls of the three steps, each with the folder it ran in. The first two are the ends of
+    one pipe, which start at once, so their order in the log is not fixed: the maker first here."""
+    calls = [c for c in world.calls() if " token create --name dashboard-" in c
+             or c.endswith((STORE, ALERTS_RESTART))]
+    return sorted(calls[:2], key=lambda c: c.endswith(STORE)) + calls[2:]
+
+
+def three_steps(world) -> list[str]:
+    return [f"docker | {run_dir(world)} | {MAKE}", f"docker | {world.stack} | {STORE}",
+            f"docker | {run_dir(world)} | {ALERTS_RESTART}"]
+
+
+def fix_date(world) -> None:
+    (world.bin / "date").write_text(FIXED_DATE)
+    (world.bin / "date").chmod(0o755)
+
+
+def held(world) -> Path:
+    return world.stub / "bphome-token"
+
+
+def assert_unseen(world, proc) -> None:
+    """The value is in the dashboard's secrets (the stub's file) and nowhere else: not in the
+    output, a call's arguments or environment, or any other file of this install."""
+    assert ALERTS_VALUE not in proc.stdout + proc.stderr
+    kept = [p for p in world.tmp.rglob("*") if p.is_file() and ALERTS_VALUE.encode() in p.read_bytes()
+            and p not in (held(world), world.bin / "docker")]
+    assert kept == []
+
+
+@pytest.mark.parametrize("first,args", [
+    (None, ["--tools", "dashboard,agentxdr"]),
+    ("dashboard", ["--add", "agentxdr"]),
+    ("agentxdr", ["--add", "dashboard"]),
+])
+def test_joining_agentxdr_connects_its_alerts(world, first, args):
+    fix_date(world)
+    if first:
+        ok(world.run("--tools", first, "--yes"))
+        assert alerts_calls(world) == [] and not held(world).exists()
+    proc = ok(world.run(*args, "--yes"))
+    assert alerts_calls(world) == three_steps(world)
+    assert held(world).read_text() == ALERTS_VALUE + "\n"
+    assert "connected to AgentXDR's alerts" in proc.stdout and NOT_YET not in proc.stderr
+    assert_unseen(world, proc)
+    # Its own install, and its start joined to the stack, come first.
+    calls = world.calls()
+    made = calls.index(three_steps(world)[0])
+    assert max(i for i, c in enumerate(calls) if c.endswith(" up -d")) < made
+
+
+@pytest.mark.parametrize("args", [["--add", "agentxdr"], ["--add", "dashboard"],
+                                  ["--tools", "dashboard,agentxdr"]])
+def test_a_rerun_connects_the_alerts_only_without_a_token(world, args):
+    fix_date(world)
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    # Held: kept, whatever it is, with no second token and no restart.
+    held(world).write_text("the one it has\n")
+    world.log.write_text("")
+    ok(world.run(*args, "--yes"))
+    assert alerts_calls(world) == [] and held(world).read_text() == "the one it has\n"
+    # The question is whether the file is there: nothing reads it.
+    asked = [ln for ln in world.log.read_text().splitlines() if "agentxdr-read-token" in ln]
+    assert asked and all("[ -e " in ln and "cat" not in ln for ln in asked)
+    # None (an install from before): made.
+    held(world).unlink()
+    world.log.write_text("")
+    proc = ok(world.run(*args, "--yes"))
+    assert alerts_calls(world) == three_steps(world)
+    assert held(world).read_text() == ALERTS_VALUE + "\n"
+    assert_unseen(world, proc)
+
+
+def test_without_both_or_not_joined_no_token_is_made(world, tmp_path):
+    ok(world.run("--tools", "agentxdr", "--yes"))
+    assert alerts_calls(world) == []
+    # An override of the user's that does not join AgentXDR to the stack.
+    mine = World(tmp_path / "mine")
+    ok(mine.run("--tools", "agentxdr", "--yes"))
+    overlay(mine).write_text("services: {agentxdr: {mem_limit: 1g}}\n")
+    ok(mine.run("--add", "dashboard", "--yes"))
+    assert alerts_calls(mine) == [] and not held(mine).exists()
+
+
+@pytest.mark.parametrize("fails,calls,why", [
+    (MAKE, 2, "AgentXDR gave no token of the expected form, so none was stored"),
+    (STORE, 2, "the dashboard did not store the token dashboard-20270102-030405, which stays unused in AgentXDR"),
+    (ALERTS_RESTART, 3, "the token is stored, but AgentXDR did not restart to load it"),
+])
+def test_a_step_that_fails_is_one_line_and_never_the_install(world, fails, calls, why):
+    fix_date(world)
+    proc = ok(world.run("--tools", "dashboard,agentxdr", "--yes", STUB_FAIL=fails))
+    assert alerts_calls(world) == three_steps(world)[:calls]
+    assert [ln for ln in proc.stderr.splitlines() if "alerts" in ln] == [
+        ln for ln in proc.stderr.splitlines() if NOT_YET + why in ln] != []
+    assert "the dashboard's AgentXDR page shows the steps" in proc.stderr
+    assert "connected to AgentXDR's alerts" not in proc.stdout
+    assert "Installed: dashboard agentxdr" in proc.stdout
+    assert sorted(world.installed()) == ["agentxdr", "dashboard"] and overlay(world).is_file()
+    assert held(world).exists() == (fails == ALERTS_RESTART)
+    assert_unseen(world, proc)
+    # The same command goes on where no token was stored.
+    world.log.write_text("")
+    ok(world.run("--add", "agentxdr", "--yes"))
+    assert alerts_calls(world) == ([] if fails == ALERTS_RESTART else three_steps(world))
+
+
+@pytest.mark.parametrize("output", [
+    "", "EXAMPLE-malformed\\n", "adr_EXAMPLE-short\\n", ALERTS_VALUE + "x\\n",
+    ALERTS_VALUE[:-1] + "!\\n", ALERTS_VALUE + " and more\\n", f"{ALERTS_VALUE}\\n{ALERTS_VALUE}\\n",
+], ids=["nothing", "other", "short", "long", "character", "words", "two"])
+def test_what_is_not_one_token_is_never_stored(world, output):
+    proc = ok(world.run("--tools", "dashboard,agentxdr", "--yes", STUB_ALERTS_OUTPUT=output))
+    assert not held(world).exists()
+    assert NOT_YET + "AgentXDR gave no token of the expected form" in proc.stderr
+    assert not any(c.endswith(ALERTS_RESTART) for c in world.calls())
+    assert "EXAMPLE" not in proc.stdout + proc.stderr
+
+
+def test_a_home_app_that_does_not_answer_gets_no_token(world):
+    ask = next(ln.split(" | ", 2)[2] for ln in _asked(world))
+    held(world).unlink()
+    world.log.write_text("")
+    proc = ok(world.run("--add", "agentxdr", "--yes", STUB_FAIL=ask))
+    assert alerts_calls(world) == [] and not held(world).exists()
+    assert "alerts may not be connected to the dashboard yet" in proc.stderr
+
+
+def _asked(world) -> list[str]:
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    return [ln for ln in world.log.read_text().splitlines() if " exec -T bphome sh -c " in ln]
+
+
+def test_a_dry_run_names_the_alerts_step_and_makes_nothing(world):
+    fix_date(world)
+    for args in (["--tools", "dashboard,agentxdr"], ["--add", "agentxdr"]):
+        proc = ok(world.run(*args, "--dry-run"))
+        assert "would connect the dashboard to AgentXDR's alerts" in proc.stdout
+        for command in (MAKE, STORE, ALERTS_RESTART):
+            assert f"would run (in {world.stack if command == STORE else run_dir(world)}): docker {command}" in proc.stdout
+        assert alerts_calls(world) == [] and not held(world).exists()
+        if not world.installed():
+            ok(world.run("--tools", "dashboard,agentxdr", "--yes", STUB_FAIL=MAKE))
+            world.log.write_text("")
+
+
+def test_purging_agentxdr_drops_the_dashboard_s_token_and_its_return_makes_one(world):
+    fix_date(world)
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    # Its data kept: AgentXDR still knows the token, which stays.
+    ok(world.run("--remove", "agentxdr", "--yes"))
+    assert held(world).exists()
+    world.log.write_text("")
+    ok(world.run("--add", "agentxdr", "--yes"))
+    assert alerts_calls(world) == []
+    ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    assert not held(world).exists()
+    world.log.write_text("")
+    ok(world.run("--add", "agentxdr", "--yes"))
+    assert alerts_calls(world) == three_steps(world) and held(world).exists()
 
 
 def test_installing_another_tool_does_not_need_agentxdr_s_overlay_file(world):
@@ -2468,7 +2661,8 @@ def test_a_dashboard_bundled_broker_is_not_wired_and_nothing_is_minted(world):
     proc = ok(world.run("--tools", "dashboard,agentxdr,authz-broker", "--yes"))
     assert "Provided by the dashboard stack: authz-broker" in proc.stdout
     assert "agentxdr is not wired to authz-broker, which runs inside the dashboard stack" in proc.stdout
-    assert mints(world) == [] and not any(" restart " in c for c in world.calls())
+    # The one restart is for the dashboard's alerts token (connect_alerts), not for a wiring.
+    assert mints(world) == [] and [c for c in world.calls() if " restart " in c] == three_steps(world)[2:]
     assert links_block(world.env_file("agentxdr")) == []
     # Its overlay joins the stack only, no broker project network.
     assert "bp-link-" not in overlay(world).read_text()
