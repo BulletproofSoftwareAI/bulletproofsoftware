@@ -2057,10 +2057,14 @@ def test_a_step_that_fails_is_one_line_and_never_the_install(world, fails, calls
     assert sorted(world.installed()) == ["agentxdr", "dashboard"] and overlay(world).is_file()
     assert held(world).exists() == (fails == ALERTS_RESTART)
     assert_unseen(world, proc)
-    # The same command goes on where no token was stored.
+    # The same command does it again, also where AgentXDR does not know the stored token yet.
     world.log.write_text("")
     ok(world.run("--add", "agentxdr", "--yes"))
-    assert alerts_calls(world) == ([] if fails == ALERTS_RESTART else three_steps(world))
+    assert alerts_calls(world) == three_steps(world)
+    # Connected now: once more changes nothing.
+    world.log.write_text("")
+    ok(world.run("--add", "agentxdr", "--yes"))
+    assert alerts_calls(world) == []
 
 
 @pytest.mark.parametrize("output", [
@@ -2116,6 +2120,22 @@ def test_purging_agentxdr_drops_the_dashboard_s_token_and_its_return_makes_one(w
     world.log.write_text("")
     ok(world.run("--add", "agentxdr", "--yes"))
     assert alerts_calls(world) == three_steps(world) and held(world).exists()
+
+
+def test_a_dashboard_removed_before_the_purge_gets_a_new_token_when_both_return(world):
+    fix_date(world)
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    ok(world.run("--remove", "dashboard", "--yes"))
+    ok(world.run("--remove", "agentxdr", "--purge", "--yes"))
+    # Its kept data still holds the token of the AgentXDR that is gone.
+    held(world).write_text("the purged one's\n")
+    world.log.write_text("")
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+    assert alerts_calls(world) == three_steps(world)
+    assert held(world).read_text() == ALERTS_VALUE + "\n"
+    world.log.write_text("")
+    ok(world.run("--add", "agentxdr", "--yes"))
+    assert alerts_calls(world) == []
 
 
 def test_installing_another_tool_does_not_need_agentxdr_s_overlay_file(world):

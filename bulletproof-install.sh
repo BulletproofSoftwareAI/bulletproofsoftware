@@ -2923,17 +2923,23 @@ sync_tools_env() {
 # here once AgentXDR is joined to the stack. The value goes through a pipe from the one container
 # into the other: never on the screen, in a file here, in an argument or in the environment.
 ALERTS_FILE=agentxdr-read-token
+# There while the token the dashboard may hold is one AgentXDR does not know: it has not
+# restarted since, or it was purged. The next run then makes a new one.
+ALERTS_REDO=$BP_HOME/agentxdr-alerts-redo
 
 # alerts_joined: the dashboard and AgentXDR are installed, and AgentXDR is joined to the stack.
 alerts_joined() { [ "$(dash_on)" = 1 ] && is_installed agentxdr && stack_joined agentxdr; }
 
-# alerts_held: "held" or "none", whether the home app has that file (never its content); nothing
-# when the home app is not running. Read-only, so a dry run asks too.
+# alerts_held: "held" or "none", whether the home app has that file (never its content), "none"
+# too for one to make again (ALERTS_REDO); nothing when the home app is not running. Read-only,
+# so a dry run asks too.
 alerts_held() {
     # shellcheck disable=SC2016
-    CI_CAPTURE=1 compose_in dashboard exec -T bphome sh -c \
+    ah_has=$(CI_CAPTURE=1 compose_in dashboard exec -T bphome sh -c \
         'if [ -e "$1" ] || [ -L "$1" ]; then echo held; else echo none; fi' \
-        sh "/secrets/bphome/$ALERTS_FILE" </dev/null 2>/dev/null || :
+        sh "/secrets/bphome/$ALERTS_FILE" </dev/null 2>/dev/null) || :
+    if [ "$ah_has" = held ] && [ -f "$ALERTS_REDO" ]; then ah_has=none; fi
+    printf '%s\n' "$ah_has"
 }
 
 # alerts_line: of `agentxdr token create`'s output with a last line "made" (it exited 0), the
@@ -2981,6 +2987,8 @@ connect_alerts() {
     } | { alerts_line || [ "$?" != 3 ] || : >"$TMP/alerts.none"; } |
         CI_CAPTURE=1 compose_in dashboard run --rm -T --no-deps --entrypoint /opt/bp/lib/secret init --put bphome "$ALERTS_FILE" >/dev/null 2>&1 ||
         ca_stored=0
+    # Until AgentXDR has restarted, also when this run is stopped there.
+    [ "$ca_stored" = 0 ] || [ -f "$TMP/alerts.none" ] || touch "$ALERTS_REDO" || :
     if [ -f "$TMP/alerts.none" ]; then
         alerts_off "AgentXDR gave no token of the expected form, so none was stored"
     elif [ "$ca_stored" = 0 ]; then
@@ -2988,6 +2996,7 @@ connect_alerts() {
     elif ! CI_CAPTURE=1 compose_in agentxdr restart agentxdr </dev/null >/dev/null 2>&1; then
         alerts_off "the token is stored, but AgentXDR did not restart to load it (docker compose restart agentxdr in $(expand "$(tf agentxdr compose.dir)" agentxdr))"
     else
+        rm -f "$ALERTS_REDO"
         say "  dashboard: connected to AgentXDR's alerts; they are on its AgentXDR page within about a minute"
     fi
 }
@@ -3251,11 +3260,15 @@ remove_tool() {
     # own is AgentXDR's again) gets back the tokens kept when it left; a link it takes away
     # keeps its tokens (wire), except the ones a purged partner made.
     [ "$PURGE" = 0 ] || PURGED=$rm_id
-    # The purged AgentXDR knew the dashboard's token; a new one would refuse it.
-    if [ "$PURGE" = 1 ] && [ "$rm_id" = agentxdr ] && [ "$(dash_on)" = 1 ]; then
-        say "  dashboard: its token for AgentXDR's alerts goes too, so a later --add agentxdr makes a new one"
-        compose_in dashboard run --rm -T --no-deps --entrypoint /bin/rm init -f "/secrets/bphome/$ALERTS_FILE" </dev/null ||
-            warn "dashboard: its token for the AgentXDR that was removed is still there, so after a later --add agentxdr the AgentXDR page says \"Refused\": do the three steps of docs/dashboard.md, \"AgentXDR's alerts\", then"
+    # The purged AgentXDR knew the dashboard's token; a new one would refuse it. A dashboard
+    # removed earlier may still hold it in its kept data, out of reach here: ALERTS_REDO.
+    if [ "$PURGE" = 1 ] && [ "$rm_id" = agentxdr ]; then
+        [ "$DRY" = 1 ] || touch "$ALERTS_REDO" || :
+        if [ "$(dash_on)" = 1 ]; then
+            say "  dashboard: its token for AgentXDR's alerts goes too, so a later --add agentxdr makes a new one"
+            compose_in dashboard run --rm -T --no-deps --entrypoint /bin/rm init -f "/secrets/bphome/$ALERTS_FILE" </dev/null ||
+                warn "dashboard: its token for the AgentXDR that was removed is still there; a later --add agentxdr replaces it"
+        fi
     fi
     mint_links kept
     rewire_installed
