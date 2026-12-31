@@ -5,6 +5,13 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ## Unreleased
 
+### Added
+
+- **The Compliance page starts with its own figures**: controls with current evidence, gates that wait for you, evidence records, and one row per project. The Overview shows the gates that wait.
+- **The AgentXDR page shows AgentXDR's alerts**, and each one opens with what happened and what AgentXDR suggests. It needs a read-only token you make once; `docs/dashboard.md` has the steps, and until then the page says "Not connected". The alerts are read once a minute.
+- **A Context Guard page** shows how far each session in the Terminal is from its next compaction, the warnings it got, whether its state was saved, and when it was compacted.
+- **Gate records**, a tab of Approvals, lists which gate allowed or refused which tool, when and why, with the counts of the last 24 hours. Compactions and refusals also appear in Activity.
+
 ### Changed
 
 - **agent-economics 1.2.0.** A call that costs less than one cent now counts in its ledger and budgets; before, it counted as zero. The update adds to the database and keeps every recorded figure. The suite's Economics page still shows whole cents and rounds each record down, so many calls under one cent do not change what it shows. Its light now turns red when its database does not answer; before, an open port was enough.
@@ -18,10 +25,6 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 - **The Overview's lights for Memory and Economics tell the truth when a service behind them has a problem.** Memory's light stayed green while its dashboard still answered. Economics' light stayed green, or grey, while new token use was not being recorded.
 - **The Docs page follows the dashboard's light and dark switch.** The documents stayed white in the dark theme. This needs Docs Portal 0.2.12.
-- **The Compliance page starts with its own figures**: controls with current evidence, gates that wait for you, evidence records, and one row per project. The Overview shows the gates that wait.
-- **The AgentXDR page shows AgentXDR's alerts**, and each one opens with what happened and what AgentXDR suggests. It needs a read-only token you make once; `docs/dashboard.md` has the steps, and until then the page says "Not connected". The alerts are read once a minute.
-- **A Context Guard page** shows how far each session in the Terminal is from its next compaction, the warnings it got, whether its state was saved, and when it was compacted.
-- **Gate records**, a tab of Approvals, lists which gate allowed or refused which tool, when and why, with the counts of the last 24 hours. Compactions and refusals also appear in Activity.
 
 ## 1.1.0 - 2026-12-29
 
