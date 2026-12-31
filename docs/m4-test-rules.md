@@ -62,7 +62,8 @@ source must start with `./` inside the marketplace root, which is why the plugin
   manifest or plan that disagrees, a hard link; the command line's exit codes.
 - `tests/unit/test_claude_plugins.py`: `bp-claude-plugins` against a fake `claude`: exactly the
   documented commands, in order, with the constant environment, stdin closed and `/` as working
-  directory, whatever the caller's environment holds; a repeat run; no argument, only uid 7400;
+  directory, whatever the caller's environment holds; a repeat run; plugins recorded at another
+  version (updated, listed again, a disabled one still refused); no argument, only uid 7400;
   no Claude Code; a damaged seed manifest (link, writable, another owner, not JSON, wrong
   schema or marketplace, duplicates, a path outside the seed); a failed or "failed"-outcome
   marketplace add, a marketplace named `bulletproof` that is not the seed (from GitHub, another
@@ -82,7 +83,9 @@ source must start with `./` inside the marketplace root, which is why the plugin
   `test_plugin_install_offline` (no network interface but loopback, no sign-in: exit 0 for the
   add and every install, and again on a second run), `test_six_plugins_installed` (exactly the
   lock's plugins, seven since 2026-11-29 though the test keeps its name,
-  user scope, lock versions, enabled, no load error, loading from the seed) and
+  user scope, lock versions, enabled, no load error, loading from the seed),
+  `test_plugins_recorded_at_another_version_are_updated` (since 2026-12-30: what a suite upgrade
+  finds) and
   `test_plugin_tamper_and_reinstall_experiment` (S0 claim 5, NOT DOCUMENTED: reports, as a pytest
   warning, where the plugin loads from, whether bp could change it, and if so whether a
   reinstall or update restored it; fails only on a broken invariant).
@@ -1558,9 +1561,19 @@ Nothing printed is a credential, and no file under /secrets was read. The answer
 `tests/unit/fixtures/claude-2.1.317/`, byte for byte (each list fixture's seed path as
 printed).
 
-`bp-claude-plugins` now reads the whole of stdout as one JSON document. For add and install
-it must be that command's "ok" object, and for an install the pluginId asked for. For the
-lists it must be an array of objects. Anything else is exit 1: "printed an answer of an
+Added 2026-12-30, measured the same way with the seeds of suite 1.0.8 and of a later build on
+one `/data/claude`: when another version is recorded and its cached copy is there, as after an
+upgrade, `plugin install` answers outcome ok and keeps the record (`version` old, `folderVersion` the seed's), so `bp-claude-plugins` refused
+every upgrade that moved a plugin. `claude plugin update <name>@bulletproof --scope user --json`
+exits 0 with one line (`update.stdout`: `"command":"update"`, `updateOutcome`, `oldVersion`,
+`newVersion`) and records the seed's version, also when that is the older one; at the same
+version its `updateOutcome` is `up_to_date`. It leaves a disabled plugin disabled; `plugin
+install` enables it again. `bp-claude-plugins` now updates each plugin whose recorded version is
+not the seed's, then lists again.
+
+`bp-claude-plugins` now reads the whole of stdout as one JSON document. For add, install and
+update it must be that command's "ok" object, and for an install or update the pluginId asked
+for. For the lists it must be an array of objects. Anything else is exit 1: "printed an answer of an
 unknown shape" or "printed no JSON list". The container module's own two readers of
 `plugin list --json` (`test_six_plugins_installed` and the tamper experiment) also took the
 last line. They now take the whole stdout. The experiment's `claude()` keeps 2000

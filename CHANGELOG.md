@@ -18,6 +18,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Fixed
 
+- **The Terminal is healthy again after an upgrade that brings newer plugins.** Claude Code kept the old plugin versions on record, so the Terminal's light reported that the plugins were not installed. The start now updates that record, without a network.
 - **The Overview's lights for Memory and Economics tell the truth when a service behind them has a problem.** Memory's light stayed green while its dashboard still answered. Economics' light stayed green, or grey, while new token use was not being recorded.
 - **The Docs page follows the dashboard's light and dark switch.** The documents stayed white in the dark theme. This needs Docs Portal 0.2.12.
 - **Memory's and Compliance's own pages follow the switch too.** Memory's pages were always light, and Compliance's followed only the system's setting. Without a choice in the dashboard, both follow the system. This needs memory 3.6.0 and compliance 0.5.0.
