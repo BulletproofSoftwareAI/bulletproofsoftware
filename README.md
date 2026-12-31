@@ -1,13 +1,26 @@
 # bulletproofsoftware
 
-> **This page describes release 1.1.0.** [Releases](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) has every published version and its notes; the first, v1.0.0, was published on 2026-11-28. The stack's own five images on ghcr.io are public and signed with cosign (each release carries `cosign.pub`), and [docs/install.md](docs/install.md) installs a release with no registry sign-in. From this checkout, `docker compose --env-file dev.env build` and then `docker compose --env-file dev.env up -d` build and start the whole stack (Development, below).
+> **This page describes release 1.2.0.** [Releases](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) has every published version and its notes; the first, v1.0.0, was published on 2026-11-28. The stack's own five images on ghcr.io are public and signed with cosign (each release carries `cosign.pub`), and [docs/install.md](docs/install.md) installs a release with no registry sign-in. From this checkout, `docker compose --env-file dev.env build` and then `docker compose --env-file dev.env up -d` build and start the whole stack (Development, below).
 
-![bulletproofsoftware — overview](docs/media/infographic.png)
+![bulletproofsoftware 1.1.0: the way from your browser through the front door to the dashboard, the services and the stores, and what each dashboard page is for](docs/media/infographic.png)
 
-> 📺 **Media:** a generated slide deck, explainer video, and briefing document live in
-> [`media/`](media/).
+> 📺 **Media:** a slide deck and a briefing document for release 1.1.0 live in [`media/`](media/). The explainer video there was made for an earlier release and shows the older dashboard.
 
 `bulletproofsoftware` installs the whole Bulletproof Software toolset from one `compose.yaml`. That covers the memory, compliance, governance, event-router, metrics, a2a-gateway, authz-broker (agent authorization), runtime-security and docs services, plus Claude Code with the Bulletproof plugins. The services run as a private Docker Compose stack whose containers are named `bulletproofsoftware-*`, and only the front door is published, on `127.0.0.1:8080`. A three-input setup page takes a user from `docker compose up -d` to using everything. Code Hardener runs as its own stack beside this one: `sh codehardener-setup.sh`, from the release, installs it and connects it (`sh bulletproof-install.sh --add codehardener` runs it for you, and runs it again when the dashboard no longer sees Code Hardener), so the terminal's conductor and the Code hardener page use it (docs/install.md, section 4). The design is in [docs/design.md](docs/design.md) and the build plan in [docs/plan.md](docs/plan.md). `components.lock` pins the exact release and commit of every component that goes into the images.
+
+## What it looks like
+
+Release 1.1.0 with test data. The Overview has one row for each tool: what it is for, its light and one figure.
+
+![The Overview page: one row each for Conductor, Memory, Documentation, Approvals, Compliance, Agent authorization, AgentXDR, Code hardener, Economics and the stack](docs/media/dashboard-overview.png)
+
+The Project page follows the current conductor run: its milestones, tasks and gates, and what waits for you.
+
+![The Project page of a sample project: milestones, gates, percent complete and what waits for the admin](docs/media/dashboard-project.png)
+
+Approvals holds the actions an agent may not take alone.
+
+![The Approvals page: an agent wants to send an email, with the buttons Approve and Deny](docs/media/dashboard-approvals.png)
 
 ## What works today
 
