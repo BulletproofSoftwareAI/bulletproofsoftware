@@ -1,0 +1,1 @@
+{"command":"update","outcome":"ok","plugin":"conductor-kernel@bulletproof","pluginId":"conductor-kernel@bulletproof","scope":"user","message":"Plugin \"conductor-kernel\" updated from 0.6.1 to 0.7.1 for scope user. Restart to apply changes.","updateOutcome":"updated","oldVersion":"0.6.1","newVersion":"0.7.1"}
