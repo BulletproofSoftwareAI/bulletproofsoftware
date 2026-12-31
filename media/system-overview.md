@@ -6,7 +6,7 @@ This briefing describes suite release **1.1.0**. It is the source text for the i
 
 `bulletproofsoftware` installs the Bulletproof Software toolset from one `compose.yaml`: memory, compliance, governance, agent authorization, runtime security, documents, metrics, token economics, and a browser terminal with Claude Code and the Bulletproof plugins.
 
-- One address: `http://localhost:8080`. Only the front door is published, on `127.0.0.1`. `BP_FRONT_PORT` moves it.
+- One address: `http://localhost:8080`. By default only the front door is published, on `127.0.0.1`. `BP_FRONT_PORT` moves it.
 - One admin, who signs in with a password of at least 12 characters and a code from an authenticator app.
 - Five images of its own on ghcr.io, public and signed with cosign. No registry sign-in is needed.
 - `components.lock` pins the exact release and commit of every component inside the images.
@@ -48,7 +48,7 @@ On the Overview, a tool's light says whether it needs you: running and nothing n
 On the Services page, every service has a light with a word next to it, so color is never the only signal:
 
 - **Healthy**: the service answers its check.
-- **Degraded**: it answers, and something it needs is missing. One line says what to do.
+- **Degraded**: it answers, and something it needs is missing. One line says what to do. Your own Ollama also shows Degraded, never Down, when it does not answer.
 - **Down**: it is installed and does not answer.
 - **Not installed**: you left this tool out. It does not count as a fault.
 
@@ -64,7 +64,7 @@ On the Services page, every service has a light with a word next to it, so color
 ## Who decides
 
 - When the governance plugin asks for approval before an outward-facing action, such as an email or a published page, the request appears on the Approvals page. You approve or deny it. A request nobody answers is denied when it expires.
-- Every call through a2a-gateway waits for a signed decision from authz-broker. The broker's console in the dashboard is read-only; changes are made with a command in its container.
+- Every agent invocation and page read through a2a-gateway needs a signed decision from authz-broker. No agent is registered in this release. The broker's console in the dashboard is read-only; changes are made with a command in its container.
 - validation-gate checks Claude's claims that work is done. Its judge is a model from your own Ollama, or Claude Code on your own login.
 
 ## Token use
@@ -95,7 +95,7 @@ Only the tools you want, from a checklist:
 sh bulletproof-install.sh
 ```
 
-Scripts can use `--tools a,b,c` or `--profile recommended|all`. `--add` and `--remove` change an install later. Three entries are off by default: the guard rules of bulletproof-core for Codex, LangGraph and the OpenAI Agents SDK.
+Scripts can use `--tools a,b,c` or `--profile recommended|all`. `--add` and `--remove` change an install later. The checklist starts with the recommended set ticked. Three entries are also left out of `--profile all`: the guard rules of bulletproof-core for Codex, LangGraph and the OpenAI Agents SDK.
 
 Then open `http://localhost:8080`. Setup is one form in two steps:
 
