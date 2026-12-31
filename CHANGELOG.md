@@ -13,7 +13,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **docs-portal 0.2.12.** Its pages have a dark theme and follow the system's light or dark setting. Print and PDF stay light. The libraries it is built on are newer.
 - **memory 3.6.0.** Memories that are held back, retired or deleted no longer turn up in answers, and a delete says so when it could not read everything. Its dashboard has a dark theme. Your memories are kept as they are.
 - **compliance 0.5.0.** `bpc controls --framework` prints the whole text of each requirement that is not met, and `bpc laws --check` reads only regular files of the project. Its pages accept a light or dark choice.
-- The tool picker installs memory 3.6.0. The Terminal's Claude Code has the Compliance plugin 0.5.0.
+- The tool picker takes memory's files from release 3.6.0. The compose file in them still names the 3.5.1 images, so a memory installed on its own runs 3.5.1; the suite's own memory is 3.6.0. The Terminal's Claude Code has the Compliance plugin 0.5.0.
 - **The front door is built with fixed versions of its OpenTelemetry libraries.** The suite does not use the parts that had the reported weaknesses.
 
 ### Fixed

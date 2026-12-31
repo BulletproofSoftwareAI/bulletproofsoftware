@@ -327,8 +327,8 @@ containers = ["workspace"]
 # 2026-12-30: v3.6.0. The dashboard has a dark theme: it follows the system's setting, and data-theme on <html>,
 # which the home app sets on the page in its frame, wins. Small faults in answers and pages are corrected; the
 # workflow files changed too, and the stack does not run them. No database step, no new setting; package.json and
-# package-lock.json change only the version, and no Python requirement changed. main is at the tag commit
-# (git ls-remote).
+# package-lock.json change only the version, and no Python requirement changed. main is 2 commits past
+# the tag: its compose file names the 3.6.0 images, and a text about the suite.
 # 2026-12-30: v3.5.1. From v3.4.2: 3.5.0 (private memories on the person's own computer and a team server that
 # takes shared ones only, both off unless BPM_SHARED_ONLY or BPM_TEAM_SERVER_URL is set; the stack sets neither)
 # and 3.5.1 (moves, merges and deletes use the memory as it is now; held, retired and deleted memories stay out

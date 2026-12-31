@@ -26,7 +26,7 @@ pin.
 | a2a-gateway | bulletproof-a2a-gateway | `v1.4.1` | `58fa32d` | python-services | at the pin (2026-12-21) |
 | agent-economics | bulletproof-agent-economics | `v1.2.0` | `95a1157` | node-services | 2 commits ahead (2026-12-30) |
 | authz-broker | bulletproof-authz-broker | `v0.5.0` | `5ef4282` | python-services | at the pin (2026-12-20) |
-| compliance | bulletproof-compliance | `v0.5.0` | `5fa8eb4` | python-services, workspace | 1 commit ahead (2026-12-30) |
+| compliance | bulletproof-compliance | `v0.5.0` | `5fa8eb4` | python-services, workspace | 2 commits ahead (2026-12-30) |
 | conductor-dev | bulletproof-conductor-dev | `conductor-dev--v1.13.0` | `45104c2` | workspace | at the pin (2026-12-29) |
 | conductor-kernel | bulletproof-conductor-kernel | `conductor-kernel--v0.7.1` | `0373c29` | workspace | at the pin (2026-12-29) |
 | context-guard | bulletproof-context-guard | `context-guard--v3.10.1` | `c736935` | workspace | at the pin (2026-12-27) |
@@ -35,7 +35,7 @@ pin.
 | governance | bulletproof-governance-plugin | `governance--v0.8.0` | `2b7c623` | workspace | at the pin (2026-12-29) |
 | markdown-for-agents | bulletproof-markdown-for-agents | `v1.2.1` | `384e4ab` | browser (its own release image) | at the pin (2026-12-21) |
 | marketplace | bulletproof-marketplace | no tag; `main` | `a7c60df` | workspace | at the pin (2026-12-30) |
-| memory | bulletproof-memory | `v3.6.0` | `20ed160` | workspace, node-services, python-services | at the pin (2026-12-30) |
+| memory | bulletproof-memory | `v3.6.0` | `20ed160` | workspace, node-services, python-services | 2 commits ahead (2026-12-30) |
 | metrics-engine | bulletproof-metrics-engine | `v1.4.0` | `d3d963a` | python-services | 4 commits ahead (2026-12-30) |
 | orchestrator | bulletproof-orchestrator | `bulletproof-orchestrator--v0.3.0` | `b5556ed` | workspace | at the pin |
 | process-knowledge-mcp | bulletproof-process-knowledge-mcp | `v1.0.7` | `0baeea1` | workspace | 2 commits ahead |
