@@ -1,6 +1,6 @@
 # Security
 
-This file is kept current with `main` (release 1.2.0); entries that say "release one" were written for the 1.0 line, whose first release, v1.0.0, was published on 2026-11-28. It records what the stack's sign-in and setup do not protect against, so that nobody has to find it by reading the code. The design is in [docs/design.md](docs/design.md); the test rules of Milestone 3 are in [docs/m3-test-rules.md](docs/m3-test-rules.md).
+This file is kept current with `main` (release 1.3.0); entries that say "release one" were written for the 1.0 line, whose first release, v1.0.0, was published on 2026-11-28. It records what the stack's sign-in and setup do not protect against, so that nobody has to find it by reading the code. The design is in [docs/design.md](docs/design.md); the test rules of Milestone 3 are in [docs/m3-test-rules.md](docs/m3-test-rules.md).
 
 ## Known limitations (Milestone 3)
 

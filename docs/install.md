@@ -291,7 +291,7 @@ Every later `up` has to run with the same variables: the upgrade's `--profile up
 docker compose --env-file images.lock logs memory-mcp | grep 'memory access'
 ```
 
-**Upgrading from 1.2.0 or older:** until then the Terminal could delete memories. From the next version on it needs `BP_MEMORY_ACCESS=admin`. Set it before the upgrade's `up` to keep it. If you use the past sessions (`compose.sessions.yaml`), searching or listing them in all projects at once needs `BP_MEMORY_ACCESS=admin` as well, which also allows deleting memories; without it, name the project. Your stored memories are not changed either way.
+**Upgrading from 1.2.0 or older:** until then the Terminal could delete memories. From 1.3.0 on it needs `BP_MEMORY_ACCESS=admin`. Set it before the upgrade's `up` to keep it. If you use the past sessions (`compose.sessions.yaml`), searching or listing them in all projects at once needs `BP_MEMORY_ACCESS=admin` as well, which also allows deleting memories; without it, name the project. Your stored memories are not changed either way.
 
 ## Ollama
 

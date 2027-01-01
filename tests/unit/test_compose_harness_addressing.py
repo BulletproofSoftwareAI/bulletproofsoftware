@@ -548,3 +548,28 @@ def test_a_measurement_stack_keeps_dockers_own_addressing(fake):
     st.up()
     assert docker.verbs() == ["up"] and docker.overrides == [{}]
     assert not any("addressing" in c for c in st.base_cmd())
+
+
+# --- a stack that runs emulated (release.sh's smoke test on the other architecture) ---------
+
+
+def test_an_emulated_stack_gets_longer_health_limits_and_keeps_every_check():
+    config = {"services": {"a": {"healthcheck": {"test": ["CMD", "true"], "timeout": "5s"}},
+                           "off": {"healthcheck": {"disable": True}},
+                           "none": {}}}
+    assert ch.emulation_override(config) == {
+        "services": {"a": {"healthcheck": {"timeout": "30s", "start_period": "300s"}}}}
+
+
+@pytest.mark.parametrize("platform", [None, "linux/arm64"])
+def test_only_an_emulated_stack_gets_them(monkeypatch, platform):
+    env = {"PATH": "/usr/bin"} | ({"DOCKER_DEFAULT_PLATFORM": platform} if platform else {})
+    stack = ch.Stack(project(7), env=env)
+    config = {"networks": {"edge": {}},
+              "services": {"a": {"healthcheck": {"test": ["CMD", "true"]}}}}
+    monkeypatch.setattr(stack, "_declared_config", lambda: config)
+    monkeypatch.setattr(stack, "_docker_networks", lambda: ([], {}))
+    written = json.loads(stack.address().read_text())
+    assert ("services" in written) is bool(platform)
+    assert "edge" in written["networks"]
+    assert stack.patience(90) == (360 if platform else 90)

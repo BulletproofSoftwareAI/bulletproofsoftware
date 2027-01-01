@@ -3,7 +3,7 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
-## Next version
+## 1.3.0 - 2027-01-01
 
 ### Added
 
