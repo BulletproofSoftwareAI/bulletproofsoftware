@@ -310,8 +310,10 @@ def sessions(root: str) -> list[dict]:
             for n, entry in enumerate(entries):
                 if n >= 20_000:
                     break
-                if entry.is_dir(follow_symlinks=False):
-                    found.append((entry.stat(follow_symlinks=False).st_mtime, entry.name))
+                # One that is removed meanwhile is left out, and the others stay.
+                with contextlib.suppress(FileNotFoundError):
+                    if entry.is_dir(follow_symlinks=False):
+                        found.append((entry.stat(follow_symlinks=False).st_mtime, entry.name))
     except FileNotFoundError:
         return []
     log = lines(f"{root}/compaction.log", rotated=False)[0]
@@ -505,6 +507,7 @@ def gates(now: float, root: str = GOVERNANCE, requests: str = ASKED) -> dict:
             "whole": since is None or since <= now - DAY_S,
             "day": [{"gate": gate or None, "allowed": n[0], "refused": n[1]}
                     for gate, n in ranked],
+            "gates_left_out": len(counts) - len(ranked),
             "allowed": newest([r for r in rows if r[1]["allowed"]], SHOWN_ALLOWED),
             "refused": newest([r for r in rows if not r[1]["allowed"]], SHOWN_EVENTS)}
 

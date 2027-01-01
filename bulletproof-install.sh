@@ -2255,7 +2255,12 @@ install_tools() {
             return 0
         fi
         [ "${ADOPTED:-0}" = 0 ] || it_bundled="${it_bundled:- dashboard}"
-        confirm "Count$it_bundled as installed (the dashboard restarts to show it)?"
+        # connect_alerts, below, restarts AgentXDR unless the dashboard holds its token.
+        it_alr=
+        if alerts_joined && ! tool_stopped dashboard && [ "$(alerts_held)" != held ]; then
+            it_alr="; AgentXDR may restart too, to give the dashboard its alerts"
+        fi
+        confirm "Count$it_bundled as installed (the dashboard restarts to show it$it_alr)?"
         save_adopted
         for it_id in $it_bundled; do
             [ "$it_id" = dashboard ] || pick_add "$it_id"

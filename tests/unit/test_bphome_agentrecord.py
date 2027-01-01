@@ -48,6 +48,7 @@ def record(**change) -> dict:
         "compactions": [{"at": iso(NOW - 4000), "id": "ab12cd34", "kind": "auto", "model": "Opus",
                          "window": "167K", "left": 2, "saved": False}]},
         "gates": {"audit": "read", "installs": "read", "whole": True,
+                  "gates_left_out": 0,
                   "day": [{"gate": "pre_tool_check", "allowed": 1210, "refused": 2},
                           {"gate": "install_gate", "allowed": 4, "refused": 1}],
                   "allowed": [verdict(30, tool="Read", allowed=True, action="allow",
@@ -272,6 +273,22 @@ def test_a_part_that_is_missing_is_said_beside_what_is_there(tmp_path):
     doc["gates"].update(audit="unreadable", installs="read")
     _, gates = views(tmp_path, doc)
     assert [t["value"] for t in gates["tiles"][:2]] == ["Not measured"] * 2
+
+
+@pytest.mark.parametrize("change,line", [
+    ({"gates_left_out": 2}, "Left out of the totals and of the list by gate: 2 gates with the "
+                            "fewest verdicts."),
+    ({"gates_left_out": 1}, "Left out of the totals and of the list by gate: 1 gate with the "
+                            "fewest verdicts."),
+    ({"installs": "unreadable"}, "The install gate's log could not be read: its verdicts are "
+                                 "missing."),
+])
+def test_a_total_that_leaves_something_out_says_at_least(site, dirs, change, line):  # noqa: F811
+    doc = record()
+    doc["gates"].update(change)
+    put(dirs[0], doc)
+    day = panel(site[0].get("/gates").text, "gates-day")
+    assert "Refused At least 3 In the last 24 hours Allowed At least 1,214" in day and line in day
 
 
 def test_a_session_that_was_last_seen_long_ago_is_not_at_work(tmp_path):

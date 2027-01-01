@@ -308,7 +308,9 @@ def gates_view(record: dict, now: float, when, secrets=()) -> dict:
     refused = _all(_rows(part, "refused"), _verdict, now, secrets)
     allowed = _all(_rows(part, "allowed"), _verdict, now, secrets)
     counted = states[0] == "read"
-    least = "" if part.get("whole") is True else "at least "
+    left_out = _figure(part.get("gates_left_out"))
+    least = ("" if part.get("whole") is True and left_out == 0 and "unreadable" not in states
+             else "at least ")
 
     def total(name: str) -> str:
         return f"{least}{sum(row[name] for row in day):,}".capitalize() if counted else MISSING
@@ -318,6 +320,9 @@ def gates_view(record: dict, now: float, when, secrets=()) -> dict:
                     "listed."),
         (states[1], "The install gate's log could not be read: its verdicts are missing."))
         if state == "unreadable"]
+    if left_out:
+        missing.append(f"Left out of the totals and of the list by gate: {_s(left_out, 'gate')} "
+                       "with the fewest verdicts.")
     return {"state": "live", "word": "Live", "checked": when(record["written"]), "day": day,
             "refused": refused, "allowed": allowed, "missing": missing,
             "tiles": [

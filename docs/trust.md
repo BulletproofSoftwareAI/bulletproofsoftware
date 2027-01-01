@@ -146,8 +146,8 @@ mounts read-only. No service, port, token, mount or right was added for it.
 - **What it holds:** for the newest 12 sessions a hashed id, the project folder's name under
   `/work`, the model, how full the context is, how far it is from compaction, the warning level
   and when a state was saved; the newest warnings and compactions; the gates' verdicts of the last
-  24 hours as counts; and the newest 40 refusals and 20 verdicts that allowed, each with the gate,
-  the tool or package, the time, a reason, and whether a person was asked (from the web approver's
+  24 hours as counts, for at most 12 gates, and how many gates were left out; and the newest 40
+  refusals and 20 verdicts that allowed, each with the gate, the tool or package, the time, a reason, and whether a person was asked (from the web approver's
   log beside the requests).
 - **What it leaves out:** a tool's input, a prompt, what a session saved, a session's real id and
   the approval gate's reason, which can quote what was to be sent. The other gates' reasons can

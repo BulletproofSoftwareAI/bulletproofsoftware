@@ -6,6 +6,7 @@ home app's side of the file is tests/unit/test_bphome_agentrecord.py.
 
 from __future__ import annotations
 
+import contextlib
 import importlib.machinery
 import importlib.util
 import json
@@ -180,6 +181,31 @@ def test_the_newest_sessions_are_kept_and_links_are_not_followed(ar, tmp_path):
     assert got[0]["left"] is None and got[1]["left"] == 38
 
 
+def test_a_session_folder_that_vanishes_meanwhile_leaves_the_others(ar, tmp_path, monkeypatch):
+    for n in range(3):
+        session(tmp_path, f"s{n}", at=NOW - n * 60)
+    scandir = os.scandir
+
+    class Vanished:
+        name = "s1"
+
+        def is_dir(self, **_):
+            return True
+
+        def stat(self, **_):
+            raise FileNotFoundError(self.name)
+
+    @contextlib.contextmanager
+    def scan(path):
+        with scandir(path) as entries:
+            yield [Vanished() if e.name == "s1" else e for e in entries]
+
+    monkeypatch.setattr(ar.os, "scandir", scan)
+    got = ar.context(str(tmp_path))
+    assert got["state"] == "read"
+    assert [s["at"] for s in got["sessions"]] == [iso(NOW), iso(NOW - 120)]
+
+
 def test_warnings_and_compactions_are_read_and_a_compaction_is_listed_once(ar, tmp_path):
     at = NOW - 600
     (tmp_path / "warnings.log.1").write_text(
@@ -279,6 +305,15 @@ def test_the_day_is_the_last_24_hours_and_says_when_it_is_not_whole(ar, tmp_path
     ar.ROWS = 10
     assert ar.gates(NOW, str(tmp_path))["day"][0]["allowed"] == 10
     assert len(doc["allowed"]) == ar.SHOWN_ALLOWED
+
+
+def test_the_gates_that_are_left_out_are_counted(ar, tmp_path):
+    rows = [(60, "decision", "Bash", "deny", {"hook": f"gate{n}"}) for n in range(ar.MAX_GATES)]
+    store(tmp_path / "all", rows)
+    assert ar.gates(NOW, str(tmp_path / "all"))["gates_left_out"] == 0
+    store(tmp_path / "more", rows + [(60, "decision", "Bash", "deny", {"hook": h}) for h in "xy"])
+    doc = ar.gates(NOW, str(tmp_path / "more"))
+    assert len(doc["day"]) == ar.MAX_GATES and doc["gates_left_out"] == 2
 
 
 def test_a_store_that_is_missing_broken_or_too_slow_is_said(ar, tmp_path):

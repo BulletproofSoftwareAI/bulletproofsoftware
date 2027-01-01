@@ -1338,10 +1338,10 @@ def test_the_json_reader_takes_the_escapes_a_cli_may_print(world):
 # --- the checklist, on a real pseudo-terminal -----------------------------------------------
 
 class Tty:
-    def __init__(self, world: World, **extra):
+    def __init__(self, world: World, *args: str, **extra):
         master, slave = pty.openpty()
         self.master = master
-        self.proc = subprocess.Popen([SHELL, str(SCRIPT)], stdin=slave, stdout=slave, stderr=slave,
+        self.proc = subprocess.Popen([SHELL, str(SCRIPT), *args], stdin=slave, stdout=slave, stderr=slave,
                                      env=world.env(TERM="dumb", **extra), close_fds=True)
         os.close(slave)
         self.out = ""
@@ -2027,6 +2027,26 @@ def test_a_rerun_connects_the_alerts_only_without_a_token(world, args):
     assert alerts_calls(world) == three_steps(world)
     assert held(world).read_text() == ALERTS_VALUE + "\n"
     assert_unseen(world, proc)
+
+
+def test_counting_a_tool_in_says_when_agentxdr_may_restart_too(world):
+    ok(world.run("--tools", "dashboard,agentxdr", "--yes"))
+
+    def asked(answer: str) -> str:
+        world.log.write_text("")
+        tty = Tty(world, "--add", "event-router")
+        screen = tty.until("[Y/n] ")
+        tty.send(answer)
+        assert tty.finish() == 0, tty.out
+        return screen
+
+    # The dashboard holds the token: AgentXDR stays as it is.
+    assert "(the dashboard restarts to show it)?" in asked("n")
+    held(world).unlink()
+    told = "(the dashboard restarts to show it; AgentXDR may restart too, to give the dashboard its alerts)?"
+    assert told in asked("n") and alerts_calls(world) == []
+    assert told in asked("y")
+    assert alerts_calls(world)[-1].endswith(ALERTS_RESTART) and held(world).exists()
 
 
 def test_without_both_or_not_joined_no_token_is_made(world, tmp_path):
