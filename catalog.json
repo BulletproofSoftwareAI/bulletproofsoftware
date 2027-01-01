@@ -83,9 +83,9 @@
       "description": "Tiered agent memory over MCP, with its own dashboard",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-memory",
-      "ref": "v3.6.0",
-      "commit": "20ed1602e7fff16470af59bb7f6be33fd474ef39",
-      "version": "3.6.0",
+      "ref": "v4.0.0",
+      "commit": "839f5a444b3b83b441179c8305ad6cb96ad1f11a",
+      "version": "4.0.0",
       "install": {
         "command": "bash install.sh",
         "cwd": "{dir}",

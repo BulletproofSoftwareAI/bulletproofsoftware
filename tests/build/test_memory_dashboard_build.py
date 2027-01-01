@@ -41,21 +41,21 @@ DOCKERFILE = REPO / "images" / "python-services" / "Dockerfile"
 STAGED = REPO / ".build" / "components" / "memory"
 STAGED_REQS = STAGED / "packages" / "dashboard" / "app" / "requirements.txt"
 
-# packages/dashboard/app/requirements.txt of memory v3.1.0: eight
-# version-only pins.
-COMPONENT_PINS = {
-    "fastapi": "0.166.0", "uvicorn": "0.56.0", "httpx": "0.29.0", "jinja2": "3.1.6",
-    "pyyaml": "6.0.4", "asyncpg": "0.32.0", "python-multipart": "0.0.34", "itsdangerous": "2.2.0",
+# packages/dashboard/app/requirements.txt of memory v4.0.0: version-only pins, the dashboard's
+# own eight packages first.
+DIRECT_PINS = {
+    "fastapi": "0.168.3", "uvicorn": "0.58.0", "httpx": "0.29.0", "jinja2": "3.1.6",
+    "pyyaml": "6.0.5", "asyncpg": "0.32.0", "python-multipart": "0.0.37", "itsdangerous": "2.2.0",
 }
-# Their dependencies on CPython 3.14, at the versions the stack already locks elsewhere
-# (event-router, a2a-gateway, bphome), so one version of each runs in the stack.
+# What those bring along on CPython 3.14: since v4.0.0 the file pins these too.
 DEPENDENCIES = {
-    "annotated-doc": "0.0.5", "annotated-types": "0.8.0", "anyio": "4.15.1",
-    "certifi": "2026.10.23", "click": "8.5.0", "h11": "0.16.0", "httpcore": "1.0.9",
-    "idna": "3.20", "markupsafe": "3.0.4", "opentelemetry-api": "1.45.2", "pydantic": "2.14.1",
-    "pydantic-core": "2.50.1", "starlette": "1.10.0", "typing-extensions": "4.16.0",
-    "typing-inspection": "0.4.4",
+    "annotated-doc": "0.0.7", "annotated-types": "0.8.0", "anyio": "4.16.0",
+    "certifi": "2026.11.20", "click": "8.5.1", "h11": "0.16.0", "httpcore": "1.0.9",
+    "idna": "3.22", "markupsafe": "3.0.4", "opentelemetry-api": "1.46.2", "pydantic": "2.14.4",
+    "pydantic-core": "2.50.5", "starlette": "1.11.0", "typing-extensions": "4.16.0",
+    "typing-inspection": "0.4.5",
 }
+COMPONENT_PINS = {**DIRECT_PINS, **DEPENDENCIES}
 
 
 def lock_commit() -> str:
@@ -90,7 +90,7 @@ def test_every_locked_package_is_pinned_by_version_and_sha256():
                         text, re.M)
     pins = ccp.locked_pins(REQS)
     assert len(blocks) == len(pins) == 23
-    assert {name: ver for name, ver, _ in blocks} == pins == {**COMPONENT_PINS, **DEPENDENCIES}
+    assert {name: ver for name, ver, _ in blocks} == pins == COMPONENT_PINS
     for name in pins:
         assert re.search(rf"^# {name}: aarch64 \S+\.whl; x86_64 \S+\.whl$", text, re.M), name
 
@@ -115,17 +115,17 @@ def test_the_component_s_own_pins_are_in_the_lock():
 def test_the_committed_wheel_record_proves_the_cooldown():
     record = json.loads(RECORD.read_text())
     assert (record["schema"], record["python"], record["cutoff"], record["locked_on"]) == (
-        "bp-wheel-record/1", "3.14", "2026-12-09", "2026-12-23")
+        "bp-wheel-record/1", "3.14", "2026-12-18", "2027-01-01")
     assert lp.verify_record(REQS, RECORD) == []
-    assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS) | set(DEPENDENCIES)
+    assert {w["name"] for w in record["wheels"]} == set(COMPONENT_PINS)
     hashes = re.findall(r"--hash=sha256:([0-9a-f]{64})", REQS.read_text())
     assert sorted(w["sha256"] for w in record["wheels"]) == sorted(hashes)
-    assert max(w["uploaded"] for w in record["wheels"])[:10] <= "2026-12-09"
+    assert max(w["uploaded"] for w in record["wheels"])[:10] <= "2026-12-18"
 
 
 def test_the_record_check_refuses_a_wheel_younger_than_the_cutoff(tmp_path):
     record = json.loads(RECORD.read_text())
-    next(w for w in record["wheels"] if w["name"] == "asyncpg")["uploaded"] = "2026-12-10T00:00:01Z"
+    next(w for w in record["wheels"] if w["name"] == "asyncpg")["uploaded"] = "2026-12-19T00:00:01Z"
     young = tmp_path / "wheels.json"
     young.write_text(json.dumps(record))
     problems = lp.verify_record(REQS, young)

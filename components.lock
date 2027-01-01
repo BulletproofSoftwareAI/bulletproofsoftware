@@ -326,6 +326,13 @@ commit = "a7c60df3a52f91ae3b149d7bec94b14a9674f46b"
 containers = ["workspace"]
 
 [components.memory]
+# 2027-01-01: v4.0.0. Breaking: a stdio session with no access policy file and no BPM_ACCESS_DEFAULT may read and
+# write only (before: everything). Both launchers name it themselves: memory-mcp-serve from BP_MEMORY_ACCESS
+# (`agent` or `admin`), memory-serve always `agent`. The bridge's operator key, the dashboard and the store setup
+# are not affected. An `agent` session without a project stores in `no-project`. No database step. npm: the MCP
+# SDK 1.32.3 and development packages. Dashboard: fastapi 0.168.3, uvicorn 0.58.0, pyyaml 6.0.5 and
+# python-multipart 0.0.37, and its requirements.txt now pins what these bring along. main e376ce1634c2 is
+# 1 commit past the tag: its compose file names the 4.0.0 images.
 # 2026-12-30: v3.6.0. The dashboard has a dark theme: it follows the system's setting, and data-theme on <html>,
 # which the home app sets on the page in its frame, wins. Small faults in answers and pages are corrected; the
 # workflow files changed too, and the stack does not run them. No database step, no new setting; package.json and
@@ -397,8 +404,8 @@ containers = ["workspace"]
 # 2026-11-23: refs/tags/v1.1.23^{} is this commit.
 # MCP server in workspace, governance HTTP in node-services, dashboard in python-services.
 repo = "BulletproofSoftwareAI/bulletproof-memory"
-tag = "v3.6.0"
-commit = "20ed1602e7fff16470af59bb7f6be33fd474ef39"
+tag = "v4.0.0"
+commit = "839f5a444b3b83b441179c8305ad6cb96ad1f11a"
 containers = ["workspace", "node-services", "python-services"]
 build = "build/components/memory.sh"
 

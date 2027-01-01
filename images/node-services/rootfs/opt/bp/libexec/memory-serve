@@ -52,7 +52,11 @@ reader runs with PATH alone. The constants:
   - REKOR_ENABLED=false: no Merkle root ever leaves the stack (owner ruling); proofs stay
     local, with the proof engine's database and key pair on the memory-data volume
     (PROOF_STATE_DIR=/data/memory; memory generates the Ed25519 key on first start);
-  - RERANK_ENABLED=false: the stack runs no rerank service.
+  - RERANK_ENABLED=false: the stack runs no rerank service;
+  - BPM_ACCESS_DEFAULT=agent: what a stdio session of this process could do, read and store.
+    There is none (stdin is /dev/null), and the bridge's caller is memory's operator by the
+    governance key, whatever this says. It is named here so that memory does not log that the
+    setting is missing and advise `admin`; the terminal's setting is memory-mcp's.
 
 Exit codes: 1 one of the first four secrets is not usable (the gateway restarts the service
 with backoff, and the health check reports red meanwhile); otherwise the server's own.
@@ -96,6 +100,7 @@ SERVER_ENV = {
     "OLLAMA_URL": "http://ollama-relay:8180",
     "OLLAMA_HOST": "http://ollama-relay:8180",
     "RERANK_ENABLED": "false",
+    "BPM_ACCESS_DEFAULT": "agent",
     "BPM_REQUIRED_VARS": "GOVERNANCE_API_KEY CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
                          "BPM_AUDIT_KEY CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
 }

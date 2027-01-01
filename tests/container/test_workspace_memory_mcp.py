@@ -147,10 +147,13 @@ def secret(stack, service: str, name: str) -> str:
 
 
 @pytest.fixture
-def ollama_stack(stack_factory):
+def ollama_stack(stack_factory, request):
     """A stack whose Ollama relay points at the stub Ollama on edge (test_memory's), so
-    memory can embed: memory_store and memory_recall need an embedding."""
+    memory can embed: memory_store and memory_recall need an embedding. Its parameter, when a
+    test gives one, is BP_MEMORY_ACCESS."""
     stack = stack_factory(start=False)
+    if getattr(request, "param", None):
+        stack.env["BP_MEMORY_ACCESS"] = request.param
     stub = f"{stack.project}-ollama-stub"
     stack.env["BP_OLLAMA_URL"] = f"http://{stub}:11434"
     stack.up()
@@ -231,6 +234,43 @@ def test_memory_store_and_recall_from_the_terminal_through_memory_mcp(ollama_sta
         assert secret(stack, SERVICE, name) not in log, f"memory-mcp's {name} is in its log"
     assert len([r for r in stub_requests(stack.stub)
                 if (r["method"], r["path"]) == ("POST", "/api/embeddings")]) >= 2
+
+
+@pytest.mark.parametrize("ollama_stack, mode, home", [(None, "agent", "no-project"),
+                                                      ("admin", "admin", "global")],
+                         indirect=["ollama_stack"], ids=["default", "admin"])
+def test_what_the_terminal_may_do_with_memories(ollama_stack, mode, home):
+    """BP_MEMORY_ACCESS at the real memory. Unset is `agent`: the terminal stores and recalls,
+    also without a project (in `no-project`), and memory refuses a delete and a store into
+    `global`, naming the suite's setting; the memory is still there. `admin`: both work, and a
+    memory without a project goes into `global`. memory itself never says that its setting is
+    missing: the launchers always give it one."""
+    stack = ollama_stack
+    assert f"memory-mcp-serve: memory access: {mode} " in stack.logs(SERVICE)
+    marker = uuid.uuid4().hex
+    fact = {"content": f"A fact without a project, with marker {marker}.", "type": "fact",
+            "sensitivity": "internal"}
+    other = {"content": f"The office opens at nine, says {uuid.uuid4().hex}.", "type": "fact",
+             "sensitivity": "internal", "project": "global"}
+    first = mcp_as_bp(stack, [["memory_store", fact], ["memory_store", other]])
+    stored = json.loads(tool_text(first["results"][0]))
+    assert stored["success"] is True and stored["project"] == home, stored
+    delete = ["memory_forget", {"mode": "delete", "memory_ids": [stored["id"]], "confirm": True}]
+    recall = ["memory_recall", {"query": f"fact without a project marker {marker}", "limit": 5}]
+    second = mcp_as_bp(stack, [recall, delete])
+    assert stored["id"] in tool_text(second["results"][0]), second["results"][0]
+    after = tool_text(mcp_as_bp(stack, [recall])["results"][0])
+    if mode == "agent":
+        for answer in (first["results"][1], second["results"][1]):
+            text = json.dumps(answer)
+            assert "AccessDenied" in text and "BP_MEMORY_ACCESS=admin" in text, text
+        assert stored["id"] in after, after[:2000]
+    else:
+        assert json.loads(tool_text(first["results"][1]))["project"] == "global"
+        tool_text(second["results"][1])
+        assert stored["id"] not in after, after[:2000]
+    for service in (SERVICE, "memory"):
+        assert "BPM_ACCESS_DEFAULT is not set" not in stack.logs(service), service
 
 
 def test_a_quiet_session_outlives_the_gateway_idle_limit(ollama_stack):

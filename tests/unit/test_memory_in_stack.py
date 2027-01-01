@@ -4,7 +4,7 @@ These are the standing checks of tests/unit/test_memory_waits_for_release.py, wh
 the task while it waited for memory's release and is retired now that M1 to M14 are built
 (docs/plan.md, Task 2.2). Its to-do list (the plan's pending pieces) went with it; what stays
 true after the wiring stays checked here:
-1. components.lock pins memory v3.6.0, a release carrying feat/stack-integration, so a bump
+1. components.lock pins memory v4.0.0, a release carrying feat/stack-integration, so a bump
    fails here and sends the builder back to what the containers read from that release;
 2. the three containers are in compose and nothing else of memory is: the rows in the
    secret tables, no Caddy route, one light each for the two long-running containers;
@@ -52,9 +52,10 @@ MEASUREMENTS = REPO_ROOT / "docs" / "measurements.md"
 # 2026-12-30 v3.5.1 (fixes; a shared-only team server and its client, off unless BPM_SHARED_ONLY or
 # BPM_TEAM_SERVER_URL is set, which the stack does not set; dev dependency tsx 4.23.16);
 # 2026-12-30 v3.6.0 (the dashboard's dark theme, which data-theme on <html> decides, and fixes; no
-# dependency changed).
-RELEASED_TAG = "v3.6.0"
-RELEASED_COMMIT = "20ed1602e7fff16470af59bb7f6be33fd474ef39"
+# dependency changed); 2027-01-01 v4.0.0 (a session with no BPM_ACCESS_DEFAULT reads and writes only;
+# the launchers set it; MCP SDK 1.32.3 and the dashboard's Python packages, all pinned now).
+RELEASED_TAG = "v4.0.0"
+RELEASED_COMMIT = "839f5a444b3b83b441179c8305ad6cb96ad1f11a"
 MEMORY_CONTAINERS = {"memory", "memory-setup", "memory-dashboard", "memory-mcp"}
 
 BUMP_MESSAGE = (
@@ -69,7 +70,7 @@ def memory_lock() -> dict:
 
 
 def test_memory_is_locked_to_the_stack_integration_release():
-    """M1, Task 3.4, W12: components.lock pins v3.6.0, which carries memory's feat/stack-integration."""
+    """M1, Task 3.4, W12: components.lock pins v4.0.0, which carries memory's feat/stack-integration."""
     lock = memory_lock()
     assert (lock["tag"], lock["commit"]) == (RELEASED_TAG, RELEASED_COMMIT), \
         BUMP_MESSAGE.format(tag=RELEASED_TAG, commit=RELEASED_COMMIT)

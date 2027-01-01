@@ -19,7 +19,7 @@ line 486; on 2026-12-25 at v3.1.1's: the same name, now at line 489;
 on 2026-12-26 at v3.3.1's: the same name, now at line 502; and on the same day at v3.4.0's:
 the same name, now at line 503; on 2026-12-27 at v3.4.2's: the same name at the same line;
 on 2026-12-30 at v3.5.1's: the same name, now at line 506; and on the same day at v3.6.0's:
-the same name at the same line.
+the same name at the same line; on 2027-01-01 at v4.0.0's: the same name at the same line.
 tests/unit/test_bphome_ollama.py pins each commit to the lock, so a lock bump fails until
 the name has been read again at the new commit.
 
@@ -44,7 +44,7 @@ __all__ = ["REQUIRED_MODELS", "missing"]
 REQUIRED_MODELS: tuple[tuple[str, str, str], ...] = (
     # memory's embedding model.
     ("memory", "nomic-embed-text",
-     "bulletproof-memory@20ed1602e7fff16470af59bb7f6be33fd474ef39:"
+     "bulletproof-memory@839f5a444b3b83b441179c8305ad6cb96ad1f11a:"
      "packages/mcp-server/src/index.ts:506 "
      "(EMBED_MODEL)"),
 )
