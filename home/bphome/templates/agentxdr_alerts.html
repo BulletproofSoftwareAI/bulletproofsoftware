@@ -1,0 +1,51 @@
+{# AgentXDR's alerts (agentxdr_alerts.alerts_view), or truthfully why none can be shown: "no
+   alerts" is said only when AgentXDR answered so. Every value from AgentXDR is untrusted text:
+   autoescaped; an alert's id is in a link only in an id's form. #}
+{% macro rows(items) %}
+<ul class="ledger">
+{% for a in items %}
+<li><span class="tag" data-kind="{{ a.kind }}"><span class="vh">Severity: </span>{{ a.severity }}</span><div><a href="/agentxdr?alert={{ a.id|urlencode }}">{{ a.title }}</a>{% if a.note %}<p class="cap">{{ a.note }}</p>{% endif %}<p class="cap">{% if a.agent %}Agent {{ a.agent }}{% else %}No agent named{% endif %}</p></div><span class="found">{{ a.at }}<br>{{ a.review }}</span></li>
+{% endfor %}
+</ul>
+{% endmacro %}
+{% if al.state == "live" and not al.none %}
+<section class="panel tiles three" data-panel="xdr-total" data-state="live" aria-label="Alerts in numbers">
+<div class="tile"><h2 class="lab">Not reviewed</h2><p class="val"{% if al.count %} data-waits{% endif %}>{{ al.waiting_said }}</p><p class="note">{% if al.count %}Review {{ "it" if al.count == 1 and not al.full else "them" }} in AgentXDR's console{% elif al.unreadable %}Of the alerts this page could read{% else %}Every alert read here has been reviewed{% endif %}</p></div>
+<div class="tile"><h2 class="lab">Of these, high severity</h2><p class="val">{{ al.high_said }}</p></div>
+<div class="tile"><h2 class="lab">Newest alert</h2><p class="val when">{{ al.newest or "Time not given" }}</p></div>
+<p class="asof">{% if al.full %}{{ al.limit }} or more alerts are not reviewed; this page reads the newest {{ al.limit }} of them. {% endif %}Checked: {{ al.checked }}</p>
+</section>
+{% endif %}
+<section class="panel" data-panel="xdr-alerts" data-state="{{ al.state }}" aria-labelledby="xdr-alerts-title">
+<header><h2 id="xdr-alerts-title">Alerts</h2>{% if al.state == "live" and al.waiting %}<span class="sub">Not reviewed, newest first</span>{% endif %}</header>
+{% if al.state == "live" %}
+{% if al.unreadable %}<p class="hint">{{ al.unreadable }} alert{{ "" if al.unreadable == 1 else "s" }} from AgentXDR could not be read by this page. AgentXDR's console has {{ "it" if al.unreadable == 1 else "them" }}.</p>{% endif %}
+{% if al.waiting %}
+{{ rows(al.waiting[:al.shown]) }}
+{% if al.waiting|length > al.shown %}<details class="more"><summary>Show {{ al.waiting|length - al.shown }} more</summary>
+{{ rows(al.waiting[al.shown:]) }}
+</details>{% endif %}
+{% elif al.none %}
+<p><b>No alerts.</b> AgentXDR answered and has raised none.</p>
+<p class="checked">Checked: {{ al.checked }}</p>
+{% elif al.reviewed %}
+<p>No alert waits for a review.</p>
+{% endif %}
+{% if al.reviewed %}<details class="more"><summary>Reviewed lately ({{ al.reviewed|length }}{% if al.latest_full %} among the newest {{ al.limit }} alerts; there may be older ones{% endif %})</summary>
+{{ rows(al.reviewed) }}
+</details>{% endif %}
+{% elif al.state == "checking" %}
+<div class="live" data-state="checking"><p><span class="word" data-state="checking">{{ al.word }}</span> <span class="reason">Asking AgentXDR for its alerts.</span></p></div>
+{% elif al.state == "unconnected" %}
+<div class="live" data-state="none"><p><span class="word" data-state="none">{{ al.word }}</span> {{ al.line }}</p></div>
+<h3>To connect it</h3>
+<ol class="steps">
+{% for where, command in connect %}
+<li>{{ where }}<pre>{{ command }}</pre></li>
+{% endfor %}
+</ol>
+<p>If a token was lost or pasted wrongly, do the three steps again. The old token stays valid in AgentXDR, for reading only, until its entry is taken out of AgentXDR's tokens file and AgentXDR restarts: docs/dashboard.md says how.</p>
+{% else %}
+<div class="live" data-state="red"><p><span class="word" data-state="{{ 'stale' if al.state == 'stale' else 'red' }}">{{ al.word }}</span> <span class="reason">{{ al.line }}</span></p><p class="last-good">Last good: {{ al.last_good }}</p><p class="fix">Fix: {{ al.fix }}</p></div>
+{% endif %}
+</section>

@@ -308,6 +308,7 @@ def test_shared_secret_copies_match(stack):
         # W12 (2026-11-23): bphome's copy of compliance's identity key, which signs
         # /auth/compliance's assertion (docs/trust.md).
         "compliance/identity-key bphome/compliance-identity-key same",
+        "compliance/summary-token bphome/compliance-summary-token same",
         # F3: memory-mcp's two store copies, and the terminal's copy of memory-mcp's token.
         "memory/pg-password memory-mcp/memory-pg-password same",
         "qdrant/api-key memory-mcp/qdrant-api-key same",
@@ -347,8 +348,10 @@ def test_shared_secret_copies_match(stack):
     assert dirs == ["bphome", "step-up"], listing.stdout
     # Task 2.5: the copy of metrics-engine's API token, for the System view's outcomes panel;
     # Task 2.2, M11: the copy of memory-dashboard's read token, for the Memory panel; Task
-    # 3.2: the home app's own session key; W12: the copy of compliance's identity key.
-    assert files == ["compliance-identity-key", "docs-portal-token", "memory-dashboard-read-token",
+    # 3.2: the home app's own session key; W12: the copies of compliance's identity key and
+    # read-only summary token.
+    assert files == ["compliance-identity-key", "compliance-summary-token", "docs-portal-token",
+                     "memory-dashboard-read-token",
                      "metrics-engine-api-token", "postgres-bp-health", "project-state-token",
                      "qdrant-token", "session-key", "valkey-health"], listing.stdout
     # Task 4.5: and bp's 7400, to read the governance hook's 0640 requests (no secret group).

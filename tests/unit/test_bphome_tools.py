@@ -30,24 +30,32 @@ AX = {"state": "live", "dot": "green", "word": "Healthy",
       "checks": [{"word": "green"}, {"word": "green"}, {"word": "none"}]}
 CH = {"state": "live", "dot": "green", "word": "Live", "score": "842"}
 COST = {"state": "live", "word": "Live", "tiles": [("Estimated value", "$10.72")]}
+CG = {"state": "live", "word": "Live", "active": True, "left": 38}
 
 
 def rows(**change) -> dict[str, tuple]:
     given = {"band": BAND, "mem": {"state": "live", "word": "Live"}, "memories": 1234,
              "unread": "Not read", "lights": LIGHTS, "ax": AX, "ch": CH, "cost": COST,
-             "waiting": 0, **change}
+             "waiting": 0, "context": CG, **change}
     return {r["path"]: (r["led"], r["value"], r["unit"]) for r in tools.overview_rows(**given)}
 
 
-def test_the_menu_is_an_overview_nine_tools_and_the_stack():
+def test_the_menu_is_an_overview_ten_tools_and_the_stack():
     assert [tool.label for group in tools.MENU for tool in group] == [
         "Overview", "Conductor", "Memory", "Documentation", "Approvals", "Compliance",
-        "Agent authorization", "AgentXDR", "Code hardener", "Economics", "Stack"]
+        "Agent authorization", "AgentXDR", "Code hardener", "Economics",
+        "Context Guard", "Stack"]
     paths = [path for path, _ in tools.NAV]
     assert len(paths) == len(set(paths))
     assert tools.tool_at("/prd").label == "Conductor" and tools.tool_at("/nowhere") is None
     assert tools.line_at("/nowhere") == ""
     assert all(tools.line_at(path) for path in paths)
+
+
+def test_conductors_line_does_not_say_that_every_gate_can_stop_a_run():
+    """In small and STANDARD tasks the critic's first gates only advise."""
+    job = next(tool.job for tool in tools.TOOLS if tool.label == "Conductor")
+    assert "every phase" not in job and "in larger tasks, more of the checks can stop it" in job
 
 
 def test_a_row_shows_one_figure_and_whether_it_waits_on_you():
@@ -57,7 +65,8 @@ def test_a_row_shows_one_figure_and_whether_it_waits_on_you():
         "/compliance": ("ok", "Healthy", ""), "/authorization": ("ok", "Healthy", ""),
         "/agentxdr": ("ok", "2 of 2", "checks healthy"),
         "/codehardener": ("ok", "842", "quality score"),
-        "/economics": ("ok", "$10.72", "API-equivalent value")}
+        "/economics": ("ok", "$10.72", "API-equivalent value"),
+        "/context": ("ok", "38%", "to compaction")}
 
 
 @pytest.mark.parametrize("change, path, want", [
@@ -108,6 +117,11 @@ def test_a_row_shows_one_figure_and_whether_it_waits_on_you():
      ("bad", "$10.72", "API-equivalent value")),
     ({"cost": {"state": "empty", "word": "Not connected", "broken": True}}, "/economics",
      ("bad", "Not connected", "")),
+    ({"context": {**CG, "left": None}}, "/context", ("ok", "Not measured", "")),
+    ({"context": {**CG, "active": False}}, "/context", ("ok", "No session at work", "")),
+    ({"context": {"state": "empty", "word": "Nothing yet"}}, "/context",
+     ("off", "Nothing yet", "")),
+    ({"context": {"state": "stale", "word": "Stale"}}, "/context", ("bad", "Stale", "")),
 ])
 def test_a_figure_that_is_not_known_is_a_word_never_a_number(change, path, want):
     assert rows(**change)[path] == want

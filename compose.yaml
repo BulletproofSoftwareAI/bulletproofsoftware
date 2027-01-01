@@ -931,7 +931,8 @@ services:
     # of metrics-engine's API token (Task 2.5, the outcomes panel) and of
     # memory-dashboard's read-only token (Task 2.2, M11, the Memory panel) and of
     # docs-portal's token (Task 3.4: its /auth/docs-portal answer gives it to Caddy for the
-    # request relayed to the portal, docs/trust.md), and its own session key (Task 3.2),
+    # request relayed to the portal, docs/trust.md) and of compliance's identity key (W12)
+    # and read-only summary token (its figures), and its own session key (Task 3.2),
     # nothing else. The collector reads them for the lights, the band and the panels; the
     # page never carries them (tests/container/test_home.py).
     # 7400 is no secret group: bp's, through which the home app reads the governance
@@ -974,7 +975,8 @@ services:
     # 7108 and accepts only a file this uid owns (bphome/approvals.py). The only other files
     # in it are the approved PRDs, prd-<id>.json, and designs, design-<id>.json
     # (bphome/prd.py, design.py; bp-prd and bp-design in the workspace read them).
-    # approval-requests (Task 4.5): the requests the hook writes as bp,
+    # approval-requests (Task 4.5): the requests the hook writes as bp, and agent-record.json,
+    # bp-agent-record's summary for the Context Guard and Gate records pages, in
     # /data/approvals/requests, 7400:7400 0750, each file 0640 with group 7400; read-only here,
     # through group_add 7400.
     volumes:

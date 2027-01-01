@@ -1,0 +1,6 @@
+{# Why the workspace's record is not shown (agentrecord.py); ``shown`` is the page's view. #}
+{% if shown.state == "empty" %}
+<div class="live" data-state="none"><p><span class="word" data-state="none">{{ shown.word }}</span></p><p>{{ shown.line }}</p><p class="fix">{{ shown.fix }}</p></div>
+{% else %}
+<div class="live" data-state="red"><p><span class="word" data-state="{{ 'stale' if shown.state == 'stale' else 'red' }}">{{ shown.word }}</span> <span class="reason">{{ shown.line }}</span></p><p class="last-good">Last good: {{ shown.last_good }}</p><p class="fix">{{ shown.fix }}</p></div>
+{% endif %}

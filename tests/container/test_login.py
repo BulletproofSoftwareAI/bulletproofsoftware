@@ -350,7 +350,7 @@ def test_bphome_holds_only_its_credentials(stack):
     token, of memory-dashboard's read token and (Task 3.4) of docs-portal's token
     (shared-secrets), the derived Qdrant token
     (derived-secrets) and its own session key (secrets), each 0440 with group 7005
-    (secret-groups), and (W12) of compliance's identity key, and nothing else; beside
+    (secret-groups), and (W12) of compliance's identity key and summary token, and nothing else; beside
     /secrets/bphome only the step-up share it writes (W12c); no other container has the
     session key."""
     stack.wait_healthy(setup=False)
@@ -360,7 +360,8 @@ def test_bphome_holds_only_its_credentials(stack):
     folders, files = listing.stdout.split("--\n")
     assert folders.split() == ["bphome", "step-up"]
     assert files.splitlines() == [f"{name} 440 7005" for name in (
-        "compliance-identity-key", "docs-portal-token", "memory-dashboard-read-token",
+        "compliance-identity-key", "compliance-summary-token", "docs-portal-token",
+        "memory-dashboard-read-token",
         "metrics-engine-api-token", "postgres-bp-health",
         "project-state-token", "qdrant-token", "session-key", "valkey-health")]
     for service in ("front", "event-router", "a2a-gateway", "project-state"):

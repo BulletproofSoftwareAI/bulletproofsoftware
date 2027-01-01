@@ -2237,13 +2237,17 @@ install_tools() {
             # pending.
             it_ovp=$(DRY=1 sync_overlays "$(dash_on)" 2>/dev/null)
             it_mip=$(DRY=1 mint_links 2>/dev/null)
-            if [ -n "$it_ovp" ] || [ -n "$it_mip" ]; then
+            it_alp=
+            if alerts_joined && [ "$(alerts_held)" = none ]; then it_alp=1; fi
+            if [ -n "$it_ovp" ] || [ -n "$it_mip" ] || [ -n "$it_alp" ]; then
                 [ -z "$it_ovp" ] || say "Nothing to install, but a stack overlay is not up to date (a run before this one stopped there)."
                 [ -z "$it_mip" ] || say "Nothing to install, but a token a link makes is not made yet (a run before this one stopped there, or a tool lost it from its links block)."
+                [ -z "$it_alp" ] || say "Nothing to install, but the dashboard has no token to read AgentXDR's alerts with, or one that AgentXDR may not know."
                 partners_running ""
                 confirm "Bring it up to date and start its tool again?"
                 [ -z "$it_mip" ] || mint_links
                 [ -z "$it_ovp" ] || sync_overlays "$(dash_on)"
+                connect_alerts
                 [ "$DRY" = 0 ] || say "Dry run: nothing was changed."
                 return 0
             fi
@@ -2251,13 +2255,19 @@ install_tools() {
             return 0
         fi
         [ "${ADOPTED:-0}" = 0 ] || it_bundled="${it_bundled:- dashboard}"
-        confirm "Count$it_bundled as installed (the dashboard restarts to show it)?"
+        # connect_alerts, below, restarts AgentXDR unless the dashboard holds its token.
+        it_alr=
+        if alerts_joined && ! tool_stopped dashboard && [ "$(alerts_held)" != held ]; then
+            it_alr="; AgentXDR may restart too, to give the dashboard its alerts"
+        fi
+        confirm "Count$it_bundled as installed (the dashboard restarts to show it$it_alr)?"
         save_adopted
         for it_id in $it_bundled; do
             [ "$it_id" = dashboard ] || pick_add "$it_id"
         done
         sync_tools_env
         sync_overlays "$(dash_on)"
+        connect_alerts
         say "Now counted as installed (the dashboard no longer shows them as Not installed):$it_bundled"
         return 0
     fi
@@ -2323,6 +2333,9 @@ install_tools() {
     fi
     overlay_files "$it_ovl" "$it_after"
     partners_running "$it_own"
+    if in_list dashboard "$it_after" && in_list agentxdr "$it_after"; then
+        say "The dashboard gets a read-only token for AgentXDR's alerts, unless it holds one; AgentXDR makes it, then restarts."
+    fi
     confirm "Install $(printf '%s' "$it_own" | wc -w | tr -d ' ') tool(s)?"
     pool_preflight "$it_own"
     save_adopted
@@ -2406,6 +2419,7 @@ install_tools() {
         pick_add "$it_id"
     done
     sync_tools_env
+    connect_alerts
     if [ "$DRY" = 1 ]; then
         say "Dry run: nothing was changed."
     else
@@ -2785,6 +2799,8 @@ repair_tool() {
     [ "$rp_dash" = 0 ] || say "  dashboard: bring $TOOLS_ENV up to date and start the stack with it"
     [ -z "$rp_self" ] || say "  $rp_id: run its own install again ($(tf "$rp_id" install.command)), which keeps what works"
     [ -z "$rp_ov" ] || say "  $rp_id: start it with its compose.override.yaml (docker compose up -d in its folder)"
+    ! alerts_joined || [ "$(alerts_held)" = held ] ||
+        say "  dashboard: give it a read-only token for AgentXDR's alerts, unless it holds one; AgentXDR makes it, then restarts"
     rp_need=
     [ "$rp_dash" = 0 ] || rp_need=dashboard
     [ -z "$rp_self" ] || rp_need="$rp_need $rp_id"
@@ -2822,6 +2838,7 @@ repair_tool() {
         compose_in "$rp_id" up -d ||
             die "$rp_id: starting it failed; run 'docker compose up -d' in $(expand "$(tf "$rp_id" compose.dir)" "$rp_id") to see why"
     fi
+    connect_alerts
     if [ "$DRY" = 1 ]; then
         say "Dry run: nothing was changed."
     else
@@ -2904,6 +2921,89 @@ sync_tools_env() {
     compose_in dashboard up -d && return 0
     warn "dashboard: tools.env is up to date, but starting the stack again failed, so its lights still show the old list: run 'docker compose --env-file $STACK_ENV --env-file tools.env up -d' in $STACK_DIR"
     EXIT_CODE=1
+}
+
+# The dashboard's AgentXDR page reads AgentXDR's alerts with a token of AgentXDR's reading role,
+# auditor (docs/dashboard.md, "AgentXDR's alerts": the same three steps by hand). It is made
+# here once AgentXDR is joined to the stack. The value goes through a pipe from the one container
+# into the other: never on the screen, in a file here, in an argument or in the environment.
+ALERTS_FILE=agentxdr-read-token
+# There while the token the dashboard may hold is one AgentXDR does not know: it has not
+# restarted since, or it was purged. The next run then makes a new one.
+ALERTS_REDO=$BP_HOME/agentxdr-alerts-redo
+
+# alerts_joined: the dashboard and AgentXDR are installed, and AgentXDR is joined to the stack.
+alerts_joined() { [ "$(dash_on)" = 1 ] && is_installed agentxdr && stack_joined agentxdr; }
+
+# alerts_held: "held" or "none", whether the home app has that file (never its content), "none"
+# too for one to make again (ALERTS_REDO); nothing when the home app is not running. Read-only,
+# so a dry run asks too.
+alerts_held() {
+    # shellcheck disable=SC2016
+    ah_has=$(CI_CAPTURE=1 compose_in dashboard exec -T bphome sh -c \
+        'if [ -e "$1" ] || [ -L "$1" ]; then echo held; else echo none; fi' \
+        sh "/secrets/bphome/$ALERTS_FILE" </dev/null 2>/dev/null) || :
+    if [ "$ah_has" = held ] && [ -f "$ALERTS_REDO" ]; then ah_has=none; fi
+    printf '%s\n' "$ah_has"
+}
+
+# alerts_line: of `agentxdr token create`'s output with a last line "made" (it exited 0), the
+# token alone; nothing, and status 3, unless there is exactly one with a token's form. (Another
+# status: the store stopped before it read it.)
+alerts_line() {
+    LC_ALL=C awk '{ sub(/^[ \t\r]+/, ""); sub(/[ \t\r]+$/, ""); last = $0 }
+        /^adr_/ { n++; v = $0 }
+        END { if (last != "made" || n != 1 || length(v) != 47 || v !~ /^adr_[A-Za-z0-9_-]+$/) exit 3; print v }' 2>/dev/null
+}
+
+alerts_off() {
+    warn "AgentXDR's alerts are not connected to the dashboard yet: $1. Nothing else is affected; the dashboard's AgentXDR page shows the steps"
+}
+
+# connect_alerts: make and store that token, unless the dashboard holds one, and restart
+# AgentXDR, which reads its tokens when it starts. A step that fails is one line, never a failed
+# run: the page then says "Not connected", or "Refused" until AgentXDR has restarted.
+connect_alerts() {
+    alerts_joined || return 0
+    ! tool_stopped dashboard || return 0
+    ca_has=$(alerts_held)
+    [ "$ca_has" != held ] || return 0
+    ca_name=dashboard-$(date +%Y%m%d-%H%M%S)
+    if [ "$DRY" = 1 ]; then
+        say "  would connect the dashboard to AgentXDR's alerts, unless it holds a token by then: AgentXDR makes a read-only token (role auditor), piped into the dashboard's secrets (the value is never shown), and restarts"
+        # One this run would install has no container yet, so Docker is not asked for its project.
+        ! in_list agentxdr "${FRESH:-}" || : >"$TMP/project.agentxdr"
+        compose_in agentxdr exec -T agentxdr agentxdr token create --name "$ca_name" --role auditor
+        compose_in dashboard run --rm -T --no-deps --entrypoint /opt/bp/lib/secret init --put bphome "$ALERTS_FILE"
+        compose_in agentxdr restart agentxdr
+        return 0
+    fi
+    if [ "$ca_has" != none ]; then
+        warn "AgentXDR's alerts may not be connected to the dashboard yet: its home app did not answer whether it holds a token, so none was made. Nothing else is affected; the dashboard's AgentXDR page shows the steps"
+        return 0
+    fi
+    say "  dashboard: connecting it to AgentXDR's alerts: AgentXDR makes the read-only token $ca_name (role auditor; the value is not shown), then restarts"
+    rm -f "$TMP/alerts.none"
+    ca_stored=1
+    # With no token the store gets an empty value, which it refuses.
+    {
+        CI_CAPTURE=1 compose_in agentxdr exec -T agentxdr agentxdr token create --name "$ca_name" --role auditor </dev/null 2>/dev/null &&
+            echo made
+    } | { alerts_line || [ "$?" != 3 ] || : >"$TMP/alerts.none"; } |
+        CI_CAPTURE=1 compose_in dashboard run --rm -T --no-deps --entrypoint /opt/bp/lib/secret init --put bphome "$ALERTS_FILE" >/dev/null 2>&1 ||
+        ca_stored=0
+    # Until AgentXDR has restarted, also when this run is stopped there.
+    [ "$ca_stored" = 0 ] || [ -f "$TMP/alerts.none" ] || touch "$ALERTS_REDO" || :
+    if [ -f "$TMP/alerts.none" ]; then
+        alerts_off "AgentXDR gave no token of the expected form, so none was stored"
+    elif [ "$ca_stored" = 0 ]; then
+        alerts_off "the dashboard did not store the token $ca_name, which stays unused in AgentXDR"
+    elif ! CI_CAPTURE=1 compose_in agentxdr restart agentxdr </dev/null >/dev/null 2>&1; then
+        alerts_off "the token is stored, but AgentXDR did not restart to load it (docker compose restart agentxdr in $(expand "$(tf agentxdr compose.dir)" agentxdr))"
+    else
+        rm -f "$ALERTS_REDO"
+        say "  dashboard: connected to AgentXDR's alerts; they are on its AgentXDR page within about a minute"
+    fi
 }
 
 # backup_volumes ID DIR: stop the tool, then copy every volume of its compose project into
@@ -3165,6 +3265,16 @@ remove_tool() {
     # own is AgentXDR's again) gets back the tokens kept when it left; a link it takes away
     # keeps its tokens (wire), except the ones a purged partner made.
     [ "$PURGE" = 0 ] || PURGED=$rm_id
+    # The purged AgentXDR knew the dashboard's token; a new one would refuse it. A dashboard
+    # removed earlier may still hold it in its kept data, out of reach here: ALERTS_REDO.
+    if [ "$PURGE" = 1 ] && [ "$rm_id" = agentxdr ]; then
+        [ "$DRY" = 1 ] || touch "$ALERTS_REDO" || :
+        if [ "$(dash_on)" = 1 ]; then
+            say "  dashboard: its token for AgentXDR's alerts goes too, so a later --add agentxdr makes a new one"
+            compose_in dashboard run --rm -T --no-deps --entrypoint /bin/rm init -f "/secrets/bphome/$ALERTS_FILE" </dev/null ||
+                warn "dashboard: its token for the AgentXDR that was removed is still there; a later --add agentxdr replaces it"
+        fi
+    fi
     mint_links kept
     rewire_installed
     # Every tool's overlay again, the stack's removal too: a link it put back in place (AgentXDR

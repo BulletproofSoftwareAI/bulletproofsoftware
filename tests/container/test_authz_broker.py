@@ -514,8 +514,11 @@ def test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_t
                    {"Origin": stack.origin(), "Sec-Fetch-Site": "same-site"}):
         status, body = stack.request("POST", "/authz/v1/console/signin",
                                      {**bearer(token), "Content-Type": "application/json", **origin}, b"{}")
-        assert status == 403, (origin, status, body[:200])
-        assert json.loads(body)["detail"].startswith("forbidden origin: "), (origin, body[:200])
+        # 400: the console's sign-in page shows its reason; it would read a 403 as a machine token.
+        assert status == 400, (origin, status, body[:200])
+        detail = json.loads(body)["detail"]
+        assert detail.startswith("forbidden origin: ") and "proxy that ends TLS" in detail \
+            and "docs/trust.md" in detail, (origin, body[:200])
     operator = secret(stack, "operator-token")
     for value in (token, operator):
         assert value not in stack.logs("bphome") and value not in stack.logs("front")
@@ -532,7 +535,11 @@ def test_console_paths_in_another_shape_are_refused_at_the_door(stack):
                "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode()}
     for target in ("/authz/v1/ledger%2Fexport", "/authz/v1/records/a%2Fb",
                    "/authz/v1/records/..%2F..%2Fagents", "/authz/v1/records/%2e%2e/agents",
-                   "/authz/v1/records/../agents", "/authz/v1/WHOAMI", "/AUTHZ/v1/whoami"):
+                   "/authz/v1/records/../agents", "/authz/v1/WHOAMI", "/AUTHZ/v1/whoami",
+                   # And the other paths test_front_routes.py names as refused.
+                   "/authz/console/../x", "/authz/v1/records/", "/authz/v1/policyx",
+                   "/authz/v1/policy/propose", "/authz/v1/tokens/reload",
+                   "/authz/v1/escalations/e1/approve"):
         status, _, body = stack.raw("GET", target, token, session=True)
         assert (status, body) == (404, "not found"), (target, status, body[:200])
     status, _, body = stack.raw("GET", "/authz/v1/feed/stream", {**token, **upgrade}, session=True)

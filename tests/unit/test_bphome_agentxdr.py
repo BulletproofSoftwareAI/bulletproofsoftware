@@ -17,7 +17,7 @@ Hardener), so every state is pinned without a stack:
   - the panel: the version, the overall status, the mode and one row per check (its name, its
     status word and its detail), each cleaned, cut and escaped.
 
-Alerts (/v1/alerts) need a reader token and are not shown. The light is outside the stack
+Its alerts have a source and tests of their own (test_bphome_agentxdr_alerts.py). The light is outside the stack
 (/healthz does not count it).
 """
 

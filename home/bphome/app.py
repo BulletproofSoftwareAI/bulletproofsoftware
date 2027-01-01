@@ -15,14 +15,15 @@ metrics-engine (outcomes.py, Task 2.5). The Code hardener view shows Code
 Hardener's own summary, or that it is not installed or not reachable, from the same cache
 (codehardener.py; the owner's ruling, 2026-11-30). /agentxdr shows AgentXDR's own
 health document, or that it is not installed or not reachable, from the same cache
-(agentxdr.py, C5.3). The /memory, /compliance and /docs views frame
+(agentxdr.py, C5.3), and its alerts (agentxdr_alerts.py). The /memory, /compliance and /docs views frame
 each component's own pages (W12, FRAMES and templates/frame.html), with what this app itself
-knows of the component above them, or, when the component's
+knows of the component above them (for Compliance its figures, compliance.py), or, when the component's
 tool is not installed (FRAME_LIGHTS), say so with the one command that adds it and frame
 nothing. /authorization shows the broker's light and leads to its console. The Economics view
 shows the cost events metrics-engine recorded and the current run's own figures
-(economics.py), and /activity the records this app reads (activity.py); what is not measured
-or not connected says so. The overview is one row for each tool, made from those same views
+(economics.py), /context and /gates what context-guard and the governance gates recorded in
+the workspace (agentrecord.py), and /activity the records this app reads (activity.py);
+what is not measured or not connected says so. The overview is one row for each tool, made from those same views
 (tools.py, which also holds the menu and the tabs). No page shows sample data. Every route answers GET and HEAD
 only, and any other method gets 405 before routing, except that exactly the paths of
 gate.FORM_PATHS take a form post. Pages carry no inline script and no style of their own, and
@@ -107,11 +108,13 @@ from fastapi.responses import HTMLResponse, PlainTextResponse, Response, Streami
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.staticfiles import StaticFiles
 
+from . import agentxdr_alerts as xdr_alerts
 from . import approvals as approvals_module
 from . import codehardener_scans as ch_scans
+from . import compliance as compliance_figures
 from . import (audit, csrf, designpage, identity, ollama, prdpage, setupform, shares,
                totp)
-from . import activity, economics
+from . import activity, agentrecord, economics
 from . import gate as gates
 from . import health
 from . import sessions as session_cookies
@@ -216,8 +219,8 @@ ECONOMICS_PATH = "/economics"
 # The Code hardener view (the owner's ruling, 2026-11-30): Code Hardener's own summary, read by
 # codehardener.py.
 CODEHARDENER_PATH = "/codehardener"
-# AgentXDR's own health (agentxdr.py, C5.3): its alerts need a reader token this app does not
-# hold.
+# AgentXDR's own health (agentxdr.py, C5.3) and its alerts (agentxdr_alerts.py), which need a
+# reader token the owner stores.
 AGENTXDR_PATH = "/agentxdr"
 AUTHORIZATION_PATH = "/authorization"
 ACTIVITY_PATH = "/activity"
@@ -519,7 +522,9 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                approvals: Approvals | None = None,
                docs_portal_token: Callable[[], str] | None = None,
                compliance_identity_key: Callable[[], str] | None = None,
-               share_files: bool = False) -> FastAPI:
+               share_files: bool = False,
+               figures: compliance_figures.ComplianceCache | None = None,
+               alerts: xdr_alerts.AlertsCache | None = None) -> FastAPI:
     """The app. ``memory``: the Memory panel's cache (Task 2.2, M11), filled by its source;
     None keeps the panel "Not read by this page". ``session_key`` signs sessions and
     form tokens: serve() passes the stack's
@@ -538,7 +543,11 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     (codehardener_scans.py); None, and the view shows the summary alone. ``agentxdr`` is
     the AgentXDR panel's cache, filled by its source with its light (agentxdr.py); None makes
     an empty one, so the panel says "Checking". ``history`` is what the band's source recorded
-    of each project (projectstatus.py); None, and the Project view has no recorded days."""
+    of each project (projectstatus.py); None, and the Project view has no recorded days.
+    ``figures`` is the Compliance figures' cache (compliance.py) and ``alerts`` that of AgentXDR's
+    alerts (agentxdr_alerts.py), each filled by its source; None makes an empty one."""
+    figures = figures if figures is not None else compliance_figures.ComplianceCache()
+    alerts = alerts if alerts is not None else xdr_alerts.AlertsCache()
     project = project if project is not None else ProjectCache()
     codehardener = codehardener if codehardener is not None else CodeHardenerCache()
     agentxdr = agentxdr if agentxdr is not None else AgentXDRCache()
@@ -783,6 +792,22 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
     def agentxdr_now() -> dict:
         return agentxdr_view(collector.entries.get(AGENTXDR_LIGHT), agentxdr, clock(), when)
 
+    def compliance_now() -> dict:
+        return (absent_panel(collector, FRAME_LIGHTS["/compliance"], clock())
+                or compliance_figures.figures_view(figures, clock(), when))
+
+    def alerts_now() -> dict | None:
+        """AgentXDR's alerts; None while it is not installed, which its own panel says."""
+        return (None if agentxdr_now()["state"] == "absent"
+                else xdr_alerts.alerts_view(alerts, clock(), when))
+
+    def record_now() -> tuple[dict, dict]:
+        """What context-guard and the gates recorded, as (context, gates) (agentrecord.py)."""
+        now, hidden = clock(), collector.store.values()
+        record = agentrecord.read(approvals.requests_dir, now)
+        return (agentrecord.context_view(record, now, when, hidden),
+                agentrecord.gates_view(record, now, when, hidden))
+
     async def feed_now(waiting) -> dict:
         """The activity feed, from files and caches only (activity.py)."""
         mem = memory_now() or {"state": "down", "word": MEMORY_UNREAD, "line": "It has no reader.",
@@ -793,19 +818,21 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
             return activity.feed(now, approval_log(store), waiting,
                                  history.view(None, now) if history else None, mem,
                                  memory.feed if memory is not None else [], codehardener_now(),
-                                 view(collector, now))
+                                 view(collector, now), *record_now())
         return await asyncio.to_thread(read)
 
     @route("/")
     async def overview(request: Request) -> HTMLResponse:
         # A tool that is not installed: its row says so and its page how to add it, never red.
         waiting = await asyncio.to_thread(approvals.pending)
+        context, _ = await asyncio.to_thread(record_now)
         mem, shown = memory_now(), view(collector, clock())
         rows = overview_rows(
             band=band_now(), mem=mem, unread=MEMORY_UNREAD, ax=agentxdr_now(),
             memories=memory.view["stats"]["total"] if mem and mem["state"] == "live" else None,
             lights={light["name"]: light for light in shown}, ch=codehardener_now(),
-            cost=cost_now(), waiting=len(waiting))
+            cost=cost_now(), waiting=len(waiting), compliance=compliance_now(),
+            alerts=alerts_now(), context=context)
         return page("overview.html", "/", "Overview", request=request, heading="Tools",
                     rows=rows, leds=LEDS)
 
@@ -923,8 +950,14 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
 
     @route(AGENTXDR_PATH)
     async def agentxdr_page(request: Request) -> HTMLResponse:
+        ax, listed = agentxdr_now(), alerts_now()
+        if "alert" in request.query_params and listed is not None:
+            one, status = xdr_alerts.alert_view(alerts, request.query_params["alert"], clock(),
+                                                when)
+            return page("agentxdr_alert.html", AGENTXDR_PATH, dict(NAV)[AGENTXDR_PATH],
+                        request=request, status=status, a=one)
         return page("agentxdr.html", AGENTXDR_PATH, dict(NAV)[AGENTXDR_PATH], request=request,
-                    ax=agentxdr_now())
+                    ax=ax, al=listed, connect=xdr_alerts.CONNECT)
 
     @route(AUTHORIZATION_PATH)
     async def authorization_page(request: Request) -> HTMLResponse:
@@ -939,11 +972,26 @@ def create_app(collector: Collector, clock: Callable[[], float] = time.time,
                     counted=economics.COUNTED,
                     command=economics.COUNT_COMMAND)
 
+    @route(agentrecord.CONTEXT_PATH)
+    async def context_page(request: Request) -> HTMLResponse:
+        context, _ = await asyncio.to_thread(record_now)
+        return page("context.html", agentrecord.CONTEXT_PATH, "Context Guard", request=request,
+                    cg=context, basis=agentrecord.CONTEXT_BASIS,
+                    open_rows=agentrecord.OPEN_ROWS)
+
+    @route(agentrecord.GATES_PATH)
+    async def gates_page(request: Request) -> HTMLResponse:
+        _, verdicts = await asyncio.to_thread(record_now)
+        return page("gates.html", agentrecord.GATES_PATH, "Gate records", request=request,
+                    gates=verdicts, basis=agentrecord.GATES_BASIS,
+                    open_rows=agentrecord.OPEN_ROWS)
+
     def frame_view(path: str, label: str):
         async def framed(request: Request) -> HTMLResponse:
             absent = absent_panel(collector, FRAME_LIGHTS[path], clock())
             return page("frame.html", path, label, request=request, src=FRAMES[path],
                         absent=absent, service=SERVICE_PANELS.get(path),
+                        fig=compliance_now() if path == "/compliance" and not absent else None,
                         mem=(memory_now() or {"state": "none", "dot": "none",
                                               "word": MEMORY_UNREAD, "notes": ()})
                         if path == "/memory" else None)
@@ -1836,9 +1884,11 @@ def serve() -> int:
     codehardener = CodeHardenerCache()
     agentxdr = AgentXDRCache()
     history = ProjectHistory(Store())
+    figures, alerts = compliance_figures.ComplianceCache(), xdr_alerts.AlertsCache()
     collector = Collector(default_sources(store, project, outcomes=outcomes, memory=memory_cache,
                                           codehardener=codehardener, agentxdr=agentxdr,
-                                          history=history, costs=costs),
+                                          history=history, costs=costs, figures=figures,
+                                          alerts=alerts),
                           store)
     app = create_app(collector, project=project, outcomes=outcomes, memory=memory_cache,
                      codehardener=codehardener, scans=ch_scans.Client(store),
@@ -1846,7 +1896,7 @@ def serve() -> int:
                      session_key=key, placeholders=placeholders,
                      docs_portal_token=lambda: store.read(DOCS_PORTAL_TOKEN_FILE),
                      compliance_identity_key=lambda: store.read(COMPLIANCE_IDENTITY_KEY_FILE),
-                     share_files=True)
+                     share_files=True, figures=figures, alerts=alerts)
     uvicorn.run(app, host=HOST, port=PORT, workers=1, proxy_headers=False,
                 server_header=False, access_log=False, log_level="info", lifespan="on")
     return 0

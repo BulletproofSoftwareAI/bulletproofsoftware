@@ -15,7 +15,9 @@
 #      the user can see and repair it from there;
 #   4. bp-usage-report in the background (v1.0.8): it sends the token counts Claude Code
 #      records to agent-economics, starts itself again when it fails, writes to the log and its
-#      sign of life to STATE/usage, and the terminal does not wait for it;
+#      sign of life to STATE/usage, and the terminal does not wait for it. bp-agent-record the
+#      same way: it writes what context-guard and the governance gates recorded to one file
+#      beside the approval requests, for the dashboard;
 #   5. exec ttyd with a constant argv and a fixed environment (env -i): its command is
 #      bp-login-shell, which sets SIGPIPE back to its default (ttyd ignores it, and the shell
 #      would inherit that) and joins or starts the one session, a login bash that
@@ -39,6 +41,7 @@ PLUGINS=/opt/bp/libexec/bp-claude-plugins
 MCP=/opt/bp/libexec/bp-claude-mcp
 BPC=/opt/bp/libexec/bp-bpc-link
 USAGE=/opt/bp/libexec/bp-usage-report
+RECORD=/opt/bp/libexec/bp-agent-record
 TTYD=/opt/bp/libexec/ttyd
 LOGIN=/opt/bp/libexec/bp-login-shell
 WORK=/work
@@ -96,6 +99,7 @@ fi
 step bpc "$BPC"
 
 /usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$USAGE" </dev/null >&2 &
+/usr/bin/env -i PATH=/usr/bin:/bin LANG=C.UTF-8 "$RECORD" </dev/null >&2 &
 
 cd "$WORK" || hold "cannot enter $WORK"
 printf 'ready\n' >"$STATE/phase"

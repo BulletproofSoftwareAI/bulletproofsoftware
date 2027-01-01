@@ -3,6 +3,20 @@
 Changes in the Bulletproof suite, newest first. The [release pages](https://github.com/BulletproofSoftwareAI/bulletproofsoftware/releases) have the
 install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
+## Next version
+
+### Added
+
+- **The Compliance page starts with its own figures**: controls with current evidence, gates that wait for you, evidence records, and one row per project. The Overview shows the gates that wait.
+- **The AgentXDR page shows AgentXDR's alerts**, and each one opens with what happened and what AgentXDR suggests. The alerts are read once a minute.
+- **The installer connects the AgentXDR page itself**: it has AgentXDR make a read-only token and stores it, without showing it. After an upgrade, run `sh bulletproof-install.sh --add agentxdr` once. If a step fails, the install still succeeds and the page says what is missing and shows the steps.
+- **A Context Guard page** shows how far each session in the Terminal is from its next compaction, the warnings it got, whether its state was saved, and when it was compacted.
+- **Gate records**, a tab of Approvals, lists which gate allowed or refused which tool, when and why, with the counts of the last 24 hours ("at least" when something could not be counted). Compactions and refusals also appear in Activity.
+
+### Fixed
+
+- **The authorization broker's console says why a sign-in behind a TLS proxy is refused**, and what to open instead. Before, it said that the token was a machine token.
+
 ## 1.2.0 - 2026-12-31
 
 ### Changed

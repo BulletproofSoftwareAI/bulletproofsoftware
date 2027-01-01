@@ -888,3 +888,64 @@ details.long:not([open]) strong,details.long:not([open]) ~ p{display:-webkit-box
   .design-reqs tbody th,.design-reqs td,.design-reqs td:last-child{border:0;padding:0;width:auto}
   .design-reqs td:last-child{font-size:13px}
 }
+
+/* Compliance figures (compliance.html) and AgentXDR's alerts (agentxdr_alerts.html). */
+.own-figures,.xdr-alerts > .panel{margin-bottom:20px}
+.own-figures > .panel{margin:0}
+[data-waits]{color:var(--hold)}
+.panel .tile .val[data-waits]{color:var(--hold)}
+.bars [data-waits]{font-weight:600}
+.tile .val.when{font-size:18px;line-height:1.75}
+.ledger.counted li{grid-template-columns:64px minmax(0,1fr)}
+.ledger.counted .tag{min-width:44px;text-align:center;font-variant-numeric:tabular-nums}
+[data-panel^="comp-"] .cap,[data-panel^="xdr-"] .cap{font-size:13px;color:var(--ink-3);overflow-wrap:anywhere}
+[data-panel="xdr-alerts"] > p,[data-panel="xdr-gone"] > p{font-size:14px;color:var(--ink-2)}
+[data-panel="xdr-alerts"] h3{font-size:14px;margin:18px 0 6px}
+[data-panel="xdr-alert"] .facts{margin-top:14px}
+[data-panel="xdr-alert"] .tags{margin:0}
+.steps{margin:0;padding-left:20px;font-size:14px}
+.steps li{margin:0 0 14px;overflow-wrap:anywhere}
+.steps pre{margin:6px 0 0;padding:10px 12px;border-radius:9px;background:var(--line-2);color:var(--ink);font-size:12.5px;line-height:1.5;white-space:pre-wrap;overflow-wrap:anywhere}
+@media (max-width:640px){
+  .ledger.counted li{grid-template-columns:52px minmax(0,1fr)}
+  .ledger.counted li > div{grid-column:2;grid-row:1}
+  /* a project's name on a line of its own, each figure under its column's name */
+  [data-panel="comp-projects"] thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  [data-panel="comp-projects"] tbody tr{display:grid;grid-template-columns:1.6fr 1fr 1fr;gap:4px 10px;padding:10px 0;border-top:1px solid var(--line-2)}
+  [data-panel="comp-projects"] tbody tr:first-child{border-top:0;padding-top:0}
+  [data-panel="comp-projects"] tbody th{grid-column:1 / -1;font-weight:600}
+  [data-panel="comp-projects"] tbody th,[data-panel="comp-projects"] tbody td.num{border:0;padding:0;text-align:left}
+  [data-panel="comp-projects"] td.num::before{content:attr(data-label);display:block;font-size:12.5px;font-weight:400;color:var(--ink-3)}
+}
+
+/* Context Guard and the gate records (agentrecord.py) */
+.agent-sessions,.verdicts{list-style:none;margin:0;padding:0;font-size:14px}
+.agent-sessions li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:6px 20px;align-items:start;padding:12px 0;border-top:1px solid var(--line-2)}
+.agent-sessions li:first-child,.verdicts li:first-child{border-top:0;padding-top:0}
+.agent-sessions strong,.verdicts strong{font-weight:600;overflow-wrap:anywhere}
+.agent-sessions .sub,.agent-log .sub{display:block;overflow-wrap:anywhere}
+.agent-sessions .fill-of{font-size:13px;color:var(--ink-2);font-variant-numeric:tabular-nums}
+.agent-sessions .fill-of b{color:var(--ink)}
+.agent-sessions .meter-line{margin-bottom:4px}
+.agent-sessions .fill-of,.agent-sessions .marks{grid-column:1 / -1}
+.agent-sessions .marks{display:flex;flex-wrap:wrap;gap:4px 6px}
+.agent-sessions .who{grid-area:1 / 1}
+.agent-sessions .when{grid-area:1 / 2}
+.agent-sessions .when,.verdicts .when{font-size:12.5px;color:var(--ink-3);text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
+.meter-line[data-kind="hold"] .back,.meter-line[data-kind="hold"] .fill{fill:var(--hold)}
+.verdicts li{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 14px;align-items:baseline;padding:11px 0;border-top:1px solid var(--line-2)}
+.verdicts p{grid-column:1 / -1;font-size:13px;color:var(--ink-2);overflow-wrap:anywhere}
+.verdicts .exact{display:block;font-size:12px;font-weight:400;color:var(--ink-3)}
+.verdicts .by{color:var(--ink-3);font-weight:600}
+@media (min-width:821px){
+  .agent-sessions li{grid-template-columns:minmax(0,1.1fr) minmax(0,1.4fr) 236px 84px;align-items:center}
+  .agent-sessions .fill-of{grid-area:1 / 2}
+  .agent-sessions .marks{grid-area:1 / 3;justify-content:flex-end}
+  .agent-sessions .when{grid-area:1 / 4}
+}
+@media (max-width:640px){
+  /* a tool's name has the whole line: the time stands beside the gate */
+  .verdicts strong{grid-column:1 / -1}
+  .verdicts .by{grid-area:2 / 1}
+  .verdicts .when{grid-area:2 / 2}
+}

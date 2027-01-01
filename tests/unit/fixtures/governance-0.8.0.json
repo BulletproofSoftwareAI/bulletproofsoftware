@@ -1,0 +1,221 @@
+{
+ "made": "Written by governance 0.8.0 itself, run in an empty folder: its approval_gate_hook.py without a channel, on two attempts to write an approval, on requests that were denied, approved and left to expire, and again without a channel; its audit_step.py on a call that Claude Code did not permit; and its install gate, with the registry's answers given to it. web_approval._ids was replaced, as the plugin's own tests do.",
+ "audit_events": [
+  {
+   "timestamp": "2026-12-30T22:38:22.805367+00:00",
+   "event_type": "gate_verdict",
+   "tool_name": "mcp__claude_ai_Gmail__send_message",
+   "outcome": "deny",
+   "detail": {
+    "gate": "approval_gate",
+    "action": "deny",
+    "gated": false
+   }
+  },
+  {
+   "timestamp": "2026-12-30T22:38:22.883638+00:00",
+   "event_type": "gate_verdict",
+   "tool_name": "Write",
+   "outcome": "deny",
+   "detail": {
+    "gate": "approval_gate",
+    "action": "deny",
+    "gated": false
+   }
+  },
+  {
+   "timestamp": "2026-12-30T22:38:22.963894+00:00",
+   "event_type": "gate_verdict",
+   "tool_name": "Bash",
+   "outcome": "deny",
+   "detail": {
+    "gate": "approval_gate",
+    "action": "deny",
+    "gated": false
+   }
+  },
+  {
+   "timestamp": "2026-12-30T22:38:25.061309+00:00",
+   "event_type": "gate_verdict",
+   "tool_name": "mcp__claude_ai_Gmail__send_message",
+   "outcome": "deny",
+   "detail": {
+    "gate": "approval_gate",
+    "action": "deny",
+    "gated": false
+   }
+  },
+  {
+   "timestamp": "2026-12-30T22:38:28.356778+00:00",
+   "event_type": "gate_verdict",
+   "tool_name": "mcp__claude_ai_Gmail__send_message",
+   "outcome": "allow",
+   "detail": {
+    "gate": "approval_gate",
+    "action": "allow",
+    "gated": false
+   }
+  },
+  {
+   "timestamp": "2026-12-30T22:38:33.659613+00:00",
+   "event_type": "gate_verdict",
+   "tool_name": "mcp__claude_ai_Gmail__send_message",
+   "outcome": "deny",
+   "detail": {
+    "gate": "approval_gate",
+    "action": "deny",
+    "gated": false
+   }
+  },
+  {
+   "timestamp": "2026-12-30T22:38:34.938636+00:00",
+   "event_type": "gate_verdict",
+   "tool_name": "mcp__claude_ai_Gmail__send_message",
+   "outcome": "deny",
+   "detail": {
+    "gate": "approval_gate",
+    "action": "deny",
+    "gated": false
+   }
+  },
+  {
+   "timestamp": "2026-12-30T22:38:35.008050+00:00",
+   "event_type": "refusal",
+   "tool_name": "Bash",
+   "outcome": "deny",
+   "detail": {
+    "content_sha256": "52fda9667c90a6a110bb85b52bbf8bb41e574facbc888ab5af8614a2b2374d69",
+    "content_bytes": 33,
+    "truncated": false,
+    "hook_event": "PermissionDenied",
+    "reason": "Running mysql -p[REDACTED] was not permitted"
+   }
+  }
+ ],
+ "requests_audit": [
+  {
+   "approvers": {
+    "telegram": {
+     "detail": "",
+     "state": "not configured"
+    },
+    "web": {
+     "detail": "example-admin",
+     "state": "denied"
+    }
+   },
+   "by": "example-admin",
+   "content_sha256": "7615633ca4e8a0f21837b15e24427ffa15372b2551fd67cb72b766018f29cb9c",
+   "finished": "2026-12-30T22:38:25Z",
+   "id": "207cb39c456ab100a58ab1c132685a6b",
+   "ignored_decisions": [],
+   "outcome": "denied",
+   "tool": "mcp__claude_ai_Gmail__send_message",
+   "winner": "web"
+  },
+  {
+   "approvers": {
+    "telegram": {
+     "detail": "",
+     "state": "not configured"
+    },
+    "web": {
+     "detail": "example-admin",
+     "state": "approved"
+    }
+   },
+   "by": "example-admin",
+   "content_sha256": "64e4738a986eecee8a57022a6cf1dc440d14b8aab57ee27c6057145ea6a19130",
+   "finished": "2026-12-30T22:38:28Z",
+   "id": "3cf7f2322488fc9b635f44224f905ea5",
+   "ignored_decisions": [],
+   "outcome": "approved",
+   "tool": "mcp__claude_ai_Gmail__send_message",
+   "winner": "web"
+  },
+  {
+   "approvers": {
+    "telegram": {
+     "detail": "",
+     "state": "not configured"
+    },
+    "web": {
+     "detail": "",
+     "state": "pending"
+    }
+   },
+   "by": "",
+   "content_sha256": "6ada665990b320c11aea9699fe680da5378a999be4e16ebd4cde3a52ffd35e8c",
+   "finished": "2026-12-30T22:38:33Z",
+   "id": "871765f31baf252a186617e7981d1f73",
+   "ignored_decisions": [],
+   "outcome": "expired",
+   "tool": "mcp__claude_ai_Gmail__send_message",
+   "winner": "none"
+  }
+ ],
+ "install_log": [
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "event": "refused",
+   "reason": "the command mentions `npm`, and only the exact form `pip install --no-deps --only-binary=:all: NAME==VERSION` passes without a person (the reader also found: npm installs are refused in this release (pip only): npm reads the project's package.json, whose tarball, git and file: dependencies this gate"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "event": "refused",
+   "reason": "the command mentions `pip`, and only the exact form `pip install --no-deps --only-binary=:all: NAME==VERSION` passes without a person (the reader also found: `my private note to bob` is not NAME or NAME==VERSION (a path, a URL, a range and a marker are not verifiable)); no approver is configured her"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "event": "refused",
+   "reason": "the command mentions `pip`, and only the exact form `pip install --no-deps --only-binary=:all: NAME==VERSION` passes without a person (the reader also found: `--no-deps` is required: without it pip also installs dependencies nobody checked. Name every package as NAME==VERSION); no approver is config"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "event": "refused",
+   "reason": "the command mentions `npm`, and only the exact form `pip install --no-deps --only-binary=:all: NAME==VERSION` passes without a person (the reader also found: npm option `--otp` before the subcommand is not on this gate's list); no approver is configured here"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "event": "refused",
+   "reason": "the command mentions `pip`, and only the exact form `pip install --no-deps --only-binary=:all: NAME==VERSION` passes without a person (the reader also found: `--trusted-host` names where pip fetches from; only the configured index is checked); no approver is configured here"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "event": "refused",
+   "reason": "this gate cannot read the command plainly: the program's name is computed by the shell; no approver is configured here"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "ecosystem": "pypi",
+   "event": "refused",
+   "name": "young",
+   "reason": "pypi:young==1.0 was published 1.5 days ago; the gate lets through only what is at least 14 days old; no approver is configured here",
+   "version": "1.0"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "ecosystem": "pypi",
+   "event": "registry-miss",
+   "name": "missing",
+   "reason": "pypi:missing==1.0 does not exist in the registry (HTTP 404); no approver is configured here",
+   "version": "1.0"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "ecosystem": "pypi",
+   "event": "refused",
+   "name": "unlisted",
+   "reason": "pypi:unlisted==1.0 is neither in the gate's lock nor on its allow-list; no approver is configured here",
+   "version": "1.0"
+  },
+  {
+   "at": "2026-12-30T22:38:35Z",
+   "ecosystem": "pypi",
+   "event": "allowed",
+   "name": "unlisted",
+   "reason": "verified",
+   "version": "1.0"
+  }
+ ]
+}

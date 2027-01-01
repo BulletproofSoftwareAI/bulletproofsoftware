@@ -115,7 +115,8 @@ AUTHZ_FOREIGN = ('expression `{http.request.header.Origin} != {http.request.sche
                  '"same-origin"])`')
 AUTHZ_READ_ONLY = ('`{"detail":"the console behind the front door is read-only","cli":"docker compose '
                    'exec -T authz-broker /opt/bp/libexec/authz-broker-admin <aab command>"}`')
-# The console shows an answer's "detail" (console.js, call), so the sign-in page says why.
+# A 400, not a 403: the sign-in page shows the "detail" of a 400, but reads every 403 as "This is
+# a machine token" (console.js, call and machineRoleMessage) and would hide the reason.
 AUTHZ_FOREIGN_HINT = ('`{"detail":"forbidden origin: the console takes a sign-in only from its own page, '
                       'over the scheme the stack itself is reached on. Behind a proxy that ends TLS '
                       '(https in the browser, http to the stack) it is refused: open the stack\'s own '
@@ -148,7 +149,7 @@ AUTHZ = [
     'respond @authz_big `{"detail":"limit must be a number up to 1000"}` 400',
     "@authz_foreign {", "method POST", AUTHZ_FOREIGN, "}",
     "header @authz_foreign Content-Type application/json",
-    f"respond @authz_foreign {AUTHZ_FOREIGN_HINT} 403",
+    f"respond @authz_foreign {AUTHZ_FOREIGN_HINT} 400",
     "@authz_tokenless path_regexp ^/authz/(console/.*|health)$",
     "request_header @authz_tokenless -Authorization",
     *BODY_LIMIT,
@@ -867,7 +868,7 @@ def test_the_authz_broker_console_is_read_only():
             ("uri /auth/check?\n", "uri /auth/check\n"),
             ("\t\t\t\t-Set-Cookie\n", ""),
             ("\t\t\t\tCache-Control no-store\n", ""),
-            (f"\t\t\trespond @authz_foreign {AUTHZ_FOREIGN_HINT} 403\n", ""),
+            (f"\t\t\trespond @authz_foreign {AUTHZ_FOREIGN_HINT} 400\n", ""),
             ("{1,3}|1000)", "{1,3}|10000)"),
             ("\t\t\trequest_header @authz_tokenless -Authorization\n", ""),
             ("{http.request.scheme} + ", '"http" + '),

@@ -31,6 +31,8 @@
 {{ component() }}
 </details>
 {% else %}
+{# Compliance: the figures this app read itself, above the service's own pages. #}
+{% if fig %}{% include "compliance.html" %}{% endif %}
 {% if service %}
 <details class="fold"{% if light.state != "green" %} open{% endif %}><summary><span class="dot" data-state="{{ light.state }}" aria-hidden="true"></span>Its service: {{ light.word|lower }}</summary>
 {% include "service_panel.html" %}

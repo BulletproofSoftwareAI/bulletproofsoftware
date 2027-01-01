@@ -140,8 +140,9 @@
 #                         for 1000 at most); POST only
 #                         to exactly /authz/v1/console/signin and signout, with
 #                         one Origin, exactly this request's scheme, host and
-#                         port, and no Sec-Fetch-Site but same-origin (403, with
-#                         the reason the console shows),
+#                         port, and no Sec-Fetch-Site but same-origin (400, with
+#                         the reason: the console shows an answer's own text on
+#                         a 400, and takes any 403 at sign-in for a machine token),
 #                         and at most 8 KB (413); every other
 #                         method or write is answered here, 403 with the command
 #                         line to use, and never reaches the broker. The page,
@@ -449,7 +450,7 @@
 				expression `{http.request.header.Origin} != {http.request.scheme} + "://" + {http.request.hostport} || !({http.request.header.Sec-Fetch-Site} in ["", "same-origin"])`
 			}
 			header @authz_foreign Content-Type application/json
-			respond @authz_foreign `{"detail":"forbidden origin: the console takes a sign-in only from its own page, over the scheme the stack itself is reached on. Behind a proxy that ends TLS (https in the browser, http to the stack) it is refused: open the stack's own http address (docs/trust.md)."}` 403
+			respond @authz_foreign `{"detail":"forbidden origin: the console takes a sign-in only from its own page, over the scheme the stack itself is reached on. Behind a proxy that ends TLS (https in the browser, http to the stack) it is refused: open the stack's own http address (docs/trust.md)."}` 400
 			@authz_tokenless path_regexp ^/authz/(console/.*|health)$
 			request_header @authz_tokenless -Authorization
 			request_body {
@@ -585,7 +586,7 @@
 			header_up -Authorization
 		}
 
-		@home path / /system /project /prd /design /memory /docs /approvals /compliance /authorization /agentxdr /codehardener /economics /terminal /activity /approvals/events
+		@home path / /system /project /prd /design /memory /docs /approvals /gates /compliance /authorization /agentxdr /codehardener /economics /context /terminal /activity /approvals/events
 		handle @home {
 			@write not method GET HEAD
 			header @write Allow "GET, HEAD"

@@ -1,0 +1,65 @@
+{# The Context Guard page (agentrecord.py): how full each session's context is, the warnings, the
+   saved states and the compactions. Every text is the workspace's: autoescaped, never a link,
+   class or request. #}
+{% extends "base.html" %}
+{% macro meter(used, level) %}<svg class="meter-line"{% if level %} data-kind="hold"{% endif %} aria-hidden="true" focusable="false"><rect class="back" width="100%" height="8"/><rect class="fill" width="{{ used }}%" height="8" rx="4"/></svg>{% endmacro %}
+{% macro warning(w) %}
+<li><span class="src">Level {{ w.level }}</span><span class="txt">{{ w.text }}<span class="sub">{{ w.about }}</span></span><time class="when" datetime="{{ w.iso }}">{{ w.when }}</time></li>
+{% endmacro %}
+{% macro compaction(c) %}
+<li><span class="src"><span class="chip" data-kind="{{ c.tone }}">{{ c.saved }}</span></span><span class="txt">{{ c.text }}<span class="sub">{{ c.about }}</span></span><time class="when" datetime="{{ c.iso }}">{{ c.when }}</time></li>
+{% endmacro %}
+{% from "record_list.html" import listed %}
+{% block main %}
+<div class="grid status">
+{% if cg.state != "live" %}
+<section class="panel c12" data-panel="context-now" data-state="{{ cg.state }}" aria-labelledby="context-now-title">
+<header><h2 id="context-now-title">Sessions</h2></header>
+{% set shown = cg %}{% include "record_state.html" %}
+</section>
+{% else %}
+{% if cg.tiles %}
+<section class="panel tiles three" data-panel="context-now" data-state="live" aria-label="The newest session">
+{% for t in cg.tiles %}
+<div class="tile"><h2 class="lab">{{ t.label }}</h2><p class="val">{{ t.value }}</p>{% if t.used is defined and t.used is not none %}{{ meter(t.used, t.level) }}{% endif %}<p class="note">{{ t.note }}</p></div>
+{% endfor %}
+<p class="asof">{{ cg.newest }} Checked: {{ cg.checked }}</p>
+{% if cg.partly %}<p class="asof"><b>{{ cg.partly }}</b></p>{% endif %}
+</section>
+{% endif %}
+<section class="panel c12" data-panel="context-sessions" aria-labelledby="context-sessions-title">
+<header><h2 id="context-sessions-title">Sessions</h2><span class="sub">The newest first; the bar is what is used of the window</span></header>
+{% if cg.sessions %}
+<ul class="agent-sessions">
+{% for s in cg.sessions %}
+<li><div class="who"><strong>{{ s.folder }}</strong><span class="sub">{{ s.model }} · session {{ s.id }}</span></div>
+<div class="fill-of">{% if s.used is not none %}{{ meter(s.used, s.level) }}{% endif %}<span>{% if s.left is not none %}<b>{{ s.left }}% to compaction</b> · {{ s.tokens_word }}{% else %}Not measured{% endif %}</span></div>
+<div class="marks">{% if s.level %}<span class="chip" data-kind="hold">Warned: {{ s.level_word|lower }}</span>{% endif %}<span class="chip" data-kind="{{ 'ok' if s.saved else 'idle' }}">{{ "State saved" if s.saved else "No saved state" }}</span></div>
+<time class="when" datetime="{{ s.iso }}">{{ s.age }}</time></li>
+{% endfor %}
+</ul>
+{% else %}
+<p class="none">No session has recorded a figure yet.</p>
+{% endif %}
+</section>
+<section class="panel c6" data-panel="context-warnings" aria-labelledby="context-warnings-title">
+<header><h2 id="context-warnings-title">Warnings</h2><span class="sub">Newest first</span></header>
+{% if cg.warnings %}
+{{ listed(cg.warnings, warning, "feed agent-log", open_rows) }}
+{% else %}
+<p class="none">No warning is recorded.</p>
+{% endif %}
+</section>
+<section class="panel c6" data-panel="context-compactions" aria-labelledby="context-compactions-title">
+<header><h2 id="context-compactions-title">Compactions</h2><span class="sub">And whether a state was saved before</span></header>
+{% if cg.compactions %}
+{{ listed(cg.compactions, compaction, "feed agent-log", open_rows) }}
+{% else %}
+<p class="none">No compaction is recorded.</p>
+{% endif %}
+</section>
+{% endif %}
+</div>
+<details class="more about" data-panel="context-basis"><summary>How this is measured</summary>
+<ul>{% for text in basis %}<li>{{ text }}</li>{% endfor %}</ul></details>
+{% endblock %}
