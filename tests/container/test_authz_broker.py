@@ -514,8 +514,11 @@ def test_console_reads_through_the_front_door_need_the_sign_in_and_the_console_t
                    {"Origin": stack.origin(), "Sec-Fetch-Site": "same-site"}):
         status, body = stack.request("POST", "/authz/v1/console/signin",
                                      {**bearer(token), "Content-Type": "application/json", **origin}, b"{}")
-        assert status == 403, (origin, status, body[:200])
-        assert json.loads(body)["detail"].startswith("forbidden origin: "), (origin, body[:200])
+        # 400: the console's sign-in page shows its reason; it would read a 403 as a machine token.
+        assert status == 400, (origin, status, body[:200])
+        detail = json.loads(body)["detail"]
+        assert detail.startswith("forbidden origin: ") and "proxy that ends TLS" in detail \
+            and "docs/trust.md" in detail, (origin, body[:200])
     operator = secret(stack, "operator-token")
     for value in (token, operator):
         assert value not in stack.logs("bphome") and value not in stack.logs("front")
