@@ -532,7 +532,11 @@ def test_console_paths_in_another_shape_are_refused_at_the_door(stack):
                "Sec-WebSocket-Key": base64.b64encode(os.urandom(16)).decode()}
     for target in ("/authz/v1/ledger%2Fexport", "/authz/v1/records/a%2Fb",
                    "/authz/v1/records/..%2F..%2Fagents", "/authz/v1/records/%2e%2e/agents",
-                   "/authz/v1/records/../agents", "/authz/v1/WHOAMI", "/AUTHZ/v1/whoami"):
+                   "/authz/v1/records/../agents", "/authz/v1/WHOAMI", "/AUTHZ/v1/whoami",
+                   # And the other paths test_front_routes.py names as refused.
+                   "/authz/console/../x", "/authz/v1/records/", "/authz/v1/policyx",
+                   "/authz/v1/policy/propose", "/authz/v1/tokens/reload",
+                   "/authz/v1/escalations/e1/approve"):
         status, _, body = stack.raw("GET", target, token, session=True)
         assert (status, body) == (404, "not found"), (target, status, body[:200])
     status, _, body = stack.raw("GET", "/authz/v1/feed/stream", {**token, **upgrade}, session=True)
