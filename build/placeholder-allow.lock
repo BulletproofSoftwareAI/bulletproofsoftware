@@ -80,7 +80,7 @@ python-services any iE:17 opt/bp/compliance/venv/lib/python3.14/site-packages/fa
 python-services any iE:17 opt/bp/compliance/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
 python-services any iE:17 opt/bp/compliance/venv/lib/python3.14/site-packages/requests/auth.py sha256=e93951a552d4c3c5fd9b84a5e1d49b03caaba4723c4ff112da6053600ec85a65
 python-services any E:10 opt/bp/compliance/venv/lib/python3.14/site-packages/urllib3/util/url.py sha256=6a2814d91987dd9728278d413a154ee5277b15cb262d9945425377f2a693311f
-python-services any iE:17 opt/bp/docs-portal/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
+python-services any iE:17 opt/bp/docs-portal/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=4398f05b909baa6519c67cf03c17d7db3930f314432ba96ffd76634dd20a0171
 python-services any iE:17 opt/bp/docs-portal/venv/lib/python3.14/site-packages/pydantic/v1/networks.py sha256=1d836d2807ce98e9ca269b0383583a488923f563e153ffa2f25e5ed89281a46e
 python-services any iE:15 opt/bp/docs-portal/venv/lib/python3.14/site-packages/websockets/legacy/auth.py sha256=0dc41c09279578ff7725c1fcbc5584d072092fe5fe7f6dcb6740ec2696afd52a
 python-services any iE:17 opt/bp/event-router/venv/lib/python3.14/site-packages/fastapi/security/oauth2.py sha256=b12a96e2d6efa07696365778e9361ab6d6b9ae015f8e87782e1c6679d5f3908f
@@ -119,15 +119,16 @@ node-services any iE:23 opt/bp/memory/node_modules/zod/src/v4/classic/tests/temp
 # Third-party npm packages under agent-economics' node_modules (new in 1.0.8), read 2026-12-28 on
 # the images of main b53bf935: zod's own tests (the same files as memory's above); the comments
 # of ioredis 6.1.0 on `AUTH password` and on a Redis address; the flag "admin" in the Redis
-# command list; and nodemailer 10.6.1's variable `password`.
+# command list; and nodemailer's variable `password` (10.6.5 read again 2026-12-31 for 1.2.0, as was
+# docs-portal's fastapi/security/oauth2.py above, the same file as a2a-gateway's).
 node-services any E:13 opt/bp/agent-economics/node_modules/@ioredis/commands/built/commands.json sha256=7d44df576fbfbbe850a6d8b353b3cf2e08021f1cd9cc4b113ef9495fcad014dc
 node-services any iE:15 opt/bp/agent-economics/node_modules/ioredis/built/Command.d.ts sha256=0b7d08cee26f70cac40570b067c42d674b12529fc390e79d0d39466cb8449cda
 node-services any iE:15 opt/bp/agent-economics/node_modules/ioredis/built/Command.js sha256=b1b36d490dfd75d36eed76b851531347c32967dc6ccda5a43db0eedf541d1782
 node-services any E:10 opt/bp/agent-economics/node_modules/ioredis/built/utils/index.js sha256=9d97c1d3d3c5588d85bd5a9c5586e71ed4fd0a53528ffe9aa8b8029e8c360dce
-node-services any E:9 opt/bp/agent-economics/node_modules/nodemailer/dist/cjs/mailer/index.js sha256=369ec7635fa873bdc7a09c7181bc94e0d7cc283accb7143be06d41ef32e8d1c8
-node-services any iE:17 opt/bp/agent-economics/node_modules/nodemailer/dist/cjs/mailer/index.js sha256=369ec7635fa873bdc7a09c7181bc94e0d7cc283accb7143be06d41ef32e8d1c8
-node-services any E:9 opt/bp/agent-economics/node_modules/nodemailer/dist/esm/mailer/index.js sha256=e1de6a259bf3d1e1978db1254aa9863ff9ea26dcbc146fc7ada2b2b565531329
-node-services any iE:17 opt/bp/agent-economics/node_modules/nodemailer/dist/esm/mailer/index.js sha256=e1de6a259bf3d1e1978db1254aa9863ff9ea26dcbc146fc7ada2b2b565531329
+node-services any E:9 opt/bp/agent-economics/node_modules/nodemailer/dist/cjs/mailer/index.js sha256=cf440c9319f69bbbc5ac980ee4889bff74f90212c9308d9c79017753009a1aa3
+node-services any iE:17 opt/bp/agent-economics/node_modules/nodemailer/dist/cjs/mailer/index.js sha256=cf440c9319f69bbbc5ac980ee4889bff74f90212c9308d9c79017753009a1aa3
+node-services any E:9 opt/bp/agent-economics/node_modules/nodemailer/dist/esm/mailer/index.js sha256=3b9aafabbcd86624691712e0326cf4d6467dded11d29e7cbe5d6d2349ba0d076
+node-services any iE:17 opt/bp/agent-economics/node_modules/nodemailer/dist/esm/mailer/index.js sha256=3b9aafabbcd86624691712e0326cf4d6467dded11d29e7cbe5d6d2349ba0d076
 node-services any iE:16 opt/bp/agent-economics/node_modules/zod/src/v3/tests/refine.test.ts sha256=2f3a329952b6f0109028a142225d719b05307a18f7395297711f725b599933f8
 node-services any E:9 opt/bp/agent-economics/node_modules/zod/src/v4/classic/tests/error.test.ts sha256=13df559513e678f84446052f0f583d2e02cf1d211e61a18027d3e33fc333f470
 node-services any E:9 opt/bp/agent-economics/node_modules/zod/src/v4/classic/tests/refine.test.ts sha256=26af8831e71a9c05015e6bf916eb408d30bfae22954a25513e6a7bca03a57a13
