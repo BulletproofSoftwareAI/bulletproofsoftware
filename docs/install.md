@@ -253,20 +253,22 @@ The Terminal page runs Claude Code in the `workspace` container. Sign in once wi
 
 ## Your own settings
 
-Two settings are yours, not the release's:
+Three settings are yours, not the release's:
 
 | Variable | What it sets | When it is empty |
 |---|---|---|
 | `BP_FRONT_PORT` | The port of this computer that the page answers on | `8080` |
 | `BP_OLLAMA_URL` | The Ollama that memory and the judge reach through the relay, `http://<host>:<port>`, in place of the setup form's address | The relay uses the address you gave the setup form (README, [Known limitations](../README.md#known-limitations)) |
+| `BP_MEMORY_ACCESS` | What Claude Code in the Terminal may do with your memories: `agent` (read and store) or `admin` (deleting and storing into `global` too) | `agent` |
 
 Do not write them into `images.lock`. Step 1's check would fail, and every upgrade replaces the file. Set them in the shell that runs `docker compose` instead. Compose takes a variable of the shell before the one in the `--env-file` file.
 
-1. Add the lines to the end of your shell's profile, so that every new terminal has them. That is `~/.zshrc` for zsh, the default shell on a Mac, and `~/.bashrc` for bash, the usual shell on Linux. Leave out the first line if the relay should use the setup form's address, and the second if 8080 is fine:
+1. Add the lines to the end of your shell's profile, so that every new terminal has them. That is `~/.zshrc` for zsh, the default shell on a Mac, and `~/.bashrc` for bash, the usual shell on Linux. Leave out the first line if the relay should use the setup form's address, the second if 8080 is fine, and the third if the Terminal should not delete memories:
 
    ```sh
    export BP_OLLAMA_URL=http://host.docker.internal:11434
    export BP_FRONT_PORT=8081
+   export BP_MEMORY_ACCESS=admin
    ```
 
 2. The terminal you are in has not read the profile. Run the same lines there as well, or open a new terminal and go back into the install's folder. Either way, nothing is printed. `echo "$BP_OLLAMA_URL"` then prints the address.
@@ -277,11 +279,19 @@ Do not write them into `images.lock`. Step 1's check would fail, and every upgra
    docker compose --env-file images.lock up -d
    ```
 
-   Compose recreates only the containers whose settings changed (`front` for the port, `ollama-relay` for the address) and leaves the others running. The exact lines have not been recorded yet. With a new port, the page is then at `http://localhost:<port>`, and no longer on 8080.
+   Compose recreates only the containers whose settings changed (`front` for the port, `ollama-relay` for the address, `memory-mcp` for the memory access) and leaves the others running. The exact lines have not been recorded yet. With a new port, the page is then at `http://localhost:<port>`, and no longer on 8080.
 
 If you already know these values, you can set them before step 2, and its `up` applies them. If port 8080 is taken on this computer, step 2's `up` stops with an error that names the port. Set `BP_FRONT_PORT` as above, and run that `up` again.
 
-Every later `up` has to run with the same variables: the upgrade's `--profile upgrade up -d` and the `up -d` after a restore as well. An `up` run in a shell without them recreates the changed containers with the defaults. The page then moves back to port 8080, and memory goes back to the setup form's Ollama address.
+Every later `up` has to run with the same variables: the upgrade's `--profile upgrade up -d` and the `up -d` after a restore as well. An `up` run in a shell without them recreates the changed containers with the defaults. The page then moves back to port 8080, memory goes back to the setup form's Ollama address, and the Terminal can no longer delete memories. `bulletproof-install.sh` stores none of the three: it passes on what the shell it runs in has, so the lines in the profile cover it too.
+
+**`BP_MEMORY_ACCESS`.** With `agent`, Claude Code in the Terminal can recall and store memories. When it tries to delete one, or to store one in the project `global`, which every project reads, memory refuses, and the answer names this setting. The same goes for a recall across all projects at once, and for `sessions_search` and `sessions_list` across all projects, if you turned on the [past sessions](#past-claude-code-sessions-in-memory-optional): name the project, or set `admin`, which also allows deleting. "Deny" in `/governance-review` deletes a memory and so needs `admin`, and so does storing a procedure into `global`. A new memory can replace older ones of a project: they stay stored, but recall leaves them out. Those in `global` cannot be replaced this way, and that includes what the Terminal stored without a project before this setting existed; memory then answers that it has no such memory. A memory stored without a project goes into the project `no-project`. With `admin`, all of that is allowed, and a memory stored without a project goes into `global`; the Terminal still has only its three memory tools (and the read-only session tools, if you turned them on) and deletes at most 5 memories per call. After a change from `agent` to `admin`, ask for the project `no-project` to find what was stored there. The setting decides what Claude Code may change, not which memories it can see: only `memory_recall` keeps to one project (and `global`). The search of `memory_forget` shows short previews from every project, and a session lookup takes the start of a folder path as the project, so `/` matches every session. Only the exact words `agent` and `admin` count: with any other value `memory-mcp` does not start, its light is red, and its log says why. To see which one is in force:
+
+```sh
+docker compose --env-file images.lock logs memory-mcp | grep 'memory access'
+```
+
+**Upgrading from 1.2.0 or older:** until then the Terminal could delete memories. From the next version on it needs `BP_MEMORY_ACCESS=admin`. Set it before the upgrade's `up` to keep it. If you use the past sessions (`compose.sessions.yaml`), searching or listing them in all projects at once needs `BP_MEMORY_ACCESS=admin` as well, which also allows deleting memories; without it, name the project. Your stored memories are not changed either way.
 
 ## Ollama
 
@@ -346,9 +356,11 @@ The relay is removed and the two ports close. A later `up -d` without `--profile
 
 ## Past Claude Code sessions in memory (optional)
 
-Off by default. Memory's past-session tools (`sessions_search`, `sessions_list`, `sessions_read`) can read the Claude Code session files of this computer, so that the Terminal's Claude Code finds what was said in earlier sessions. The override file `compose.sessions.yaml`, in this repository, mounts the folder you name into `memory-mcp`, read-only, at `/sessions`. Nothing else changes: no port, no network, no other container.
+Off by default. Memory's past-session tools (`sessions_search`, `sessions_list`, `sessions_read`) can read the Claude Code session files of this computer, so that the Terminal's Claude Code can look up what was said in earlier sessions of a project you name. The override file `compose.sessions.yaml`, in this repository, mounts the folder you name into `memory-mcp`, read-only, at `/sessions`. Nothing else changes: no port, no network, no other container.
 
-It needs a memory release that has the tools. v3.6.0, which this release pins, has them.
+It needs a memory release that has the tools. v4.0.0, which this release pins, has them.
+
+**One project or all of them.** With `BP_MEMORY_ACCESS` at `agent`, the default, `sessions_search` and `sessions_list` need the project named: the folder the session ran in, such as `/home/you/my-project`. Without one they look nothing up, and across all projects at once (`include_all_projects`) memory refuses. To search all projects at once, set `BP_MEMORY_ACCESS=admin` ("Your own settings" above) before the line below. That setting also allows Claude Code in the Terminal to delete memories. `sessions_read` works with both.
 
 Turn it on. `BP_SESSIONS_DIR` has no default: name the folder, usually `~/.claude/projects` of the user whose sessions you want:
 

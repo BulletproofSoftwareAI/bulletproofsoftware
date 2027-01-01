@@ -41,7 +41,7 @@ RUN --mount=type=bind,from=bpbuild,source=install_wolfi_python.sh,target=/tmp/bp
 # memory's server package at the components.lock commit (Task 2.2, M3;
 # tests/build/test_memory_build.py ties this pin to the lock; memory.sh refuses any other staged
 # commit and checks the npm cooldown record offline before npm ci --ignore-scripts).
-ARG MEMORY_COMMIT=20ed1602e7fff16470af59bb7f6be33fd474ef39
+ARG MEMORY_COMMIT=839f5a444b3b83b441179c8305ad6cb96ad1f11a
 RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/memory.sh /tmp/bp-src/memory /opt/bp/memory \

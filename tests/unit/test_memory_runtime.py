@@ -94,6 +94,7 @@ SERVER_ENV = {
     "OLLAMA_URL": "http://ollama-relay:8180",
     "OLLAMA_HOST": "http://ollama-relay:8180",
     "RERANK_ENABLED": "false",
+    "BPM_ACCESS_DEFAULT": "agent",
     "BPM_REQUIRED_VARS": "GOVERNANCE_API_KEY CLAUDE_MEMORY_PG_PASSWORD QDRANT_API_KEY "
                          "BPM_AUDIT_KEY CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
 }

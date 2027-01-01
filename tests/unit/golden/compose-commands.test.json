@@ -2864,6 +2864,7 @@
       "environment": {
         "BP_GATEWAY_ALLOW": "bphome,workspace",
         "BP_GATEWAY_FORWARD": "8180:5682",
+        "BP_MEMORY_ACCESS": "agent",
         "BP_SERVICE": "memory-mcp"
       },
       "group_add": [
