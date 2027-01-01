@@ -396,9 +396,9 @@
       "description": "Cost metering, budgets and model routing",
       "status": "available",
       "repo": "BulletproofSoftwareAI/bulletproof-agent-economics",
-      "ref": "v1.2.0",
-      "commit": "95a11575e3fdac2f845ac296b8907f670148732a",
-      "version": "1.2.0",
+      "ref": "v1.2.1",
+      "commit": "4681dc13018ce37197f4da06f9dcf406a451ee00",
+      "version": "1.2.1",
       "env_file": "{dir}/.env",
       "env_example": "{dir}/.env.example",
       "secrets": [

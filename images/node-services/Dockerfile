@@ -49,7 +49,7 @@ RUN --mount=type=bind,from=bpcomponents,source=memory,target=/tmp/bp-src/memory 
 
 # agent-economics' API and migrations at the components.lock commit
 # (tests/build/test_agent_economics_build.py ties this pin to the lock).
-ARG AGENT_ECONOMICS_COMMIT=95a11575e3fdac2f845ac296b8907f670148732a
+ARG AGENT_ECONOMICS_COMMIT=4681dc13018ce37197f4da06f9dcf406a451ee00
 RUN --mount=type=bind,from=bpcomponents,source=agent-economics,target=/tmp/bp-src/agent-economics \
     --mount=type=bind,from=bpbuild,target=/tmp/bp-build \
     sh /tmp/bp-build/components/agent-economics.sh /tmp/bp-src/agent-economics \

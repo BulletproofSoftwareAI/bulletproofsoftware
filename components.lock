@@ -76,17 +76,19 @@ containers = ["python-services"]
 build = "build/components/a2a-gateway.sh"
 
 [components.agent-economics]
+# 2026-12-31: v1.2.1. ws 8.23.4 (CVE-2026-162250, CVE-2026-162251), and audit events sent again
+# from the spool carry an ISO time; no migration. The npm packages are recorded again at cutoff
+# 2026-12-18, none younger. The tag is main's head (git ls-remote).
 # 2026-12-30: v1.2.0. Migrations 011 to 013 (economics-setup) add a column to cost_ledger, make
 # the view daily_cost_summary again and widen roi_ratio; no recorded row changes. Costs below a
 # cent count toward a project's budget, through Valkey scripts whose commands the user economics
 # already has (compose.yaml). GET /economics/health is health/v1 and can answer 503, which the
-# service's data/check allows for. The npm packages are recorded again at cutoff 2026-12-16,
-# none younger. main 0c26297ba090 is 2 commits ahead of the tag (git ls-remote).
+# service's data/check allows for.
 # 2026-12-25, for v1.0.8: v1.1.8, the first release the suite runs. The API listens on loopback
 # unless told otherwise; the npm packages are in agent-economics.npm-cooldown.
 repo = "BulletproofSoftwareAI/bulletproof-agent-economics"
-tag = "v1.2.0"
-commit = "95a11575e3fdac2f845ac296b8907f670148732a"
+tag = "v1.2.1"
+commit = "4681dc13018ce37197f4da06f9dcf406a451ee00"
 containers = ["node-services"]
 build = "build/components/agent-economics.sh"
 
