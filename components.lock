@@ -78,7 +78,7 @@ build = "build/components/a2a-gateway.sh"
 [components.agent-economics]
 # 2026-12-31: v1.2.1. ws 8.23.4 (CVE-2026-162250, CVE-2026-162251), and audit events sent again
 # from the spool carry an ISO time; no migration. The npm packages are recorded again at cutoff
-# 2026-12-18, none younger. The tag is main's head (git ls-remote).
+# 2026-12-18, none younger. On 2026-12-31 main was 1 commit ahead (compose.yaml only).
 # 2026-12-30: v1.2.0. Migrations 011 to 013 (economics-setup) add a column to cost_ledger, make
 # the view daily_cost_summary again and widen roi_ratio; no recorded row changes. Costs below a
 # cent count toward a project's budget, through Valkey scripts whose commands the user economics
