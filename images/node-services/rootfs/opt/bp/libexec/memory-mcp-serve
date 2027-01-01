@@ -57,6 +57,14 @@ Ollama constants as /opt/bp/libexec/memory-serve). Not here, on purpose: PROOF_S
 proof engine's key pair and database are memory's, on memory-data, which only memory mounts;
 without it memory starts with no proof engine, as its own docs say) and GOVERNANCE_*.
 
+What a session may do (the operator's one setting here, ACCESS_SETTING, BP_MEMORY_ACCESS, which
+compose gives this container alone): `agent`, also when it is unset or empty, lets the terminal
+read and store memories; `admin` gives every grant of memory's, so memory_forget can delete. It
+is always written into memory's environment, as BPM_ACCESS_DEFAULT, never left to memory's own
+default. Any other value: one line in the log, and the launcher does not start. Memory names its
+own setting or none when it refuses a call for a missing grant, so the relay adds the suite's
+setting to that answer. The relay's own limits above hold with either value.
+
 Past sessions (opt-in, memory migration plan gap 4): compose.sessions.yaml bind-mounts a host
 folder of Claude Code session files at SESSIONS_DIR, /sessions, read-only. Only when that
 folder is there and its mount is read-only does this launcher, at start, add
@@ -66,8 +74,9 @@ or with a writable mount (logged), nothing changes: memory's default folder is u
 /nonexistent, so its `jsonl` source reports `unavailable`, and the relay passes no session
 tool. The tools need a memory release that has them: v3.1.0 does, v1.1.31 did not.
 
-Exit codes: 1 a secret is not usable or the listener cannot open (the gateway restarts the
-service with backoff, and the health check reports red meanwhile); 0 on SIGTERM.
+Exit codes: 1 BP_MEMORY_ACCESS has another value, a secret is not usable or the listener
+cannot open (the gateway restarts the service with backoff, and the health check reports red
+meanwhile); 0 on SIGTERM.
 """
 
 from __future__ import annotations
@@ -125,6 +134,16 @@ SERVER_ENV = {
                          "CLAUDE_MEMORY_PG_USER CLAUDE_MEMORY_PG_DB",
     **{f"{var}_FILE": f"{SECRETS}/{name}" for name, var in CREDENTIALS},
 }
+# What a session may do (the docstring's paragraph of that name): the one variable read here.
+ACCESS_SETTING = "BP_MEMORY_ACCESS"
+ACCESS_MODES = {"agent": "the terminal can read and store memories, not delete them",
+                "admin": "the terminal has every grant, deleting memories included"}
+# memory's refusal for a missing grant, and what the relay adds to it while the mode is agent.
+NO_GRANT = re.compile(r'AccessDenied: principal "[^"]*" has no "[a-z_]+" grant')
+ACCESS_HINT = (f". In the Bulletproof suite the setting for this is {ACCESS_SETTING}: it is agent, "
+               "so the terminal can read memories and store them in a project, nothing more. "
+               f"Whoever runs the suite can allow it with {ACCESS_SETTING}=admin (docs/install.md, \"Your own "
+               "settings\")")
 # The opt-in session folder (gap 4; the docstring's "Past sessions").
 SESSIONS_DIR = "/sessions"
 SESSION_TOOLS = ("sessions_search", "sessions_list", "sessions_read")
@@ -132,6 +151,35 @@ SESSION_TOOLS = ("sessions_search", "sessions_list", "sessions_read")
 
 def log(msg: str) -> None:
     print(f"memory-mcp-serve: {msg}", file=sys.stderr, flush=True)
+
+
+def access_mode() -> str | None:
+    """The operator's ACCESS_SETTING, `agent` when it is unset or empty; None (logged, without
+    the value) when it is anything but one of ACCESS_MODES."""
+    mode = os.environ.get(ACCESS_SETTING, "") or "agent"
+    if mode in ACCESS_MODES:
+        return mode
+    log(f"{ACCESS_SETTING} must be agent or admin; it is something else, so memory-mcp does not "
+        "start")
+    return None
+
+
+def explain_refusal(msg) -> bool:
+    """Add ACCESS_HINT to the error text of memory's refusal for a missing grant. False, and msg
+    unchanged, for anything else: a memory that quotes such a text is no error result."""
+    result = msg.get("result") if isinstance(msg, dict) else None
+    if not isinstance(result, dict) or result.get("isError") is not True:
+        return False
+    try:
+        block = result["content"][0]
+        said = json.loads(block["text"])
+        if not NO_GRANT.match(said["error"]):
+            return False
+        said["error"] += ACCESS_HINT
+    except (KeyError, IndexError, TypeError, ValueError):
+        return False
+    block["text"] = json.dumps(said, indent=2)
+    return True
 
 
 def read_only(path: str) -> bool:
@@ -305,7 +353,15 @@ class Relay:
 
     def outbound(self, line: bytes) -> bytes:
         """What the terminal gets for one line from memory: its answer to tools/list with
-        only ALLOWED_TOOLS, anything else unchanged."""
+        only ALLOWED_TOOLS, its refusal for a missing grant with the suite's setting named
+        (ACCESS_HINT, while the mode is agent), anything else unchanged."""
+        if b"AccessDenied: " in line and SERVER_ENV.get("BPM_ACCESS_DEFAULT") == "agent":
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                return line
+            if explain_refusal(msg):
+                return json.dumps(msg).encode() + b"\n"
         if b'"tools"' not in line:
             return line
         try:
@@ -441,6 +497,11 @@ def handle(conn: socket.socket, sessions: Sessions) -> None:
 
 def main() -> int:
     global ALLOWED_TOOLS, SERVER_ENV
+    mode = access_mode()
+    if mode is None:
+        return 1
+    SERVER_ENV = {**SERVER_ENV, "BPM_ACCESS_DEFAULT": mode}
+    log(f"memory access: {mode} ({ACCESS_SETTING}): {ACCESS_MODES[mode]}")
     for name, _ in CREDENTIALS:
         if read_secret(name) is None:
             return 1

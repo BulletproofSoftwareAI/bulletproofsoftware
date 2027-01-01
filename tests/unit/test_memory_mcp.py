@@ -41,7 +41,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from test_compose_config import base, read_table, services  # noqa: E402
+from test_compose_config import base, config, read_table, services  # noqa: E402
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 NODE_ROOT = REPO_ROOT / "images" / "node-services" / "rootfs"
@@ -114,12 +114,21 @@ def free_port() -> int:
 SESSIONS_READ_ONLY = "read-only"   # a folder there, and read_only() reports its mount read-only
 SESSIONS_WRITABLE = "writable"     # a folder there, on this host's writable temporary folder
 SESSION_TOOLS = ["sessions_search", "sessions_list", "sessions_read"]
+# memory's own words for a missing grant (its access-control.ts and accessDeniedResult).
+DENIED = 'AccessDenied: principal "local" has no "forget" grant (memory_forget)'
+
+
+class Access(str):
+    """A serve variant: the value of BP_MEMORY_ACCESS (the plain fixture has it unset)."""
 
 
 @pytest.fixture
 def serve(tmp_path, request):
     """memory-mcp-serve on a free loopback port, with a stand-in reader and node."""
     variant = getattr(request, "param", None)
+    env = {k: v for k, v in os.environ.items() if k != "BP_MEMORY_ACCESS"}
+    if isinstance(variant, Access):
+        env["BP_MEMORY_ACCESS"], variant = str(variant), None
     sessions = tmp_path / ("sessions" if variant else "no-sessions")
     if variant:
         sessions.mkdir()
@@ -151,6 +160,12 @@ def serve(tmp_path, request):
                 result = {{"env": dict(os.environ), "argv": sys.argv}}
             elif method == "tools/call" and args.get("query") == "seen":
                 result = {{"seen": seen}}
+            elif method == "tools/call" and args.get("query") == "quote":
+                result = {{"content": [{{"type": "text", "text": json.dumps({{"error": {DENIED!r}}})}}]}}
+            elif (method == "tools/call" and args.get("mode") == "delete"
+                  and os.environ.get("BPM_ACCESS_DEFAULT") != "admin"):
+                result = {{"isError": True, "content": [{{"type": "text", "text": json.dumps(
+                    {{"success": False, "error": {DENIED!r}}}, indent=2)}}]}}
             else:
                 result = {{"got": msg}}
             if "id" in msg:
@@ -180,7 +195,8 @@ def serve(tmp_path, request):
     # -B, as every child Python of this file: loading the image's scripts writes no bytecode
     # beside them (tests/conftest.py sets that for this process only; the offline guard fails
     # a run that leaves untracked files in images/).
-    proc = subprocess.Popen([sys.executable, "-B", str(runner)], stderr=subprocess.PIPE, text=True)
+    proc = subprocess.Popen([sys.executable, "-B", str(runner)], stderr=subprocess.PIPE, text=True,
+                            env=env)
     deadline = time.monotonic() + 10
     while time.monotonic() < deadline:
         try:
@@ -270,7 +286,8 @@ def test_the_token_opens_a_session_with_memory_s_server_on_the_connection(serve)
                                                        "QDRANT_API_KEY_FILE",
                                                        "BPM_AUDIT_KEY_FILE"}
     serve_mod = load(SERVE, "memory_mcp_serve")
-    assert set(env) - {"PWD", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"} == set(serve_mod.SERVER_ENV)
+    assert set(env) - {"PWD", "LC_CTYPE", "__CF_USER_TEXT_ENCODING"} == (
+        set(serve_mod.SERVER_ENV) | {"BPM_ACCESS_DEFAULT"})   # written at start, always
 
 
 def test_sessions_are_capped(serve):
@@ -331,6 +348,91 @@ def test_the_relay_lists_and_calls_only_the_allowed_tools(serve):
         assert "result" in by_id[passed], by_id[passed]
     assert by_id[12]["result"]["seen"] == ["memory_forget", "memory_forget", "memory_store",
                                            "memory_recall", "memory_recall"]
+
+
+# --- BP_MEMORY_ACCESS: what a session may do ------------------------------------------------
+
+
+def access_exchange(port: int) -> dict:
+    return answers(exchange(port, GOOD + b"".join([
+        call(1, "memory_recall", {"query": "env"}),
+        call(2, "memory_forget", {"mode": "delete", "memory_ids": ["id-1"], "confirm": True}),
+        call(3, "memory_recall", {"query": "quote"}),
+        rpc(4, "tools/list"),
+        call(5, "memory_forget", {"mode": "delete", "memory_ids": ["x"] * 6, "confirm": True}),
+    ])))
+
+
+@pytest.mark.parametrize("serve", [None, Access(""), Access("agent")], indirect=True,
+                         ids=["unset", "empty", "agent"])
+def test_by_default_a_session_is_an_agent_and_a_refused_delete_names_the_suite_s_setting(serve):
+    by_id = access_exchange(serve)
+    env = by_id[1]["result"]["env"]
+    assert env["BPM_ACCESS_DEFAULT"] == "agent" and "BP_MEMORY_ACCESS" not in env
+    refusal = by_id[2]["result"]
+    assert refusal["isError"] is True and len(refusal["content"]) == 1
+    said = json.loads(refusal["content"][0]["text"])
+    assert said["success"] is False and said["error"].startswith(DENIED + ". ")
+    assert "BP_MEMORY_ACCESS=admin" in said["error"] and "docs/install.md" in said["error"]
+    # A recalled text that quotes such a refusal is not one: it arrives as memory sent it.
+    assert json.loads(by_id[3]["result"]["content"][0]["text"]) == {"error": DENIED}
+    # memory_forget stays listed: its search is a read, which an agent may do.
+    assert [t["name"] for t in by_id[4]["result"]["tools"]] == ALLOWED
+
+
+@pytest.mark.parametrize("serve", [Access("admin")], indirect=True)
+def test_admin_reaches_memory_and_the_relay_s_own_limits_stay(serve):
+    by_id = access_exchange(serve)
+    assert by_id[1]["result"]["env"]["BPM_ACCESS_DEFAULT"] == "admin"
+    assert by_id[2]["result"]["got"]["params"]["arguments"]["memory_ids"] == ["id-1"]
+    assert [t["name"] for t in by_id[4]["result"]["tools"]] == ALLOWED
+    assert by_id[5]["error"]["code"] == -32602
+
+
+@pytest.mark.parametrize("value, mode", [(None, "agent"), ("", "agent"), ("agent", "agent"),
+                                         ("admin", "admin")])
+def test_the_start_logs_the_access_in_force_in_one_line(monkeypatch, capsys, value, mode):
+    m = load(SERVE, "memory_mcp_serve_access")
+    monkeypatch.delenv("BP_MEMORY_ACCESS", raising=False)
+    if value is not None:
+        monkeypatch.setenv("BP_MEMORY_ACCESS", value)
+    monkeypatch.setattr(m, "read_secret", lambda name: None)   # main stops right after
+    assert m.main() == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert len(lines) == 1 and lines[0].startswith(
+        f"memory-mcp-serve: memory access: {mode} (BP_MEMORY_ACCESS): "), lines
+    assert m.SERVER_ENV["BPM_ACCESS_DEFAULT"] == mode
+
+
+@pytest.mark.parametrize("value", ["Admin", "admin ", " ", "*", "reader", "agent,admin", "1"])
+def test_any_other_access_value_stops_the_start_with_one_line(monkeypatch, capsys, value):
+    m = load(SERVE, "memory_mcp_serve_access_wrong")
+    monkeypatch.setenv("BP_MEMORY_ACCESS", value)
+
+    def not_reached(*args, **kwargs):
+        raise AssertionError("the launcher went on")
+    monkeypatch.setattr(m, "read_secret", not_reached)
+    monkeypatch.setattr(m.socket, "create_server", not_reached)
+    assert m.main() == 1
+    assert capsys.readouterr().err == (
+        "memory-mcp-serve: BP_MEMORY_ACCESS must be agent or admin; it is something else, so "
+        "memory-mcp does not start\n")
+    assert "BPM_ACCESS_DEFAULT" not in m.SERVER_ENV
+
+
+@pytest.mark.parametrize("given, want", [(None, "agent"), ("", "agent"), ("agent", "agent"),
+                                         ("admin", "admin"), ("wrong", "wrong")])
+def test_compose_gives_the_access_setting_to_memory_mcp_only(given, want):
+    """A wrong value is passed on as it is: the launcher refuses it and says so."""
+    cfg = base() if given is None else config("compose.yaml", BP_MEMORY_ACCESS=given)
+    for name, spec in services(cfg).items():
+        env = spec.get("environment") or {}
+        if name == "memory-mcp":
+            assert env == {"BP_SERVICE": "memory-mcp", "BP_GATEWAY_FORWARD": "8180:5682",
+                           "BP_GATEWAY_ALLOW": "bphome,workspace", "BP_MEMORY_ACCESS": want}
+        else:
+            assert "BP_MEMORY_ACCESS" not in json.dumps(spec), name
+        assert "BPM_ACCESS_DEFAULT" not in json.dumps(spec), name
 
 
 def session_exchange(port: int) -> dict:
@@ -426,7 +528,10 @@ def test_the_launcher_s_constants():
     assert m.KEEPALIVE_S == 60.0 and load(CLIENT, "bp_memory_mcp_consts").KEEPALIVE_S == 60.0
     assert m.KEEPALIVE_S * 4 < 300  # the gateway's IDLE_TIMEOUT_S
     text = SERVE.read_text()
-    assert "os.environ" not in text and "getenv" not in text
+    # One variable is read, the operator's BP_MEMORY_ACCESS, and never passed on as it is.
+    assert text.count("os.environ") == 1 and "os.environ.get(ACCESS_SETTING" in text
+    assert "getenv" not in text and m.ACCESS_SETTING == "BP_MEMORY_ACCESS"
+    assert list(m.ACCESS_MODES) == ["agent", "admin"]
     check = load(CHECK, "memory_mcp_check")
     assert check.ENDPOINT == m.ENDPOINT and check.REFUSAL == REFUSED_BODY
     probe = (NODE_ROOT / "opt/bp/services/memory-mcp/data/probe").read_text()
@@ -616,7 +721,8 @@ def test_memory_mcp_s_gateway_lets_in_workspace_and_bphome_only():
     svcs = services(base())
     m = svcs["memory-mcp"]
     assert m["environment"] == {"BP_SERVICE": "memory-mcp", "BP_GATEWAY_FORWARD": "8180:5682",
-                                "BP_GATEWAY_ALLOW": "bphome,workspace"}
+                                "BP_GATEWAY_ALLOW": "bphome,workspace",
+                                "BP_MEMORY_ACCESS": "agent"}
     assert sorted(m["networks"]) == ["agent", "internal"]
     assert "ports" not in m and "expose" not in m
     assert m["user"] == "7501:7501"

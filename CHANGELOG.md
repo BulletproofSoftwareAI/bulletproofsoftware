@@ -12,6 +12,11 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 - **The installer connects the AgentXDR page itself**: it has AgentXDR make a read-only token and stores it, without showing it. After an upgrade, run `sh bulletproof-install.sh --add agentxdr` once. If a step fails, the install still succeeds and the page says what is missing and shows the steps.
 - **A Context Guard page** shows how far each session in the Terminal is from its next compaction, the warnings it got, whether its state was saved, and when it was compacted.
 - **Gate records**, a tab of Approvals, lists which gate allowed or refused which tool, when and why, with the counts of the last 24 hours ("at least" when something could not be counted). Compactions and refusals also appear in Activity.
+- **A setting for what the Terminal may do with your memories**: `BP_MEMORY_ACCESS`, `agent` (read and store, the default) or `admin` (deleting too). See "Your own settings" in [docs/install.md](docs/install.md).
+
+### Changed
+
+- **Deleting memories from the Terminal now needs `BP_MEMORY_ACCESS=admin`.** Before, Claude Code in the Terminal could always delete them. To keep that, set it in your shell's profile before you upgrade. Without it, Claude Code can still recall and store memories, but not store into the project `global`; the refusal names the setting. Your stored memories are not changed.
 
 ### Fixed
 
