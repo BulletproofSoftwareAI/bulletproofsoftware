@@ -310,7 +310,9 @@ and lists only the three tools. It has to be there, not in the managed settings:
 token and connect to `memory-mcp:8180` from a script, past Claude Code's permission checks
 (security review of PR #132, 2026-11-30: one `memory_organize` prune call deleted every unpinned
 long-term memory, and nothing gated it). What stays possible: `memory_recall` returns any of the
-user's memories, and `memory_store` can add to them. Deleting needs the operator's
+user's memories, and `memory_store` can add to them. With `supersedes` it can also retire up to
+10 memories per call: they stay stored, but recall no longer returns them unless it is asked for
+superseded ones. `agent` allows that inside projects, and not in `global`. Deleting needs the operator's
 `BP_MEMORY_ACCESS=admin`: with `agent`, the default, memory itself refuses `memory_forget`'s
 delete, and the relay adds the setting's name to that answer. With `admin` the terminal can delete
 memories 5 at a time. `memory_forget` stays in the list with `agent`, because its search is a read

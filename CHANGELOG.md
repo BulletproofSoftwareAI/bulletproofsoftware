@@ -16,7 +16,7 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Changed
 
-- **Deleting memories from the Terminal now needs `BP_MEMORY_ACCESS=admin`.** Before, Claude Code in the Terminal could always delete them. To keep that, set it in your shell's profile before you upgrade. Without it, Claude Code can still recall and store memories, but not store into the project `global`; the refusal names the setting. Your stored memories are not changed.
+- **Deleting memories from the Terminal now needs `BP_MEMORY_ACCESS=admin`.** Before, Claude Code in the Terminal could always delete them. To keep that, set it in your shell's profile before you upgrade. Without it, Claude Code can still recall and store memories, but not store into the project `global` or recall across all projects at once; the refusal names the setting. Your stored memories are not changed.
 
 ### Fixed
 

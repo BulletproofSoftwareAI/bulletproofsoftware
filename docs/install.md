@@ -259,7 +259,7 @@ Three settings are yours, not the release's:
 |---|---|---|
 | `BP_FRONT_PORT` | The port of this computer that the page answers on | `8080` |
 | `BP_OLLAMA_URL` | The Ollama that memory and the judge reach through the relay, `http://<host>:<port>`, in place of the setup form's address | The relay uses the address you gave the setup form (README, [Known limitations](../README.md#known-limitations)) |
-| `BP_MEMORY_ACCESS` | What Claude Code in the Terminal may do with your memories: `agent` (read and store) or `admin` (everything memory allows, deleting included) | `agent` |
+| `BP_MEMORY_ACCESS` | What Claude Code in the Terminal may do with your memories: `agent` (read and store) or `admin` (deleting and storing into `global` too) | `agent` |
 
 Do not write them into `images.lock`. Step 1's check would fail, and every upgrade replaces the file. Set them in the shell that runs `docker compose` instead. Compose takes a variable of the shell before the one in the `--env-file` file.
 
@@ -285,7 +285,7 @@ If you already know these values, you can set them before step 2, and its `up` a
 
 Every later `up` has to run with the same variables: the upgrade's `--profile upgrade up -d` and the `up -d` after a restore as well. An `up` run in a shell without them recreates the changed containers with the defaults. The page then moves back to port 8080, memory goes back to the setup form's Ollama address, and the Terminal can no longer delete memories. `bulletproof-install.sh` stores none of the three: it passes on what the shell it runs in has, so the lines in the profile cover it too.
 
-**`BP_MEMORY_ACCESS`.** With `agent`, Claude Code in the Terminal can recall and store memories. When it tries to delete one, or to store one in the project `global`, which every project reads, memory refuses, and the answer names this setting. A memory stored without a project goes into the project `no-project`. With `admin`, all of that is allowed, and a memory stored without a project goes into `global`; the Terminal still deletes at most 5 memories per call. Only the exact words `agent` and `admin` count: with any other value `memory-mcp` does not start, its light is red, and its log says why. To see which one is in force:
+**`BP_MEMORY_ACCESS`.** With `agent`, Claude Code in the Terminal can recall and store memories. When it tries to delete one, or to store one in the project `global`, which every project reads, memory refuses, and the answer names this setting. The same goes for a recall across all projects at once. A new memory can replace older ones of a project: they stay stored, but recall leaves them out. Those in `global` cannot be replaced this way; memory then answers that it has no such memory. A memory stored without a project goes into the project `no-project`. With `admin`, all of that is allowed, and a memory stored without a project goes into `global`; the Terminal still has only its three memory tools (and the read-only session tools, if you turned them on) and deletes at most 5 memories per call. After a change from `agent` to `admin`, ask for the project `no-project` to find what was stored there. Only the exact words `agent` and `admin` count: with any other value `memory-mcp` does not start, its light is red, and its log says why. To see which one is in force:
 
 ```sh
 docker compose --env-file images.lock logs memory-mcp | grep 'memory access'

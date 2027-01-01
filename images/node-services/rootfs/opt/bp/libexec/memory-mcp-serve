@@ -141,7 +141,7 @@ ACCESS_MODES = {"agent": "the terminal can read and store memories, not delete t
 # memory's refusal for a missing grant, and what the relay adds to it while the mode is agent.
 NO_GRANT = re.compile(r'AccessDenied: principal "[^"]*" has no "[a-z_]+" grant')
 ACCESS_HINT = (f". In the Bulletproof suite the setting for this is {ACCESS_SETTING}: it is agent, "
-               "so the terminal can read memories and store them in a project, nothing more. "
+               "so the terminal can read and store memories in a project, not delete them. "
                f"Whoever runs the suite can allow it with {ACCESS_SETTING}=admin (docs/install.md, \"Your own "
                "settings\")")
 # The opt-in session folder (gap 4; the docstring's "Past sessions").

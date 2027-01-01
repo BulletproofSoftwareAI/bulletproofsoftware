@@ -404,6 +404,26 @@ def test_the_start_logs_the_access_in_force_in_one_line(monkeypatch, capsys, val
     assert m.SERVER_ENV["BPM_ACCESS_DEFAULT"] == mode
 
 
+@pytest.mark.parametrize("mode, error, hinted", [
+    ("agent", DENIED, True),
+    ("agent", 'AccessDenied: principal "local" has no "all_projects" grant (memory_recall)', True),
+    ("agent", 'AccessDenied: principal "local" has no "write" grant (global)', True),
+    ("agent", "not stored: " + DENIED, False),     # quotes the refusal, is another error
+    ("admin", DENIED, False),                      # the setting is not what refused it
+])
+def test_only_a_refusal_for_a_missing_grant_names_the_setting(mode, error, hinted):
+    m = load(SERVE, "memory_mcp_serve_hint")
+    m.SERVER_ENV = {**m.SERVER_ENV, "BPM_ACCESS_DEFAULT": mode}
+    line = json.dumps({"jsonrpc": "2.0", "id": 1, "result": {"isError": True, "content": [
+        {"type": "text", "text": json.dumps({"success": False, "error": error})}]}}).encode() + b"\n"
+    out = m.Relay.outbound(object.__new__(m.Relay), line)
+    if hinted:
+        said = json.loads(json.loads(out)["result"]["content"][0]["text"])
+        assert said == {"success": False, "error": error + m.ACCESS_HINT}
+    else:
+        assert out == line
+
+
 @pytest.mark.parametrize("value", ["Admin", "admin ", " ", "*", "reader", "agent,admin", "1"])
 def test_any_other_access_value_stops_the_start_with_one_line(monkeypatch, capsys, value):
     m = load(SERVE, "memory_mcp_serve_access_wrong")
