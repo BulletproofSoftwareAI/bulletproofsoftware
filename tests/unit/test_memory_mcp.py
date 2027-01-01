@@ -116,10 +116,17 @@ SESSIONS_WRITABLE = "writable"     # a folder there, on this host's writable tem
 SESSION_TOOLS = ["sessions_search", "sessions_list", "sessions_read"]
 # memory's own words for a missing grant (its access-control.ts and accessDeniedResult).
 DENIED = 'AccessDenied: principal "local" has no "forget" grant (memory_forget)'
+# The same for include_all_projects: true, which needs "all_projects" besides the tool's own grant
+# (access-control.ts at v4.0.0, toolAccessRequest and authorize; the tool's name is put in).
+DENIED_ALL = 'AccessDenied: principal "local" has no "all_projects" grant ({tool})'
 
 
 class Access(str):
     """A serve variant: the value of BP_MEMORY_ACCESS (the plain fixture has it unset)."""
+
+
+class SessionsAccess(Access):
+    """The same, with the read-only session folder."""
 
 
 @pytest.fixture
@@ -128,7 +135,8 @@ def serve(tmp_path, request):
     variant = getattr(request, "param", None)
     env = {k: v for k, v in os.environ.items() if k != "BP_MEMORY_ACCESS"}
     if isinstance(variant, Access):
-        env["BP_MEMORY_ACCESS"], variant = str(variant), None
+        env["BP_MEMORY_ACCESS"] = str(variant)
+        variant = SESSIONS_READ_ONLY if isinstance(variant, SessionsAccess) else None
     sessions = tmp_path / ("sessions" if variant else "no-sessions")
     if variant:
         sessions.mkdir()
@@ -166,6 +174,11 @@ def serve(tmp_path, request):
                   and os.environ.get("BPM_ACCESS_DEFAULT") != "admin"):
                 result = {{"isError": True, "content": [{{"type": "text", "text": json.dumps(
                     {{"success": False, "error": {DENIED!r}}}, indent=2)}}]}}
+            elif (method == "tools/call" and args.get("include_all_projects") is True
+                  and os.environ.get("BPM_ACCESS_DEFAULT") != "admin"):
+                result = {{"isError": True, "content": [{{"type": "text", "text": json.dumps(
+                    {{"success": False, "error": {DENIED_ALL!r}.format(tool=msg["params"]["name"])}},
+                    indent=2)}}]}}
             else:
                 result = {{"got": msg}}
             if "id" in msg:
@@ -461,6 +474,9 @@ def session_exchange(port: int) -> dict:
         call(2, "sessions_read", {"session_id": "s1"}),
         call(3, "sessions_search", {"query": "x", "include_all_projects": True}),
         call(4, "memory_recall", {"query": "env"}),
+        call(5, "sessions_list", {"include_all_projects": True}),
+        call(6, "sessions_search", {"query": "x", "project": "/work/one"}),
+        call(7, "sessions_list", {"project": "/work/one"}),
     ])))
 
 
@@ -485,12 +501,28 @@ def test_a_writable_session_folder_leaves_the_tools_off(serve):
     assert "SESSIONS_JSONL_DIR" not in by_id[4]["result"]["env"]
 
 
-@pytest.mark.parametrize("serve", [SESSIONS_READ_ONLY], indirect=True)
-def test_a_read_only_session_folder_turns_on_the_three_tools_and_the_setting(serve, tmp_path):
+@pytest.mark.parametrize("serve, mode", [(SESSIONS_READ_ONLY, "agent"),
+                                         (SessionsAccess("agent"), "agent"),
+                                         (SessionsAccess("admin"), "admin")],
+                         indirect=["serve"], ids=["unset", "agent", "admin"])
+def test_a_read_only_session_folder_turns_on_the_three_tools_and_the_setting(serve, mode, tmp_path):
+    """All projects at once is memory's to refuse, and with `agent` it does, naming the suite's
+    setting; a named project and sessions_read work with both. The `agent` cases are the control
+    of the stand-in: if it stops refusing, they fail."""
     by_id = session_exchange(serve)
     assert [t["name"] for t in by_id[1]["result"]["tools"]] == ALLOWED + SESSION_TOOLS
-    for passed in (2, 3):
-        assert "result" in by_id[passed], by_id[passed]
+    for passed in (2, 6, 7):
+        assert "got" in by_id[passed]["result"], by_id[passed]
+    for msg_id, tool in ((3, "sessions_search"), (5, "sessions_list")):
+        result = by_id[msg_id]["result"]
+        if mode == "admin":
+            assert result["got"]["params"]["arguments"]["include_all_projects"] is True
+            continue
+        assert result.get("isError") is True, result
+        said = json.loads(result["content"][0]["text"])
+        assert said["success"] is False
+        assert said["error"].startswith(DENIED_ALL.format(tool=tool) + ". "), said
+        assert "BP_MEMORY_ACCESS=admin" in said["error"]
     env = by_id[4]["result"]["env"]
     assert env["SESSIONS_JSONL_DIR"] == str(tmp_path / "sessions")
     # Still nothing else: the organize and prune tools stay refused.

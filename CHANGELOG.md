@@ -16,7 +16,10 @@ install and upgrade steps of each release, and what changed in 1.0.0 to 1.0.6.
 
 ### Changed
 
-- **Deleting memories from the Terminal now needs `BP_MEMORY_ACCESS=admin`.** Before, Claude Code in the Terminal could always delete them. To keep that, set it in your shell's profile before you upgrade. Without it, Claude Code can still recall and store memories, but not store into the project `global` or recall across all projects at once; the refusal names the setting. Your stored memories are not changed.
+- **Deleting memories from the Terminal now needs `BP_MEMORY_ACCESS=admin`.** Before, Claude Code in the Terminal could always delete them. To keep that, set it in your shell's profile before you upgrade. Without it, Claude Code can still recall and store memories, but not store into the project `global` or recall across all projects at once; the refusal names the setting. Your stored memories are not changed. Without `admin`, these no longer work either:
+  - Searching or listing past Claude Code sessions in all projects at once, if you turned on `compose.sessions.yaml`. `sessions_search` and `sessions_list` need the project named; all projects at once needs `BP_MEMORY_ACCESS=admin`, which also allows deleting memories.
+  - Replacing an older memory that was stored without a project. Those went into `global`.
+  - "Deny" in `/governance-review`, which deletes the memory, and storing a procedure into `global`.
 - **memory 4.0.0.** Its own default is now the same as the suite's: read and store only. A memory that the Terminal stores without naming a project goes into `no-project`; with `admin` it goes into `global`, as before. Memory's page, backups and the suite's own checks work as before. The libraries of its server and its page are newer. Your memories are kept as they are.
 - The tool picker takes memory's files from release 4.0.0. The compose file in them still names the 3.6.0 images, so a memory installed on its own runs 3.6.0; the suite's own memory is 4.0.0.
 

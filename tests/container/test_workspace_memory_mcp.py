@@ -33,6 +33,7 @@ import uuid
 
 import pytest
 
+from compose_harness import REPO_ROOT
 from test_memory import OLLAMA_STUB, stub_requests, wait_for
 
 pytestmark = pytest.mark.container
@@ -41,6 +42,8 @@ SECRET = "/opt/bp/lib/secret"
 SERVICE = "memory-mcp"
 UID, GID = "7501", "7016"
 BP = "7400"
+PAST_SESSION = "6f0c2b1e-4a57-4d0e-9a53-0d8a4f5b7c21"
+PAST_PROJECT = "/work/aviary"
 CLIENT = "/opt/bp/libexec/bp-memory-mcp"
 OK = ("memory-mcp: ok: the token is enforced; memory's MCP server starts per session with the "
       "store credentials only")
@@ -146,14 +149,32 @@ def secret(stack, service: str, name: str) -> str:
     return proc.stdout.strip()
 
 
+def past_session(folder):
+    """A folder of Claude Code session files with one session of yesterday, readable by uid 7501."""
+    at = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime(time.time() - 86400))
+    file = folder / "-work-aviary" / f"{PAST_SESSION}.jsonl"
+    file.parent.mkdir(parents=True)
+    file.write_text(json.dumps({
+        "type": "user", "sessionId": PAST_SESSION, "timestamp": at, "cwd": PAST_PROJECT,
+        "message": {"role": "user", "content": "The zebrafinch sings at dawn."}}) + "\n")
+    for path, mode in ((folder, 0o755), (file.parent, 0o755), (file, 0o644)):
+        path.chmod(mode)
+    return folder
+
+
 @pytest.fixture
-def ollama_stack(stack_factory, request):
+def ollama_stack(stack_factory, request, tmp_path):
     """A stack whose Ollama relay points at the stub Ollama on edge (test_memory's), so
-    memory can embed: memory_store and memory_recall need an embedding. Its parameter, when a
-    test gives one, is BP_MEMORY_ACCESS."""
-    stack = stack_factory(start=False)
-    if getattr(request, "param", None):
-        stack.env["BP_MEMORY_ACCESS"] = request.param
+    memory can embed: memory_store and memory_recall need an embedding. A test that gives a
+    parameter gets BP_MEMORY_ACCESS with that value (None: unset) and compose.sessions.yaml, with
+    one past session in the folder."""
+    if hasattr(request, "param"):
+        stack = stack_factory(start=False, extra_files=[REPO_ROOT / "compose.sessions.yaml"])
+        stack.env["BP_SESSIONS_DIR"] = str(past_session(tmp_path / "sessions"))
+        if request.param:
+            stack.env["BP_MEMORY_ACCESS"] = request.param
+    else:
+        stack = stack_factory(start=False)
     stub = f"{stack.project}-ollama-stub"
     stack.env["BP_OLLAMA_URL"] = f"http://{stub}:11434"
     stack.up()
@@ -243,7 +264,8 @@ def test_what_the_terminal_may_do_with_memories(ollama_stack, mode, home):
     """BP_MEMORY_ACCESS at the real memory. Unset is `agent`: the terminal stores and recalls,
     also without a project (in `no-project`), and memory refuses a delete and a store into
     `global`, naming the suite's setting; the memory is still there. `admin`: both work, and a
-    memory without a project goes into `global`. memory itself never says that its setting is
+    memory without a project goes into `global`. Past sessions (compose.sessions.yaml) are found
+    in a named project with both, and in all projects at once with `admin` only. memory itself never says that its setting is
     missing: the launchers always give it one."""
     stack = ollama_stack
     assert f"memory-mcp-serve: memory access: {mode} " in stack.logs(SERVICE)
@@ -269,6 +291,21 @@ def test_what_the_terminal_may_do_with_memories(ollama_stack, mode, home):
         assert json.loads(tool_text(first["results"][1]))["project"] == "global"
         tool_text(second["results"][1])
         assert stored["id"] not in after, after[:2000]
+    words = {"query": "zebrafinch"}
+    found = mcp_as_bp(stack, [["sessions_search", {**words, "project": PAST_PROJECT}],
+                              ["sessions_list", {"project": PAST_PROJECT}],
+                              ["sessions_search", {**words, "include_all_projects": True}],
+                              ["sessions_list", {"include_all_projects": True}]])["results"]
+    assert "zebrafinch" in tool_text(found[0]), found[0]
+    assert PAST_PROJECT in tool_text(found[1]), found[1]
+    for answer, tool in ((found[2], "sessions_search"), (found[3], "sessions_list")):
+        if mode == "admin":
+            assert PAST_PROJECT in tool_text(answer), answer
+        else:
+            said = json.loads(answer["result"]["content"][0]["text"])["error"]
+            assert answer["result"]["isError"] is True and "BP_MEMORY_ACCESS=admin" in said, said
+            assert said.startswith('AccessDenied: principal "local" has no "all_projects" grant '
+                                   f"({tool})"), said
     for service in (SERVICE, "memory"):
         assert "BPM_ACCESS_DEFAULT is not set" not in stack.logs(service), service
 
