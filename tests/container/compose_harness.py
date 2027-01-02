@@ -245,6 +245,10 @@ STACK_BLOCK_PREFIX = 23
 NETWORK_PREFIX = 27
 # `up` attempts on Docker's "Pool overlaps" before the harness gives up.
 ADDRESS_ATTEMPTS = 5
+# A stack that runs emulated (``emulation_override``, ``Stack.patience``).
+EMULATED_TIMEOUT = "30s"
+EMULATED_START_PERIOD = "300s"
+EMULATED_PATIENCE = 4
 # The engine's default-address-pools: what a network without a subnet draws from.
 DOCKER_DEFAULT_POOLS: tuple[ipaddress.IPv4Network, ...] = (
     *(ipaddress.IPv4Network(f"172.{n}.0.0/16") for n in range(17, 32)),
@@ -835,6 +839,20 @@ def addressing_override(subnets: dict[str, ipaddress.IPv4Network]) -> dict:
                          for name, subnet in sorted(subnets.items())}}
 
 
+def emulation_override(config: dict) -> dict:
+    """The compose override for a stack whose images run emulated (release.sh's smoke test on
+    the other architecture): each health check may take EMULATED_TIMEOUT, and its failures do
+    not count during the first EMULATED_START_PERIOD. A service still has to get healthy. The
+    hosted run of v1.2.0 (53165909106) ended because valkey counted as unhealthy while the
+    whole stack started under emulation."""
+    return {"services": {
+        name: {"healthcheck": {"timeout": EMULATED_TIMEOUT,
+                               "start_period": EMULATED_START_PERIOD}}
+        for name, service in sorted(config["services"].items())
+        if service.get("healthcheck", {}).get("test")
+        and not service["healthcheck"].get("disable")}}
+
+
 def parse_network_inspect(text: str, project: str):
     """``docker network inspect`` output as (IPv4 subnets of every other network, this
     project's networks by compose name -> IPv4 subnet)."""
@@ -991,6 +1009,15 @@ class Stack:
         class's ``up`` and measure a stack as a user runs it, on Docker's own addressing."""
         return bool(PROJECT_RE.match(self.project))
 
+    def emulated(self) -> bool:
+        """release.sh sets DOCKER_DEFAULT_PLATFORM for the smoke test on the other
+        architecture, and for nothing else."""
+        return bool(self.env.get("DOCKER_DEFAULT_PLATFORM"))
+
+    def patience(self, timeout_s: float) -> float:
+        """How long to wait for the stack to get healthy: longer when it runs emulated."""
+        return timeout_s * EMULATED_PATIENCE if self.emulated() else timeout_s
+
     def _files_key(self) -> tuple[str, ...]:
         return tuple(str(f) for f in self.files)
 
@@ -1027,7 +1054,10 @@ class Stack:
         state.subnets.update(subnets)
         digest = hashlib.sha256("\n".join(key).encode("utf-8")).hexdigest()[:12]
         path = state.directory / f"addressing-{digest}.json"
-        path.write_text(json.dumps(addressing_override(subnets), indent=2) + "\n",
+        override = addressing_override(subnets)
+        if self.emulated():
+            override.update(emulation_override(config))
+        path.write_text(json.dumps(override, indent=2) + "\n",
                         encoding="utf-8")
         state.files[key] = path
         return path
@@ -1472,7 +1502,7 @@ class Stack:
         app's own light is amber during its first collector round (about 10 s), so
         /healthz is not 200 right after start: the poll allows for it, as before.
         """
-        deadline = time.monotonic() + timeout_s
+        deadline = time.monotonic() + self.patience(timeout_s)
         last = "no attempt"
         config = self.config()
         tools = self.tool_services() if self._tools_used else frozenset()

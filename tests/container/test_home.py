@@ -166,7 +166,7 @@ def wait_all_healthy(stack, timeout_s: float = 90, ollama: str = "Degraded",
     no stored address, "Healthy" after setup against the stub. The lights that need the
     Ollama (NEEDS_OLLAMA) read what it reads. F2: Code hardener's light is grey "Not
     installed" (OUTSIDE, EXPECTED_OUTSIDE_ABSENT); a stack paired with it passes {}."""
-    deadline = time.monotonic() + timeout_s
+    deadline = time.monotonic() + stack.patience(timeout_s)
     while True:
         _, lights = page_lights(stack)
         bad = {n: f"{v['word']}: {v['reason']}" for n, v in lights.items()
